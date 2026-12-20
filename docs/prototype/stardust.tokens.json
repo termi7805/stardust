@@ -2,7 +2,7 @@
   "$schema": "https://project-stardust.dev/schemas/tokens.v1.json",
   "name": "Void Starlight — Deep Cerenkov",
   "id": "void-starlight-deep-cerenkov",
-  "version": "1.0.0",
+  "version": "0.1.0-alpha",
   "mode": "dark",
   "description": "95% monochrome deep-space void surfaces with optical titanium rim catchlights and a single surgical Cerenkov pulsar-blue spark for active workflow execution, plus semantic status colors for verified, checkpoint, and fault states.",
   "color": {

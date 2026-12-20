@@ -1,4 +1,4 @@
-# Project Stardust — UI Prototype v1.0
+# Project Stardust — UI Prototype (v0.1-alpha)
 
 Interactive HTML prototype defining the visual identity (**Void Starlight · Deep Cerenkov**) and multi-workflow UX architecture of **Project Stardust** (Agentic Development Environment).
 

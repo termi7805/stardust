@@ -6,7 +6,7 @@
 
 Project Stardust uses the **Void Starlight · Deep Cerenkov** aesthetic: restrained deep-void monochrome surfaces, specular top-edge catchlights, semantic-colored workflow nodes, and a surgical Cerenkov blue (`#69b4ff`) spark for active execution.
 
-- **Interactive Prototype (v1.0):** [`docs/prototype/index.html`](./docs/prototype/index.html)
+- **Interactive Prototype (`v0.1-alpha`):** [`docs/prototype/index.html`](./docs/prototype/index.html)
 - **Design Tokens:** [`docs/prototype/stardust.tokens.json`](./docs/prototype/stardust.tokens.json)
 - **Prototype Reference & Anchors:** [`docs/prototype/README.md`](./docs/prototype/README.md)
 
