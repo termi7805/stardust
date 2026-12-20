@@ -1,0 +1,1468 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Stardust — Multi-Workflow ADE v3.0</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { box-sizing: border-box; }
+
+    #stardust-app {
+      /* === VOID STARLIGHT · DEEP CERENKOV DESIGN TOKENS === */
+      --st-void: #040508;
+      --st-chrome: #080a10;
+      --st-panel: #0c0f16;
+      --st-elev: #121722;
+      --st-hover: #1a2130;
+      --st-glass: rgba(12, 15, 22, 0.88);
+      --st-border: rgba(165, 195, 235, 0.12);
+      --st-border-hi: rgba(165, 195, 235, 0.25);
+      --st-border-active: rgba(165, 195, 235, 0.50);
+      --st-rim: rgba(190, 222, 255, 0.28);
+      --st-spec: rgba(255, 255, 255, 0.06);
+      --st-text: #f3f6fb;
+      --st-muted: #8290a8;
+      --st-accent: #f4f7fc;
+      --st-accent-fg: #05070c;
+      --st-cerenkov: #69b4ff;
+      --st-ok: #38d9a9;
+      --st-gold: #f4c95d;
+      --st-err: #f87171;
+      --st-queued: #64748b;
+      --st-dot-grid: rgba(165, 195, 235, 0.075);
+
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      color: var(--st-text);
+      background-color: var(--st-void);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    }
+
+    .st-mono {
+      font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .st-chrome { background: var(--st-chrome); border-color: var(--st-border); }
+    .st-panel { background: var(--st-panel); border-color: var(--st-border); }
+    .st-elev { background: var(--st-elev); border-color: var(--st-border); }
+    .st-glass {
+      background: var(--st-glass);
+      backdrop-filter: blur(18px);
+      border-color: var(--st-border);
+      box-shadow: inset 0 1px 0 var(--st-spec);
+    }
+    .st-hover:hover { background: var(--st-hover); }
+
+    .st-canvas {
+      background-color: var(--st-void);
+      background-image:
+        radial-gradient(680px circle at 16% 18%, rgba(105, 180, 255, 0.09), transparent 62%),
+        radial-gradient(540px circle at 84% 82%, rgba(220, 238, 255, 0.04), transparent 60%),
+        radial-gradient(circle, var(--st-dot-grid) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 26px 26px;
+    }
+
+    /* Professional Workflow Node Cards with Semantic Colored Borders */
+    .wf-node {
+      position: absolute;
+      width: 248px;
+      border-radius: 11px;
+      background: rgba(12, 15, 22, 0.92);
+      backdrop-filter: blur(16px);
+      border: 1px solid color-mix(in srgb, var(--nc) 45%, transparent);
+      box-shadow:
+        0 14px 32px rgba(0, 0, 0, 0.54),
+        0 0 22px color-mix(in srgb, var(--nc) 10%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--nc) 28%, rgba(255,255,255,0.08));
+      cursor: grab;
+      user-select: none;
+      transition: border-color 150ms ease, box-shadow 150ms ease;
+    }
+    .wf-node:active { cursor: grabbing; }
+    .wf-node:hover { border-color: color-mix(in srgb, var(--nc) 78%, transparent); }
+    .wf-node.is-selected {
+      border-color: var(--nc);
+      box-shadow:
+        0 0 0 1px var(--nc),
+        0 0 32px color-mix(in srgb, var(--nc) 30%, transparent),
+        0 16px 40px rgba(0, 0, 0, 0.66),
+        inset 0 1px 0 var(--st-rim);
+    }
+
+    .wf-port {
+      position: absolute;
+      top: 52px;
+      transform: translateY(-50%);
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--st-void);
+      border: 2px solid var(--nc);
+      box-shadow: 0 0 10px color-mix(in srgb, var(--nc) 75%, transparent);
+      z-index: 12;
+      pointer-events: none;
+    }
+    .wf-port-in { left: -5px; }
+    .wf-port-out { right: -5px; }
+
+    /* Multi-Workflow Matrix Card */
+    .wf-matrix-card {
+      background: rgba(12, 15, 22, 0.88);
+      border: 1px solid var(--st-border);
+      border-radius: 12px;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.44), inset 0 1px 0 var(--st-spec);
+      position: relative;
+      overflow: hidden;
+      transition: border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+    }
+    .wf-matrix-card:hover {
+      border-color: var(--st-border-hi);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.56), inset 0 1px 0 var(--st-rim);
+    }
+
+    /* Syntax tokens */
+    .syn-kw { color: #a5b4fc; }
+    .syn-fn { color: #69b4ff; }
+    .syn-str { color: #6ee7b7; }
+    .syn-com { color: #5c6a84; font-style: italic; }
+    .syn-num { color: #f4c95d; }
+
+    @keyframes dashFlow { from { stroke-dashoffset: 36; } to { stroke-dashoffset: 0; } }
+    .cable-flow { stroke-dasharray: 5 7; animation: dashFlow 1.35s linear infinite; }
+    .anim-paused { animation-play-state: paused !important; }
+
+    @keyframes pulseDot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .pulse-dot { animation: pulseDot 1.8s ease-in-out infinite; }
+
+    .bp-outlined { position: relative; outline: 1.5px dashed var(--st-gold); outline-offset: -2px; }
+    .bp-tag {
+      position: absolute; top: 6px; right: 6px; z-index: 40;
+      background: var(--st-gold); color: #090806; font-size: 12px; font-weight: 700;
+      padding: 1px 8px; border-radius: 6px; cursor: pointer;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--st-border-hi); border-radius: 999px; }
+  </style>
+</head>
+<body class="m-0 p-0 antialiased">
+  <div id="stardust-app">
+
+    <!-- ================= 1. APPLICATION TITLEBAR ================= -->
+    <header id="zone-titlebar" class="st-chrome border-b h-11 px-3 flex items-center justify-between gap-2 shrink-0 select-none">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="hidden sm:flex items-center gap-2 shrink-0" aria-label="Window controls">
+          <span class="w-3 h-3 rounded-full border border-black/30" style="background: #f87171;"></span>
+          <span class="w-3 h-3 rounded-full border border-black/30" style="background: #f4c95d;"></span>
+          <span class="w-3 h-3 rounded-full border border-black/30" style="background: #38d9a9;"></span>
+        </div>
+        <div class="h-4 w-px hidden sm:block" style="background: var(--st-border);"></div>
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="w-6 h-6 rounded-md flex items-center justify-center shrink-0 border"
+            style="background: var(--st-elev); border-color: var(--st-border-hi); box-shadow: inset 0 1px 0 var(--st-rim);">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none"><polygon points="12 2 14.8 9.2 22 12 14.8 14.8 12 22 9.2 14.8 2 12 9.2 9.2 12 2" fill="#f4f7fc" stroke="#69b4ff" stroke-width="1.2"/></svg>
+          </span>
+          <span class="text-xs font-semibold tracking-widest uppercase hidden md:inline">Stardust</span>
+          <span class="text-xs opacity-30 hidden md:inline">/</span>
+          <div class="flex items-center gap-2 px-2.5 py-1 rounded-md border text-xs min-w-0"
+            style="background: var(--st-panel); border-color: var(--st-border);">
+            <span class="st-mono font-medium truncate">project-stardust</span>
+            <span id="title-wf-pill" class="hidden lg:inline-flex items-center gap-1.5 text-xs st-mono px-1.5 py-0.5 rounded" style="background: var(--st-elev); color: var(--st-cerenkov);">4 workflows</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Command Palette -->
+      <button id="open-cmdk" type="button" class="flex-1 max-w-md min-w-[160px] h-7 px-3 rounded-lg border text-xs flex items-center justify-between gap-2 st-hover transition cursor-pointer"
+        style="background: var(--st-panel); border-color: var(--st-border); color: var(--st-muted);">
+        <span class="flex items-center gap-2 truncate">
+          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="truncate">Cambiar workflow, lanzar agente o buscar nodo…</span>
+        </span>
+        <kbd class="st-mono px-1.5 py-0.5 rounded border text-xs leading-none shrink-0" style="border-color: var(--st-border-hi); color: var(--st-text);">⌘K</kbd>
+      </button>
+
+      <!-- Global Workspace Telemetry & Blueprints -->
+      <div class="flex items-center gap-2 shrink-0">
+        <div class="hidden xl:flex items-center gap-2.5 px-2.5 h-7 rounded-md border text-xs st-mono" style="background: var(--st-panel); border-color: var(--st-border); color: var(--st-muted);">
+          <span id="global-tok-readout">86.0k tok</span>
+          <span class="opacity-30">|</span>
+          <span id="global-cost-readout" style="color: var(--st-text);">$0.34</span>
+        </div>
+
+        <button id="btn-toggle-run" type="button"
+          class="h-7 px-2.5 rounded-md border text-xs font-medium flex items-center gap-1.5 st-hover cursor-pointer"
+          style="background: var(--st-panel); border-color: var(--st-border); color: var(--st-ok);">
+          <span id="run-dot" class="w-1.5 h-1.5 rounded-full" style="background: var(--st-ok); box-shadow: 0 0 8px var(--st-ok);"></span>
+          <span id="run-label" class="hidden sm:inline">Running</span>
+        </button>
+
+        <button id="btn-blueprints" type="button"
+          class="h-7 px-2.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+          style="background: var(--st-accent); color: var(--st-accent-fg);">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg>
+          <span>Issues</span>
+          <span class="st-mono opacity-70">8</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- ================= 2. MAIN WORKSPACE ================= -->
+    <div class="flex-1 flex min-h-0 overflow-hidden">
+
+      <!-- 2A. Activity Bar -->
+      <nav id="zone-activity" class="st-chrome border-r w-12 py-2.5 flex flex-col items-center justify-between shrink-0 select-none">
+        <div class="flex flex-col items-center gap-1.5">
+          <button type="button" data-activity="matrix" title="Multi-Workflow Overview (Todos los workflows)" class="act-btn w-9 h-9 rounded-lg flex items-center justify-center transition cursor-pointer">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          </button>
+          <button type="button" data-activity="canvas" title="Focused Workflow DAG" class="act-btn w-9 h-9 rounded-lg flex items-center justify-center transition cursor-pointer">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="9" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/><path d="M9 12h2a2 2 0 0 0 2-2V6h2M9 12h2a2 2 0 0 1 2 2v4h2"/></svg>
+          </button>
+          <button type="button" data-activity="split" title="Split Dual-Workflow (2 en paralelo)" class="act-btn w-9 h-9 rounded-lg flex items-center justify-center transition cursor-pointer">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+          </button>
+          <button type="button" data-activity="timeline" title="Global Cross-Workflow Timeline" class="act-btn w-9 h-9 rounded-lg flex items-center justify-center transition cursor-pointer">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M4 12h16M8 18h12"/></svg>
+          </button>
+          <button type="button" data-activity="files" title="Explorer & Code Diff" class="act-btn w-9 h-9 rounded-lg flex items-center justify-center transition cursor-pointer">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+          </button>
+          <button type="button" data-activity="issues" title="GitHub Issues Blueprints" class="act-btn w-9 h-9 rounded-lg flex items-center justify-center transition cursor-pointer">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
+          </button>
+        </div>
+
+        <div class="flex flex-col items-center gap-1.5">
+          <button type="button" id="btn-toggle-sidebar" title="Alternar Sidebar" class="w-9 h-9 rounded-lg flex items-center justify-center st-hover cursor-pointer" style="color: var(--st-muted);">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+          </button>
+          <button type="button" id="btn-toggle-dock" title="Alternar Dock Inferior" class="w-9 h-9 rounded-lg flex items-center justify-center st-hover cursor-pointer" style="color: var(--st-muted);">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15h18"/></svg>
+          </button>
+        </div>
+      </nav>
+
+      <!-- 2B. Left Sidebar: Concurrent Workflows Navigator / File Explorer -->
+      <aside id="zone-sidebar" class="st-panel border-r w-64 xl:w-[272px] shrink-0 hidden md:flex flex-col min-h-0"></aside>
+
+      <!-- 2C. Center Workbench -->
+      <div class="flex-1 flex flex-col min-w-0 min-h-0">
+
+        <!-- Workbench Mode + Open Workflow Tabs -->
+        <div id="zone-tabs" class="st-chrome border-b h-9 px-2 flex items-center justify-between gap-2 shrink-0 overflow-x-auto select-none">
+          <div id="workbench-tabs" class="flex items-center gap-1"></div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button id="btn-new-workflow" type="button" class="h-6 px-2.5 rounded text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              style="background: var(--st-cerenkov); color: #04070d;">
+              <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span>New Workflow</span>
+            </button>
+            <button id="btn-add-step" type="button" class="h-6 px-2 rounded text-xs font-medium border st-hover flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              style="border-color: var(--st-border); color: var(--st-text);">
+              <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+              <span>Add Node</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Active Center Stage -->
+        <main id="zone-workbench" class="flex-1 relative min-h-[460px] overflow-hidden flex flex-col"></main>
+
+        <!-- Bottom Event Bus / Terminal / Checks Dock -->
+        <section id="zone-dock" class="st-panel border-t h-36 shrink-0 flex flex-col">
+          <div class="st-chrome border-b px-3 h-8 flex items-center justify-between gap-2 shrink-0 text-xs">
+            <div class="flex items-center gap-1">
+              <button type="button" data-dock-tab="bus" class="dock-tab px-2.5 py-1 rounded font-medium cursor-pointer">Event Bus <span id="bus-count" class="st-mono opacity-70 ml-1">5</span></button>
+              <button type="button" data-dock-tab="terminal" class="dock-tab px-2.5 py-1 rounded font-medium cursor-pointer">Sandbox Terminal</button>
+              <button type="button" data-dock-tab="checks" class="dock-tab px-2.5 py-1 rounded font-medium cursor-pointer">Workspace Gates</button>
+            </div>
+            <div class="flex items-center gap-2.5">
+              <span class="st-mono hidden sm:inline" style="color: var(--st-muted);">concurrency: 4/8 slots</span>
+              <button type="button" id="btn-close-dock" class="w-6 h-6 rounded st-hover flex items-center justify-center cursor-pointer" style="color: var(--st-muted);">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+          </div>
+          <div id="dock-body" class="flex-1 overflow-y-auto p-2.5 text-xs st-mono"></div>
+        </section>
+      </div>
+
+      <!-- 2D. Right Contextual Inspector -->
+      <aside id="zone-inspector" class="st-panel border-l w-80 xl:w-[356px] shrink-0 hidden lg:flex flex-col min-h-0"></aside>
+    </div>
+
+    <!-- ================= 3. STATUS BAR ================= -->
+    <footer class="st-chrome border-t h-7 px-3 flex items-center justify-between gap-3 text-xs st-mono shrink-0 select-none" style="color: var(--st-muted);">
+      <div class="flex items-center gap-3 overflow-x-auto whitespace-nowrap">
+        <span class="inline-flex items-center gap-1.5" style="color: var(--st-cerenkov);">
+          <span class="w-1.5 h-1.5 rounded-full" style="background: var(--st-cerenkov);"></span>
+          Stardust v3.0 · Multi-Workflow Engine
+        </span>
+        <span id="status-wf-summary">4 workflows · 1 gate · 1 fault</span>
+        <span>worktrees: 7 isolated</span>
+      </div>
+      <div class="flex items-center gap-3 whitespace-nowrap">
+        <span class="hidden md:inline">Void Starlight · Deep Cerenkov</span>
+        <span id="status-ref" style="color: var(--st-text);">docs/prototype#matrix</span>
+      </div>
+    </footer>
+
+    <!-- ================= COMMAND PALETTE (⌘K) ================= -->
+    <div id="cmdk-modal" class="fixed inset-0 z-50 hidden items-start justify-center pt-16 px-4 bg-black/70">
+      <div class="w-full max-w-xl rounded-xl border shadow-2xl overflow-hidden" style="background: var(--st-panel); border-color: var(--st-border-hi); color: var(--st-text);">
+        <div class="flex items-center gap-2.5 px-4 py-3 border-b" style="border-color: var(--st-border);">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="#69b4ff" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="cmdk-input" type="text" placeholder="Abrir Overview Matrix, vista Split, saltar a WF-01..WF-04 o crear workflow…" class="w-full bg-transparent outline-none text-sm" style="color: var(--st-text);" />
+          <button id="close-cmdk" type="button" class="text-xs st-mono px-2 py-0.5 rounded border cursor-pointer" style="border-color: var(--st-border); color: var(--st-muted);">ESC</button>
+        </div>
+        <div id="cmdk-list" class="p-2 space-y-1 max-h-80 overflow-y-auto text-xs"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    // ================= DOMAIN-NATIVE AGENT ROLE SVG ICONS (NO STARSHIPS) =================
+    function roleIconSvg(role, color, size = 18) {
+      const s = `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"`;
+      if (role === 'planner') return `<svg ${s}><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`;
+      if (role === 'backend') return `<svg ${s}><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><line x1="7" y1="7" x2="7.01" y2="7"/><line x1="7" y1="17" x2="7.01" y2="17"/></svg>`;
+      if (role === 'frontend') return `<svg ${s}><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>`;
+      if (role === 'schema') return `<svg ${s}><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>`;
+      if (role === 'verifier') return `<svg ${s}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>`;
+      if (role === 'gate') return `<svg ${s}><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>`;
+      return `<svg ${s}><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
+    }
+
+    function statusColor(status) {
+      if (status === 'verified' || status === 'completed') return '#38d9a9';
+      if (status === 'checkpoint' || status === 'gate') return '#f4c95d';
+      if (status === 'failed' || status === 'fault') return '#f87171';
+      if (status === 'queued') return '#64748b';
+      return '#69b4ff';
+    }
+
+    function statusLabel(status) {
+      return { verified: 'Verified', completed: 'Merged', running: 'Running', checkpoint: 'Needs Sign-Off', gate: 'Needs Sign-Off', failed: 'Failed', fault: '1 Fault', queued: 'Queued' }[status] || status;
+    }
+
+    // ================= MULTI-WORKFLOW DATA MODEL (4 CONCURRENT WORKFLOWS) =================
+    const WORKFLOWS = [
+      {
+        id: 'WF-01',
+        name: 'OAuth Device Flow',
+        branch: 'feat/oauth-device',
+        status: 'checkpoint',
+        elapsed: '48.2s',
+        tokens: '48.2k',
+        cost: '$0.19',
+        pr: 'PR #42',
+        summary: 'RFC 8628 Device Authorization con aislamiento por worktrees paralelos y verificación E2E.',
+        nodes: [
+          { id: 'n1', name: 'Spec Planner', role: 'planner', model: 'orchestrator-pro', status: 'verified', tool: 'lock_contract · v2', worktree: 'wt/plan', diff: '+12 -0', tokens: '8.4k', elapsed: '9.1s', ctx: 22, x: 34, y: 185, tStart: 0, tDur: 11, file: 'workflows/oauth-mission.yaml',
+            summary: 'Descompuso el RFC 8628 en 3 ramas paralelas con contratos tipados Zod + SQL.',
+            steps: [{ tool: 'index_repo', detail: '18 archivos indexados', ms: 310, done: true }, { tool: 'lock_contract', detail: 'DeviceCodeResponse v2', ms: 220, done: true }] },
+          { id: 'n2', name: 'Backend Worker', role: 'backend', model: 'coder-fast', status: 'running', tool: 'edit_file · deviceFlow.ts', worktree: 'wt/api', diff: '+46 -8', tokens: '14.2k', elapsed: '21.4s', ctx: 48, x: 334, y: 36, tStart: 10, tDur: 23, file: 'src/auth/deviceFlow.ts',
+            summary: 'Implementando endpoint /oauth/device con TTL 600s y protección anti-replay.',
+            steps: [{ tool: 'read_file', detail: 'src/auth/session.ts', ms: 85, done: true }, { tool: 'edit_file', detail: 'deviceFlow.ts (+46 -8)', ms: 620, done: true }, { tool: 'vitest', detail: '11/12 specs pasando', ms: 1380, done: false }] },
+          { id: 'n3', name: 'UI Architect', role: 'frontend', model: 'design-coder', status: 'running', tool: 'preview · DeviceCard.tsx', worktree: 'wt/ui', diff: '+34 -2', tokens: '11.8k', elapsed: '18.7s', ctx: 39, x: 334, y: 185, tStart: 11, tDur: 20, file: 'src/ui/DeviceLinkCard.tsx',
+            summary: 'Construyendo vista de vinculación con tokens semánticos Deep Cerenkov.',
+            steps: [{ tool: 'read_tokens', detail: 'stardust.tokens.json', ms: 42, done: true }, { tool: 'write_file', detail: 'DeviceLinkCard.tsx', ms: 510, done: true }, { tool: 'visual_diff', detail: '0 regressions · AA ok', ms: 890, done: true }] },
+          { id: 'n4', name: 'Schema Agent', role: 'schema', model: 'architect-lite', status: 'verified', tool: 'tsc --noEmit · 0 err', worktree: 'wt/schema', diff: '+28 -0', tokens: '5.1k', elapsed: '7.4s', ctx: 18, x: 334, y: 334, tStart: 9, tDur: 10, file: 'db/migrations/014_device_grants.sql',
+            summary: 'Migración SQL 014 y tipos Zod sincronizados contra Postgres efímero.',
+            steps: [{ tool: 'write_migration', detail: '014_device_grants.sql', ms: 180, done: true }, { tool: 'typecheck', detail: '0 errores', ms: 410, done: true }] },
+          { id: 'n5', name: 'Sandbox Verifier', role: 'verifier', model: 'verifier-pro', status: 'verified', tool: 'e2e · 19/19 green', worktree: 'sandbox-01', diff: '19/19 ok', tokens: '6.6k', elapsed: '14.2s', ctx: 34, x: 644, y: 110, tStart: 27, tDur: 15, file: 'src/auth/deviceFlow.ts',
+            summary: 'Suite E2E y auditoría de seguridad en contenedor aislado completada sin hallazgos.',
+            steps: [{ tool: 'boot_sandbox', detail: 'postgres + api + ui', ms: 1400, done: true }, { tool: 'run_e2e', detail: '19/19 specs green', ms: 2100, done: true }] },
+          { id: 'n6', name: 'Release Gate #42', role: 'gate', model: 'human-in-loop', status: 'checkpoint', tool: 'awaiting sign-off', worktree: 'pr-#42', diff: '9 files', tokens: '2.1k', elapsed: 'waiting', ctx: 12, x: 644, y: 274, tStart: 42, tDur: 10, file: 'src/auth/deviceFlow.ts',
+            summary: 'Checkpoint humano final antes de fusionar las worktrees y abrir PR #42.',
+            steps: [{ tool: 'merge_dry_run', detail: '0 conflicts · +214 -19', ms: 160, done: true }, { tool: 'human_sign_off', detail: 'Pending approval', ms: 0, done: false }] }
+        ],
+        edges: [
+          { id: 'e1', from: 'n1', to: 'n2', label: 'spec:api', active: true, payload: '{\n  "rfc": "8628",\n  "worktree": "wt/api"\n}' },
+          { id: 'e2', from: 'n1', to: 'n3', label: 'spec:ui', active: true, payload: '{\n  "tokens": "deep-cerenkov",\n  "component": "DeviceLinkCard"\n}' },
+          { id: 'e3', from: 'n1', to: 'n4', label: 'spec:db', active: false, payload: '{\n  "migration": "014_device_grants"\n}' },
+          { id: 'e4', from: 'n2', to: 'n5', label: 'build', active: true, payload: '{\n  "coverage": "94.2%"\n}' },
+          { id: 'e5', from: 'n3', to: 'n5', label: 'preview', active: true, payload: '{\n  "a11y": 98\n}' },
+          { id: 'e6', from: 'n4', to: 'n5', label: 'types v2', active: false, payload: '{\n  "breakingChanges": false\n}' },
+          { id: 'e7', from: 'n5', to: 'n6', label: 'qa-report', active: true, payload: '{\n  "passed": 19,\n  "readyForPR": true\n}' }
+        ]
+      },
+      {
+        id: 'WF-02',
+        name: 'Stripe Webhook Idempotency',
+        branch: 'fix/webhook-retry',
+        status: 'fault',
+        elapsed: '26.8s',
+        tokens: '21.6k',
+        cost: '$0.09',
+        pr: 'PR #43',
+        summary: 'Corrección de condición de carrera en reintentos concurrentes de webhooks de pago.',
+        nodes: [
+          { id: 'w2-1', name: 'Incident Triage', role: 'planner', model: 'orchestrator-pro', status: 'verified', tool: 'trace_root_cause', worktree: 'wt/wh-fix', diff: 'repro ok', tokens: '4.1k', elapsed: '5.2s', ctx: 19, x: 40, y: 170, tStart: 4, tDur: 8, file: 'src/billing/webhook.ts',
+            summary: 'Reproducida condición de carrera cuando Stripe entrega dos eventos en <12ms.',
+            steps: [{ tool: 'read_logs', detail: 'ERR_DUP_INVOICE', ms: 190, done: true }, { tool: 'write_repro', detail: 'webhook.race.spec.ts', ms: 420, done: true }] },
+          { id: 'w2-2', name: 'Locking Patcher', role: 'backend', model: 'coder-fast', status: 'verified', tool: 'edit_file · webhook.ts', worktree: 'wt/wh-fix', diff: '+31 -9', tokens: '9.4k', elapsed: '11.8s', ctx: 36, x: 344, y: 92, tStart: 12, tDur: 13, file: 'src/billing/webhook.ts',
+            summary: 'Añadido advisory lock transaccional con clave idempotente por event_id.',
+            steps: [{ tool: 'edit_file', detail: 'src/billing/webhook.ts', ms: 540, done: true }] },
+          { id: 'w2-3', name: 'Concurrency QA', role: 'verifier', model: 'verifier-pro', status: 'failed', tool: 'vitest · 1 failed', worktree: 'sandbox-02', diff: '7/8 fail', tokens: '6.2k', elapsed: '9.8s', ctx: 29, x: 344, y: 262, tStart: 24, tDur: 11, file: 'src/billing/webhook.ts',
+            summary: 'Timeout en test de carga con 50 entregas paralelas; deadlock menor detectado en cleanup.',
+            steps: [{ tool: 'run_stress', detail: '50 parallel events · FAIL timeout', ms: 2400, done: false }] },
+          { id: 'w2-4', name: 'Hotfix Gate #43', role: 'gate', model: 'human-in-loop', status: 'queued', tool: 'blocked by QA', worktree: 'pr-#43', diff: 'blocked', tokens: '1.9k', elapsed: 'queued', ctx: 8, x: 650, y: 170, tStart: 35, tDur: 8, file: 'src/billing/webhook.ts',
+            summary: 'En espera hasta que Concurrency QA pase 8/8 tests sin timeouts.',
+            steps: [{ tool: 'wait_upstream', detail: 'Blocked by w2-3', ms: 0, done: false }] }
+        ],
+        edges: [
+          { id: 'w2e1', from: 'w2-1', to: 'w2-2', label: 'repro', active: true, payload: '{ "raceWindowMs": 12 }' },
+          { id: 'w2e2', from: 'w2-2', to: 'w2-3', label: 'patch', active: true, payload: '{ "lock": "pg_advisory_xact_lock" }' },
+          { id: 'w2e3', from: 'w2-3', to: 'w2-4', label: 'blocked', active: false, payload: '{ "error": "ERR_DEADLOCK_TIMEOUT" }' }
+        ]
+      },
+      {
+        id: 'WF-03',
+        name: 'Design Tokens CI Export',
+        branch: 'chore/tokens-ci',
+        status: 'completed',
+        elapsed: '19.4s',
+        tokens: '11.4k',
+        cost: '$0.04',
+        pr: 'PR #41',
+        summary: 'Pipeline automático que compila stardust.tokens.json en variables CSS y tipos TypeScript.',
+        nodes: [
+          { id: 'w3-1', name: 'Token Parser', role: 'planner', model: 'flash-fast', status: 'verified', tool: 'parse · tokens.json', worktree: 'wt/tokens', diff: '38 vars', tokens: '2.4k', elapsed: '3.1s', ctx: 11, x: 40, y: 170, tStart: 2, tDur: 6, file: 'workflows/oauth-mission.yaml',
+            summary: 'Leídos 38 tokens semánticos de Void Starlight · Deep Cerenkov.',
+            steps: [{ tool: 'read_json', detail: 'stardust.tokens.json', ms: 64, done: true }] },
+          { id: 'w3-2', name: 'CSS & TS Emitter', role: 'frontend', model: 'design-coder', status: 'verified', tool: 'build · tokens.css', worktree: 'wt/tokens', diff: '+84 -12', tokens: '5.3k', elapsed: '8.9s', ctx: 24, x: 344, y: 170, tStart: 8, tDur: 9, file: 'src/ui/DeviceLinkCard.tsx',
+            summary: 'Generados dist/tokens.css y dist/tokens.d.ts con validación de contraste.',
+            steps: [{ tool: 'emit_css', detail: 'tokens.css ok', ms: 210, done: true }] },
+          { id: 'w3-3', name: 'Auto-Merge Gate', role: 'gate', model: 'policy-auto', status: 'verified', tool: 'PR #41 merged', worktree: 'main', diff: 'merged', tokens: '3.7k', elapsed: '7.4s', ctx: 14, x: 648, y: 170, tStart: 17, tDur: 6, file: 'src/ui/DeviceLinkCard.tsx',
+            summary: 'Todos los checks pasaron y el PR #41 fue fusionado automáticamente.',
+            steps: [{ tool: 'merge_pr', detail: 'PR #41 merged to main', ms: 320, done: true }] }
+        ],
+        edges: [
+          { id: 'w3e1', from: 'w3-1', to: 'w3-2', label: 'ast', active: false, payload: '{ "tokens": 38 }' },
+          { id: 'w3e2', from: 'w3-2', to: 'w3-3', label: 'artifacts', active: false, payload: '{ "merged": true }' }
+        ]
+      },
+      {
+        id: 'WF-04',
+        name: 'API Rate Limiter Spec',
+        branch: 'feat/rate-limit',
+        status: 'running',
+        elapsed: '11.2s',
+        tokens: '4.8k',
+        cost: '$0.02',
+        pr: 'Draft',
+        summary: 'Diseño de token-bucket distribuido en Redis para proteger endpoints públicos.',
+        nodes: [
+          { id: 'w4-1', name: 'Architecture Agent', role: 'planner', model: 'orchestrator-pro', status: 'running', tool: 'draft_rfc · rate-limit', worktree: 'wt/rl', diff: '+62 -0', tokens: '3.4k', elapsed: '8.4s', ctx: 16, x: 40, y: 170, tStart: 30, tDur: 14, file: 'workflows/oauth-mission.yaml',
+            summary: 'Redactando RFC y estimando coste de memoria Redis para sliding window.',
+            steps: [{ tool: 'analyze_traffic', detail: 'p99 420 req/s', ms: 410, done: true }, { tool: 'draft_rfc', detail: 'writing docs/rfc-09.md', ms: 920, done: false }] },
+          { id: 'w4-2', name: 'Redis Implementer', role: 'backend', model: 'coder-fast', status: 'queued', tool: 'waiting on RFC', worktree: 'wt/rl', diff: 'queued', tokens: '0.8k', elapsed: 'queued', ctx: 4, x: 350, y: 170, tStart: 44, tDur: 10, file: 'src/auth/deviceFlow.ts',
+            summary: 'Listo para implementar el script Lua atómico en cuanto se apruebe el RFC.',
+            steps: [{ tool: 'wait_upstream', detail: 'Waiting for w4-1', ms: 0, done: false }] },
+          { id: 'w4-3', name: 'Bench Verifier', role: 'verifier', model: 'verifier-pro', status: 'queued', tool: 'queued', worktree: 'sandbox-03', diff: 'queued', tokens: '0.6k', elapsed: 'queued', ctx: 3, x: 650, y: 170, tStart: 50, tDur: 6, file: 'src/auth/deviceFlow.ts',
+            summary: 'Ejecutará benchmark k6 de 10k req/s en sandbox.',
+            steps: [{ tool: 'wait_upstream', detail: 'Waiting for w4-2', ms: 0, done: false }] }
+        ],
+        edges: [
+          { id: 'w4e1', from: 'w4-1', to: 'w4-2', label: 'rfc', active: true, payload: '{ "algorithm": "sliding-window" }' },
+          { id: 'w4e2', from: 'w4-2', to: 'w4-3', label: 'bench', active: false, payload: '{ "targetRps": 10000 }' }
+        ]
+      }
+    ];
+
+    const FILES = {
+      'src/auth/deviceFlow.ts': {
+        agent: 'WF-01 · Backend Worker', git: 'M', stats: '+46 -8',
+        note: 'Verified against RFC 8628 §3.2 · Anti-replay token consumption enforced',
+        lines: [
+          { n: 18, t: 'ctx', html: '<span class="syn-kw">import</span> { randomBytes } <span class="syn-kw">from</span> <span class="syn-str">"crypto"</span>;' },
+          { n: 19, t: 'ctx', html: '<span class="syn-kw">import</span> { store, <span class="syn-fn">PendingGrant</span> } <span class="syn-kw">from</span> <span class="syn-str">"../db/grants"</span>;' },
+          { n: 20, t: 'ctx', html: '' },
+          { n: 21, t: 'ctx', html: '<span class="syn-kw">export async function</span> <span class="syn-fn">issueDeviceCode</span>(clientId: <span class="syn-kw">string</span>): Promise&lt;<span class="syn-fn">PendingGrant</span>&gt; {' },
+          { n: 22, t: 'del', html: '-  <span class="syn-kw">const</span> ttlSeconds = <span class="syn-num">300</span>;' },
+          { n: 23, t: 'add', html: '+  <span class="syn-kw">const</span> ttlSeconds = <span class="syn-num">600</span>; <span class="syn-com">// RFC 8628 recommended expiry window</span>' },
+          { n: 24, t: 'add', html: '+  <span class="syn-kw">const</span> deviceCode = <span class="syn-fn">randomBytes</span>(<span class="syn-num">24</span>).<span class="syn-fn">toString</span>(<span class="syn-str">"base64url"</span>);' },
+          { n: 25, t: 'add', html: '+  <span class="syn-kw">const</span> userCode = <span class="syn-fn">formatUserCode</span>(<span class="syn-fn">randomBytes</span>(<span class="syn-num">4</span>));' },
+          { n: 26, t: 'add', html: '+  <span class="syn-kw">return</span> store.<span class="syn-fn">createPendingGrant</span>({ clientId, deviceCode, userCode, ttlSeconds });' },
+          { n: 27, t: 'ctx', html: '}' }
+        ]
+      },
+      'src/billing/webhook.ts': {
+        agent: 'WF-02 · Locking Patcher', git: 'M', stats: '+31 -9',
+        note: 'Transactional advisory lock added · 1 concurrency timeout under investigation',
+        lines: [
+          { n: 12, t: 'ctx', html: '<span class="syn-kw">export async function</span> <span class="syn-fn">handleStripeEvent</span>(ev: <span class="syn-fn">StripeEvent</span>) {' },
+          { n: 13, t: 'add', html: '+  <span class="syn-kw">await</span> db.<span class="syn-fn">tx</span>(<span class="syn-kw">async</span> (tx) =&gt; {' },
+          { n: 14, t: 'add', html: '+    <span class="syn-kw">await</span> tx.<span class="syn-fn">execute</span>(<span class="syn-str">`SELECT pg_advisory_xact_lock(hashtext($1))`</span>, [ev.id]);' },
+          { n: 15, t: 'add', html: '+    <span class="syn-kw">if</span> (<span class="syn-kw">await</span> tx.<span class="syn-fn">exists</span>(ev.id)) <span class="syn-kw">return</span>;' },
+          { n: 16, t: 'ctx', html: '     <span class="syn-kw">await</span> <span class="syn-fn">applyInvoiceUpdate</span>(tx, ev);' },
+          { n: 17, t: 'add', html: '+  });' },
+          { n: 18, t: 'ctx', html: '}' }
+        ]
+      },
+      'src/ui/DeviceLinkCard.tsx': {
+        agent: 'WF-01 · UI Architect', git: 'A', stats: '+34 -2',
+        note: 'Void Starlight · Deep Cerenkov semantic tokens with AA contrast verified',
+        lines: [
+          { n: 1, t: 'add', html: '+<span class="syn-kw">export function</span> <span class="syn-fn">DeviceLinkCard</span>({ grant }: { grant: <span class="syn-fn">PendingGrant</span> }) {' },
+          { n: 2, t: 'add', html: '+  <span class="syn-kw">return</span> &lt;<span class="syn-fn">section</span> className=<span class="syn-str">"st-glass rounded-xl p-6 border"</span>&gt;{grant.userCode}&lt;/<span class="syn-fn">section</span>&gt;;' },
+          { n: 3, t: 'add', html: '+}' }
+        ]
+      },
+      'db/migrations/014_device_grants.sql': {
+        agent: 'WF-01 · Schema Agent', git: 'A', stats: '+28 -0',
+        note: 'Verified against ephemeral Postgres 16 in sandbox-01',
+        lines: [
+          { n: 1, t: 'add', html: '+<span class="syn-kw">CREATE TABLE IF NOT EXISTS</span> <span class="syn-fn">device_grants</span> (' },
+          { n: 2, t: 'add', html: '+  device_code <span class="syn-kw">TEXT PRIMARY KEY</span>, user_code <span class="syn-kw">TEXT UNIQUE NOT NULL</span>' },
+          { n: 3, t: 'add', html: '+);' }
+        ]
+      },
+      'workflows/oauth-mission.yaml': {
+        agent: 'WF-01 · Spec Planner', git: 'M', stats: '+12 -0',
+        note: 'Declarative multi-workflow specification',
+        lines: [
+          { n: 1, t: 'ctx', html: '<span class="syn-fn">workflow</span>: <span class="syn-str">"WF-01"</span>' },
+          { n: 2, t: 'add', html: '+<span class="syn-fn">theme</span>: <span class="syn-str">"void-starlight-deep-cerenkov"</span>' },
+          { n: 3, t: 'add', html: '+<span class="syn-fn">isolation</span>: <span class="syn-str">"git-worktree"</span>' }
+        ]
+      }
+    };
+
+    const ISSUES = [
+      { id: 'ST-01', zone: 'zone-titlebar', priority: 'P0', epic: 'Design System & Shell', title: '[Shell] App Titlebar, Command Palette (⌘K) y Design Tokens Deep Cerenkov', labels: ['ui', 'shell', 'design-tokens', 'p0'], anchor: 'docs/prototype/index.html#zone-titlebar', criteria: ['Definir stardust.tokens.json con la paleta Void Starlight · Deep Cerenkov y tipografía tabular.', 'Titlebar compacto con telemetría global multi-workflow (tokens, coste, slots activos) y Command Palette (⌘K).', 'Iconografía SVG vectorial limpia en todo el chrome del IDE.'] },
+      { id: 'ST-02', zone: 'zone-sidebar', priority: 'P0', epic: 'Multi-Workflow Nav', title: '[Navigation] Activity Bar y Sidebar de Workflows Concurrentes con mini-pipeline', labels: ['ui', 'navigation', 'workflows', 'p0'], anchor: 'docs/prototype/index.html#zone-sidebar', criteria: ['Listado de múltiples workflows simultáneos con rama git, estado y barra de puntos por nodo.', 'Creación de nuevos workflows (+ New Workflow) y cambio instantáneo de foco.', 'Modo Explorer con estado git, diff stats y workflow dueño de cada archivo.'] },
+      { id: 'ST-03', zone: 'zone-workbench', priority: 'P0', epic: 'Multi-Workflow Matrix', title: '[Matrix] Vista Overview Matrix para supervisar todos los workflows a la vez', labels: ['multi-workflow', 'overview', 'ux', 'p0'], anchor: 'docs/prototype/index.html#view-matrix', criteria: ['Grid de tarjetas con mini-DAG SVG en vivo por cada workflow concurrente.', 'Acciones directas en tarjeta: Approve Gate, Retry Failed Node, Open Canvas y Pin to Split.', 'Filtros rápidos por estado (All, Running, Needs Action, Completed).'] },
+      { id: 'ST-04', zone: 'zone-workbench', priority: 'P0', epic: 'Workflow DAG', title: '[Graph] Focused Workflow DAG con columnas de fase, bordes semánticos y arrastre', labels: ['workflows', 'canvas', 'dag', 'p0'], anchor: 'docs/prototype/index.html#view-canvas', criteria: ['Columnas de fase (01 Plan, 02 Execute, 03 Verify, 04 Gate) detrás del grafo.', 'Tarjetas arrastrables con borde y glow semántico por estado, puertos alineados y cables Bézier animados.', 'Click en enlaces para inspeccionar Handoff Contract JSON, zoom y creación dinámica de nodos (+ Add Node).'] },
+      { id: 'ST-05', zone: 'zone-workbench', priority: 'P1', epic: 'Concurrent Split', title: '[Split] Vista Dual-Workflow en paralelo para comparar y operar 2 flujos a la vez', labels: ['multi-workflow', 'split-view', 'p1'], anchor: 'docs/prototype/index.html#view-split', criteria: ['Selectores independientes para Workflow Izquierdo y Workflow Derecho.', 'Grafo interactivo sincronizado en cada panel con selección compartida en el Inspector.', 'Ideal para resolver un hotfix (WF-02) sin perder de vista una feature principal (WF-01).'] },
+      { id: 'ST-06', zone: 'zone-workbench', priority: 'P1', epic: 'Observability', title: '[Traces] Timeline Global cruzado por Workflow con uso paralelo de recursos', labels: ['observability', 'traces', 'p1'], anchor: 'docs/prototype/index.html#view-timeline', criteria: ['Carriles agrupados por Workflow mostrando ejecución paralela de nodos y bloqueos.', 'Click en cualquier span enfoca el nodo y su waterfall de herramientas en el Inspector.', 'Resumen de concurrencia global y latencia acumulada.'] },
+      { id: 'ST-07', zone: 'zone-inspector', priority: 'P0', epic: 'Review & HITL', title: '[Inspector] Panel contextual: Waterfall de herramientas, Handoff JSON, Gate y Directivas', labels: ['inspector', 'human-in-the-loop', 'diff', 'p0'], anchor: 'docs/prototype/index.html#zone-inspector', criteria: ['Waterfall visual en ms de tool calls, métricas de contexto y acceso directo al Diff con syntax highlighting.', 'Acciones de ciclo de vida: Approve Gate, Retry Node (en nodos fallidos) y Directivas al agente.', 'Inspección de Handoff Contracts en JSON al hacer clic en cualquier cable.'] },
+      { id: 'ST-08', zone: 'zone-dock', priority: 'P1', epic: 'Runtime', title: '[Dock] Event Bus multi-workflow, Sandbox Terminal y Workspace Gates', labels: ['runtime', 'event-bus', 'terminal', 'p1'], anchor: 'docs/prototype/index.html#zone-dock', criteria: ['Event Bus columnar etiquetado por Workflow ID (WF-01, WF-02…) y tipo (HANDOFF, FAULT, GATE).', 'Terminal sandbox interactivo con comandos rápidos sobre cualquier workflow.', 'Vista consolidada de Workspace Gates para aprobar o reintentar desde el dock.'] }
+    ];
+
+    // ================= STATE =================
+    let state = {
+      view: 'matrix',          // 'matrix' | 'canvas' | 'split' | 'timeline' | 'code' | 'issues'
+      matrixFilter: 'all',     // 'all' | 'active' | 'attention' | 'completed'
+      activeWfId: 'WF-01',
+      splitRightWfId: 'WF-02',
+      selectedType: 'node',    // 'node' | 'edge'
+      selectedWfId: 'WF-01',
+      selectedId: 'n2',
+      activeFile: 'src/auth/deviceFlow.ts',
+      inspectorMode: 'inspect',
+      dockTab: 'bus',
+      dockOpen: true,
+      sidebarOpen: true,
+      running: true,
+      blueprints: false,
+      activeIssue: 'ST-03',
+      zoom: 1,
+      wfCounter: 4,
+      events: [
+        { ts: '23:12:02', wf: 'WF-01', kind: 'GATE',    msg: 'Release Gate #42 awaiting commander sign-off' },
+        { ts: '23:12:05', wf: 'WF-02', kind: 'FAULT',   msg: 'Concurrency QA failed: ERR_DEADLOCK_TIMEOUT (50 parallel events)' },
+        { ts: '23:12:08', wf: 'WF-04', kind: 'TOOL',    msg: 'Architecture Agent drafting docs/rfc-09.md' },
+        { ts: '23:12:11', wf: 'WF-03', kind: 'MERGED',  msg: 'PR #41 auto-merged to main (38 design tokens exported)' },
+        { ts: '23:12:14', wf: 'WF-01', kind: 'HANDOFF', msg: 'Schema Agent → Sandbox Verifier (types v2 verified)' }
+      ],
+      terminalLines: [
+        '$ stardust workflows list --all',
+        '  WF-01  OAuth Device Flow          [NEEDS SIGN-OFF]  6 nodes  48.2k tok',
+        '  WF-02  Stripe Webhook Idempotency [1 FAULT]         4 nodes  21.6k tok',
+        '  WF-03  Design Tokens CI Export    [MERGED]          3 nodes  11.4k tok',
+        '  WF-04  API Rate Limiter Spec      [RUNNING]         3 nodes   4.8k tok'
+      ]
+    };
+
+    function getWf(id) { return WORKFLOWS.find(w => w.id === id) || WORKFLOWS[0]; }
+    function logEvent(wf, kind, msg) {
+      const ts = new Date().toTimeString().slice(0, 8);
+      state.events.unshift({ ts, wf, kind, msg });
+      state.events = state.events.slice(0, 20);
+      renderDock();
+    }
+
+    function approveWorkflowGate(wfId) {
+      const wf = getWf(wfId);
+      const gateNode = wf.nodes.find(n => n.role === 'gate');
+      if (!gateNode) return;
+      const wasDone = gateNode.status === 'verified';
+      gateNode.status = wasDone ? 'checkpoint' : 'verified';
+      gateNode.tool = wasDone ? 'awaiting sign-off' : `${wf.pr} merged`;
+      wf.status = wasDone ? 'checkpoint' : 'completed';
+      logEvent(wf.id, wasDone ? 'GATE' : 'MERGED', wasDone ? `${wf.pr} sign-off reopened` : `${wf.pr} approved and merged to main`);
+      renderAll();
+    }
+
+    function retryFailedWorkflow(wfId) {
+      const wf = getWf(wfId);
+      const failed = wf.nodes.find(n => n.status === 'failed');
+      if (!failed) return;
+      failed.status = 'verified';
+      failed.tool = 'vitest · 8/8 green';
+      failed.diff = '8/8 ok';
+      failed.steps = [{ tool: 'run_stress', detail: '50 parallel events · PASS (retry #1)', ms: 1820, done: true }];
+      const gate = wf.nodes.find(n => n.role === 'gate');
+      if (gate) { gate.status = 'checkpoint'; gate.tool = 'awaiting sign-off'; gate.diff = 'ready'; }
+      wf.edges.forEach(e => { if (e.label === 'blocked') { e.label = 'qa-pass'; e.active = true; } });
+      wf.status = 'checkpoint';
+      logEvent(wf.id, 'RESOLVED', `${failed.name} passed on retry · ${wf.pr} ready for sign-off`);
+      renderAll();
+    }
+
+    function spawnNewWorkflow() {
+      state.wfCounter++;
+      const id = `WF-0${state.wfCounter}`;
+      const newWf = {
+        id, name: `Cache Invalidation #${state.wfCounter}`, branch: `feat/cache-v${state.wfCounter}`,
+        status: 'running', elapsed: '0.4s', tokens: '1.2k', cost: '$0.01', pr: 'Draft',
+        summary: 'Workflow paralelo recién lanzado con aislamiento automático de worktree.',
+        nodes: [
+          { id: `${id}-1`, name: 'Spec Planner', role: 'planner', model: 'orchestrator-pro', status: 'running', tool: 'analyze_scope', worktree: `wt/wf${state.wfCounter}`, diff: 'planning', tokens: '1.2k', elapsed: '0.4s', ctx: 8, x: 40, y: 170, tStart: 36, tDur: 10, file: 'workflows/oauth-mission.yaml',
+            summary: 'Analizando impacto de invalidación por tags en el repositorio.',
+            steps: [{ tool: 'index_files', detail: 'Scanning cache layers…', ms: 240, done: false }] },
+          { id: `${id}-2`, name: 'Worker Agent', role: 'backend', model: 'coder-fast', status: 'queued', tool: 'queued', worktree: `wt/wf${state.wfCounter}`, diff: 'queued', tokens: '0k', elapsed: 'queued', ctx: 0, x: 350, y: 170, tStart: 46, tDur: 10, file: 'src/auth/deviceFlow.ts',
+            summary: 'En cola esperando la especificación del Spec Planner.', steps: [{ tool: 'wait_upstream', detail: 'Waiting for planner', ms: 0, done: false }] },
+          { id: `${id}-3`, name: 'Verifier & Gate', role: 'gate', model: 'human-in-loop', status: 'queued', tool: 'queued', worktree: 'pr-draft', diff: 'queued', tokens: '0k', elapsed: 'queued', ctx: 0, x: 650, y: 170, tStart: 52, tDur: 6, file: 'src/auth/deviceFlow.ts',
+            summary: 'Verificación final y checkpoint humano.', steps: [{ tool: 'wait_upstream', detail: 'Waiting for worker', ms: 0, done: false }] }
+        ],
+        edges: [
+          { id: `${id}-e1`, from: `${id}-1`, to: `${id}-2`, label: 'spec', active: true, payload: '{ "scope": "cache-tags" }' },
+          { id: `${id}-e2`, from: `${id}-2`, to: `${id}-3`, label: 'verify', active: false, payload: '{}' }
+        ]
+      };
+      WORKFLOWS.unshift(newWf);
+      state.activeWfId = id;
+      state.selectedWfId = id;
+      state.selectedType = 'node';
+      state.selectedId = newWf.nodes[0].id;
+      logEvent(id, 'SPAWN', `New concurrent workflow created (${newWf.branch})`);
+      renderAll();
+    }
+
+    // ================= MINI-DAG SVG GENERATOR (FOR OVERVIEW MATRIX & SPLIT) =================
+    function renderMiniDagSvg(wf, interactive = false) {
+      const byId = Object.fromEntries(wf.nodes.map(n => [n.id, n]));
+      const flowCls = state.running ? 'cable-flow' : 'cable-flow anim-paused';
+      const edges = wf.edges.map(e => {
+        const a = byId[e.from], b = byId[e.to]; if (!a || !b) return '';
+        const x1 = a.x + 215, y1 = a.y + 42, x2 = b.x + 15, y2 = b.y + 42;
+        const mx = (x1 + x2) / 2;
+        const col = e.label === 'blocked' ? '#f87171' : e.active ? '#69b4ff' : 'rgba(165,195,235,0.34)';
+        return `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="${col}" stroke-width="3" opacity="0.85" class="${e.active ? flowCls : ''}" />`;
+      }).join('');
+
+      const nodes = wf.nodes.map(n => {
+        const col = statusColor(n.status);
+        const isSel = state.selectedType === 'node' && state.selectedWfId === wf.id && state.selectedId === n.id;
+        return `
+          <g ${interactive ? `class="cursor-pointer" data-mini-node="${wf.id}|${n.id}"` : ''}>
+            <rect x="${n.x}" y="${n.y}" width="224" height="84" rx="14" fill="#0c0f16" stroke="${col}" stroke-width="${isSel ? 4.5 : 2.5}" />
+            <circle cx="${n.x + 22}" cy="${n.y + 28}" r="7" fill="${col}" />
+            <text x="${n.x + 38}" y="${n.y + 34}" fill="#f3f6fb" font-size="22" font-weight="600" font-family="-apple-system, sans-serif">${n.name.slice(0, 15)}</text>
+            <text x="${n.x + 18}" y="${n.y + 66}" fill="#8290a8" font-size="18" font-family="ui-monospace, monospace">${n.tool.slice(0, 20)}</text>
+          </g>
+        `;
+      }).join('');
+
+      return `<svg viewBox="0 0 920 440" class="w-full h-full select-none">${edges}${nodes}</svg>`;
+    }
+
+    // ================= VIEW 1: MULTI-WORKFLOW OVERVIEW MATRIX =================
+    function renderMatrixView(container) {
+      const filtered = WORKFLOWS.filter(w => {
+        if (state.matrixFilter === 'active') return w.status === 'running';
+        if (state.matrixFilter === 'attention') return w.status === 'checkpoint' || w.status === 'fault';
+        if (state.matrixFilter === 'completed') return w.status === 'completed';
+        return true;
+      });
+
+      const counts = {
+        all: WORKFLOWS.length,
+        active: WORKFLOWS.filter(w => w.status === 'running').length,
+        attention: WORKFLOWS.filter(w => w.status === 'checkpoint' || w.status === 'fault').length,
+        completed: WORKFLOWS.filter(w => w.status === 'completed').length
+      };
+
+      container.innerHTML = `
+        <div class="flex-1 st-canvas overflow-auto p-5 space-y-4">
+          <!-- Top Multi-Workflow Summary & Filter Ribbon -->
+          <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 class="text-sm font-semibold tracking-tight">Concurrent Workflows Matrix</h1>
+              <p class="text-xs mt-0.5" style="color: var(--st-muted);">Supervisa todos los flujos activos en paralelo, resuelve bloqueos o entra al DAG completo con un clic.</p>
+            </div>
+            <div class="flex items-center gap-1 p-1 rounded-lg border text-xs" style="background: var(--st-panel); border-color: var(--st-border);">
+              ${[
+                { id: 'all', label: `All (${counts.all})` },
+                { id: 'attention', label: `Needs Action (${counts.attention})` },
+                { id: 'active', label: `Running (${counts.active})` },
+                { id: 'completed', label: `Merged (${counts.completed})` }
+              ].map(f => `
+                <button type="button" data-mfilter="${f.id}" class="px-2.5 py-1 rounded-md font-medium cursor-pointer transition"
+                  style="background: ${state.matrixFilter === f.id ? 'var(--st-elev)' : 'transparent'}; color: ${state.matrixFilter === f.id ? 'var(--st-text)' : 'var(--st-muted)'};">${f.label}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- 2-Column Live Mini-DAG Matrix -->
+          <div class="max-w-6xl mx-auto grid grid-cols-1 xl:grid-cols-2 gap-4">
+            ${filtered.map(wf => {
+              const col = statusColor(wf.status);
+              const doneCount = wf.nodes.filter(n => n.status === 'verified').length;
+              return `
+                <div class="wf-matrix-card flex flex-col">
+                  <div class="h-0.5 w-full" style="background: linear-gradient(90deg, ${col}, transparent 80%);"></div>
+                  <!-- Card Header -->
+                  <div class="px-4 py-3 border-b flex items-start justify-between gap-3" style="border-color: var(--st-border);">
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-2">
+                        <span class="text-xs st-mono font-semibold px-1.5 py-0.5 rounded border" style="border-color: color-mix(in srgb, ${col} 45%, transparent); color:${col};">${wf.id}</span>
+                        <h2 class="text-sm font-semibold truncate">${wf.name}</h2>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-2.5 text-xs st-mono mt-1" style="color: var(--st-muted);">
+                        <span>${wf.branch}</span>
+                        <span>·</span>
+                        <span>${doneCount}/${wf.nodes.length} nodes</span>
+                        <span>·</span>
+                        <span>${wf.tokens} tok</span>
+                        <span>·</span>
+                        <span>${wf.elapsed}</span>
+                      </div>
+                    </div>
+                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium shrink-0 border"
+                      style="background: color-mix(in srgb, ${col} 12%, transparent); border-color: color-mix(in srgb, ${col} 40%, transparent); color:${col};">
+                      <span class="w-1.5 h-1.5 rounded-full ${wf.status === 'running' ? 'pulse-dot' : ''}" style="background:${col};"></span>
+                      ${statusLabel(wf.status)}
+                    </span>
+                  </div>
+
+                  <!-- Live Miniature DAG Topology Preview -->
+                  <div class="p-3 h-48 relative" style="background: rgba(4, 5, 8, 0.72);">
+                    ${renderMiniDagSvg(wf, true)}
+                  </div>
+
+                  <!-- Card Footer Actions -->
+                  <div class="px-4 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-xs" style="border-color: var(--st-border); background: var(--st-chrome);">
+                    <span class="truncate" style="color: var(--st-muted);">${wf.pr} · ${wf.cost}</span>
+                    <div class="flex items-center gap-1.5">
+                      ${wf.status === 'checkpoint' ? `<button type="button" data-quick-approve="${wf.id}" class="px-2.5 py-1 rounded font-semibold cursor-pointer" style="background: var(--st-gold); color: #090806;">Approve ${wf.pr}</button>` : ''}
+                      ${wf.status === 'fault' ? `<button type="button" data-quick-retry="${wf.id}" class="px-2.5 py-1 rounded font-semibold cursor-pointer" style="background: var(--st-err); color: #090806;">Retry Failed Node</button>` : ''}
+                      <button type="button" data-pin-split="${wf.id}" class="px-2.5 py-1 rounded border st-hover cursor-pointer" style="border-color: var(--st-border); color: var(--st-muted);">Split</button>
+                      <button type="button" data-open-wf="${wf.id}" class="px-2.5 py-1 rounded border st-hover font-medium cursor-pointer" style="border-color: var(--st-border-hi); color: var(--st-text);">Open DAG →</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+
+      container.querySelectorAll('[data-mfilter]').forEach(b => b.addEventListener('click', () => { state.matrixFilter = b.dataset.mfilter; renderWorkbench(); }));
+      container.querySelectorAll('[data-open-wf]').forEach(b => b.addEventListener('click', () => {
+        state.activeWfId = b.dataset.openWf; state.selectedWfId = state.activeWfId;
+        state.selectedType = 'node'; state.selectedId = getWf(state.activeWfId).nodes[0].id;
+        state.view = 'canvas'; renderAll();
+      }));
+      container.querySelectorAll('[data-pin-split]').forEach(b => b.addEventListener('click', () => {
+        const id = b.dataset.pinSplit;
+        if (id !== state.activeWfId) state.splitRightWfId = id;
+        state.view = 'split'; renderAll();
+      }));
+      container.querySelectorAll('[data-quick-approve]').forEach(b => b.addEventListener('click', () => approveWorkflowGate(b.dataset.quickApprove)));
+      container.querySelectorAll('[data-quick-retry]').forEach(b => b.addEventListener('click', () => retryFailedWorkflow(b.dataset.quickRetry)));
+      container.querySelectorAll('[data-mini-node]').forEach(g => g.addEventListener('click', () => {
+        const [wfId, nodeId] = g.dataset.miniNode.split('|');
+        state.selectedWfId = wfId; state.selectedType = 'node'; state.selectedId = nodeId;
+        renderInspector(); renderWorkbench();
+      }));
+    }
+
+    // ================= VIEW 2: FOCUSED PROFESSIONAL WORKFLOW DAG =================
+    function buildDagSvg(wf) {
+      const byId = Object.fromEntries(wf.nodes.map(n => [n.id, n]));
+      const flowCls = state.running ? 'cable-flow' : 'cable-flow anim-paused';
+      return wf.edges.map(edge => {
+        const a = byId[edge.from], b = byId[edge.to]; if (!a || !b) return '';
+        const x1 = a.x + 248, y1 = a.y + 52, x2 = b.x, y2 = b.y + 52;
+        const dx = Math.max(54, Math.abs(x2 - x1) * 0.48);
+        const path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+        const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+        const isSel = state.selectedType === 'edge' && state.selectedWfId === wf.id && state.selectedId === edge.id;
+        const col = isSel ? 'var(--st-gold)' : edge.label === 'blocked' ? 'var(--st-err)' : edge.active ? 'var(--st-cerenkov)' : 'var(--st-border-hi)';
+        return `
+          <g class="cursor-pointer" data-edge-id="${edge.id}">
+            <path d="${path}" fill="none" stroke="transparent" stroke-width="16" />
+            <path d="${path}" fill="none" stroke="${col}" stroke-width="${isSel ? 2.8 : 1.9}" opacity="${isSel ? 1 : 0.82}" class="${edge.active ? flowCls : ''}" />
+            <rect x="${mx - 36}" y="${my - 11}" width="72" height="20" rx="10" fill="var(--st-panel)" stroke="${col}" stroke-width="1" />
+            <text x="${mx}" y="${my + 3}" text-anchor="middle" fill="${isSel ? 'var(--st-gold)' : 'var(--st-muted)'}" font-size="12" font-family="ui-monospace, monospace">${edge.label}</text>
+          </g>
+        `;
+      }).join('');
+    }
+
+    function renderCanvasView(container) {
+      const wf = getWf(state.activeWfId);
+      const wCol = statusColor(wf.status);
+
+      container.innerHTML = `
+        <div class="flex-1 flex flex-col min-h-0">
+          <!-- Workflow Context Ribbon -->
+          <div class="px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0" style="background: var(--st-chrome); border-color: var(--st-border);">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <span class="st-mono font-semibold px-2 py-0.5 rounded border" style="border-color: color-mix(in srgb, ${wCol} 45%, transparent); color:${wCol};">${wf.id}</span>
+              <span class="font-semibold text-sm">${wf.name}</span>
+              <span class="st-mono px-2 py-0.5 rounded" style="background: var(--st-elev); color: var(--st-muted);">${wf.branch}</span>
+              <span class="st-mono hidden sm:inline" style="color: var(--st-muted);">${wf.tokens} tok · ${wf.cost} · ${wf.elapsed}</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              ${wf.status === 'checkpoint' ? `<button type="button" id="dag-approve-btn" class="px-2.5 py-1 rounded font-semibold cursor-pointer" style="background: var(--st-gold); color: #090806;">Approve ${wf.pr}</button>` : ''}
+              ${wf.status === 'fault' ? `<button type="button" id="dag-retry-btn" class="px-2.5 py-1 rounded font-semibold cursor-pointer" style="background: var(--st-err); color: #090806;">Retry Failed Node</button>` : ''}
+              <button type="button" id="dag-to-matrix" class="px-2.5 py-1 rounded border st-hover cursor-pointer" style="border-color: var(--st-border); color: var(--st-muted);">All Workflows</button>
+            </div>
+          </div>
+
+          <!-- Draggable DAG Stage with Architectural Phase Columns -->
+          <div class="flex-1 st-canvas overflow-auto relative">
+            <div id="dag-stage" class="relative" style="width: 980px; height: 500px; transform: scale(${state.zoom}); transform-origin: 0 0;">
+              <!-- Subtle Phase Column Backdrops -->
+              <div class="absolute inset-0 grid grid-cols-3 pointer-events-none">
+                <div class="border-r px-4 py-2.5" style="border-color: rgba(165,195,235,0.06);"><span class="text-xs st-mono tracking-wider uppercase" style="color: var(--st-muted);">01 · Plan &amp; Spec</span></div>
+                <div class="border-r px-4 py-2.5" style="border-color: rgba(165,195,235,0.06);"><span class="text-xs st-mono tracking-wider uppercase" style="color: var(--st-muted);">02 · Parallel Execution</span></div>
+                <div class="px-4 py-2.5"><span class="text-xs st-mono tracking-wider uppercase" style="color: var(--st-muted);">03 · Verify &amp; Release Gate</span></div>
+              </div>
+
+              <svg id="dag-svg" width="980" height="500" class="absolute inset-0 pointer-events-auto"></svg>
+              <div id="dag-nodes" class="absolute inset-0 pointer-events-none"></div>
+            </div>
+
+            <!-- Floating Zoom Controls -->
+            <div class="sticky bottom-3 left-3 inline-flex items-center gap-1 p-1.5 rounded-xl border st-glass shadow-xl z-20 m-3">
+              <button type="button" id="dag-z-out" class="w-7 h-7 rounded-lg st-hover text-xs font-bold cursor-pointer">−</button>
+              <span class="px-2 text-xs st-mono" style="color: var(--st-muted);">${Math.round(state.zoom * 100)}%</span>
+              <button type="button" id="dag-z-in" class="w-7 h-7 rounded-lg st-hover text-xs font-bold cursor-pointer">+</button>
+              <span class="w-px h-4 mx-1" style="background: var(--st-border);"></span>
+              <button type="button" id="dag-z-reset" class="px-2 h-7 rounded-lg st-hover text-xs cursor-pointer" style="color: var(--st-muted);">Reset</button>
+              <span class="text-xs px-2 hidden sm:inline" style="color: var(--st-muted);">Arrastra nodos · Click en enlaces para contrato</span>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const svgEl = document.getElementById('dag-svg'), nodesEl = document.getElementById('dag-nodes');
+      function paintEdges() {
+        svgEl.innerHTML = buildDagSvg(wf);
+        svgEl.querySelectorAll('[data-edge-id]').forEach(g => g.addEventListener('click', (e) => {
+          e.stopPropagation(); state.selectedType = 'edge'; state.selectedWfId = wf.id; state.selectedId = g.dataset.edgeId;
+          paintEdges(); updateSel(); renderInspector();
+        }));
+      }
+      function updateSel() {
+        nodesEl.querySelectorAll('.wf-node').forEach(c => c.classList.toggle('is-selected', state.selectedType === 'node' && state.selectedWfId === wf.id && state.selectedId === c.dataset.nodeId));
+      }
+
+      nodesEl.innerHTML = wf.nodes.map((n, idx) => {
+        const col = statusColor(n.status);
+        const isSel = state.selectedType === 'node' && state.selectedWfId === wf.id && state.selectedId === n.id;
+        return `
+          <div class="wf-node pointer-events-auto ${isSel ? 'is-selected' : ''}" data-node-id="${n.id}" style="left:${n.x}px; top:${n.y}px; --nc:${col};">
+            ${idx !== 0 ? '<span class="wf-port wf-port-in"></span>' : ''}
+            ${idx !== wf.nodes.length - 1 ? '<span class="wf-port wf-port-out"></span>' : ''}
+            <div class="h-0.5 w-full rounded-t-xl" style="background: linear-gradient(90deg, ${col}, transparent 85%);"></div>
+            <div class="p-3 space-y-2">
+              <div class="flex items-start justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="w-7 h-7 rounded-lg border flex items-center justify-center shrink-0" style="background: var(--st-elev); border-color: color-mix(in srgb, ${col} 40%, transparent);">
+                    ${roleIconSvg(n.role, col, 15)}
+                  </span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold truncate">${n.name}</div>
+                    <div class="text-xs st-mono truncate" style="color: var(--st-muted);">${n.model}</div>
+                  </div>
+                </div>
+                <span class="text-xs st-mono px-1.5 py-0.5 rounded border shrink-0" style="border-color: color-mix(in srgb, ${col} 45%, transparent); color:${col};">${statusLabel(n.status)}</span>
+              </div>
+              <div class="px-2 py-1 rounded-md border text-xs st-mono truncate" style="background: var(--st-void); border-color: var(--st-border); color: var(--st-muted);">${n.tool}</div>
+              <div class="flex items-center justify-between text-xs st-mono" style="color: var(--st-muted);">
+                <span>${n.worktree}</span>
+                <span style="color: ${n.status === 'failed' ? 'var(--st-err)' : 'var(--st-ok)'};">${n.diff}</span>
+                <span>${n.elapsed}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      nodesEl.querySelectorAll('.wf-node').forEach(card => {
+        const node = wf.nodes.find(x => x.id === card.dataset.nodeId);
+        card.addEventListener('pointerdown', (e) => {
+          e.stopPropagation(); state.selectedType = 'node'; state.selectedWfId = wf.id; state.selectedId = node.id;
+          updateSel(); renderInspector();
+          const sx = e.clientX, sy = e.clientY, ox = node.x, oy = node.y;
+          card.setPointerCapture(e.pointerId);
+          function onMove(ev) {
+            node.x = Math.max(14, Math.min(716, Math.round(ox + (ev.clientX - sx) / state.zoom)));
+            node.y = Math.max(36, Math.min(370, Math.round(oy + (ev.clientY - sy) / state.zoom)));
+            card.style.left = node.x + 'px'; card.style.top = node.y + 'px'; paintEdges();
+          }
+          function onUp() { card.removeEventListener('pointermove', onMove); card.removeEventListener('pointerup', onUp); }
+          card.addEventListener('pointermove', onMove); card.addEventListener('pointerup', onUp);
+        });
+      });
+
+      paintEdges();
+      document.getElementById('dag-z-out').addEventListener('click', () => { state.zoom = Math.max(0.75, +(state.zoom - 0.1).toFixed(2)); renderWorkbench(); });
+      document.getElementById('dag-z-in').addEventListener('click', () => { state.zoom = Math.min(1.25, +(state.zoom + 0.1).toFixed(2)); renderWorkbench(); });
+      document.getElementById('dag-z-reset').addEventListener('click', () => { state.zoom = 1; renderWorkbench(); });
+      document.getElementById('dag-to-matrix').addEventListener('click', () => { state.view = 'matrix'; renderAll(); });
+      const appBtn = document.getElementById('dag-approve-btn');
+      if (appBtn) appBtn.addEventListener('click', () => approveWorkflowGate(wf.id));
+      const retBtn = document.getElementById('dag-retry-btn');
+      if (retBtn) retBtn.addEventListener('click', () => retryFailedWorkflow(wf.id));
+    }
+
+    // ================= VIEW 3: SPLIT DUAL-WORKFLOW VIEW =================
+    function renderSplitView(container) {
+      const leftWf = getWf(state.activeWfId);
+      const rightWf = getWf(state.splitRightWfId);
+
+      function paneHtml(wf, side) {
+        const col = statusColor(wf.status);
+        return `
+          <div class="flex-1 flex flex-col min-w-0 min-h-0 ${side === 'left' ? 'border-b xl:border-b-0 xl:border-r' : ''}" style="border-color: var(--st-border);">
+            <div class="px-3 py-2 border-b flex items-center justify-between gap-2 text-xs shrink-0" style="background: var(--st-chrome); border-color: var(--st-border);">
+              <select data-split-pick="${side}" class="bg-transparent border rounded px-2 py-1 text-xs st-mono outline-none cursor-pointer" style="border-color: var(--st-border-hi); color: var(--st-text); background: var(--st-panel);">
+                ${WORKFLOWS.map(w => `<option value="${w.id}" ${w.id === wf.id ? 'selected' : ''}>${w.id} · ${w.name}</option>`).join('')}
+              </select>
+              <div class="flex items-center gap-2">
+                <span class="st-mono" style="color:${col};">${statusLabel(wf.status)}</span>
+                ${wf.status === 'checkpoint' ? `<button type="button" data-sp-approve="${wf.id}" class="px-2 py-0.5 rounded font-semibold cursor-pointer" style="background: var(--st-gold); color: #090806;">Approve</button>` : ''}
+                ${wf.status === 'fault' ? `<button type="button" data-sp-retry="${wf.id}" class="px-2 py-0.5 rounded font-semibold cursor-pointer" style="background: var(--st-err); color: #090806;">Retry</button>` : ''}
+              </div>
+            </div>
+            <div class="flex-1 st-canvas p-4 flex items-center justify-center overflow-auto">
+              <div class="w-full h-full min-h-[260px]">${renderMiniDagSvg(wf, true)}</div>
+            </div>
+            <div class="px-3 py-1.5 border-t flex items-center justify-between text-xs st-mono" style="background: var(--st-panel); border-color: var(--st-border); color: var(--st-muted);">
+              <span>${wf.branch}</span>
+              <span>${wf.tokens} tok · ${wf.elapsed}</span>
+            </div>
+          </div>
+        `;
+      }
+
+      container.innerHTML = `<div class="flex-1 flex flex-col xl:flex-row min-h-0">${paneHtml(leftWf, 'left')}${paneHtml(rightWf, 'right')}</div>`;
+      container.querySelectorAll('[data-split-pick]').forEach(sel => sel.addEventListener('change', (e) => {
+        if (sel.dataset.splitPick === 'left') state.activeWfId = e.target.value;
+        else state.splitRightWfId = e.target.value;
+        renderWorkbench();
+      }));
+      container.querySelectorAll('[data-mini-node]').forEach(g => g.addEventListener('click', () => {
+        const [wfId, nodeId] = g.dataset.miniNode.split('|');
+        state.selectedWfId = wfId; state.selectedType = 'node'; state.selectedId = nodeId;
+        renderInspector(); renderWorkbench();
+      }));
+      container.querySelectorAll('[data-sp-approve]').forEach(b => b.addEventListener('click', () => approveWorkflowGate(b.dataset.spApprove)));
+      container.querySelectorAll('[data-sp-retry]').forEach(b => b.addEventListener('click', () => retryFailedWorkflow(b.dataset.spRetry)));
+    }
+
+    // ================= VIEW 4: GLOBAL CROSS-WORKFLOW TIMELINE =================
+    function renderTimelineView(container) {
+      const total = 58;
+      container.innerHTML = `
+        <div class="flex-1 st-canvas overflow-auto p-5">
+          <div class="max-w-5xl mx-auto rounded-xl border st-glass p-4 space-y-4 min-w-[640px]">
+            <div class="flex items-center justify-between pb-2.5 border-b" style="border-color: var(--st-border);">
+              <div>
+                <h2 class="text-sm font-semibold">Global Cross-Workflow Execution Timeline</h2>
+                <p class="text-xs" style="color: var(--st-muted);">Ejecución simultánea de todos los workflows en el repositorio (0s → 58s)</p>
+              </div>
+              <span class="text-xs st-mono px-2.5 py-1 rounded border" style="border-color: var(--st-border-hi); color: var(--st-cerenkov);">${WORKFLOWS.length} concurrent workflows</span>
+            </div>
+
+            ${WORKFLOWS.map(wf => {
+              const wCol = statusColor(wf.status);
+              return `
+                <div class="space-y-1.5">
+                  <div class="flex items-center justify-between text-xs st-mono px-1">
+                    <span class="font-semibold" style="color:${wCol};">${wf.id} · ${wf.name} <span style="color: var(--st-muted);">(${wf.branch})</span></span>
+                    <span style="color: var(--st-muted);">${wf.elapsed}</span>
+                  </div>
+                  ${wf.nodes.map(n => {
+                    const col = statusColor(n.status);
+                    const isSel = state.selectedWfId === wf.id && state.selectedId === n.id;
+                    return `
+                      <button type="button" data-tl-node="${wf.id}|${n.id}" class="w-full grid grid-cols-12 items-center gap-3 px-2.5 py-1.5 rounded-lg border text-left cursor-pointer st-hover"
+                        style="background: ${isSel ? 'var(--st-elev)' : 'var(--st-panel)'}; border-color: ${isSel ? col : 'var(--st-border)'};">
+                        <div class="col-span-3 flex items-center gap-2 min-w-0">${roleIconSvg(n.role, col, 14)}<span class="text-xs font-medium truncate">${n.name}</span></div>
+                        <div class="col-span-9 relative h-6 rounded border overflow-hidden" style="background: var(--st-void); border-color: var(--st-border);">
+                          <div class="absolute top-0.5 bottom-0.5 rounded px-2 flex items-center justify-between text-xs st-mono font-semibold" style="left:${(n.tStart / total) * 100}%; width:${Math.max(8, (n.tDur / total) * 100)}%; background:${col}; color: var(--st-accent-fg);"><span class="truncate">${n.worktree}</span><span>${n.tDur}s</span></div>
+                        </div>
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+      container.querySelectorAll('[data-tl-node]').forEach(b => b.addEventListener('click', () => {
+        const [wfId, nodeId] = b.dataset.tlNode.split('|');
+        state.selectedWfId = wfId; state.selectedType = 'node'; state.selectedId = nodeId;
+        renderInspector(); renderWorkbench();
+      }));
+    }
+
+    // ================= VIEW 5: CODE & DIFF =================
+    function renderCodeView(container) {
+      const f = FILES[state.activeFile] || Object.values(FILES)[0];
+      container.innerHTML = `
+        <div class="flex-1 flex flex-col min-h-0" style="background: var(--st-void);">
+          <div class="px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs" style="background: var(--st-panel); border-color: var(--st-border);">
+            <div class="flex items-center gap-2 st-mono">
+              <span style="color: var(--st-muted);">project-stardust /</span>
+              <span class="font-medium">${state.activeFile}</span>
+              <span class="px-2 py-0.5 rounded border" style="border-color: var(--st-border-hi); color: var(--st-cerenkov);">${f.agent}</span>
+              <span style="color: var(--st-ok);">${f.stats}</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="btn-accept-hunk" class="px-2.5 py-1 rounded text-xs font-semibold cursor-pointer" style="background: var(--st-ok); color: var(--st-accent-fg);">Accept Hunk</button>
+              <button type="button" id="btn-back-wf" class="px-2.5 py-1 rounded border st-hover cursor-pointer" style="border-color: var(--st-border);">Back to DAG</button>
+            </div>
+          </div>
+          <div class="mx-4 mt-3 px-3.5 py-2 rounded-lg border flex items-center justify-between gap-2 text-xs" style="background: var(--st-panel); border-color: rgba(105, 180, 255, 0.30);">
+            <span class="flex items-center gap-2"><span class="w-1.5 h-1.5 rounded-full" style="background: var(--st-cerenkov);"></span><span class="st-mono" style="color: var(--st-cerenkov);">${f.agent}</span> <span style="color: var(--st-muted);">${f.note}</span></span>
+          </div>
+          <div class="flex-1 overflow-auto p-4 st-mono text-xs leading-6">
+            ${f.lines.map(l => {
+              const bg = l.t === 'add' ? 'rgba(56,217,169,0.10)' : l.t === 'del' ? 'rgba(248,113,113,0.12)' : 'transparent';
+              const bar = l.t === 'add' ? 'var(--st-ok)' : l.t === 'del' ? 'var(--st-err)' : 'transparent';
+              return `<div class="flex items-start gap-3 px-2 rounded whitespace-pre" style="background:${bg}; border-left: 2px solid ${bar};"><span class="w-7 text-right select-none opacity-40 shrink-0">${l.n}</span><span>${l.html || ' '}</span></div>`;
+            }).join('')}
+          </div>
+        </div>
+      `;
+      document.getElementById('btn-accept-hunk').addEventListener('click', () => logEvent(state.activeWfId, 'REVIEW', `Accepted diff hunk in ${state.activeFile}`));
+      document.getElementById('btn-back-wf').addEventListener('click', () => { state.view = 'canvas'; renderAll(); });
+    }
+
+    // ================= VIEW 6: GITHUB ISSUES BLUEPRINT STUDIO =================
+    function renderIssuesView(container) {
+      const sel = ISSUES.find(i => i.id === state.activeIssue) || ISSUES[0];
+      const mdBody = `## Contexto\nParte de la épica **${sel.epic}** para Project Stardust ADE.\n\n- **Prototipo de referencia:** \`${sel.anchor}\`\n- **Design Tokens:** \`docs/prototype/stardust.tokens.json\` (*Void Starlight · Deep Cerenkov*)\n\n## Criterios de Aceptación\n${sel.criteria.map(c => `- [ ] ${c}`).join('\n')}`;
+      container.innerHTML = `
+        <div class="flex-1 st-canvas overflow-auto p-5">
+          <div class="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-5 rounded-xl border st-glass p-3.5 space-y-2">
+              <div class="flex items-center justify-between pb-2 border-b text-xs" style="border-color: var(--st-border);"><span class="font-semibold uppercase tracking-wider" style="color: var(--st-muted);">Issue Blueprints (8)</span><span class="st-mono" style="color: var(--st-cerenkov);">termi7805/project-stardust</span></div>
+              <div class="space-y-1.5">
+                ${ISSUES.map(is => `<button type="button" data-pick-issue="${is.id}" class="w-full text-left p-2.5 rounded-lg border transition cursor-pointer st-hover space-y-1" style="background: ${is.id === state.activeIssue ? 'var(--st-elev)' : 'transparent'}; border-color: ${is.id === state.activeIssue ? 'var(--st-cerenkov)' : 'var(--st-border)'};"><div class="flex items-center justify-between text-xs st-mono"><span style="color: var(--st-gold);">${is.id} · ${is.epic}</span><span style="color: var(--st-cerenkov);">${is.priority}</span></div><div class="text-xs font-medium">${is.title}</div></button>`).join('')}
+              </div>
+            </div>
+            <div class="lg:col-span-7 rounded-xl border st-glass p-4 space-y-3">
+              <div class="flex items-start justify-between gap-2 pb-2 border-b" style="border-color: var(--st-border);">
+                <div><span class="text-xs st-mono" style="color: var(--st-gold);">${sel.id} · ${sel.anchor}</span><h2 class="text-sm font-semibold mt-0.5">${sel.title}</h2></div>
+                <button type="button" id="btn-copy-issue" class="px-3 py-1 rounded-md text-xs font-semibold cursor-pointer" style="background: var(--st-accent); color: var(--st-accent-fg);">Copy Markdown</button>
+              </div>
+              <div class="flex flex-wrap gap-1.5">${sel.labels.map(l => `<span class="px-2 py-0.5 rounded-full text-xs border st-mono" style="border-color: var(--st-border-hi); color: var(--st-cerenkov);">${l}</span>`).join('')}</div>
+              <pre class="p-3.5 rounded-lg border text-xs st-mono overflow-x-auto whitespace-pre-wrap leading-relaxed" style="background: var(--st-void); border-color: var(--st-border);">${mdBody}</pre>
+            </div>
+          </div>
+        </div>
+      `;
+      container.querySelectorAll('[data-pick-issue]').forEach(b => b.addEventListener('click', () => { state.activeIssue = b.dataset.pickIssue; renderWorkbench(); }));
+      document.getElementById('btn-copy-issue').addEventListener('click', (e) => {
+        if (navigator.clipboard) navigator.clipboard.writeText(`# ${sel.title}\n\n${mdBody}`).catch(() => {});
+        e.target.textContent = 'Copied'; setTimeout(() => { e.target.textContent = 'Copy Markdown'; }, 1600);
+      });
+    }
+
+    // ================= SIDEBAR, TABS, INSPECTOR, DOCK =================
+    function renderActivityBar() {
+      document.querySelectorAll('.act-btn').forEach(btn => {
+        const active = (btn.dataset.activity === 'files' && state.view === 'code') || btn.dataset.activity === state.view;
+        btn.style.background = active ? 'var(--st-elev)' : 'transparent';
+        btn.style.color = active ? 'var(--st-cerenkov)' : 'var(--st-muted)';
+        btn.style.boxShadow = active ? 'inset 2px 0 0 var(--st-cerenkov)' : 'none';
+      });
+    }
+
+    function renderSidebar() {
+      const el = document.getElementById('zone-sidebar');
+      if (!state.sidebarOpen) { el.classList.add('md:hidden'); el.classList.remove('md:flex'); return; }
+      el.classList.remove('md:hidden'); el.classList.add('md:flex');
+
+      if (state.view === 'code') {
+        el.innerHTML = `
+          <div class="px-3 py-2.5 border-b flex items-center justify-between" style="border-color: var(--st-border);"><span class="text-xs font-semibold uppercase tracking-wider" style="color: var(--st-muted);">Explorer</span><span class="text-xs st-mono" style="color: var(--st-cerenkov);">${Object.keys(FILES).length} files</span></div>
+          <div class="flex-1 overflow-y-auto p-2 space-y-1 text-xs st-mono">
+            ${Object.entries(FILES).map(([path, info]) => `<button type="button" data-open-file="${path}" class="w-full text-left px-2.5 py-2 rounded-lg border st-hover cursor-pointer space-y-0.5" style="background: ${state.activeFile === path ? 'var(--st-elev)' : 'transparent'}; border-color: ${state.activeFile === path ? 'var(--st-cerenkov)' : 'transparent'};"><div class="flex justify-between gap-2"><span class="truncate" style="color: var(--st-text);">${path.split('/').pop()}</span><span style="color: ${info.git === 'A' ? 'var(--st-ok)' : 'var(--st-gold)'};">${info.git}</span></div><div class="flex justify-between text-xs" style="color: var(--st-muted);"><span class="truncate">${info.agent}</span><span style="color: var(--st-ok);">${info.stats}</span></div></button>`).join('')}
+          </div>
+        `;
+        el.querySelectorAll('[data-open-file]').forEach(b => b.addEventListener('click', () => { state.activeFile = b.dataset.openFile; renderAll(); }));
+      } else {
+        el.innerHTML = `
+          <div class="px-3 py-2.5 border-b flex items-center justify-between" style="border-color: var(--st-border);">
+            <span class="text-xs font-semibold uppercase tracking-wider" style="color: var(--st-muted);">Workflows (${WORKFLOWS.length})</span>
+            <button type="button" id="sb-new-wf" class="text-xs st-mono px-1.5 py-0.5 rounded border st-hover cursor-pointer" style="border-color: var(--st-border-hi); color: var(--st-cerenkov);">+ New</button>
+          </div>
+          <div class="flex-1 overflow-y-auto p-2 space-y-2">
+            ${WORKFLOWS.map(wf => {
+              const col = statusColor(wf.status);
+              const isSel = wf.id === state.activeWfId && state.view === 'canvas';
+              return `
+                <button type="button" data-sb-wf="${wf.id}" class="w-full text-left p-2.5 rounded-lg border transition cursor-pointer st-hover space-y-2"
+                  style="background: ${isSel ? 'var(--st-elev)' : 'transparent'}; border-color: ${isSel ? col : 'var(--st-border)'};">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs st-mono font-semibold" style="color:${col};">${wf.id}</span>
+                    <span class="text-xs st-mono" style="color: var(--st-muted);">${wf.elapsed}</span>
+                  </div>
+                  <div class="text-xs font-semibold truncate">${wf.name}</div>
+                  <!-- Mini Pipeline Dots per Node -->
+                  <div class="flex items-center gap-1 pt-0.5">
+                    ${wf.nodes.map(n => `<span class="h-1.5 flex-1 rounded-full" style="background:${statusColor(n.status)};" title="${n.name}: ${statusLabel(n.status)}"></span>`).join('')}
+                  </div>
+                  <div class="flex items-center justify-between text-xs st-mono" style="color: var(--st-muted);">
+                    <span class="truncate">${wf.branch}</span>
+                    <span style="color:${col};">${statusLabel(wf.status)}</span>
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+          <!-- Concurrency Slots -->
+          <div class="p-3 border-t space-y-1.5 text-xs" style="border-color: var(--st-border);">
+            <div class="flex justify-between"><span class="uppercase tracking-wider font-semibold" style="color: var(--st-muted);">Concurrency</span><span class="st-mono" style="color: var(--st-cerenkov);">${WORKFLOWS.length} / 8 slots</span></div>
+            <div class="w-full h-1.5 rounded-full overflow-hidden" style="background: var(--st-void);"><div style="width:${Math.min(100, (WORKFLOWS.length / 8) * 100)}%; height:100%; background: var(--st-cerenkov);"></div></div>
+          </div>
+        `;
+        document.getElementById('sb-new-wf').addEventListener('click', spawnNewWorkflow);
+        el.querySelectorAll('[data-sb-wf]').forEach(b => b.addEventListener('click', () => {
+          state.activeWfId = b.dataset.sbWf; state.selectedWfId = state.activeWfId;
+          state.selectedType = 'node'; state.selectedId = getWf(state.activeWfId).nodes[0].id;
+          state.view = 'canvas'; renderAll();
+        }));
+      }
+    }
+
+    function renderWorkbenchTabs() {
+      const wf = getWf(state.activeWfId);
+      const tabs = [
+        { id: 'matrix', label: `All Workflows (${WORKFLOWS.length})`, dot: '#69b4ff' },
+        { id: 'canvas', label: `${wf.id} · ${wf.name}`, dot: statusColor(wf.status) },
+        { id: 'split', label: 'Split Dual-View', dot: '#a5b4fc' },
+        { id: 'timeline', label: 'Global Timeline', dot: '#38d9a9' },
+        { id: 'code', label: state.activeFile.split('/').pop(), dot: '#f4c95d' },
+        { id: 'issues', label: 'GitHub Issues (8)', dot: '#f4f7fc' }
+      ];
+      const el = document.getElementById('workbench-tabs');
+      el.innerHTML = tabs.map(t => {
+        const active = state.view === t.id;
+        return `<button type="button" data-tab="${t.id}" class="h-7 px-3 rounded-md text-xs font-medium flex items-center gap-2 transition cursor-pointer whitespace-nowrap border"
+          style="background: ${active ? 'var(--st-panel)' : 'transparent'}; border-color: ${active ? 'var(--st-border-hi)' : 'transparent'}; color: ${active ? 'var(--st-text)' : 'var(--st-muted)'};">
+          <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:${t.dot};"></span>
+          <span>${t.label}</span>
+        </button>`;
+      }).join('');
+      el.querySelectorAll('[data-tab]').forEach(btn => btn.addEventListener('click', () => { state.view = btn.dataset.tab; renderAll(); }));
+    }
+
+    function renderWorkbench() {
+      const el = document.getElementById('zone-workbench');
+      document.getElementById('status-ref').textContent = `docs/prototype#${state.view}`;
+      const gates = WORKFLOWS.filter(w => w.status === 'checkpoint').length;
+      const faults = WORKFLOWS.filter(w => w.status === 'fault').length;
+      document.getElementById('title-wf-pill').textContent = `${WORKFLOWS.length} workflows`;
+      document.getElementById('status-wf-summary').textContent = `${WORKFLOWS.length} workflows · ${gates} gate · ${faults} fault`;
+
+      if (state.view === 'matrix') renderMatrixView(el);
+      else if (state.view === 'canvas') renderCanvasView(el);
+      else if (state.view === 'split') renderSplitView(el);
+      else if (state.view === 'timeline') renderTimelineView(el);
+      else if (state.view === 'code') renderCodeView(el);
+      else renderIssuesView(el);
+    }
+
+    function renderInspector() {
+      const el = document.getElementById('zone-inspector');
+      const wf = getWf(state.selectedWfId);
+      const headerSwitch = `
+        <div class="p-2.5 border-b flex items-center gap-1" style="border-color: var(--st-border);">
+          <button type="button" data-imode="inspect" class="flex-1 py-1 rounded-md text-xs font-medium cursor-pointer" style="background: ${state.inspectorMode === 'inspect' ? 'var(--st-elev)' : 'transparent'}; color: ${state.inspectorMode === 'inspect' ? 'var(--st-text)' : 'var(--st-muted)'};">Node Inspector</button>
+          <button type="button" data-imode="compose" class="flex-1 py-1 rounded-md text-xs font-medium cursor-pointer" style="background: ${state.inspectorMode === 'compose' ? 'var(--st-elev)' : 'transparent'}; color: ${state.inspectorMode === 'compose' ? 'var(--st-text)' : 'var(--st-muted)'};">Directives</button>
+        </div>
+      `;
+
+      if (state.selectedType === 'edge' && state.inspectorMode === 'inspect') {
+        const edge = wf.edges.find(e => e.id === state.selectedId) || wf.edges[0];
+        const a = wf.nodes.find(x => x.id === edge.from), b = wf.nodes.find(x => x.id === edge.to);
+        el.innerHTML = `${headerSwitch}<div class="p-3.5 space-y-3 text-xs"><div class="st-mono uppercase" style="color: var(--st-gold);">${wf.id} · Handoff Contract</div><h3 class="text-sm font-semibold">${a.name} → ${b.name}</h3><span class="inline-block st-mono px-2 py-0.5 rounded border" style="border-color: var(--st-gold); color: var(--st-gold);">${edge.label}</span><pre class="p-3 rounded-lg border st-mono overflow-x-auto leading-relaxed" style="background: var(--st-void); border-color: var(--st-border); color: var(--st-cerenkov);">${edge.payload}</pre></div>`;
+        el.querySelectorAll('[data-imode]').forEach(b => b.addEventListener('click', () => { state.inspectorMode = b.dataset.imode; renderInspector(); }));
+        return;
+      }
+
+      const node = wf.nodes.find(n => n.id === state.selectedId) || wf.nodes[0];
+      const col = statusColor(node.status);
+
+      if (state.inspectorMode === 'compose') {
+        if (!node.chat) node.chat = [{ who: node.name, text: `Active in ${wf.id} (${node.worktree}). Ready for instructions.` }];
+        el.innerHTML = `
+          ${headerSwitch}
+          <div class="p-3 border-b text-xs flex items-center gap-2" style="border-color: var(--st-border);">${roleIconSvg(node.role, col, 16)}<span class="font-semibold truncate">${node.name}</span><span class="ml-auto st-mono" style="color: var(--st-cerenkov);">${wf.id}</span></div>
+          <div class="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
+            ${node.chat.map(m => `<div class="p-2.5 rounded-lg border space-y-1" style="background: ${m.who === 'You' ? 'var(--st-elev)' : 'var(--st-void)'}; border-color: var(--st-border);"><div class="st-mono font-semibold" style="color: ${m.who === 'You' ? 'var(--st-gold)' : 'var(--st-cerenkov)'};">${m.who}</div><div>${m.text}</div></div>`).join('')}
+          </div>
+          <form id="comp-form" class="p-3 border-t space-y-2" style="border-color: var(--st-border);">
+            <input id="comp-in" type="text" placeholder="Send directive to ${node.name}…" class="w-full px-3 py-2 rounded-lg border bg-transparent text-xs outline-none" style="border-color: var(--st-border-hi); color: var(--st-text);" />
+            <button type="submit" class="w-full py-1.5 rounded-lg text-xs font-semibold cursor-pointer" style="background: var(--st-accent); color: var(--st-accent-fg);">Dispatch Directive</button>
+          </form>
+        `;
+        el.querySelectorAll('[data-imode]').forEach(b => b.addEventListener('click', () => { state.inspectorMode = b.dataset.imode; renderInspector(); }));
+        document.getElementById('comp-form').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const v = document.getElementById('comp-in').value.trim(); if (!v) return;
+          node.chat.push({ who: 'You', text: v });
+          node.chat.push({ who: node.name, text: `Acknowledged in ${node.worktree}. Updating step execution.` });
+          logEvent(wf.id, 'DIRECTIVE', `${node.name}: ${v}`);
+          renderInspector();
+        });
+        return;
+      }
+
+      const maxMs = Math.max(400, ...node.steps.map(s => s.ms || 0));
+      el.innerHTML = `
+        ${headerSwitch}
+        <div class="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
+          <div class="p-3 rounded-xl border space-y-2" style="background: var(--st-elev); border-color: color-mix(in srgb, ${col} 48%, transparent);">
+            <div class="flex items-center gap-2.5">
+              <span class="w-8 h-8 rounded-lg border flex items-center justify-center shrink-0" style="background: var(--st-void); border-color: color-mix(in srgb, ${col} 45%, transparent);">${roleIconSvg(node.role, col, 17)}</span>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-sm font-semibold truncate">${node.name}</h3>
+                  <span class="st-mono px-1.5 py-0.5 rounded border" style="border-color: var(--st-border); color:${col};">${wf.id}</span>
+                </div>
+                <div class="st-mono mt-0.5" style="color: var(--st-muted);">${node.model} · ${node.worktree}</div>
+              </div>
+            </div>
+            <p class="leading-relaxed" style="color: var(--st-muted);">${node.summary}</p>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2 st-mono">
+            <div class="p-2 rounded-lg border" style="background: var(--st-void); border-color: var(--st-border);"><div style="color: var(--st-muted);">Tokens</div><div class="font-semibold mt-0.5">${node.tokens}</div></div>
+            <div class="p-2 rounded-lg border" style="background: var(--st-void); border-color: var(--st-border);"><div style="color: var(--st-muted);">Diff</div><div class="font-semibold mt-0.5" style="color:${node.status === 'failed' ? 'var(--st-err)' : 'var(--st-ok)'};">${node.diff}</div></div>
+            <div class="p-2 rounded-lg border" style="background: var(--st-void); border-color: var(--st-border);"><div style="color: var(--st-muted);">Context</div><div class="font-semibold mt-0.5" style="color: var(--st-cerenkov);">${node.ctx}%</div></div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="font-semibold uppercase tracking-wider" style="color: var(--st-muted);">Tool Execution Waterfall</div>
+            ${node.steps.map(s => {
+              const pct = s.ms ? Math.max(12, Math.round((s.ms / maxMs) * 100)) : 24;
+              return `
+                <div class="p-2.5 rounded-lg border space-y-1.5" style="background: var(--st-void); border-color: var(--st-border);">
+                  <div class="flex justify-between st-mono"><span class="font-medium">${s.tool}</span><span style="color:${s.done ? 'var(--st-ok)' : 'var(--st-gold)'};">${s.ms ? s.ms + 'ms' : 'waiting'}</span></div>
+                  <div class="truncate" style="color: var(--st-muted);">${s.detail}</div>
+                  <div class="w-full h-1 rounded-full overflow-hidden" style="background: var(--st-elev);"><div class="h-full rounded-full" style="width:${pct}%; background:${node.status === 'failed' ? 'var(--st-err)' : s.done ? 'var(--st-cerenkov)' : 'var(--st-gold)'};"></div></div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="space-y-2 pt-1">
+            ${node.role === 'gate' && wf.status !== 'fault' ? `<button type="button" id="insp-approve" class="w-full py-2 rounded-lg font-semibold cursor-pointer" style="background:${node.status === 'verified' ? 'var(--st-ok)' : 'var(--st-gold)'}; color:#090806;">${node.status === 'verified' ? `${wf.pr} Approved` : `Approve & Merge ${wf.pr}`}</button>` : ''}
+            ${node.status === 'failed' ? `<button type="button" id="insp-retry" class="w-full py-2 rounded-lg font-semibold cursor-pointer" style="background: var(--st-err); color:#090806;">Retry Failed Node</button>` : ''}
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" id="insp-diff" class="py-1.5 rounded-lg border st-hover cursor-pointer font-medium" style="border-color: var(--st-border-hi);">Inspect Diff</button>
+              <button type="button" id="insp-chat" class="py-1.5 rounded-lg border st-hover cursor-pointer font-medium" style="border-color: var(--st-border);">Send Directive</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      el.querySelectorAll('[data-imode]').forEach(b => b.addEventListener('click', () => { state.inspectorMode = b.dataset.imode; renderInspector(); }));
+      const diffBtn = document.getElementById('insp-diff');
+      if (diffBtn) diffBtn.addEventListener('click', () => { if (FILES[node.file]) state.activeFile = node.file; state.view = 'code'; renderAll(); });
+      const chatBtn = document.getElementById('insp-chat');
+      if (chatBtn) chatBtn.addEventListener('click', () => { state.inspectorMode = 'compose'; renderInspector(); });
+      const appBtn = document.getElementById('insp-approve');
+      if (appBtn) appBtn.addEventListener('click', () => approveWorkflowGate(wf.id));
+      const retBtn = document.getElementById('insp-retry');
+      if (retBtn) retBtn.addEventListener('click', () => retryFailedWorkflow(wf.id));
+    }
+
+    function kindCol(k) {
+      if (k === 'FAULT') return 'var(--st-err)';
+      if (k === 'MERGED' || k === 'RESOLVED') return 'var(--st-ok)';
+      if (k === 'GATE') return 'var(--st-gold)';
+      return 'var(--st-cerenkov)';
+    }
+
+    function renderDock() {
+      const dock = document.getElementById('zone-dock');
+      dock.classList.toggle('hidden', !state.dockOpen);
+      if (!state.dockOpen) return;
+      document.getElementById('bus-count').textContent = state.events.length;
+      document.querySelectorAll('.dock-tab').forEach(t => {
+        const active = t.dataset.dockTab === state.dockTab;
+        t.style.background = active ? 'var(--st-elev)' : 'transparent';
+        t.style.color = active ? 'var(--st-text)' : 'var(--st-muted)';
+      });
+      const body = document.getElementById('dock-body');
+      if (state.dockTab === 'bus') {
+        body.innerHTML = `<div class="space-y-1">${state.events.map((ev, i) => `
+          <div class="grid grid-cols-12 items-center gap-2 py-0.5 ${i === 0 ? '' : 'opacity-80'}">
+            <span class="col-span-2 lg:col-span-1" style="color: var(--st-muted);">${ev.ts}</span>
+            <span class="col-span-2 lg:col-span-1 font-semibold" style="color: var(--st-text);">${ev.wf}</span>
+            <span class="col-span-2 lg:col-span-1 font-semibold" style="color:${kindCol(ev.kind)};">${ev.kind}</span>
+            <span class="col-span-6 lg:col-span-9 truncate" style="color: var(--st-muted);">${ev.msg}</span>
+          </div>
+        `).join('')}</div>`;
+      } else if (state.dockTab === 'terminal') {
+        body.innerHTML = `<div class="space-y-1">${state.terminalLines.map(l => `<div style="color:${l.startsWith('$') ? 'var(--st-cerenkov)' : l.includes('FAULT') ? 'var(--st-err)' : l.includes('MERGED') ? 'var(--st-ok)' : 'var(--st-text)'};">${l}</div>`).join('')}<form id="term-form" class="flex gap-2 pt-1"><span style="color:var(--st-accent);">$</span><input id="term-input" type="text" placeholder="Run command (list, new, retry wf-02, approve wf-01)…" class="flex-1 bg-transparent outline-none" style="color:var(--st-text);"/></form></div>`;
+        document.getElementById('term-form').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const v = document.getElementById('term-input').value.trim().toLowerCase(); if (!v) return;
+          state.terminalLines.push('$ ' + v);
+          if (v.includes('new')) { spawnNewWorkflow(); state.terminalLines.push('  OK  New concurrent workflow spawned'); }
+          else if (v.includes('retry')) { retryFailedWorkflow('WF-02'); state.terminalLines.push('  OK  WF-02 retried and verified'); }
+          else if (v.includes('approve')) { approveWorkflowGate('WF-01'); state.terminalLines.push('  OK  WF-01 gate toggled'); }
+          else state.terminalLines.push(`  OK  ${WORKFLOWS.length} workflows active across isolated worktrees`);
+          state.terminalLines = state.terminalLines.slice(-10);
+          renderDock();
+        });
+      } else {
+        body.innerHTML = `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">${WORKFLOWS.map(w => `
+          <div class="p-2 rounded-lg border flex items-center justify-between gap-2" style="background: var(--st-void); border-color: var(--st-border);">
+            <div class="min-w-0"><div class="font-semibold" style="color:${statusColor(w.status)};">${w.id} · ${w.pr}</div><div class="truncate" style="color: var(--st-muted);">${statusLabel(w.status)}</div></div>
+            ${w.status === 'checkpoint' ? `<button type="button" data-dk-app="${w.id}" class="px-2 py-0.5 rounded font-semibold cursor-pointer" style="background:var(--st-gold); color:#090806;">Approve</button>` : ''}
+            ${w.status === 'fault' ? `<button type="button" data-dk-ret="${w.id}" class="px-2 py-0.5 rounded font-semibold cursor-pointer" style="background:var(--st-err); color:#090806;">Retry</button>` : ''}
+          </div>
+        `).join('')}</div>`;
+        body.querySelectorAll('[data-dk-app]').forEach(b => b.addEventListener('click', () => approveWorkflowGate(b.dataset.dkApp)));
+        body.querySelectorAll('[data-dk-ret]').forEach(b => b.addEventListener('click', () => retryFailedWorkflow(b.dataset.dkRet)));
+      }
+    }
+
+    function applyBlueprints() {
+      const zones = ['zone-titlebar', 'zone-sidebar', 'zone-workbench', 'zone-inspector', 'zone-dock'];
+      const map = { 'zone-titlebar': 'ST-01', 'zone-sidebar': 'ST-02', 'zone-workbench': state.view === 'matrix' ? 'ST-03' : state.view === 'split' ? 'ST-05' : state.view === 'timeline' ? 'ST-06' : 'ST-04', 'zone-inspector': 'ST-07', 'zone-dock': 'ST-08' };
+      zones.forEach(z => {
+        const el = document.getElementById(z); if (!el) return;
+        el.classList.toggle('bp-outlined', state.blueprints);
+        el.querySelectorAll('.bp-tag').forEach(p => p.remove());
+        if (state.blueprints) {
+          const b = document.createElement('button'); b.type = 'button'; b.className = 'bp-tag'; b.textContent = map[z];
+          b.addEventListener('click', (e) => { e.stopPropagation(); state.activeIssue = map[z]; state.view = 'issues'; renderAll(); });
+          el.appendChild(b);
+        }
+      });
+    }
+
+    // ================= GLOBAL CONTROLS =================
+    document.querySelectorAll('.act-btn').forEach(btn => btn.addEventListener('click', () => {
+      state.view = btn.dataset.activity === 'files' ? 'code' : btn.dataset.activity;
+      state.sidebarOpen = true;
+      renderAll();
+    }));
+    document.querySelectorAll('.dock-tab').forEach(btn => btn.addEventListener('click', () => { state.dockTab = btn.dataset.dockTab; renderDock(); }));
+    document.getElementById('btn-toggle-sidebar').addEventListener('click', () => { state.sidebarOpen = !state.sidebarOpen; renderSidebar(); });
+    document.getElementById('btn-toggle-dock').addEventListener('click', () => { state.dockOpen = !state.dockOpen; renderDock(); });
+    document.getElementById('btn-close-dock').addEventListener('click', () => { state.dockOpen = false; renderDock(); });
+    document.getElementById('btn-new-workflow').addEventListener('click', spawnNewWorkflow);
+
+    document.getElementById('btn-add-step').addEventListener('click', () => {
+      const wf = getWf(state.activeWfId);
+      const num = wf.nodes.length + 1;
+      const newId = `${wf.id}-n${num}`;
+      const gate = wf.nodes[wf.nodes.length - 1];
+      const newNode = {
+        id: newId, name: `Security Audit #${num}`, role: 'verifier', model: 'verifier-pro', status: 'running',
+        tool: 'scan_deps · running', worktree: 'sandbox-sec', diff: '0 high', tokens: '1.8k', elapsed: '1.2s', ctx: 11,
+        x: 334, y: Math.min(360, 80 + (num % 4) * 85), tStart: 20, tDur: 12, file: 'src/auth/deviceFlow.ts',
+        summary: 'Nodo de auditoría de seguridad añadido dinámicamente al workflow.',
+        steps: [{ tool: 'audit_deps', detail: 'Checking CVEs…', ms: 420, done: false }]
+      };
+      wf.nodes.splice(wf.nodes.length - 1, 0, newNode);
+      wf.edges.push({ id: `${newId}-in`, from: wf.nodes[0].id, to: newId, label: 'audit', active: true, payload: '{ "policy": "strict" }' });
+      wf.edges.push({ id: `${newId}-out`, from: newId, to: gate.id, label: 'sec-ok', active: true, payload: '{ "cveHigh": 0 }' });
+      state.view = 'canvas'; state.selectedWfId = wf.id; state.selectedType = 'node'; state.selectedId = newId;
+      logEvent(wf.id, 'NODE', `Added node ${newNode.name} to ${wf.name}`);
+      renderAll();
+    });
+
+    document.getElementById('btn-toggle-run').addEventListener('click', () => {
+      state.running = !state.running;
+      document.getElementById('run-label').textContent = state.running ? 'Running' : 'Paused';
+      document.getElementById('run-dot').style.background = state.running ? 'var(--st-ok)' : 'var(--st-gold)';
+      renderWorkbench();
+    });
+
+    document.getElementById('btn-blueprints').addEventListener('click', () => {
+      state.blueprints = !state.blueprints;
+      const b = document.getElementById('btn-blueprints');
+      b.style.background = state.blueprints ? 'var(--st-gold)' : 'var(--st-accent)';
+      b.style.color = state.blueprints ? '#090806' : 'var(--st-accent-fg)';
+      applyBlueprints();
+    });
+
+    // Command Palette (⌘K)
+    const modal = document.getElementById('cmdk-modal');
+    const cmdInput = document.getElementById('cmdk-input');
+    const cmdList = document.getElementById('cmdk-list');
+    const COMMANDS = [
+      { label: 'Open Multi-Workflow Overview Matrix (All Workflows)', run: () => { state.view = 'matrix'; renderAll(); } },
+      { label: 'Open Split Dual-Workflow View (WF-01 | WF-02)', run: () => { state.view = 'split'; renderAll(); } },
+      { label: 'Open Global Cross-Workflow Timeline', run: () => { state.view = 'timeline'; renderAll(); } },
+      { label: 'Focus WF-01 · OAuth Device Flow (DAG)', run: () => { state.activeWfId = 'WF-01'; state.view = 'canvas'; renderAll(); } },
+      { label: 'Focus WF-02 · Stripe Webhook Idempotency (1 Fault)', run: () => { state.activeWfId = 'WF-02'; state.view = 'canvas'; renderAll(); } },
+      { label: 'Create New Concurrent Workflow (+ New Workflow)', run: spawnNewWorkflow },
+      { label: 'Open GitHub Issues Blueprint Studio (8 issues)', run: () => { state.view = 'issues'; renderAll(); } }
+    ];
+    function renderCommands(q = '') {
+      const f = COMMANDS.filter(c => c.label.toLowerCase().includes(q.trim().toLowerCase()));
+      cmdList.innerHTML = f.map((c, i) => `<button type="button" data-ci="${i}" class="w-full text-left px-3 py-2 rounded-lg st-hover flex justify-between cursor-pointer"><span>${c.label}</span><span class="st-mono" style="color: var(--st-muted);">↵</span></button>`).join('');
+      cmdList.querySelectorAll('[data-ci]').forEach(b => b.addEventListener('click', () => { f[Number(b.dataset.ci)].run(); closeCmdk(); }));
+    }
+    function openCmdk() { modal.classList.remove('hidden'); modal.classList.add('flex'); cmdInput.value = ''; renderCommands(); setTimeout(() => cmdInput.focus(), 20); }
+    function closeCmdk() { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+    document.getElementById('open-cmdk').addEventListener('click', openCmdk);
+    document.getElementById('close-cmdk').addEventListener('click', closeCmdk);
+    modal.addEventListener('click', e => { if (e.target === modal) closeCmdk(); });
+    cmdInput.addEventListener('input', e => renderCommands(e.target.value));
+    window.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCmdk(); } if (e.key === 'Escape') closeCmdk(); });
+
+    function renderAll() {
+      renderActivityBar();
+      renderSidebar();
+      renderWorkbenchTabs();
+      renderWorkbench();
+      renderInspector();
+      renderDock();
+      applyBlueprints();
+    }
+    function applyHashRoute() {
+      const h = (location.hash || '').replace('#', '').toLowerCase();
+      if (h === 'view-matrix') state.view = 'matrix';
+      else if (h === 'view-canvas') state.view = 'canvas';
+      else if (h === 'view-split') state.view = 'split';
+      else if (h === 'view-timeline') state.view = 'timeline';
+      else if (h === 'view-code') state.view = 'code';
+      else if (h === 'view-issues') state.view = 'issues';
+      else if (h.startsWith('zone-')) { state.blueprints = true; }
+    }
+    window.addEventListener('hashchange', () => { applyHashRoute(); renderAll(); });
+    applyHashRoute();
+    renderAll();
+  </script>
+</body>
+</html>

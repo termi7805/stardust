@@ -1,0 +1,75 @@
+{
+  "$schema": "https://project-stardust.dev/schemas/tokens.v1.json",
+  "name": "Void Starlight — Deep Cerenkov",
+  "id": "void-starlight-deep-cerenkov",
+  "version": "1.0.0",
+  "mode": "dark",
+  "description": "95% monochrome deep-space void surfaces with optical titanium rim catchlights and a single surgical Cerenkov pulsar-blue spark for active workflow execution, plus semantic status colors for verified, checkpoint, and fault states.",
+  "color": {
+    "surface": {
+      "void": "#040508",
+      "chrome": "#080a10",
+      "panel": "#0c0f16",
+      "elevated": "#121722",
+      "hover": "#1a2130",
+      "glass": "rgba(12, 15, 22, 0.88)"
+    },
+    "border": {
+      "subtle": "rgba(165, 195, 235, 0.12)",
+      "strong": "rgba(165, 195, 235, 0.25)",
+      "active": "rgba(165, 195, 235, 0.50)",
+      "specularRim": "rgba(190, 222, 255, 0.28)",
+      "specularTop": "rgba(255, 255, 255, 0.06)"
+    },
+    "text": {
+      "primary": "#f3f6fb",
+      "muted": "#8290a8",
+      "onAccent": "#05070c"
+    },
+    "accent": {
+      "starlight": "#f4f7fc",
+      "cerenkov": "#69b4ff"
+    },
+    "semantic": {
+      "verified": "#38d9a9",
+      "running": "#69b4ff",
+      "checkpoint": "#f4c95d",
+      "fault": "#f87171",
+      "queued": "#64748b"
+    },
+    "syntax": {
+      "keyword": "#a5b4fc",
+      "function": "#69b4ff",
+      "string": "#6ee7b7",
+      "number": "#f4c95d",
+      "comment": "#5c6a84"
+    },
+    "atmosphere": {
+      "dotGrid": "rgba(165, 195, 235, 0.075)",
+      "eclipseHaloPrimary": "rgba(105, 180, 255, 0.09)",
+      "eclipseHaloSecondary": "rgba(220, 238, 255, 0.04)"
+    }
+  },
+  "typography": {
+    "sans": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Inter, Roboto, sans-serif",
+    "mono": "\"Cascadia Code\", \"JetBrains Mono\", \"Fira Code\", ui-monospace, SFMono-Regular, monospace",
+    "minSizePx": 12,
+    "numericVariant": "tabular-nums"
+  },
+  "radius": {
+    "nodeCard": "11px",
+    "matrixCard": "12px",
+    "panelControl": "8px",
+    "badge": "6px",
+    "pill": "9999px"
+  },
+  "layout": {
+    "titlebarHeightPx": 44,
+    "activityBarWidthPx": 48,
+    "sidebarWidthPx": 272,
+    "inspectorWidthPx": 356,
+    "bottomDockHeightPx": 144,
+    "statusBarHeightPx": 28,
+    "workflowNodeWidthPx": 248
+  }
+}
