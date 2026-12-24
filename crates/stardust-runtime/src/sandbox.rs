@@ -342,6 +342,11 @@ impl Sandbox {
         self.args([OsStr::new(kind), path.as_os_str(), path.as_os_str()]);
     }
 
+    /// Monta para escribir `own`, una carpeta de la sesión, en `target`.
+    pub fn keep(&mut self, own: &Path, target: &Path) {
+        self.args([OsStr::new("--bind"), own.as_os_str(), target.as_os_str()]);
+    }
+
     /// Fichero de solo lectura con este contenido. Fuera es un temporal 0600 que se borra al
     /// terminar.
     pub fn file(&mut self, content: &[u8], target: &Path) -> Result<()> {

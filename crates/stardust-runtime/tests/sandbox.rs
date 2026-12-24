@@ -806,6 +806,9 @@ done"#,
         engine: Engine::default(),
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
+        state: f.tools.home.join("sesion"),
+        resume: None,
+        history: String::new(),
         limits: f.request.limits,
     };
     let (input, inputs) = mpsc::channel(8);

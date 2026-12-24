@@ -45,6 +45,9 @@ pub struct SessionRecord {
     pub tip: String,
     /// Ya tiene worktree.
     pub prepared: bool,
+    /// Con qué identificador la reanuda la herramienta.
+    #[serde(default)]
+    pub resume: Option<String>,
 }
 
 /// Trozo de log. Un nodo que corrige y repite escribe un fichero por ejecución.

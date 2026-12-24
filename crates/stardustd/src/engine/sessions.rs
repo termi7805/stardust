@@ -1,7 +1,7 @@
 //! Sesiones: conversaciones con un agente que sigue vivo entre mensajes.
 //!
 //! El agente arranca con el primer mensaje. Si muere, por un fallo o al reiniciar el daemon, el
-//! siguiente mensaje arranca otro y le cuenta la conversación hasta entonces.
+//! siguiente mensaje reanuda su conversación. Si no se puede, otro agente recibe lo hablado.
 
 use stardust_core::{
     Conversation, DiffStat, Engine as Tool, Entry, Session, SessionId, SessionStatus, Update,
@@ -286,8 +286,14 @@ impl<B: Backend> Engine<B> {
             created_at: now_ms(),
         };
         let conversation = Conversation::default();
-        let record =
-            SessionRecord { session, conversation, tip: base.clone(), base, prepared: false };
+        let record = SessionRecord {
+            session,
+            conversation,
+            tip: base.clone(),
+            base,
+            prepared: false,
+            resume: None,
+        };
         let chat = Chat {
             record,
             live: None,
@@ -337,20 +343,11 @@ impl<B: Backend> Engine<B> {
         self.sessions.next_run += 1;
         let run = self.sessions.next_run;
         let limits = self.config.limits;
-        let path = self.session_worktree(id);
+        let (path, state) = (self.session_worktree(id), self.session_state(id));
         let chat = self.sessions.chats.get_mut(&id).expect("quien llama la ha encontrado");
         let history = chat.record.conversation.transcript(MAX_TRANSCRIPT_BYTES);
-        let first = if history.is_empty() {
-            text.to_owned()
-        } else {
-            format!(
-                "Continúas una conversación empezada con otro agente. Sus cambios siguen en este \
-                 directorio. Esto es lo hablado hasta ahora:\n\n<conversacion>\n{history}\
-                 </conversacion>\n\nMensaje nuevo:\n\n{text}"
-            )
-        };
         let (input, inputs) = mpsc::channel(8);
-        let _ = input.try_send(Input::Message(first));
+        let _ = input.try_send(Input::Message(text.to_owned()));
         let cancel = CancellationToken::new();
         chat.live = Some(Live { run, input, cancel: cancel.clone() });
         chat.past_cost_usd = chat.record.session.cost_usd;
@@ -360,6 +357,9 @@ impl<B: Backend> Engine<B> {
             engine: chat.record.session.engine.clone(),
             repo: chat.record.session.repo.clone(),
             worktree: path.clone(),
+            state,
+            resume: chat.record.resume.clone(),
+            history,
             limits,
         };
         let agent = Agent {
@@ -382,6 +382,11 @@ impl<B: Backend> Engine<B> {
 
     fn session_worktree(&self, id: SessionId) -> PathBuf {
         self.config.data_dir.join("worktrees").join(format!("sesion-{}", id.0))
+    }
+
+    /// Lo que guarda la herramienta para reanudar la conversación. Se borra al cerrar la sesión.
+    fn session_state(&self, id: SessionId) -> PathBuf {
+        self.config.data_dir.join("sesiones").join(id.0.to_string())
     }
 
     pub(super) fn interrupt(&mut self, id: SessionId) -> Result<()> {
@@ -411,6 +416,21 @@ impl<B: Backend> Engine<B> {
         let mut updates = vec![];
         for event in events {
             let update = match event {
+                SessionEvent::Started { id: resume } => {
+                    let chat = self.sessions.chats.get_mut(&id).expect("está viva");
+                    chat.record.resume = Some(resume);
+                    self.sessions.unsaved.insert(id);
+                    self.urgent = true;
+                    continue;
+                }
+                SessionEvent::Relayed => {
+                    let chat = self.sessions.chats.get_mut(&id).expect("está viva");
+                    chat.record.resume = None;
+                    self.sessions.unsaved.insert(id);
+                    let text = "No se ha podido recuperar la conversación del agente: sigue otro, \
+                                que ha recibido lo hablado.";
+                    Update::Add { entry: Entry::Note { text: text.into() } }
+                }
                 SessionEvent::Model(model) => {
                     let chat = self.sessions.chats.get_mut(&id).expect("está viva");
                     let model = Some(clip(&visible_line(&model), 100));
@@ -693,10 +713,16 @@ impl<B: Backend> Engine<B> {
 
     fn remove_session(&self, id: SessionId) {
         let target = session_target(&self.sessions.chats[&id].record.session);
-        let path = self.session_worktree(id);
+        let (path, state) = (self.session_worktree(id), self.session_state(id));
         let (backend, tx, limit) = (self.backend.clone(), self.tx.clone(), self.config.git_limit);
         spawn_local(async move {
             let work = async move {
+                match fs::remove_dir_all(&state) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        eprintln!("stardustd: {id}: no se borra {}: {e}", state.display());
+                    }
+                    _ => {}
+                }
                 let branch = session_branch(id);
                 let remove = backend.remove(&target, &path, &branch);
                 limited(limit, "borrar el worktree", remove).await

@@ -80,6 +80,8 @@ struct Fake {
     github_hangs: Cell<bool>,
     /// Lo que ha recibido cada agente de una sesión.
     said: RefCell<Vec<(String, String)>>,
+    /// Con qué arranca cada agente: identificador y lo hablado.
+    resumed: RefCell<Vec<(Option<String>, String)>>,
     talking: Cell<u32>,
 }
 
@@ -239,7 +241,12 @@ impl Backend for Fake {
         cancel: CancellationToken,
     ) -> Result<()> {
         self.talking.set(self.talking.get() + 1);
+        self.resumed.borrow_mut().push((request.resume.clone(), request.history.clone()));
+        std::fs::create_dir_all(&request.state)?;
         let talk = async {
+            if request.resume.is_none() {
+                events.send(SessionEvent::Started { id: request.name.clone() }).await?;
+            }
             while let Some(input) = inputs.recv().await {
                 let Input::Message(text) = input else { continue };
                 self.said.borrow_mut().push((request.name.clone(), text.clone()));
@@ -1505,14 +1512,17 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             assert_eq!(problem(&entries), "se ha caído");
             assert!(session.commit.is_some(), "guarda lo que dejó a medias");
 
-            // Otro agente toma el relevo sabiendo lo hablado.
+            // Se reanuda la misma conversación, con lo hablado por si no se puede.
             client.call(say(id, "cuelga")).await.unwrap();
             while daemon.fake.said.borrow().len() < 3 {
                 sleep(Duration::from_millis(5)).await;
             }
-            let (name, text) = daemon.fake.said.borrow()[2].clone();
-            assert_ne!(name, daemon.fake.said.borrow()[1].0);
-            assert!(text.contains("Persona: muere") && text.ends_with("cuelga"));
+            let (first, last) =
+                (daemon.fake.said.borrow()[0].clone(), daemon.fake.said.borrow()[2].clone());
+            assert!(first.0 != last.0 && last.1 == "cuelga");
+            let (resume, history) = daemon.fake.resumed.borrow()[1].clone();
+            assert_eq!(resume, Some(first.0.clone()));
+            assert!(history.contains("Persona: muere"));
 
             daemon.restart().await;
             assert_eq!(daemon.fake.talking.get(), 0);
@@ -1522,6 +1532,7 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             assert!(!problem(&entries).is_empty());
             client.call(say(id, "sigue")).await.unwrap();
             assert_eq!(client.turn(id).await.0.cost_usd, 1.);
+            assert_eq!(daemon.fake.resumed.borrow().last().unwrap().0, Some(first.0));
 
             client.call(Command::CloseSession { session: id }).await.unwrap();
             daemon.restart().await;
