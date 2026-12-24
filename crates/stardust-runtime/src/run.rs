@@ -13,7 +13,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use stardust_core::{StepStatus, protocol::MAX_LOG_LINES};
+use stardust_core::{Backend, Engine, StepStatus, protocol::MAX_LOG_LINES};
 use tokio::{
     fs::File,
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter},
@@ -37,8 +37,17 @@ const FLUSH_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug)]
 pub enum Job {
-    Agent { prompt: String, model: Option<String> },
+    Agent { prompt: String, engine: Engine, may_ask: bool },
     Command { run: String },
+}
+
+/// Cómo termina bien una ejecución.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Resumen que recibirán los sucesores.
+    Done(String),
+    /// El agente (`may_ask`) no puede seguir sin que una persona decida.
+    Asks(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -81,13 +90,13 @@ pub enum RunEvent {
     LogLines(u64),
 }
 
-/// Ejecuta hasta el final y devuelve el resumen que recibirán los sucesores. Al cancelar, no
-/// devuelve el control hasta que no queda ningún proceso.
+/// Ejecuta hasta el final y devuelve el resultado. Al cancelar, no devuelve
+/// el control hasta que no queda ningún proceso.
 pub async fn run(
     request: RunRequest,
     events: mpsc::Sender<RunEvent>,
     cancel: CancellationToken,
-) -> Result<String> {
+) -> Result<Outcome> {
     run_with(&Tools::detect()?, request, events, cancel).await
 }
 
@@ -97,7 +106,7 @@ pub async fn run_with(
     request: RunRequest,
     events: mpsc::Sender<RunEvent>,
     cancel: CancellationToken,
-) -> Result<String> {
+) -> Result<Outcome> {
     let mut log = Log::create(&request.log_path, request.limits.max_log_bytes).await?;
     let result = execute(tools, &request, &mut log, &events, &cancel).await;
     if let Err(error) = &result {
@@ -107,7 +116,7 @@ pub async fn run_with(
     }
     log.flush().await?;
     let _ = events.try_send(RunEvent::LogLines(log.lines));
-    result
+    result.map(Outcome::Done)
 }
 
 async fn execute(
@@ -122,9 +131,12 @@ async fn execute(
     }
     let (program, prompt, credentials): (Vec<OsString>, _, _) = match &request.job {
         Job::Command { run } => (vec!["/bin/sh".into(), "-c".into(), run.into()], None, None),
-        Job::Agent { prompt, model } => {
+        Job::Agent { prompt, engine, may_ask: _ } => {
+            if engine.backend != Backend::Claude {
+                bail!("{} aún no está disponible", engine.backend.label());
+            }
             let claude = tools.claude.canonicalize().context("no se encuentra Claude Code")?;
-            let args = claude::args(model.as_deref()).into_iter().map(Into::into);
+            let args = claude::args(engine.model.as_deref()).into_iter().map(Into::into);
             let credentials = claude::credentials(&tools.credentials, &tools.runtime_dir)?;
             ([claude.into()].into_iter().chain(args).collect(), Some(prompt), Some(credentials))
         }

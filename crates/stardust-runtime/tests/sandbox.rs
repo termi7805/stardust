@@ -85,7 +85,12 @@ impl Fixture {
     }
 
     async fn agent(script: &str) -> Self {
-        let f = Self::new(Job::Agent { prompt: "haz\nalgo".into(), model: None }).await;
+        let f = Self::new(Job::Agent {
+            prompt: "haz\nalgo".into(),
+            engine: Default::default(),
+            may_ask: false,
+        })
+        .await;
         fs::write(&f.tools.claude, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&f.tools.claude, fs::Permissions::from_mode(0o755)).unwrap();
         let oauth = r#"{"accessToken":"FALSO","refreshToken":"RENOVAR"}"#;

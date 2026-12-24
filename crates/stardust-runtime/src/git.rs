@@ -278,6 +278,12 @@ impl Repo {
         Ok(Worktree { path, branch: branch.into(), base })
     }
 
+    /// Reutiliza el worktree del único predecesor para el nodo siguiente: rama nueva en `parent`,
+    /// sin cambios sueltos pero con los archivos ignorados (`node_modules`…) ya instalados.
+    pub async fn reuse(&self, path: &Path, branch: &str, parent: &str) -> Result<Worktree> {
+        self.prepare(path, branch, &[parent.to_owned()]).await
+    }
+
     /// Guarda los cambios del nodo. Sin cambios devuelve el commit de partida.
     pub async fn commit(&self, worktree: &Worktree, message: &str) -> Result<Committed> {
         let path = normalize(&worktree.path)?;
