@@ -153,7 +153,7 @@ mod tests {
         let source = dir.path().join("auth.json");
         let get = |model| {
             credentials(&source, model)
-                .map(|(b, _)| String::from_utf8(b).unwrap())
+                .map(|(b, _)| serde_json::from_slice::<Value>(&b).unwrap())
                 .map_err(|e| e.to_string())
         };
         assert!(get(None).unwrap_err().contains("opencode auth login"));
@@ -161,7 +161,10 @@ mod tests {
             "dos": {"type": "oauth", "access": "ACCESO", "refresh": "RENOVAR", "expires": u64::MAX},
             "tres": {"type": "wellknown", "key": "X", "token": "ACCESO"}});
         std::fs::write(&source, all.to_string()).unwrap();
-        assert_eq!(get(Some("uno/m")).unwrap(), r#"{"uno":{"key":"CLAVE1","type":"api"}}"#);
+        assert_eq!(
+            get(Some("uno/m")).unwrap(),
+            json!({ "uno": { "type": "api", "key": "CLAVE1" } })
+        );
         for account in ["dos/m/x", "tres/m"] {
             let error = get(Some(account)).unwrap_err();
             assert!(error.contains("claves de API") && !error.contains("ACCESO"), "{error}");
@@ -176,6 +179,6 @@ mod tests {
 INSERT INTO credential VALUES (1, 'uno', '', '{"type":"key","key":"NUEVA"}', 1);"#,
         )
         .unwrap();
-        assert_eq!(get(None).unwrap(), r#"{"uno":{"key":"NUEVA","type":"api"}}"#);
+        assert_eq!(get(None).unwrap(), json!({ "uno": { "type": "api", "key": "NUEVA" } }));
     }
 }
