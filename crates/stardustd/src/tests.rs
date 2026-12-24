@@ -1544,23 +1544,23 @@ async fn a_session_survives_stops_crashes_and_restarts() {
 }
 
 #[tokio::test]
-async fn sessions_need_a_repository_memory_and_a_known_tool() {
+async fn sessions_need_a_repository_memory_and_a_valid_model() {
     LocalSet::new()
         .run_until(async {
             let daemon = Daemon::new(Fake::default()).await;
             let mut client = daemon.client().await;
-            let open = |repo: PathBuf, tool| Command::OpenSession {
+            let open = |repo: PathBuf, model| Command::OpenSession {
                 repo,
-                engine: Engine::new(tool, None),
+                engine: Engine::new(Tool::Codex, model),
                 text: "hola".into(),
             };
             let (dir, repo) = (daemon.dir.path().to_owned(), daemon.dir.path().join("repo"));
-            let error = client.call(open(dir, Tool::Claude)).await.unwrap_err();
+            let error = client.call(open(dir, None)).await.unwrap_err();
             assert!(error.contains("no existe la rama"), "{error}");
-            let error = client.call(open(repo.clone(), Tool::Codex)).await.unwrap_err();
-            assert!(error.contains("aún no están disponibles"), "{error}");
+            let error = client.call(open(repo.clone(), Some("--yolo"))).await.unwrap_err();
+            assert!(error.contains("modelo no válido"), "{error}");
             daemon.fake.no_memory.set(true);
-            let error = client.call(open(repo, Tool::Claude)).await.unwrap_err();
+            let error = client.call(open(repo, None)).await.unwrap_err();
             assert!(error.contains("no hay memoria"), "{error}");
             assert!(client.sessions().await.is_empty());
         })
