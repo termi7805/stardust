@@ -1,8 +1,8 @@
 //! Piezas pequeñas compartidas.
 
 use gpui::{
-    Bounds, Div, ElementId, FontWeight, PathBuilder, Pixels, Point, Rgba, SharedString, Stateful,
-    Window, div, point, prelude::*, px, svg,
+    AnyElement, Bounds, Div, ElementId, FontWeight, PathBuilder, Pixels, Point, Rgba, SharedString,
+    Stateful, Window, div, img, point, prelude::*, px, svg,
 };
 use stardust_core::{Backend, Role, Session, SessionStatus};
 
@@ -94,15 +94,27 @@ pub fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(name).flex_none().size(px(size)).text_color(color)
 }
 
-/// El logo de cada agente. Solo el de Claude tiene un color propio que se lea sobre oscuro.
-pub fn logo(backend: Backend, size: f32) -> impl IntoElement {
-    let (name, color) = match backend {
-        Backend::Claude => ("logo-claude", gpui::rgb(0xd97757)),
-        Backend::Codex => ("logo-codex", COLOR_TEXT_PRIMARY),
-        Backend::Opencode => ("logo-opencode", COLOR_TEXT_PRIMARY),
-        Backend::Antigravity => ("logo-antigravity", COLOR_TEXT_PRIMARY),
-    };
-    glyph(name, size, color)
+/// El logo de cada agente. Los de varios colores se pintan como imagen; el de OpenCode no tiene.
+pub fn logo(backend: Backend, size: f32) -> AnyElement {
+    let picture = |name: &'static str| img(name).flex_none().size(px(size)).into_any_element();
+    match backend {
+        Backend::Claude => glyph("logo-claude", size, gpui::rgb(0xd97757)).into_any_element(),
+        Backend::Codex => picture("logo-codex"),
+        Backend::Opencode => glyph("logo-opencode", size, COLOR_TEXT_PRIMARY).into_any_element(),
+        Backend::Antigravity => picture("logo-antigravity"),
+    }
+}
+
+/// El de un agente que aún no se puede usar: gris y translúcido.
+pub fn faded_logo(backend: Backend, size: f32) -> Div {
+    let gray = |name| glyph(name, size, COLOR_TEXT_MUTED).into_any_element();
+    let picture = |name: &'static str| img(name).size(px(size)).grayscale(true).into_any_element();
+    div().flex_none().opacity(0.5).child(match backend {
+        Backend::Claude => gray("logo-claude"),
+        Backend::Codex => picture("logo-codex"),
+        Backend::Opencode => gray("logo-opencode"),
+        Backend::Antigravity => picture("logo-antigravity"),
+    })
 }
 
 /// Icono dentro de un recuadro teñido de su color.

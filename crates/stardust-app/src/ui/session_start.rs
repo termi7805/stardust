@@ -283,7 +283,10 @@ impl SessionStart {
         let agents = Backend::ALL.map(|backend| {
             let ready = self.problem(backend, cx).is_none();
             option(backend.label(), self.shown == backend, ready)
-                .child(logo(backend, 16.))
+                .child(match ready {
+                    true => logo(backend, 16.),
+                    false => faded_logo(backend, 16.).into_any_element(),
+                })
                 .child(div().flex_1().child(backend.label()))
                 .when(!ready, |d| d.child(glyph("alert", 15., COLOR_SYNTAX_COMMENT)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -379,7 +382,7 @@ impl SessionStart {
         });
         let (id, icon) = match which {
             Menu::Repo => ("pick-repo", glyph("folder", 15., COLOR_TEXT_MUTED).into_any_element()),
-            Menu::Agent => ("pick-agent", logo(self.backend, 15.).into_any_element()),
+            Menu::Agent => ("pick-agent", logo(self.backend, 15.)),
         };
         let chip = button(id, "", Look::Ghost, true)
             .aria_label(label.clone())
