@@ -114,14 +114,14 @@ pub struct Committed {
     pub diff: DiffStat,
 }
 
-struct Output {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Output {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 impl Output {
-    fn ok(self, action: &str) -> Result<String> {
+    pub fn ok(self, action: &str) -> Result<String> {
         if self.code == Some(0) {
             return Ok(self.stdout.trim_end_matches('\n').to_owned());
         }
@@ -129,7 +129,7 @@ impl Output {
     }
 }
 
-fn command() -> Command {
+pub(crate) fn command() -> Command {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.as_encoded_bytes().starts_with(b"GIT_") {
@@ -147,12 +147,12 @@ fn command() -> Command {
     cmd
 }
 
-async fn output(cmd: &mut Command) -> Result<Output> {
+pub(crate) async fn output(cmd: &mut Command) -> Result<Output> {
     feed(cmd, &[]).await
 }
 
-/// Ejecuta git con esta entrada, con tiempo y salida acotados. Al soltar el futuro, git muere.
-async fn feed(cmd: &mut Command, input: &[u8]) -> Result<Output> {
+/// Ejecuta git (o `gh`) con esta entrada, con tiempo y salida acotados. Al soltar el futuro, git muere.
+pub(crate) async fn feed(cmd: &mut Command, input: &[u8]) -> Result<Output> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().context("no se pudo ejecutar git")?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
@@ -279,7 +279,7 @@ pub(crate) fn git_dir_of(common: &Path, path: &Path) -> Result<Option<PathBuf>> 
 }
 
 /// Mismo criterio conservador que `stardust-core`: impide opciones y revspecs.
-fn check_name(name: &str) -> Result<()> {
+pub(crate) fn check_name(name: &str) -> Result<()> {
     let valid = !name.is_empty()
         && name.len() <= 200
         && !name.starts_with(['-', '/', '.'])
