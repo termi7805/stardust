@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use stardust_core::{Event, NodeId, Workflow};
+use stardust_core::{Event, NodeId, Workflow, WorkflowId};
 
 use crate::config;
 
@@ -29,6 +29,9 @@ pub struct Record {
     /// Preguntas ya respondidas de cada nodo, por rondas.
     #[serde(default)]
     pub asked: BTreeMap<NodeId, Vec<Vec<String>>>,
+    /// Se pidió descartarlo: si el daemon muere a medias, se termina al arrancar.
+    #[serde(default)]
+    pub discarding: bool,
 }
 
 /// Trozo de log. Un nodo que corrige y repite escribe un fichero por ejecución.
@@ -84,6 +87,7 @@ impl Store {
     pub fn save<'a>(
         &mut self,
         records: impl Iterator<Item = &'a Record>,
+        discarded: &[WorkflowId],
         events: &[Event],
         running: bool,
     ) -> Result<()> {
@@ -91,6 +95,15 @@ impl Store {
         for r in records {
             tx.prepare_cached("INSERT OR REPLACE INTO workflows VALUES (?, ?)")?
                 .execute(params![r.workflow.id.0, serde_json::to_string(r)?])?;
+        }
+        for id in discarded {
+            tx.execute("DELETE FROM workflows WHERE id = ?", [id.0])?;
+            // Su número no se reutiliza: sigue en el historial y quizá en alguna rama.
+            tx.execute(
+                "INSERT INTO settings VALUES ('last_discarded', ?1) ON CONFLICT (key)
+                 DO UPDATE SET value = max(CAST(value AS INTEGER), ?1)",
+                [id.0],
+            )?;
         }
         for e in events {
             tx.prepare_cached("INSERT INTO events VALUES (?, ?)")?
@@ -200,7 +213,8 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     let next = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
     let next_workflow = next(
         "SELECT 1 + coalesce(max(id), 0) FROM
-             (SELECT id FROM workflows UNION ALL SELECT id FROM unreadable)",
+             (SELECT id FROM workflows UNION ALL SELECT id FROM unreadable
+              UNION ALL SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_discarded')",
     )?;
     let next_event = next("SELECT 1 + coalesce(max(seq), 0) FROM events")?;
     let paused = next("SELECT count(*) FROM settings WHERE key = 'paused'")? > 0;
@@ -263,7 +277,7 @@ mod tests {
             message: String::new(),
         };
         let events: Vec<_> = (1..=MAX_EVENTS + 10).map(event).collect();
-        open(dir.path()).0.save(std::iter::empty(), &events, false).unwrap();
+        open(dir.path()).0.save(std::iter::empty(), &[], &events, false).unwrap();
         let saved = open(dir.path()).1;
         assert_eq!((saved.events.len() as u64, saved.events[0].seq), (MAX_EVENTS, 11));
         assert_eq!((saved.running, saved.next_event), (false, MAX_EVENTS + 11));
