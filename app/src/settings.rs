@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use stardust_core::{Engine, ProjectId};
 use stardust_texts::{Lang, set_lang};
 
+use crate::frame::Frame;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
@@ -31,6 +33,7 @@ pub struct Settings {
     pub project: Option<ProjectId>,
     pub recent: Vec<String>,
     pub engine: Engine,
+    pub window: Frame,
 }
 
 fn path() -> Option<PathBuf> {

@@ -1,6 +1,7 @@
 mod assets;
 mod client;
 mod diff;
+mod frame;
 mod fuzzy;
 mod launch;
 mod layout;
@@ -16,8 +17,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use anyhow::{Context as _, Result, ensure};
 use async_channel::Receiver;
 use gpui::{
-    App, AppContext as _, AsyncApp, Entity, QuitMode, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, px, size,
+    App, AppContext as _, AsyncApp, Entity, QuitMode, TitlebarOptions, Window, WindowOptions,
 };
 use stardust_core::protocol::socket_path;
 use stardust_texts::t;
@@ -29,7 +29,8 @@ pub fn run() -> Result<()> {
 }
 
 pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result<()> {
-    settings::Settings::load().language.apply();
+    let settings = settings::Settings::load();
+    settings.language.apply();
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").context(t!(app.no_runtime_dir))?;
     let runtime = PathBuf::from(runtime);
     ensure!(runtime.is_absolute(), t!(app.relative_runtime_dir));
@@ -48,10 +49,9 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
             let clock = model.clone();
             cx.spawn(async move |cx| tick(clock, cx).await).detach();
 
-            let bounds = gpui::Bounds::centered(None, size(px(1480.), px(900.)), cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(1040.), px(620.))),
+                window_bounds: Some(settings.window.bounds(cx)),
+                window_min_size: Some(frame::Frame::min_size()),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Stardust".into()),
                     ..Default::default()

@@ -62,6 +62,7 @@ impl Root {
             }
         })
         .detach();
+        crate::frame::remember(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
