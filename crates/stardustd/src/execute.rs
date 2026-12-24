@@ -132,9 +132,8 @@ pub async fn execute<B: Backend>(
         let base = worktree.base;
         return Ok(Finish::Done { commit: base.clone(), base, diff: DiffStat::default(), summary });
     }
-    let done = git("guardar los cambios")
-        .run(backend.commit(target, &worktree, &task.message))
-        .await?;
+    let done =
+        git("guardar los cambios").run(backend.commit(target, &worktree, &task.message)).await?;
     Ok(Finish::Done { base: worktree.base, commit: done.commit, diff: done.diff, summary })
 }
 
@@ -227,7 +226,8 @@ impl<B: Backend> Runner<'_, B> {
             };
             self.reporter.end(&step, StepStatus::Failed).await;
             let Some((spec, prompt)) = fix.filter(|_| fixes.len() < usize::from(max)) else {
-                let after = if max > 0 { format!(" tras {max} correcciones") } else { String::new() };
+                let after =
+                    if max > 0 { format!(" tras {max} correcciones") } else { String::new() };
                 bail!("la orden terminó con código {code}{after}\n{tail}");
             };
 

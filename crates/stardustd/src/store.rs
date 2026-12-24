@@ -281,11 +281,8 @@ mod tests {
              PRAGMA user_version = 1;",
         )
         .unwrap();
-        db.execute(
-            "INSERT INTO workflows VALUES (4, ?), (6, x'ff00'), (7, '{\"raro\":1}')",
-            [V1],
-        )
-        .unwrap();
+        db.execute("INSERT INTO workflows VALUES (4, ?), (6, x'ff00'), (7, '{\"raro\":1}')", [V1])
+            .unwrap();
     }
 
     #[test]

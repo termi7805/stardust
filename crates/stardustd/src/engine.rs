@@ -13,9 +13,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use stardust_core::{
     Capacity, Delivery, Event, EventKind, NodeId, NodeKind, NodeStatus, StepStatus, ToolStep,
     Workflow, WorkflowId, WorkflowSpec, WorkflowStatus, is_deceptive,
-    protocol::{
-        BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, Reply, ServerMessage, System,
-    },
+    protocol::{BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, Reply, ServerMessage, System},
     ready_nodes,
 };
 use stardust_runtime::{github::PullRequest, run::RunEvent};
@@ -171,8 +169,7 @@ impl<B: Backend> Engine<B> {
         tx: mpsc::Sender<Msg>,
     ) -> Self {
         let Saved { records, events, running, next_workflow, next_event, warnings } = saved;
-        let mut records: BTreeMap<_, _> =
-            records.into_iter().map(|r| (r.workflow.id, r)).collect();
+        let mut records: BTreeMap<_, _> = records.into_iter().map(|r| (r.workflow.id, r)).collect();
 
         let completed: Vec<_> = records
             .values()
@@ -370,7 +367,8 @@ impl<B: Backend> Engine<B> {
         spawn_local(async move {
             let target = Target { repo: spec.repo.clone(), base: spec.base_branch.clone() };
             let result = guard(limited(READ_LIMIT, "abrir el repositorio", async move {
-                let repo = target.repo.canonicalize().context("no se puede abrir el repositorio")?;
+                let repo =
+                    target.repo.canonicalize().context("no se puede abrir el repositorio")?;
                 backend.head(&Target { repo: repo.clone(), ..target }).await?;
                 Ok(repo)
             }));
