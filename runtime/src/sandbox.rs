@@ -509,6 +509,9 @@ impl Sandbox {
             .arg(format!("--description=Stardust {}", self.unit))
             .arg(format!("--property=MemoryMax={memory_mb}M"))
             .arg("--property=MemorySwapMax=0")
+            // Si algo se pasa del tope muere solo ese proceso, y el agente puede seguir. Con el valor
+            // por defecto caería todo y el escritorio avisaría de que el equipo no tiene memoria.
+            .arg("--property=OOMPolicy=continue")
             .arg(format!("--property=TasksMax={max_tasks}"))
             .arg("--property=KillSignal=SIGKILL")
             // Respaldo por si el daemon muere sin poder limpiar.
