@@ -201,6 +201,16 @@ impl WorkflowSpec {
         Ok(())
     }
 
+    /// Fija el modelo de todos los agentes; `None` deja el predeterminado de Claude Code.
+    pub fn with_model(mut self, choice: Option<&str>) -> Self {
+        for node in &mut self.nodes {
+            if let NodeKind::Agent { model, .. } = &mut node.kind {
+                *model = choice.map(Into::into);
+            }
+        }
+        self
+    }
+
     /// Flujo por defecto: planificar → implementar → verificar → aprobar.
     pub fn standard(
         name: &str,
