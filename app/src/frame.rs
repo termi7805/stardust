@@ -41,6 +41,16 @@ impl Frame {
         }
     }
 
+    pub fn settle(self, window: &Window) {
+        if self.maximized {
+            window.on_next_frame(|window, _| {
+                if !window.is_maximized() {
+                    window.zoom_window();
+                }
+            });
+        }
+    }
+
     fn after(self, now: WindowBounds) -> Self {
         match now {
             WindowBounds::Windowed(b) => Self {

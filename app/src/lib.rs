@@ -60,8 +60,9 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
                 icon: assets::app_icon().map(Arc::new),
                 ..Default::default()
             };
-            let window = cx.open_window(options, |window, cx| {
+            let window = cx.open_window(options, move |window, cx| {
                 let root = cx.new(|cx| ui::Root::new(model, window, cx));
+                settings.window.settle(window);
                 on_open(window, cx);
                 root
             });
