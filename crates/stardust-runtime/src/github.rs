@@ -147,7 +147,7 @@ pub async fn open_pull_request_with(
 /// aplicar dos veces.
 fn neutralize_markdown(text: &str) -> String {
     static ENTITY: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("&(#[0-9xX]|[A-Za-z][A-Za-z0-9]*;)").unwrap());
+        LazyLock::new(|| Regex::new("&(#[0-9]|#[xX][0-9A-Fa-f]|[A-Za-z][A-Za-z0-9]*;)").unwrap());
     let escaped = ENTITY.replace_all(text, |found: &regex::Captures| {
         // Estas se convierten una sola vez, y en un carácter inofensivo.
         if ["amp;", "lt;", "gt;", "quot;"].contains(&&found[1]) {
@@ -359,5 +359,6 @@ mod tests {
         let safe = "&amp;#x40;ana &amp;#64ana &amp;commat;ana\nfixes &amp;num;5 a && b &lt;x&gt;";
         assert_eq!(neutralize_markdown(hidden), safe);
         assert_eq!(neutralize_markdown(safe), safe);
+        assert_eq!(neutralize_markdown("&self &#x &#; ?a=1&b=2"), "&self &#x &#; ?a=1&b=2");
     }
 }
