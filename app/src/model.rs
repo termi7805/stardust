@@ -42,7 +42,6 @@ impl Changes {
     pub const DIFF: Self = Self(1 << 5);
     pub const LOG: Self = Self(1 << 6);
     pub const NOTICE: Self = Self(1 << 7);
-    pub const MEMORY: Self = Self(1 << 10);
     pub const CLOCK: Self = Self(1 << 9);
 
     pub const SESSIONS: Self = Self(1 << 11);
@@ -452,7 +451,7 @@ impl Model {
                     events.into_iter().for_each(|e| self.push_event(e));
                     self.system = Some(system);
                     self.changes |= Changes::JOBS | Changes::EVENTS;
-                    self.changes |= Changes::SYSTEM | Changes::MEMORY;
+                    self.changes |= Changes::SYSTEM;
                     self.reconcile();
                 }
                 Ok(_) => self.fail(live!(link.unexpected_reply)),
@@ -537,9 +536,6 @@ impl Model {
                 let old = self.system.replace(system).unwrap_or(system);
                 if (System { available_mb: system.available_mb, ..old }) != system {
                     self.changes |= Changes::SYSTEM;
-                }
-                if old.available_mb * 10 / 1024 != system.available_mb * 10 / 1024 {
-                    self.changes |= Changes::MEMORY;
                 }
             }
         }
@@ -1546,17 +1542,15 @@ mod tests {
     }
 
     #[test]
-    fn free_memory_does_not_repaint_everything() {
+    fn free_memory_repaints_nothing() {
         let (mut model, _rx) = model(at_gate("aaa1"));
         let system = |system, model: &mut Model| {
             model.take_changes();
             model.receive(Incoming::Message(ServerMessage::System { system }));
             model.take_changes()
         };
-        assert!(system(System { available_mb: 3, ..SYSTEM }, &mut model).is_empty());
-        let more = System { available_mb: 2000, ..SYSTEM };
-        assert_eq!(system(more, &mut model), Changes::MEMORY);
-        assert_eq!(system(System { running_nodes: 1, ..more }, &mut model), Changes::SYSTEM);
+        assert!(system(System { available_mb: 2000, ..SYSTEM }, &mut model).is_empty());
+        assert_eq!(system(System { running_nodes: 1, ..SYSTEM }, &mut model), Changes::SYSTEM);
     }
 
     #[test]

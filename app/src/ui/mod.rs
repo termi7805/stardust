@@ -10,6 +10,7 @@ mod home;
 mod input;
 mod job;
 mod log_view;
+mod monitor;
 mod palette;
 mod phases;
 mod project;

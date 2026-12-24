@@ -11,6 +11,7 @@ mod settings;
 mod text;
 mod theme;
 mod ui;
+mod usage;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 

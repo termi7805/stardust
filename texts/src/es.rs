@@ -378,10 +378,17 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         connecting_short = "Conectando";
         needs_restart = "Falta reiniciar";
         offline = "Sin conexión";
-        memory(free, total) = "RAM libre {free} de {total}";
         working(n) = "Agentes trabajando: {n}";
         idle = "En marcha, sin agentes trabajando";
         busy(n) = match n { 1 => "En marcha, con {n} agente trabajando", _ => "En marcha, con {n} agentes trabajando" };
+    }
+
+    monitor {
+        title = "Monitor";
+        cpu = "CPU";
+        ram = "RAM";
+        agents = "Agentes";
+        of(used, total) = "{used} de {total}";
     }
 
     settings {

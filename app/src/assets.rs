@@ -33,6 +33,7 @@ impl AssetSource for Assets {
             "home" => include_bytes!("../icons/home.svg"),
             "work" => include_bytes!("../icons/work.svg"),
             "settings" => include_bytes!("../icons/settings.svg"),
+            "monitor" => include_bytes!("../icons/monitor.svg"),
             "more" => include_bytes!("../icons/more.svg"),
             "archive" => include_bytes!("../icons/archive.svg"),
             "trash" => include_bytes!("../icons/trash.svg"),

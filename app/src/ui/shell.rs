@@ -13,6 +13,7 @@ use super::{
     dock::Dock,
     home::Home,
     job::JobView,
+    monitor::Monitor,
     palette::{Palette, Picked},
     project::ProjectView,
     session::SessionView,
@@ -27,7 +28,6 @@ use super::{
 use crate::{
     client::Status,
     model::{Changes, Model, Notice, View},
-    text,
     theme::*,
 };
 
@@ -416,12 +416,13 @@ impl Render for TopBar {
 
 struct StatusBar {
     model: Entity<Model>,
+    monitor: Entity<Monitor>,
 }
 
 impl StatusBar {
     fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::SYSTEM | Changes::MEMORY | Changes::SESSIONS, cx);
-        Self { model }
+        watch(&model, Changes::SYSTEM | Changes::SESSIONS, cx);
+        Self { model, monitor: cx.new(|_| Monitor::default()) }
     }
 }
 
@@ -429,18 +430,14 @@ impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let working = model.agents_working();
-        let system = model.system.map(|s| {
-            let free = text::gigabytes(s.available_mb);
-            let ram = t!(service.memory, free = free, total = text::gigabytes(s.total_mb));
-            (t!(service.working, n = working), ram)
-        });
+        let agents = model.system.map(|_| t!(service.working, n = working));
         div()
             .size_full()
             .pl_2()
-            .pr_4()
+            .pr_2()
             .flex()
             .items_center()
-            .gap_4()
+            .gap_2()
             .text_size(SMALL)
             .text_color(COLOR_SYNTAX_COMMENT)
             .child(
@@ -455,6 +452,7 @@ impl Render for StatusBar {
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleEvents), cx)),
             )
             .child(div().flex_1())
-            .when_some(system, |d, (agents, ram)| d.child(agents).child(ram))
+            .children(agents)
+            .child(self.monitor.clone())
     }
 }
