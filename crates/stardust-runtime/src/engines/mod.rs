@@ -7,9 +7,16 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use stardust_core::{Backend, Engine, StepStatus};
 
-use crate::{run::RunEvent, sandbox::Tools, text};
+use crate::{
+    run::RunEvent,
+    sandbox::{Program, Tools},
+    text,
+};
 
+mod antigravity;
 mod claude;
+mod codex;
+mod opencode;
 
 /// El daemon guarda los pasos en memoria; los siguientes solo aparecen en el log.
 const MAX_STEPS: usize = 2000;
@@ -32,13 +39,36 @@ pub struct Launch {
 
 /// Prepara la herramienta. Falla con un motivo comprensible si no hay sesión.
 pub fn launch(tools: &Tools, engine: &Engine, prompt: &str) -> Result<Launch> {
-    let program = tools.program(engine.backend);
-    ensure!(program.path.exists(), "{} no está instalado", engine.backend.label());
+    let program = installed(tools, engine.backend)?;
     let model = engine.model.as_deref();
     match engine.backend {
         Backend::Claude => claude::launch(&program.session, &tools.home, model, prompt),
-        other => bail!("{} aún no está disponible", other.label()),
+        Backend::Codex => codex::launch(&program.session, model, prompt),
+        Backend::Opencode => opencode::launch(&program.session, model, prompt),
+        Backend::Antigravity => antigravity::launch(&program.session, model, prompt),
     }
+}
+
+/// Comprueba que la herramienta está instalada y con sesión.
+pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
+    if backend == Backend::Opencode {
+        // Con varios proveedores hace falta elegir modelo, pero se puede usar.
+        opencode::providers(&installed(tools, backend)?.session)?;
+    } else {
+        launch(tools, &Engine { backend, model: None }, "")?;
+    }
+    Ok(())
+}
+
+fn installed(tools: &Tools, backend: Backend) -> Result<&Program> {
+    let program = tools.program(backend);
+    ensure!(program.path.exists(), "{} no está instalado", backend.label());
+    Ok(program)
+}
+
+/// Las herramientas sin una opción para esto lo reciben al principio de la tarea.
+fn with_place(prompt: &str) -> String {
+    format!("{PLACE}\n\n{prompt}")
 }
 
 /// Lee un fichero de sesión en JSON. Los errores nunca citan su contenido.
@@ -72,6 +102,10 @@ impl Progress {
         if let Some(model) = model.as_str() {
             self.say(&format!("modelo: {}", text::one_line(model, 100)));
         }
+    }
+
+    fn is_open(&self, id: &str) -> bool {
+        self.open.contains(&text::one_line(id, 100))
     }
 
     fn start(&mut self, id: &str, tool: &str, input: &Value) {
@@ -137,7 +171,10 @@ pub struct Stream {
 impl Stream {
     pub fn new(backend: Backend) -> Self {
         let parser: Box<dyn Parser> = match backend {
-            _ => Box::new(claude::Events::default()),
+            Backend::Claude => Box::new(claude::Events::default()),
+            Backend::Codex => Box::new(codex::Events::default()),
+            Backend::Opencode => Box::new(opencode::Events::default()),
+            Backend::Antigravity => Box::new(antigravity::Events::default()),
         };
         Self { backend, parser, progress: Progress::default() }
     }
@@ -186,7 +223,9 @@ fn explain(backend: Backend, error: &str) -> String {
         "model is not supported",
     ]) {
         format!("{name} no reconoce el modelo elegido: ")
-    } else if code("429") || has(&["usage limit", "rate limit", "quota", "resource_exhausted"]) {
+    } else if code("429")
+        || has(&["usage limit", "hit your limit", "rate limit", "quota", "resource_exhausted"])
+    {
         format!("{name} ha llegado a su límite de uso: ")
     } else if code("401")
         || has(&[
@@ -229,4 +268,35 @@ fn detail(input: &Value) -> String {
 
 fn sum(usage: &Value, keys: &[&str]) -> u64 {
     keys.iter().filter_map(|key| usage[key].as_u64()).fold(0, u64::saturating_add)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Resultado, log y cambios de una grabación.
+    pub fn replay(
+        backend: Backend,
+        lines: &str,
+        code: Option<i32>,
+    ) -> (Result<String>, String, Vec<RunEvent>) {
+        let mut stream = Stream::new(backend);
+        let (mut log, mut events) = (String::new(), vec![]);
+        for line in lines.lines() {
+            let (text, new) = stream.line(line.as_bytes());
+            log.push_str(&text);
+            events.extend(new);
+        }
+        (stream.outcome(code, &log), log, events)
+    }
+
+    pub fn steps(events: &[RunEvent]) -> Vec<String> {
+        let step = |event: &RunEvent| match event {
+            RunEvent::StepStarted { tool, .. } => Some(format!("+{tool}")),
+            RunEvent::StepEnded { status: StepStatus::Ok, .. } => Some("ok".into()),
+            RunEvent::StepEnded { .. } => Some("mal".into()),
+            _ => None,
+        };
+        events.iter().filter_map(step).collect()
+    }
 }

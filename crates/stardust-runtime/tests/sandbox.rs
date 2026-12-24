@@ -13,9 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use stardust_core::StepStatus;
+use stardust_core::{Backend, Engine, StepStatus};
 use stardust_runtime::{
-    Program, Tools, cleanup_stale,
+    Program, Tools,
+    backends::available_with,
+    cleanup_stale,
     git::Repo,
     run::{Job, Limits, Outcome, RunEvent, RunRequest, read_log, run_with},
 };
@@ -73,8 +75,14 @@ impl Fixture {
         };
         let mut tools = Tools::detect().unwrap();
         // Ni el Claude ni las credenciales reales intervienen en las pruebas.
-        tools.claude =
-            Program { path: base.join("claude-falso"), session: base.join("credenciales.json") };
+        let fake = |name: &str| Program {
+            path: base.join(format!("{name}-falso")),
+            session: base.join(format!("{name}-sesion")),
+        };
+        tools.claude = fake("claude");
+        tools.codex = fake("codex");
+        tools.opencode = fake("opencode");
+        tools.antigravity = fake("agy");
         tools.runtime_dir = base.join("run");
         fs::create_dir(&tools.runtime_dir).unwrap();
         Self { _dir: dir, tools, request }
@@ -617,4 +625,85 @@ E"#,
     assert!(f.log().contains("[evento demasiado largo, omitido]"));
     let total = start.elapsed();
     assert!(late < total / 2, "bloqueado {late:?} de {total:?}");
+}
+
+/// Las cuatro herramientas pasan por el mismo sandbox, con su sesión reducida y nada más. Son
+/// programas falsos: ninguna prueba usa las de verdad.
+#[tokio::test]
+async fn every_engine_runs_in_the_sandbox() {
+    let session = |f: &Fixture, backend| match backend {
+        Backend::Claude => f.tools.claude.clone(),
+        Backend::Codex => f.tools.codex.clone(),
+        Backend::Opencode => f.tools.opencode.clone(),
+        Backend::Antigravity => f.tools.antigravity.clone(),
+    };
+    for (backend, content, inside, answer) in [
+        (
+            Backend::Codex,
+            r#"{"tokens":{"access_token":"ACCESO","refresh_token":"RENOVAR"}}"#,
+            "~/.codex/auth.json",
+            r#"{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"TEXTO"}}
+{"type":"turn.completed","usage":{}}"#,
+        ),
+        (
+            Backend::Opencode,
+            r#"{"a":{"type":"oauth","access":"ACCESO","refresh":"RENOVAR"},"b":{"type":"api","key":"AJENA"}}"#,
+            "~/.local/share/opencode/auth.json",
+            r#"{"type":"text","part":{"text":"TEXTO"}}"#,
+        ),
+        (
+            Backend::Antigravity,
+            r#"{"token":{"access_token":"ACCESO","refresh_token":"RENOVAR"},"auth_method":"consumer"}"#,
+            "~/.gemini/antigravity-cli/antigravity-oauth-token",
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"TEXTO"}}"#,
+        ),
+    ] {
+        for (may_ask, expected) in
+            [(true, Outcome::Asks(vec!["¿Cuál?".into()])), (false, Outcome::Done(String::new()))]
+        {
+            let mut f = Fixture::command("").await;
+            let engine = Engine { backend, model: Some("a/modelo".into()) };
+            f.request.job = Job::Agent { prompt: "haz algo".into(), engine, may_ask };
+            let program = session(&f, backend);
+            let text = answer.replace("TEXTO", r#"<preguntas>\n[\"¿Cuál?\"]\n</preguntas>"#);
+            let script = format!(
+                "#!/bin/sh\ncat > entrada; printf '%s\\n' \"$@\" > args; cat {inside} > sesion\n\
+                 ls -A ~ > casa; cat <<'FIN'\n{text}\nFIN\n"
+            );
+            fs::write(&program.path, script).unwrap();
+            fs::set_permissions(&program.path, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(&program.session, content).unwrap();
+
+            let outcome = f.run_with(CancellationToken::new()).await.0.unwrap();
+            match (&expected, &outcome) {
+                // Sin permiso para preguntar, el bloque es texto como otro cualquiera.
+                (Outcome::Done(_), Outcome::Done(text)) => assert!(text.contains("<preguntas>")),
+                _ => assert_eq!(outcome, expected),
+            }
+            let read = |name: &str| fs::read_to_string(f.request.worktree.join(name)).unwrap();
+            assert!(read("entrada").contains("haz algo"));
+            assert_eq!(read("entrada").contains("<preguntas>"), may_ask);
+            assert!(read("args").lines().any(|a| a == "--model=a/modelo"), "{}", read("args"));
+            let copy = read("sesion");
+            assert!(copy.contains("ACCESO"), "{copy}");
+            assert!(!copy.contains("RENOVAR") && !copy.contains("AJENA"), "{copy}");
+            assert!(!read("casa").contains(".claude"));
+            assert_eq!(f.leftovers(), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn availability_explains_what_is_missing() {
+    let f = Fixture::agent("").await;
+    let problems = available_with(&f.tools).await;
+    let problem = |b| problems.iter().find(|i| i.backend == b).unwrap().problem.clone();
+    assert_eq!(problem(Backend::Claude), None);
+    assert_eq!(problem(Backend::Codex).unwrap(), "Codex no está instalado");
+    let agy = &f.tools.antigravity;
+    fs::write(&agy.path, "").unwrap();
+    assert!(problem(Backend::Antigravity).unwrap().contains("no está instalado"));
+    let now = available_with(&f.tools).await;
+    let agy = now.iter().find(|i| i.backend == Backend::Antigravity).unwrap();
+    assert!(agy.problem.as_ref().unwrap().contains("llavero"));
 }

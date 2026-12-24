@@ -24,6 +24,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    ask,
     engines::{self, Stream},
     sandbox::{Quota, Running, SCRIPT, Sandbox, Tools},
     text::{self, Line, Lines},
@@ -150,13 +151,19 @@ async fn execute(
             let stdout = writer.try_clone()?.into();
             (vec!["/bin/sh".into(), SCRIPT.into()], None, Stdio::null(), stdout)
         }
-        Job::Agent { prompt, engine, may_ask: _ } => {
+        Job::Agent { prompt, engine, may_ask } => {
+            let asking = may_ask.then(|| ask::instructions(prompt));
+            let prompt = asking.as_deref().unwrap_or(prompt);
             let launch = engines::launch(tools, engine, prompt)?;
             let path = tools.program(engine.backend).path.canonicalize()?;
             sandbox.agent(&path, &launch)?;
             let args = launch.args.into_iter().map(Into::into);
             let program = [path.into()].into_iter().chain(args).collect();
-            let agent = Agent { input: launch.input, stream: Stream::new(engine.backend) };
+            let agent = Agent {
+                input: launch.input,
+                stream: Stream::new(engine.backend),
+                may_ask: *may_ask,
+            };
             (program, Some(agent), Stdio::piped(), Stdio::piped())
         }
     };
@@ -176,6 +183,7 @@ async fn execute(
 struct Agent {
     input: String,
     stream: Stream,
+    may_ask: bool,
 }
 
 /// Lee la salida hasta que termina el proceso. Siempre drena, aunque el log esté lleno.
@@ -186,6 +194,7 @@ async fn drive(
     log: &mut Log,
     events: &mpsc::Sender<RunEvent>,
 ) -> Result<Outcome> {
+    let may_ask = agent.as_ref().is_some_and(|a| a.may_ask);
     let (input, mut agent) = agent.map(|a| (a.input, a.stream)).unzip();
     let mut json: Pin<Box<dyn AsyncRead + Send>> = match running.child.stdout.take() {
         Some(stdout) => Box::pin(stdout),
@@ -269,8 +278,13 @@ async fn drive(
     let code = running.wait().await.with_context(|| tail.clone())?;
     match (agent, code) {
         (Some(agent), code) => {
-            let summary = agent.outcome(code, &tail)?;
-            Ok(Outcome::Done(text::truncate(text::clean(&summary), MAX_SUMMARY)))
+            let answer = agent.outcome(code, &tail)?;
+            Ok(match if may_ask { ask::parse(&answer)? } else { Outcome::Done(answer) } {
+                Outcome::Done(text) => {
+                    Outcome::Done(text::truncate(text::clean(&text), MAX_SUMMARY))
+                }
+                asks => asks,
+            })
         }
         (None, Some(0)) => Ok(Outcome::Done(tail)),
         (None, Some(code)) if code != KILLED => Ok(Outcome::Failed { code, tail }),
