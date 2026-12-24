@@ -1,5 +1,6 @@
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Window, div, prelude::*, px};
 use stardust_core::Backend;
+use stardust_texts::t;
 
 use super::{
     accounts::{self, Change},
@@ -9,6 +10,8 @@ use super::{
 use crate::{
     client::Status,
     model::{Changes, Model},
+    settings::{Language, Settings},
+    text::live,
     theme::*,
 };
 
@@ -17,6 +20,7 @@ const WIDTH: f32 = 640.;
 pub struct SettingsView {
     model: Entity<Model>,
     confirming: bool,
+    language: Language,
 }
 
 fn line(icon: AnyElement, name: &str, detail: String) -> Div {
@@ -48,7 +52,7 @@ impl SettingsView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::JOBS;
         watch(&model, mask, cx);
-        Self { model, confirming: false }
+        Self { model, confirming: false, language: Settings::load().language }
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
@@ -57,16 +61,37 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn choose(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language = language;
+        language.apply();
+        if let Err(e) = (Settings { language, ..Settings::load() }).save() {
+            act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
+        }
+        cx.refresh_windows();
+    }
+
+    fn languages(&self, cx: &mut Context<Self>) -> Div {
+        let options = [
+            (Language::System, t!(settings.automatic)),
+            (Language::Es, "Español"),
+            (Language::En, "English"),
+        ];
+        card().p_2().flex().gap_1().children(options.map(|(language, label)| {
+            tab(("language", language as usize), label, self.language == language)
+                .on_click(cx.listener(move |this, _, _, cx| this.choose(language, cx)))
+        }))
+    }
+
     fn account(&self, backend: Backend, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
         let known = model.online() && model.backends.is_some();
         let problem = model.problem(backend);
         let login = problem.as_ref().is_some_and(|p| p.contains(" login ")) && known;
         let detail = match &problem {
-            _ if !known => "Comprobando…".to_owned(),
-            None if backend == Backend::Opencode => "Lista, con clave de API".to_owned(),
-            None => "Lista".to_owned(),
-            Some(_) if accounts::tool(backend).is_some() && login => "Sin iniciar sesión".into(),
+            _ if !known => t!(account.checking).to_owned(),
+            None if backend == Backend::Opencode => t!(account.ready_with_key).to_owned(),
+            None => t!(account.ready).to_owned(),
+            Some(_) if accounts::tool(backend).is_some() && login => t!(account.signed_out).into(),
             Some(problem) => problem.replace('`', ""),
         };
         let icon = if known && problem.is_none() {
@@ -76,10 +101,10 @@ impl SettingsView {
         };
         let action = match accounts::tool(backend) {
             Some(_) if login => {
-                Some(("Iniciar sesión", Look::Solid(COLOR_ACCENT_CERENKOV), Change::Login))
+                Some((t!(account.login), Look::Solid(COLOR_ACCENT_CERENKOV), Change::Login))
             }
             Some(_) if known && problem.is_none() => {
-                Some(("Cerrar sesión", Look::Soft, Change::Logout))
+                Some((t!(account.logout), Look::Soft, Change::Logout))
             }
             _ => None,
         };
@@ -98,26 +123,22 @@ impl SettingsView {
             Status::Online => (
                 COLOR_SEMANTIC_VERIFIED,
                 match working {
-                    0 => "En marcha, sin agentes trabajando".to_owned(),
-                    1 => "En marcha, con 1 agente trabajando".to_owned(),
-                    n => format!("En marcha, con {n} agentes trabajando"),
+                    0 => t!(service.idle).to_owned(),
+                    n => t!(service.busy, n = n),
                 },
             ),
-            Status::Connecting => (COLOR_SEMANTIC_CHECKPOINT, "Conectando…".to_owned()),
-            Status::Outdated => (
-                COLOR_SEMANTIC_CHECKPOINT,
-                "Es de una versión anterior a la app. Al reiniciarlo se detienen los agentes que \
-                 estén trabajando"
-                    .to_owned(),
-            ),
-            Status::Offline(reason) => (COLOR_SEMANTIC_FAULT, format!("Sin conexión: {reason}")),
+            Status::Connecting => (COLOR_SEMANTIC_CHECKPOINT, t!(service.connecting).to_owned()),
+            Status::Outdated => (COLOR_SEMANTIC_CHECKPOINT, t!(service.outdated).to_owned()),
+            Status::Offline(reason) => {
+                (COLOR_SEMANTIC_FAULT, t!(service.offline_because, reason = reason))
+            }
         };
         let can = matches!(model.status, Status::Online | Status::Outdated);
         let ask = working > 0 && model.online();
-        let base = line(dot(color).into_any_element(), "Servicio", detail);
+        let base = line(dot(color).into_any_element(), t!(service.name), detail);
         if self.confirming && ask {
             return base
-                .child(button("keep", "Cancelar", Look::Ghost, true).flex_none().on_click(
+                .child(button("keep", t!(common.cancel), Look::Ghost, true).flex_none().on_click(
                     cx.listener(|this, _, _, cx| {
                         this.confirming = false;
                         cx.notify();
@@ -126,7 +147,7 @@ impl SettingsView {
                 .child(
                     button(
                         "restart",
-                        "Detener y reiniciar",
+                        t!(service.stop_and_restart),
                         Look::Solid(COLOR_SEMANTIC_FAULT),
                         true,
                     )
@@ -137,7 +158,7 @@ impl SettingsView {
                     })),
                 );
         }
-        base.child(button("restart", "Reiniciar servicio", Look::Soft, can).flex_none().on_click(
+        base.child(button("restart", t!(service.restart), Look::Soft, can).flex_none().on_click(
             cx.listener(move |this, _, _, cx| {
                 if ask {
                     this.confirming = true;
@@ -154,6 +175,7 @@ impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let accounts = Backend::ALL.map(|b| self.account(b, cx)).into();
         let service = self.service(cx);
+        let languages = self.languages(cx);
         let section = |name: &'static str, note: &'static str, body: Div| {
             div()
                 .flex()
@@ -178,19 +200,13 @@ impl Render for SettingsView {
                         .text_size(px(22.))
                         .line_height(px(30.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Ajustes"),
+                        .child(t!(nav.settings)),
                 )
+                .child(section(t!(settings.language), t!(settings.language_note), languages))
+                .child(section(t!(settings.accounts), t!(settings.accounts_note), lines(accounts)))
                 .child(section(
-                    "Cuentas de los agentes",
-                    "Se abre en una terminal el programa oficial de cada agente, que guarda la \
-                     sesión: Stardust no la lee. Para usar una clave de API, ejecuta stardust \
-                     login claude --api-key (o codex, o agy).",
-                    lines(accounts),
-                ))
-                .child(section(
-                    "Servicio en segundo plano",
-                    "Mantiene las sesiones y los agentes en marcha aunque cierres la ventana. Al \
-                     reiniciarlo, las conversaciones se conservan.",
+                    t!(settings.service),
+                    t!(settings.service_note),
                     lines(vec![service]),
                 )),
         )

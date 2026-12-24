@@ -5,6 +5,7 @@ use gpui::{
     Rgba, ScrollHandle, Stateful, Window, canvas, div, point, prelude::*, px,
 };
 use stardust_core::{EdgeSpec, Job, Node, NodeId, NodeStatus};
+use stardust_texts::t;
 
 use super::{act, phases::*, shell::center_width, watch, widgets::*};
 use crate::{
@@ -148,7 +149,7 @@ impl Dag {
                                         div()
                                             .truncate()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(node.spec.name.clone()),
+                                            .child(phase_name(node)),
                                     )
                                     .child(
                                         div()
@@ -181,8 +182,8 @@ impl Dag {
                             .text_size(SMALL * z)
                             .text_color(COLOR_TEXT_MUTED)
                             .child(match node.attempt {
-                                0 => "sin iniciar".into(),
-                                n => format!("intento {n}"),
+                                0 => t!(graph.not_started).into(),
+                                n => t!(graph.attempt, n = n),
                             })
                             .child(diff_stat(node))
                             .child(node_elapsed(node)),
@@ -196,7 +197,7 @@ impl Render for Dag {
         let model = self.model.clone();
         let model = model.read(cx);
         let Some(wf) = model.active_job().cloned() else {
-            return placeholder("Elige un job para ver su grafo.").into_any_element();
+            return placeholder(t!(graph.choose_job)).into_any_element();
         };
         let selected = model.selected.clone();
         let layout = layout::layout(wf.nodes.iter().map(|n| &n.spec.id), &wf.spec.edges);
@@ -330,7 +331,7 @@ impl Dag {
                 button("zoom-in", "+", Look::Ghost, z < *ZOOM.end())
                     .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(z + 0.1, cx))),
             )
-            .child(button("reset", "Restablecer", Look::Ghost, true).on_click(cx.listener(
+            .child(button("reset", t!(graph.reset), Look::Ghost, true).on_click(cx.listener(
                 |this, _, _, cx| {
                     let active = this.model.read(cx).active;
                     this.moved.retain(|(wf, _), _| Some(*wf) != active);
@@ -339,6 +340,6 @@ impl Dag {
                     cx.notify();
                 },
             )))
-            .child(muted().px_2().child("Doble clic en una fase para abrirla"))
+            .child(muted().px_2().child(t!(graph.help)))
     }
 }

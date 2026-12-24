@@ -18,7 +18,7 @@ use crate::{
     client::{Incoming, Link, SUBSCRIBE_ID, Status},
     diff::DiffText,
     log::LogStore,
-    text::{clean, clean_block, reveal},
+    text::{Live, clean, clean_block, live, reveal},
 };
 
 mod clone;
@@ -105,7 +105,7 @@ pub struct Groups<'a> {
 pub enum DiffState {
     Loading,
     Ready { text: Rc<RefCell<DiffText>>, truncated: bool },
-    Failed(String),
+    Failed(Live),
     Outdated,
 }
 
@@ -140,14 +140,14 @@ pub enum Create {
     #[default]
     Idle,
     Sending,
-    Failed(String),
+    Failed(Live),
     Created,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub error: bool,
-    pub text: String,
+    pub text: Live,
 }
 
 enum Pending {
@@ -167,13 +167,13 @@ enum Pending {
     Conversation { session: SessionId },
     Say { session: SessionId, text: String, after: u64 },
     SessionDiff { session: SessionId, commit: String },
-    Action(String),
+    Action(Live),
 }
 
 pub enum Offer {
     Reading,
     Ready(Vec<ModelInfo>),
-    Failed(String),
+    Failed(Live),
 }
 
 struct Unsure {
@@ -186,7 +186,7 @@ pub struct Branches {
     pub place: Place,
     pub current: Option<String>,
     pub list: Vec<Branch>,
-    pub note: Option<String>,
+    pub note: Option<Live>,
 }
 
 pub struct Model {
@@ -400,21 +400,17 @@ impl Model {
             for (_, pending) in std::mem::take(&mut self.pending) {
                 match pending {
                     Pending::OpenSession => {
-                        self.starting = Create::Failed("se perdió la conexión".into());
+                        self.starting = Create::Failed(live!(link.dropped));
                     }
                     Pending::CreateProject => {
-                        self.creating = Create::Failed("se perdió la conexión".into());
+                        self.creating = Create::Failed(live!(link.dropped));
                         self.changes |= Changes::PROJECTS;
                     }
                     Pending::Say { session, text, after } => {
                         self.unsent.push((session, text.clone()));
                         self.unsure.push(Unsure { session, text, after });
                         self.changes |= Changes::TALK;
-                        self.fail(
-                            "Se cortó la conexión al enviar. Conservo tu mensaje en la caja y, al \
-                             volver, compruebo si llegó."
-                                .into(),
-                        );
+                        self.fail(live!(toast.dropped_while_sending));
                     }
                     Pending::CloneProject => self.clone_lost(),
                     _ => continue,
@@ -428,7 +424,7 @@ impl Model {
             if let Some(diff) = &mut self.diff
                 && let DiffState::Loading = diff.state
             {
-                diff.state = DiffState::Failed("se perdió la conexión".into());
+                diff.state = DiffState::Failed(live!(link.dropped));
             }
         }
         self.status = status;
@@ -461,12 +457,12 @@ impl Model {
                     self.changes |= Changes::SYSTEM | Changes::MEMORY;
                     self.reconcile();
                 }
-                Ok(_) => self.fail("respuesta inesperada de stardustd".into()),
-                Err(e) => self.fail(clean(&e, LINE_CHARS)),
+                Ok(_) => self.fail(live!(link.unexpected_reply)),
+                Err(e) => self.fail(clean(&e, LINE_CHARS).into()),
             },
             ServerMessage::Reply { id, result } => {
                 if let Some(pending) = self.pending.remove(&id) {
-                    self.reply(pending, result.map_err(|e| clean(&e, LINE_CHARS)));
+                    self.reply(pending, result.map_err(|e| clean(&e, LINE_CHARS).into()));
                 }
             }
             ServerMessage::Job { job } => {
@@ -638,14 +634,14 @@ impl Model {
         }
     }
 
-    fn reply(&mut self, pending: Pending, result: Result<Reply, String>) {
+    fn reply(&mut self, pending: Pending, result: Result<Reply, Live>) {
         match pending {
             Pending::Approve { node } => match result {
-                Ok(_) => self.inform("Aprobado".into()),
+                Ok(_) => self.inform(live!(toast.approved)),
                 Err(e) => {
                     self.approving.retain(|(key, _)| *key != node);
                     self.changes |= Changes::DIFF;
-                    self.fail(format!("No se ha aprobado: {e}"));
+                    self.fail(live!(toast.not_approved, error = e));
                 }
             },
             Pending::Diff { node, commit } => {
@@ -662,7 +658,7 @@ impl Model {
                         text: Rc::new(RefCell::new(DiffText::parse(&text))),
                         truncated,
                     },
-                    Ok(_) => DiffState::Failed("respuesta inesperada de stardustd".into()),
+                    Ok(_) => DiffState::Failed(live!(link.unexpected_reply)),
                     Err(e) => DiffState::Failed(e),
                 };
                 self.changes |= Changes::DIFF;
@@ -670,7 +666,7 @@ impl Model {
             Pending::Log { source, start } => {
                 let lines = match result {
                     Ok(Reply::Log { start, total, lines }) => Ok((start, total, lines)),
-                    Ok(_) => Err("respuesta inesperada de stardustd".into()),
+                    Ok(_) => Err(live!(link.unexpected_reply)),
                     Err(e) => Err(e),
                 };
                 if self.log.receive(&source, start, lines) {
@@ -678,19 +674,19 @@ impl Model {
                 }
             }
             Pending::Answer { node } => match result {
-                Ok(_) => self.inform("Respuesta enviada: la fase vuelve a la cola".into()),
+                Ok(_) => self.inform(live!(toast.answered)),
                 Err(e) => {
                     self.answering.retain(|key| *key != node);
                     self.changes |= Changes::JOBS;
-                    self.fail(format!("No se ha enviado la respuesta: {e}"));
+                    self.fail(live!(toast.not_answered, error = e));
                 }
             },
             Pending::Discard { job } => match result {
-                Ok(_) => self.inform("Job descartado".into()),
+                Ok(_) => self.inform(live!(toast.discarded)),
                 Err(e) => {
                     self.discarding.retain(|id| *id != job);
                     self.changes |= Changes::JOBS;
-                    self.fail(format!("No se ha descartado: {e}"));
+                    self.fail(live!(toast.not_discarded, error = e));
                 }
             },
             Pending::OpenSession => {
@@ -699,7 +695,7 @@ impl Model {
                         self.open_session(session);
                         Create::Created
                     }
-                    Ok(_) => Create::Failed("respuesta inesperada de stardustd".into()),
+                    Ok(_) => Create::Failed(live!(link.unexpected_reply)),
                     Err(e) => Create::Failed(e),
                 };
                 self.changes |= Changes::SESSIONS;
@@ -710,7 +706,7 @@ impl Model {
                         self.show(View::Project(project));
                         Create::Created
                     }
-                    Ok(_) => Create::Failed("respuesta inesperada de stardustd".into()),
+                    Ok(_) => Create::Failed(live!(link.unexpected_reply)),
                     Err(e) => Create::Failed(e),
                 };
                 self.changes |= Changes::PROJECTS;
@@ -725,7 +721,7 @@ impl Model {
                     Ok(Reply::Branches { current, branches }) => {
                         (shown.current, shown.list, shown.note) = (current, branches, None);
                     }
-                    Ok(_) => shown.note = Some("respuesta inesperada de stardustd".into()),
+                    Ok(_) => shown.note = Some(live!(link.unexpected_reply)),
                     Err(e) => shown.note = Some(e),
                 }
                 self.changes |= Changes::SESSIONS;
@@ -738,8 +734,8 @@ impl Model {
                     self.backends = Some(backends);
                     self.changes |= Changes::SESSIONS;
                 }
-                Ok(_) => self.fail("respuesta inesperada de stardustd".into()),
-                Err(e) => self.fail(format!("No se sabe qué agentes están listos: {e}")),
+                Ok(_) => self.fail(live!(link.unexpected_reply)),
+                Err(e) => self.fail(live!(toast.unknown_agents, error = e)),
             },
             Pending::Models { backend } => {
                 let offer = match result {
@@ -749,8 +745,8 @@ impl Model {
                         }
                         Offer::Ready(models)
                     }
-                    Ok(_) => Offer::Failed("respuesta inesperada de stardustd".into()),
-                    Err(e) => Offer::Failed(clean(&e, LINE_CHARS)),
+                    Ok(_) => Offer::Failed(live!(link.unexpected_reply)),
+                    Err(e) => Offer::Failed(e),
                 };
                 self.models.insert(backend, offer);
                 self.changes |= Changes::SESSIONS;
@@ -780,7 +776,7 @@ impl Model {
                         open.conversation = Some(conversation);
                         self.changes |= Changes::TALK;
                     }
-                    Ok(_) => self.fail("respuesta inesperada de stardustd".into()),
+                    Ok(_) => self.fail(live!(link.unexpected_reply)),
                     Err(e) => self.fail(e),
                 }
             }
@@ -788,7 +784,7 @@ impl Model {
                 if let Err(e) = result {
                     self.unsent.push((session, text));
                     self.changes |= Changes::TALK;
-                    self.fail(format!("No se ha enviado: {e}"));
+                    self.fail(live!(toast.not_sent, error = e));
                 }
             }
             Pending::SessionDiff { session, commit } => {
@@ -804,8 +800,8 @@ impl Model {
                         self.changes |= Changes::TALK;
                         self.read_session_diff();
                     }
-                    Ok(_) => self.fail("respuesta inesperada de stardustd".into()),
-                    Err(e) => self.fail(format!("No se pueden leer los cambios: {e}")),
+                    Ok(_) => self.fail(live!(link.unexpected_reply)),
+                    Err(e) => self.fail(live!(toast.unreadable_changes, error = e)),
                 }
             }
             Pending::Quiet => {
@@ -820,7 +816,7 @@ impl Model {
         }
     }
 
-    fn request(&mut self, command: Command, pending: Pending) -> Result<(), String> {
+    fn request(&mut self, command: Command, pending: Pending) -> Result<(), Live> {
         let id = self.next_id;
         self.link.send(id, command)?;
         self.next_id += 1;
@@ -828,18 +824,18 @@ impl Model {
         Ok(())
     }
 
-    fn action(&mut self, command: Command, done: impl Into<String>) {
-        if let Err(e) = self.request(command, Pending::Action(done.into())) {
+    fn action(&mut self, command: Command, done: Live) {
+        if let Err(e) = self.request(command, Pending::Action(done)) {
             self.fail(e);
         }
     }
 
-    pub fn inform(&mut self, text: String) {
+    pub fn inform(&mut self, text: Live) {
         self.notice = Some(Notice { error: false, text });
         self.changes |= Changes::NOTICE;
     }
 
-    pub fn fail(&mut self, text: String) {
+    pub fn fail(&mut self, text: Live) {
         self.notice = Some(Notice { error: true, text });
         self.changes |= Changes::NOTICE;
     }
@@ -931,7 +927,7 @@ impl Model {
             return;
         }
         if self.branches.as_ref().is_none_or(|b| b.place != place) {
-            let note = Some("Buscando las ramas…".into());
+            let note = Some(live!(toast.reading_branches));
             self.branches =
                 Some(Branches { place: place.clone(), current: None, list: vec![], note });
         }
@@ -955,13 +951,13 @@ impl Model {
     }
 
     pub fn update_project(&mut self, project: ProjectId, name: String, defaults: ProjectDefaults) {
-        self.action(Command::UpdateProject { project, name, defaults }, "Proyecto guardado");
+        self.action(Command::UpdateProject { project, name, defaults }, live!(toast.project_saved));
     }
 
     pub fn remove_project(&mut self, project: ProjectId) {
         let done = match self.sessions_of(Some(project)).next() {
-            Some(_) => "Proyecto quitado. Sus sesiones siguen, sin proyecto",
-            None => "Proyecto quitado. Su carpeta no se ha tocado",
+            Some(_) => live!(toast.project_removed_keeping_sessions),
+            None => live!(toast.project_removed),
         };
         self.action(Command::RemoveProject { project }, done);
     }
@@ -990,10 +986,9 @@ impl Model {
         let after = known.and_then(|o| o.conversation.as_ref());
         let after = after.map_or(0, |c| c.forgotten + c.entries.len() as u64);
         let sent = self.request(command, Pending::Say { session, text, after });
-        if let Err(e) = &sent {
-            self.fail(format!("No se ha enviado: {e}"));
-        }
-        sent.is_ok()
+        let Err(e) = sent else { return true };
+        self.fail(live!(toast.not_sent, error = e));
+        false
     }
 
     pub fn interrupt(&mut self, session: SessionId) {
@@ -1011,32 +1006,33 @@ impl Model {
         }
         let command = Command::Deliver { worktree: worktree.id, commit: commit.clone(), kind };
         let done = match kind {
-            DeliveryKind::Merge => "Cambios fusionados",
-            DeliveryKind::PullRequest => "Pull request abierto",
+            DeliveryKind::Merge => live!(toast.merged),
+            DeliveryKind::PullRequest => live!(toast.pull_request_open),
         };
         self.action(command, done);
     }
 
     pub fn archive_session(&mut self, session: SessionId, archived: bool) {
-        let done = if archived { "Sesión archivada" } else { "Sesión recuperada" };
+        let done =
+            if archived { live!(toast.session_archived) } else { live!(toast.session_restored) };
         self.action(Command::ArchiveSession { session, archived }, done);
     }
 
     pub fn delete_session(&mut self, session: SessionId) {
-        self.action(Command::DeleteSession { session }, "Conversación borrada");
+        self.action(Command::DeleteSession { session }, live!(toast.conversation_deleted));
     }
 
     pub fn retire_worktree(&mut self, worktree: WorktreeId) {
         let keeps = self.worktree(worktree).is_some_and(Worktree::keeps_work);
         let done = match keeps {
-            true => "Worktree retirado. Sus cambios siguen en la rama",
-            false => "Worktree retirado",
+            true => live!(toast.retired_keeping_branch),
+            false => live!(toast.retired),
         };
         self.action(Command::RetireWorktree { worktree }, done);
     }
 
     pub fn discard_worktree(&mut self, worktree: WorktreeId) {
-        self.action(Command::DiscardWorktree { worktree }, "Cambios descartados");
+        self.action(Command::DiscardWorktree { worktree }, live!(toast.changes_discarded));
     }
 
     pub fn open_job(&mut self, id: JobId) {
@@ -1163,17 +1159,17 @@ impl Model {
     }
 
     pub fn reject(&mut self, (job, node): NodeKey, reason: String) {
-        let done = "Trabajo rechazado";
+        let done = live!(toast.rejected);
         self.action(Command::Reject { job, node, reason }, done);
     }
 
     pub fn retry(&mut self, (job, node): NodeKey) {
-        let done = "La fase vuelve a la cola";
+        let done = live!(toast.requeued);
         self.action(Command::Retry { job, node }, done);
     }
 
     pub fn cancel(&mut self, job: JobId) {
-        self.action(Command::Cancel { job }, "Job detenido");
+        self.action(Command::Cancel { job }, live!(toast.job_stopped));
     }
 
     pub fn resume(&mut self, job: JobId) {
@@ -1209,7 +1205,7 @@ impl Model {
     }
 
     pub fn directive(&mut self, (job, node): NodeKey, text: String) {
-        let done = "Instrucción guardada para el siguiente intento";
+        let done = live!(toast.directive_saved);
         self.action(Command::Directive { job, node, text }, done);
     }
 
@@ -1240,11 +1236,7 @@ impl Model {
     pub fn toggle_running(&mut self) {
         let Some(system) = self.system else { return };
         let running = !system.running;
-        let done = if running {
-            "En marcha"
-        } else {
-            "En pausa: lo que está en marcha termina, pero no empieza nada nuevo"
-        };
+        let done = if running { live!(toast.running) } else { live!(toast.paused) };
         self.action(Command::SetRunning { running }, done);
     }
 

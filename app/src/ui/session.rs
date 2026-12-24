@@ -9,12 +9,19 @@ use stardust_core::{
     DeliveryKind, DeliveryState, Entry, Session, SessionId, SessionStatus, Turn, Worktree,
     WorktreeError, WorktreeId,
 };
+use stardust_texts::t;
 
-use super::{NewSession, act, input::TextInput, shell::center_width, watch, widgets::*};
+use super::{
+    NewSession, act,
+    input::{Hint, TextInput},
+    shell::center_width,
+    watch,
+    widgets::*,
+};
 use crate::{
     diff::{DiffText, LineKind},
     model::{Changes, Model, Shown, github_url},
-    text,
+    text::{self, Live},
     theme::*,
 };
 
@@ -43,7 +50,7 @@ enum Ask {
 impl SessionView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::SESSIONS | Changes::TALK | Changes::STATUS, cx);
-        let input = cx.new(|cx| TextInput::new("Escribe un mensaje…", 10, cx).bare());
+        let input = cx.new(|cx| TextInput::new(|| t!(session.placeholder), 10, cx).bare());
         cx.subscribe_in(&model, window, |this, model, changes, window, cx| {
             if changes.intersects(Changes::TALK) {
                 this.sync(&model.clone(), window, cx);
@@ -138,8 +145,7 @@ impl SessionView {
             .count();
         let shared = match others {
             0 => None,
-            1 => Some("Lo comparte otra sesión".to_owned()),
-            n => Some(format!("Lo comparten otras {n} sesiones")),
+            n => Some(t!(session.shared, n = n)),
         };
         let git = worktree.map(|worktree| {
             let name = worktree.repo.file_name().unwrap_or_default().to_string_lossy();
@@ -155,17 +161,17 @@ impl SessionView {
                     ("branch", "branch"),
                     format!("{} → {}", worktree.branch, worktree.base_branch),
                     worktree.branch.clone(),
-                    "Rama copiada",
+                    || t!(session.branch_copied),
                 ))
                 .child(self.copy(
                     ("worktree", "folder"),
                     short_path(&worktree.path),
                     worktree.path.display().to_string(),
-                    "Ruta del worktree copiada",
+                    || t!(session.path_copied),
                 ))
                 .children(shared.map(text))
         });
-        let more = icon_button("more", "more", "Más opciones", Look::Ghost, true)
+        let more = icon_button("more", "more", t!(session.more), Look::Ghost, true)
             .when(self.menu, |b| b.bg(veil(0.11)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
@@ -214,13 +220,13 @@ impl SessionView {
         (id, icon): (&'static str, &'static str),
         text: String,
         full: String,
-        done: &'static str,
+        done: Hint,
     ) -> Stateful<Div> {
         let model = self.model.clone();
         div()
             .id(id)
             .tab_index(0)
-            .aria_label(done)
+            .aria_label(done())
             .min_w_0()
             .flex()
             .items_center()
@@ -233,7 +239,7 @@ impl SessionView {
             .child(div().min_w_0().truncate().child(text))
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
-                act(&model, cx, |m| m.inform(done.into()));
+                act(&model, cx, |m| m.inform(Live::new(move || done().to_owned())));
             })
     }
 
@@ -275,7 +281,7 @@ impl SessionView {
             .child(option(
                 "same-worktree",
                 "plus",
-                "Nueva sesión en este worktree",
+                t!(session.same_worktree),
                 online && enter,
                 |this, _, place, window, cx| {
                     act(&this.model, cx, |m| m.place = Some(place));
@@ -287,14 +293,14 @@ impl SessionView {
                 true => option(
                     "archive",
                     "archive",
-                    "Recuperar del archivo",
+                    t!(session.unarchive),
                     online,
                     |this, id, _, _, cx| act(&this.model, cx, |m| m.archive_session(id, false)),
                 ),
                 false => option(
                     "archive",
                     "archive",
-                    "Archivar la sesión",
+                    t!(session.archive),
                     online && idle,
                     |this, id, _, _, cx| act(&this.model, cx, |m| m.archive_session(id, true)),
                 ),
@@ -302,7 +308,7 @@ impl SessionView {
             .child(option(
                 "retire",
                 "folder",
-                "Retirar el worktree y conservar la rama",
+                t!(session.retire),
                 online && free && ready,
                 |this, _, place, _, cx| act(&this.model, cx, |m| m.retire_worktree(place)),
             ))
@@ -310,14 +316,14 @@ impl SessionView {
             .child(option(
                 "discard",
                 "alert",
-                "Descartar los cambios…",
+                t!(session.discard),
                 online && free && discards,
                 |this, _, _, _, _| this.asking = Some(Ask::Discard),
             ))
             .child(option(
                 "delete",
                 "trash",
-                "Borrar la conversación…",
+                t!(session.delete),
                 online && idle,
                 |this, _, _, _, _| this.asking = Some(Ask::Delete),
             ))
@@ -329,24 +335,20 @@ impl SessionView {
         let branch = worktree.map(|w| w.branch.as_str()).unwrap_or_default();
         let keeps = worktree.is_some_and(Worktree::keeps_work);
         let (text, action) = match asking {
-            Ask::Delete if keeps => (
-                format!("Se borrará la conversación. Los cambios siguen en la rama {branch}."),
-                "Borrar",
-            ),
-            Ask::Delete => ("Se borrará la conversación.".into(), "Borrar"),
-            Ask::Discard => (
-                format!(
-                    "Se borrarán la carpeta y la rama {branch}, con lo que no hayas entregado."
-                ),
-                "Descartar",
-            ),
+            Ask::Delete if keeps => {
+                (t!(session.delete_keeps, branch = branch), t!(session.delete_confirm))
+            }
+            Ask::Delete => (t!(session.delete_warning).into(), t!(session.delete_confirm)),
+            Ask::Discard => {
+                (t!(worktree.discard_warning, branch = branch), t!(worktree.discard_confirm))
+            }
         };
         let (id, place) = (session.id, session.worktree);
         Some(
             warning(text)
                 .mx_3()
                 .mb_2()
-                .child(button("keep", "Conservar", Look::Soft, true).on_click(cx.listener(
+                .child(button("keep", t!(common.keep), Look::Soft, true).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.asking = None;
                         cx.notify();
@@ -385,8 +387,8 @@ impl SessionView {
         let merged = sent.is_some_and(|d| d.state == DeliveryState::Merged);
         let request = sent.map(|d| {
             let (label, url) = match d.state {
-                DeliveryState::Merged => ("Pull request fusionado", d.result.clone()),
-                _ => ("Ver el pull request", d.result.clone()),
+                DeliveryState::Merged => (t!(session.pull_request_merged), d.result.clone()),
+                _ => (t!(session.see_pull_request), d.result.clone()),
             };
             let icon = glyph("link", 14., COLOR_TEXT_PRIMARY);
             button("see-pr", "", Look::Soft, true)
@@ -408,7 +410,7 @@ impl SessionView {
                 },
             ))
         };
-        let merge = format!("Fusionar en {}", worktree.base_branch);
+        let merge = t!(session.merge, branch = worktree.base_branch);
         let actions = div()
             .flex_none()
             .p_3()
@@ -425,7 +427,7 @@ impl SessionView {
             }))
             .children(request)
             .when(sent.is_none(), |d| {
-                let label = "Abrir pull request".into();
+                let label = t!(session.open_pull_request).into();
                 d.child(deliver("pr", label, Look::Soft, DeliveryKind::PullRequest))
             })
             .when(!merged, |d| {
@@ -462,15 +464,13 @@ impl SessionView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Cambios"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(t!(changes.title)))
                         .child(muted().child(title)),
                 )
-                .children(warnings.into_iter().take(4).map(warn))
-                .when(*truncated, |d| {
-                    d.child(warn(
-                        "Son demasiados para verlos enteros: aquí no se pueden entregar.".into(),
-                    ))
-                })
+                .children(
+                    warnings.into_iter().take(4).map(|(file, w)| warn(format!("{file}: {}", w()))),
+                )
+                .when(*truncated, |d| d.child(warn(t!(changes.too_many).into())))
                 .child(div().flex_1().min_h_0().child(rows.size_full()))
                 .child(actions),
         )
@@ -481,14 +481,14 @@ impl SessionView {
         let (online, ready) = (model.online(), can_write(model, session));
         let id = session.id;
         let action = if session.status == SessionStatus::Working {
-            icon_button("stop", "stop", "Parar", Look::Soft, online).on_click(cx.listener(
+            icon_button("stop", "stop", t!(session.stop), Look::Soft, online).on_click(cx.listener(
                 move |this, _, window, cx| {
                     act(&this.model, cx, |m| m.interrupt(id));
                     this.focus_input(window, cx);
                 },
             ))
         } else {
-            icon_button("send", "send", "Enviar", Look::Solid(COLOR_ACCENT_CERENKOV), ready)
+            icon_button("send", "send", t!(session.send), Look::Solid(COLOR_ACCENT_CERENKOV), ready)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.send(cx);
                     this.focus_input(window, cx);
@@ -507,11 +507,11 @@ fn can_write(model: &Model, session: &Session) -> bool {
 fn turn_end(turn: &Turn) -> Option<Div> {
     let end = turn.ended.as_ref()?;
     let (icon, label, color) = match end.status {
-        SessionStatus::Stopped => ("stop", "Parado", COLOR_SYNTAX_COMMENT),
-        SessionStatus::Failed => ("alert", "Ha fallado", COLOR_SEMANTIC_FAULT),
-        SessionStatus::Limit => ("alert", "Sin uso disponible", COLOR_SEMANTIC_CHECKPOINT),
+        SessionStatus::Stopped => ("stop", t!(turn.stopped), COLOR_SYNTAX_COMMENT),
+        SessionStatus::Failed => ("alert", t!(turn.failed), COLOR_SEMANTIC_FAULT),
+        SessionStatus::Limit => ("alert", t!(turn.limit), COLOR_SEMANTIC_CHECKPOINT),
         SessionStatus::Done | SessionStatus::Working => {
-            ("check", "Terminado", COLOR_SEMANTIC_VERIFIED)
+            ("check", t!(turn.done), COLOR_SEMANTIC_VERIFIED)
         }
     };
     let took = text::duration(end.at.saturating_sub(turn.started_at));
@@ -631,12 +631,12 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
 
 fn verb(tool: &str) -> &str {
     match tool {
-        "Read" => "Lee",
-        "Edit" | "MultiEdit" => "Edita",
-        "Write" => "Escribe",
-        "Bash" => "Ejecuta",
-        "Grep" | "Glob" => "Busca",
-        "WebFetch" | "WebSearch" => "Consulta",
+        "Read" => t!(tool.read),
+        "Edit" | "MultiEdit" => t!(tool.edit),
+        "Write" => t!(tool.write),
+        "Bash" => t!(tool.run),
+        "Grep" | "Glob" => t!(tool.search),
+        "WebFetch" | "WebSearch" => t!(tool.fetch),
         other => other,
     }
 }
@@ -767,7 +767,7 @@ impl Render for SessionView {
         let whole = self.model.clone();
         let model = whole.read(cx);
         let Some((session, open)) = model.open_one() else {
-            return div().size_full().child(placeholder("Leyendo la sesión…"));
+            return div().size_full().child(placeholder(t!(session.reading)));
         };
         let session = session.clone();
         let worktree = model.worktree(session.worktree).cloned();

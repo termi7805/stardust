@@ -2,10 +2,31 @@ use std::{env, fs, io, os::unix::fs::OpenOptionsExt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use stardust_core::{Engine, ProjectId};
+use stardust_texts::{Lang, set_lang};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    #[default]
+    System,
+    Es,
+    En,
+}
+
+impl Language {
+    pub fn apply(self) {
+        set_lang(match self {
+            Self::System => Lang::system(),
+            Self::Es => Lang::Es,
+            Self::En => Lang::En,
+        });
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub language: Language,
     pub repo: String,
     pub project: Option<ProjectId>,
     pub recent: Vec<String>,

@@ -1,3 +1,4 @@
+use stardust_texts::t;
 use std::ops::Range;
 
 use crate::text;
@@ -29,10 +30,12 @@ pub struct Row<'a> {
 pub struct DiffText {
     text: String,
     lines: Vec<Line>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<(String, Warning)>,
     rows: Vec<(u32, Range<u32>)>,
     cols: usize,
 }
+
+pub type Warning = fn() -> &'static str;
 
 impl DiffText {
     pub fn parse(diff: &str) -> Self {
@@ -52,7 +55,7 @@ impl DiffText {
             }
             let warning = if header { warning(line) } else { None };
             if let Some(warning) = warning {
-                warnings.push(format!("{file}: {warning}"));
+                warnings.push((file.clone(), warning));
             }
             let (kind, number) = match line.as_bytes().first() {
                 Some(b'+') if !header => (LineKind::Added, Some(next(&mut new))),
@@ -105,22 +108,20 @@ impl DiffText {
     }
 }
 
-fn warning(line: &str) -> Option<&'static str> {
+fn warning(line: &str) -> Option<Warning> {
     if line.starts_with("Binary files ") || line == "GIT binary patch" {
-        return Some("archivo binario, su contenido no se puede revisar aquí");
+        return Some(|| t!(warning.binary));
     }
     let mode = ["new file mode ", "deleted file mode ", "new mode "]
         .iter()
         .find_map(|prefix| line.strip_prefix(prefix))
         .or_else(|| line.strip_prefix("index ")?.split_once(' ').map(|(_, mode)| mode))?;
     match mode.trim() {
-        "120000" => Some("enlace simbólico"),
-        "160000" => Some("submódulo: apunta a código de otro repositorio"),
-        "100755" if line.starts_with("new file") => Some("archivo nuevo ejecutable"),
-        "100755" if line.starts_with("new mode") => {
-            Some("cambian los permisos: ahora es ejecutable")
-        }
-        _ if line.starts_with("new mode") => Some("cambian los permisos"),
+        "120000" => Some(|| t!(warning.symlink)),
+        "160000" => Some(|| t!(warning.submodule)),
+        "100755" if line.starts_with("new file") => Some(|| t!(warning.new_executable)),
+        "100755" if line.starts_with("new mode") => Some(|| t!(warning.now_executable)),
+        _ if line.starts_with("new mode") => Some(|| t!(warning.permissions)),
         _ => None,
     }
 }
@@ -173,6 +174,7 @@ mod tests {
 
     #[test]
     fn changes_that_lines_do_not_show_are_flagged() {
+        stardust_texts::set_lang(stardust_texts::Lang::Es);
         let diff = DiffText::parse(
             "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n\
              diff --git a/x b/x\nnew file mode 120000\nindex 000..1\n--- /dev/null\n+++ b/x\n\
@@ -181,15 +183,18 @@ mod tests {
              @@ -1 +1 @@\n-Subproject commit 1\n+Subproject commit 2\n\
              diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ",
         );
-        let found: Vec<_> =
-            diff.warnings.iter().map(|w| w.split([',', ':']).take(2).collect::<Vec<_>>()).collect();
+        let found: Vec<_> = diff
+            .warnings
+            .iter()
+            .map(|(file, w)| [file.as_str(), w().split([',', ':']).next().unwrap()])
+            .collect();
         assert_eq!(
             found,
             [
-                ["run.sh", " cambian los permisos"],
-                ["x", " enlace simbólico"],
-                ["lib", " submódulo"],
-                ["i.png", " archivo binario"],
+                ["run.sh", "cambian los permisos"],
+                ["x", "enlace simbólico"],
+                ["lib", "submódulo"],
+                ["i.png", "archivo binario"],
             ]
         );
     }

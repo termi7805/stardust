@@ -5,6 +5,7 @@ use gpui::{
     relative,
 };
 use stardust_core::{GithubRepo, protocol::CloneStage};
+use stardust_texts::t;
 
 use super::{
     Confirm, act,
@@ -16,6 +17,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Cloning, Create, Model},
+    text::{Live, live},
     theme::*,
 };
 
@@ -27,17 +29,17 @@ pub struct CloneForm {
     parent: Option<PathBuf>,
     name: Entity<TextInput>,
     proposed: (String, String),
-    pub error: Option<String>,
+    pub error: Option<Live>,
     working: bool,
 }
 
 impl CloneForm {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::PROJECTS | Changes::STATUS, cx);
-        let source = cx.new(|cx| TextInput::new("dueño/repositorio, o su dirección", 1, cx));
+        let source = cx.new(|cx| TextInput::new(|| t!(clone.source_hint), 1, cx));
         cx.subscribe(&source, |this, _, _: &Changed, cx| this.propose(cx)).detach();
-        let dest = cx.new(|cx| TextInput::new("~/proyectos/mi-repo", 1, cx));
-        let picker = cx.new(|cx| FolderPicker::new("Carpeta de destino", dest.clone(), cx));
+        let dest = cx.new(|cx| TextInput::new(|| t!(folder.example), 1, cx));
+        let picker = cx.new(|cx| FolderPicker::new(Some(|| t!(clone.dest)), dest.clone(), cx));
         cx.subscribe(&picker, |this, _, Picked(folder), cx| {
             this.parent = Some(folder.clone());
             this.proposed.0 = this.dest.read(cx).text().to_owned();
@@ -50,7 +52,7 @@ impl CloneForm {
             dest,
             picker,
             parent: None,
-            name: cx.new(|cx| TextInput::new("Si lo dejas vacío, el del repositorio", 1, cx)),
+            name: cx.new(|cx| TextInput::new(|| t!(clone.name_hint), 1, cx)),
             proposed: Default::default(),
             error: None,
             working: false,
@@ -90,7 +92,7 @@ impl CloneForm {
         }
         self.error = None;
         match GithubRepo::parse(&source) {
-            Err(e) => self.error = Some(e.into()),
+            Err(e) => self.error = Some(Live::from(e.to_owned())),
             Ok(repo) => {
                 let or = |input: &Entity<TextInput>, default: String| {
                     let text = input.read(cx).text().trim();
@@ -101,7 +103,7 @@ impl CloneForm {
                 if dest.is_absolute() {
                     act(&self.model, cx, |m| m.clone_project(name, source, dest));
                 } else {
-                    self.error = Some("escribe la ruta completa, desde / o ~/".into());
+                    self.error = Some(live!(folder.not_absolute));
                 }
             }
         }
@@ -112,38 +114,37 @@ impl CloneForm {
         let model = self.model.read(cx);
         let ready = model.online() && !self.source.read(cx).text().trim().is_empty();
         column()
-            .child(field("Repositorio", &self.source))
+            .child(field(t!(clone.source), &self.source))
             .child(self.picker.clone())
-            .child(field("Nombre", &self.name))
-            .children(self.error.as_deref().map(fault))
+            .child(field(t!(common.name), &self.name))
+            .children(self.error.as_ref().map(|e| fault(&e.to_string())))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_4()
-                    .child(muted().flex_1().min_w_0().text_size(SMALL).line_height(px(17.)).child(
-                        "Los privados usan tu sesión de git, SSH o gh. Stardust no pide ni guarda \
-                         contraseñas.",
-                    ))
                     .child(
-                        button(
-                            "clone",
-                            "Clonar y crear",
-                            Look::Solid(COLOR_ACCENT_CERENKOV),
-                            ready,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                        muted()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(SMALL)
+                            .line_height(px(17.))
+                            .child(t!(clone.note)),
+                    )
+                    .child(
+                        button("clone", t!(clone.start), Look::Solid(COLOR_ACCENT_CERENKOV), ready)
+                            .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                     ),
             )
     }
 
     fn working(&self, cloning: &Cloning, cx: &App) -> Div {
         let (stage, percent) = match cloning.progress {
-            _ if cloning.cancelling => ("Cancelando…", None),
-            None => ("Conectando con GitHub…", None),
-            Some((CloneStage::Downloading, n)) => ("Descargando…", Some(n)),
-            Some((CloneStage::Unpacking, n)) => ("Desempaquetando…", Some(n)),
-            Some((CloneStage::Writing, n)) => ("Escribiendo los archivos…", Some(n)),
+            _ if cloning.cancelling => (t!(clone.cancelling), None),
+            None => (t!(clone.connecting), None),
+            Some((CloneStage::Downloading, n)) => (t!(clone.downloading), Some(n)),
+            Some((CloneStage::Unpacking, n)) => (t!(clone.unpacking), Some(n)),
+            Some((CloneStage::Writing, n)) => (t!(clone.writing), Some(n)),
         };
         let source = self.source.read(cx).text().trim();
         let title = GithubRepo::parse(source).map_or_else(|_| String::new(), |r| r.to_string());
@@ -169,7 +170,7 @@ impl CloneForm {
                                         div()
                                             .truncate()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child(format!("Clonando {title}")),
+                                            .child(t!(clone.title, name = title)),
                                     )
                                     .child(
                                         muted()
@@ -179,9 +180,10 @@ impl CloneForm {
                                     ),
                             )
                             .child(
-                                button("cancel-clone", "Cancelar", Look::Soft, enabled).on_click(
-                                    move |_, _, cx| act(&model, cx, |m| m.cancel_clone()),
-                                ),
+                                button("cancel-clone", t!(common.cancel), Look::Soft, enabled)
+                                    .on_click(move |_, _, cx| {
+                                        act(&model, cx, |m| m.cancel_clone())
+                                    }),
                             ),
                     )
                     .child(
@@ -202,11 +204,7 @@ impl CloneForm {
                             .children(percent.map(|n| format!("{n} %"))),
                     ),
             )
-            .child(
-                muted()
-                    .text_size(SMALL)
-                    .child("Puedes seguir con otra cosa: te avisaremos al terminar."),
-            )
+            .child(muted().text_size(SMALL).child(t!(clone.background)))
     }
 }
 
@@ -221,7 +219,7 @@ fn proposed_dest(parent: Option<&Path>, last: Option<&Path>, name: Option<&str>)
 
 fn home_for(last: Option<&Path>) -> PathBuf {
     let beside = last.and_then(Path::parent).filter(|p| p.parent().is_some());
-    beside.map_or_else(|| expand_home("~/proyectos"), Path::to_owned)
+    beside.map_or_else(|| expand_home(t!(folder.projects)), Path::to_owned)
 }
 
 pub(super) fn column() -> Div {

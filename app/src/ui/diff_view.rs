@@ -5,6 +5,7 @@ use gpui::{
     prelude::*, px, uniform_list,
 };
 use stardust_core::{DeliveryKind, NodeKind};
+use stardust_texts::t;
 
 use super::{act, input::TextInput, phases::*, shell::center_width, watch, widgets::*};
 use crate::{
@@ -38,7 +39,7 @@ impl DiffView {
             }
         })
         .detach();
-        let reason = cx.new(|cx| TextInput::new("Qué hay que corregir…", 2, cx));
+        let reason = cx.new(|cx| TextInput::new(|| t!(review.reason_hint), 2, cx));
         Self { model, scroll: UniformListScrollHandle::new(), rejecting: None, reason }
     }
 
@@ -75,29 +76,25 @@ impl DiffView {
         let commit = node.commit.as_deref().map_or("—", short_commit);
         let effect = match delivery {
             Some(DeliveryKind::Merge) => {
-                format!("Se fusionará en la rama «{branch}» de {repo}.")
+                t!(review.will_merge, branch = branch, repo = repo)
             }
-            Some(DeliveryKind::PullRequest) => format!(
-                "Se subirá una rama a GitHub y se abrirá un PR en borrador contra «{branch}»."
-            ),
-            None => "El job continuará con la fase siguiente; todavía no se entrega nada.".into(),
+            Some(DeliveryKind::PullRequest) => t!(review.will_open_pull_request, branch = branch),
+            None => t!(review.will_continue).into(),
         };
         let hint = match &approval {
-            Approval::NeedsDiff => {
-                Some("Hay que cargar los cambios de este commit para poder aprobarlo.")
-            }
-            Approval::Offline => Some("Sin conexión: no se puede aprobar."),
-            Approval::Sent => Some("Aprobación enviada; esperando a stardustd…"),
+            Approval::NeedsDiff => Some(t!(review.needs_diff)),
+            Approval::Offline => Some(t!(review.offline)),
+            Approval::Sent => Some(t!(review.sent)),
             _ => None,
         };
         let ready = matches!(approval, Approval::Ready { .. });
         let label = match (&approval, delivery) {
-            (Approval::Sent, _) => "Aprobando…".to_owned(),
+            (Approval::Sent, _) => t!(review.approving).to_owned(),
             (_, Some(DeliveryKind::Merge)) => {
-                format!("Aprobar y fusionar en {}", ellipsis(branch, 28))
+                t!(review.approve_merge, branch = ellipsis(branch, 28))
             }
-            (_, Some(DeliveryKind::PullRequest)) => "Aprobar y abrir PR en borrador".to_owned(),
-            (_, None) => "Aprobar y continuar".to_owned(),
+            (_, Some(DeliveryKind::PullRequest)) => t!(review.approve_pull_request).to_owned(),
+            (_, None) => t!(review.approve).to_owned(),
         };
         let key = (wf.id, node.spec.id.clone());
         let can_reject = model.online() && approval != Approval::Sent;
@@ -147,7 +144,7 @@ impl DiffView {
                                         .flex()
                                         .gap_1p5()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Vas a aprobar el commit")
+                                        .child(t!(review.commit))
                                         .child(
                                             div()
                                                 .font_family(mono())
@@ -162,7 +159,7 @@ impl DiffView {
                         )
                         .when(!rejecting, |d| {
                             d.child(
-                                button("reject", "Rechazar…", Look::Soft, can_reject)
+                                button("reject", t!(review.reject_ask), Look::Soft, can_reject)
                                     .on_click(open),
                             )
                         })
@@ -193,9 +190,11 @@ impl DiffView {
                             .items_center()
                             .gap_2()
                             .child(div().flex_1().child(self.reason.clone()))
-                            .child(button("keep", "Volver", Look::Ghost, true).on_click(close))
                             .child(
-                                button("send", "Rechazar", Look::Soft, can_reject)
+                                button("keep", t!(review.back), Look::Ghost, true).on_click(close),
+                            )
+                            .child(
+                                button("send", t!(review.reject), Look::Soft, can_reject)
                                     .text_color(COLOR_SEMANTIC_FAULT)
                                     .on_click(send),
                             ),
@@ -206,16 +205,14 @@ impl DiffView {
                     d.child(
                         div()
                             .text_color(COLOR_SEMANTIC_FAULT)
-                            .child("⚠ Hay cambios que no se ven leyendo las líneas:")
-                            .children(
-                                warnings
-                                    .into_iter()
-                                    .take(MAX_WARNINGS)
-                                    .map(|w| div().font_family(mono()).truncate().child(w)),
-                            )
-                            .when(hidden > 0, |d| {
-                                d.child(format!("…y {hidden} más, marcados en la lista."))
-                            }),
+                            .child(t!(review.warnings))
+                            .children(warnings.into_iter().take(MAX_WARNINGS).map(|(file, w)| {
+                                div()
+                                    .font_family(mono())
+                                    .truncate()
+                                    .child(format!("{file}: {}", w()))
+                            }))
+                            .when(hidden > 0, |d| d.child(t!(review.more_warnings, n = hidden))),
                     )
                 })
                 .when_some(truncated, |d, accepted| {
@@ -224,16 +221,19 @@ impl DiffView {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(div().flex_1().min_w_0().text_color(COLOR_SEMANTIC_FAULT).child(
-                                "Los cambios no caben enteros: aquí no se ve todo lo que se \
-                                         aprobaría. Revisa el commit completo con git.",
-                            ))
                             .child(
-                                button("accept", "Lo he revisado completo", Look::Soft, true)
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(COLOR_SEMANTIC_FAULT)
+                                    .child(t!(review.truncated)),
+                            )
+                            .child(
+                                button("accept", t!(review.accept), Look::Soft, true)
                                     .aria_label(if accepted {
-                                        "Lo he revisado completo: marcado"
+                                        t!(review.accepted)
                                     } else {
-                                        "Lo he revisado completo: sin marcar"
+                                        t!(review.not_accepted)
                                     })
                                     .child(match accepted {
                                         true => glyph("check", 15., COLOR_SEMANTIC_VERIFIED),
@@ -274,25 +274,24 @@ impl Render for DiffView {
         let gate = self.gate(cx);
         let model = self.model.read(cx);
         let Some((wf, node)) = model.selection() else {
-            return placeholder("Elige una fase para ver sus cambios.").into_any_element();
+            return placeholder(t!(changes.choose_phase)).into_any_element();
         };
         let scope = match node.spec.kind {
-            NodeKind::Gate if wf.delivered.is_some() => "Todo lo que se entregó",
-            NodeKind::Gate => "Todo lo que se entregaría",
-            _ => "Lo que ha cambiado esta fase",
+            NodeKind::Gate if wf.delivered.is_some() => t!(changes.delivered),
+            NodeKind::Gate => t!(changes.to_deliver),
+            _ => t!(changes.of_phase),
         };
         let stat = diff_stat(node);
         let files = node.diff.files;
         let body = match model.diff.as_ref().map(|d| &d.state) {
-            None => placeholder("Esta fase aún no ha entregado cambios."),
-            Some(DiffState::Loading) => placeholder("Cargando los cambios…"),
+            None => placeholder(t!(changes.none_yet)),
+            Some(DiffState::Loading) => placeholder(t!(changes.loading)),
             Some(DiffState::Failed(e)) => {
-                self.retry(format!("No se han podido leer los cambios: {e}"), "Reintentar")
+                self.retry(t!(changes.failed, error = e), t!(common.retry))
             }
-            Some(DiffState::Outdated) => self.retry(
-                "El trabajo ha cambiado: lo que viste ya no vale para aprobar.".into(),
-                "Cargar los cambios actuales",
-            ),
+            Some(DiffState::Outdated) => {
+                self.retry(t!(changes.outdated).into(), t!(changes.load_current))
+            }
             Some(DiffState::Ready { text, truncated }) => {
                 let font_id = window.text_system().resolve_font(&font(mono()));
                 let char_w = window.text_system().ch_advance(font_id, SMALL).unwrap_or(px(8.));
@@ -300,7 +299,7 @@ impl Render for DiffView {
                 text.borrow_mut().wrap((room / f32::from(char_w)) as usize);
                 let (rows, truncated, text) = (text.borrow().len(), *truncated, text.clone());
                 if rows == 0 {
-                    placeholder("Sin cambios respecto a la base.")
+                    placeholder(t!(changes.none))
                 } else {
                     let list = uniform_list(
                         "diff",
@@ -310,11 +309,7 @@ impl Render for DiffView {
                             range
                                 .map(|ix| {
                                     if ix >= text.len() {
-                                        return row(
-                                            None,
-                                            "… aquí faltan cambios …",
-                                            LineKind::Hunk,
-                                        );
+                                        return row(None, t!(changes.missing), LineKind::Hunk);
                                     }
                                     let line = text.row(ix);
                                     row(line.number, line.text, line.kind)
@@ -347,11 +342,7 @@ impl Render for DiffView {
                             .font_family(mono())
                             .text_size(SMALL)
                             .text_color(COLOR_TEXT_MUTED)
-                            .child(if files == 1 {
-                                "1 archivo".into()
-                            } else {
-                                format!("{files} archivos")
-                            })
+                            .child(t!(common.files, n = files))
                             .child(stat),
                     ),
             )

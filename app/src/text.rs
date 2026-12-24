@@ -1,6 +1,63 @@
-use std::{fmt::Write, ops::Range};
+use std::{
+    fmt::{self, Debug, Display, Formatter, Write},
+    ops::Range,
+    sync::Arc,
+};
 
 use stardust_core::is_deceptive;
+use stardust_texts::t;
+
+#[derive(Clone)]
+pub struct Live(Arc<dyn Fn() -> String + Send + Sync>);
+
+impl Live {
+    pub fn new(text: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self(Arc::new(text))
+    }
+}
+
+impl From<String> for Live {
+    fn from(text: String) -> Self {
+        Self::new(move || text.clone())
+    }
+}
+
+impl From<&str> for Live {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl Display for Live {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&(self.0)())
+    }
+}
+
+impl Debug for Live {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Debug::fmt(&(self.0)(), f)
+    }
+}
+
+impl PartialEq for Live {
+    fn eq(&self, other: &Self) -> bool {
+        (self.0)() == (other.0)()
+    }
+}
+
+impl Eq for Live {}
+
+macro_rules! live {
+    ($($text:tt)+) => {
+        $crate::text::Live::new(move || String::from(stardust_texts::t!($($text)+)))
+    };
+}
+pub(crate) use live;
+
+pub fn first_line(s: &str) -> String {
+    s.lines().next().unwrap_or_default().to_owned()
+}
 
 pub fn clean(s: &str, max: usize) -> String {
     let mut out = reveal(&strip_ansi(s.trim_end_matches(['\r', '\n'])));
@@ -16,7 +73,7 @@ pub fn clean_block(s: &str, max: usize) -> String {
     let end = s.char_indices().nth(max).map_or(s.len(), |(i, _)| i);
     let mut out = s[..end].lines().map(|l| clean(l, max)).collect::<Vec<_>>().join("\n");
     if end < s.len() {
-        out.push_str("\n… [recortado]");
+        write!(out, "\n… [+{}]", s[end..].chars().count()).unwrap();
     }
     out
 }
@@ -99,11 +156,10 @@ pub fn duration(ms: u64) -> String {
 
 pub fn ago(at: u64) -> String {
     match now_ms().saturating_sub(at) / 60_000 {
-        0 => "ahora mismo".into(),
-        m @ 1..60 => format!("hace {m} min"),
-        m @ 60..1440 => format!("hace {} h", m / 60),
-        m if m < 2880 => "hace 1 día".into(),
-        m => format!("hace {} días", m / 1440),
+        0 => t!(time.now).into(),
+        m @ 1..60 => t!(time.minutes, n = m),
+        m @ 60..1440 => t!(time.hours, n = m / 60),
+        m => t!(time.days, n = m / 1440),
     }
 }
 
@@ -154,7 +210,7 @@ mod tests {
     fn length_is_bounded() {
         assert_eq!(clean("ñññññ", 2), "ññ… [+3]");
         assert_eq!(clean_block("ab\ncd", 99), "ab\ncd");
-        assert_eq!(clean_block("abcdef", 3), "abc\n… [recortado]");
+        assert_eq!(clean_block("abcdef", 3), "abc\n… [+3]");
     }
 
     #[test]

@@ -8,6 +8,9 @@ use std::{
 };
 
 use rustix::fs::{MemfdFlags, memfd_create};
+use stardust_texts::{lang, t};
+
+use crate::text::{Live, live};
 
 const ENVIRONMENT: [&str; 6] =
     ["HOME", "PATH", "USER", "LANG", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"];
@@ -18,7 +21,7 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    pub fn launch(&mut self) -> Result<(), String> {
+    pub fn launch(&mut self) -> Result<(), Live> {
         if let Some((child, errors)) = &mut self.child {
             match child.try_wait() {
                 Ok(None) => return Ok(()),
@@ -26,15 +29,16 @@ impl Launcher {
                 Ok(Some(status)) => {
                     let reason = first_line(errors);
                     self.child = None;
-                    return Err(format!(
-                        "stardustd se ha cerrado al arrancar ({status}): {reason}"
-                    ));
+                    return Err(live!(launch.closed_early, status = status, reason = reason));
                 }
-                Err(e) => return Err(format!("no se puede vigilar stardustd: {e}")),
+                Err(e) => return Err(live!(launch.cannot_watch, error = e)),
             }
         }
         let path = daemon_path()?;
-        let cannot = |e: io::Error| format!("no se puede arrancar {}: {e}", path.display());
+        let cannot = |e: io::Error| {
+            let path = path.clone();
+            live!(launch.cannot_start, path = path.display(), error = e)
+        };
         let errors = File::from(
             memfd_create("stardustd-stderr", MemfdFlags::CLOEXEC).map_err(|e| cannot(e.into()))?,
         );
@@ -52,7 +56,7 @@ fn first_line(errors: &File) -> String {
     let mut buffer = [0; 1024];
     let read = errors.read_at(&mut buffer, 0).unwrap_or(0);
     let text = String::from_utf8_lossy(&buffer[..read]);
-    text.lines().next().unwrap_or("sin más detalles").to_owned()
+    text.lines().next().unwrap_or(t!(launch.no_details)).to_owned()
 }
 
 fn detached(path: &Path) -> Command {
@@ -71,8 +75,8 @@ fn detached(path: &Path) -> Command {
     command
 }
 
-pub fn account(order: &'static str, tool: &'static str) -> Result<(), String> {
-    const SCRIPT: &str = r#""$0" "$1" "$2"; printf '\nPulsa Intro para cerrar. '; read -r _"#;
+pub fn account(order: &'static str, tool: &'static str) -> Result<(), Live> {
+    const SCRIPT: &str = r#"STARDUST_LANG=$3 "$0" "$1" "$2"; printf '\n%s' "$4"; read -r _"#;
     let stardust = beside("stardust")?;
     for (terminal, run) in [
         ("x-terminal-emulator", "-e"),
@@ -85,24 +89,25 @@ pub fn account(order: &'static str, tool: &'static str) -> Result<(), String> {
         ("xterm", "-e"),
     ] {
         let mut command = Command::new(terminal);
-        command.args([run, "/bin/sh", "-c", SCRIPT]).arg(&stardust).args([order, tool]);
+        command.args([run, "/bin/sh", "-c", SCRIPT]).arg(&stardust);
+        command.args([order, tool, lang().code(), t!(launch.press_enter)]);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
         if let Ok(mut child) = command.spawn() {
             std::thread::spawn(move || child.wait());
             return Ok(());
         }
     }
-    Err("no se encuentra ninguna terminal: copia la orden y ejecútala en la tuya".into())
+    Err(live!(launch.no_terminal))
 }
 
-fn daemon_path() -> Result<PathBuf, String> {
+fn daemon_path() -> Result<PathBuf, Live> {
     beside("stardustd")
 }
 
-fn beside(name: &str) -> Result<PathBuf, String> {
-    let exe = env::current_exe().map_err(|e| format!("no se localiza el ejecutable: {e}"))?;
+fn beside(name: &str) -> Result<PathBuf, Live> {
+    let exe = env::current_exe().map_err(|e| live!(launch.no_executable, error = e))?;
     let path = exe.with_file_name(name);
-    if path.is_file() { Ok(path) } else { Err(format!("no se encuentra {}", path.display())) }
+    if path.is_file() { Ok(path) } else { Err(live!(launch.missing, path = path.display())) }
 }
 
 #[cfg(test)]

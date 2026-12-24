@@ -20,12 +20,19 @@ pub fn set_lang(lang: Lang) {
 }
 
 impl Lang {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Es => "es",
+            Self::En => "en",
+        }
+    }
+
     pub fn system() -> Self {
         Self::detect(|name| std::env::var(name).ok())
     }
 
     fn detect(var: impl Fn(&str) -> Option<String>) -> Self {
-        let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        let locale = ["STARDUST_LANG", "LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
             .find_map(|name| var(name).filter(|v| !v.is_empty()))
             .unwrap_or_default();
@@ -55,6 +62,7 @@ mod tests {
         assert_eq!(detect(&[]), Lang::En);
         assert_eq!(detect(&[("LC_ALL", ""), ("LC_MESSAGES", "es_ES"), ("LANG", "en")]), Lang::Es);
         assert_eq!(detect(&[("LC_ALL", "en_US"), ("LC_MESSAGES", "es_ES")]), Lang::En);
+        assert_eq!(detect(&[("STARDUST_LANG", "es"), ("LC_ALL", "en_US")]), Lang::Es);
     }
 
     #[test]

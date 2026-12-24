@@ -10,6 +10,7 @@ use gpui::{
 use stardust_core::{
     Access, Backend, Engine, Place, Project, ProjectId, Worktree, WorktreeId, protocol::ModelInfo,
 };
+use stardust_texts::t;
 
 use super::{
     Confirm, Dismiss,
@@ -24,6 +25,7 @@ use super::{
 use crate::{
     model::{Changes, Create, Model, Offer},
     settings::Settings,
+    text::{Live, live},
     theme::*,
 };
 
@@ -54,7 +56,7 @@ pub struct SessionStart {
     menu: Option<Menu>,
     shown: Backend,
     older: bool,
-    error: Option<String>,
+    error: Option<Live>,
 }
 
 impl SessionStart {
@@ -85,17 +87,17 @@ impl SessionStart {
             cx.notify();
         })
         .detach();
-        let Settings { recent, repo: last, project, engine } = Settings::load();
+        let Settings { recent, repo: last, project, engine, .. } = Settings::load();
         let recent = if recent.is_empty() && !last.is_empty() { vec![last] } else { recent };
         let repo = recent.first().cloned().unwrap_or_default();
-        let path = cx.new(|cx| TextInput::new("Otra carpeta: ~/proyectos/mi-repo", 1, cx));
-        let picker = cx.new(|cx| FolderPicker::new("", path.clone(), cx));
+        let path = cx.new(|cx| TextInput::new(|| t!(start.other_folder), 1, cx));
+        let picker = cx.new(|cx| FolderPicker::new(None, path.clone(), cx));
         cx.subscribe_in(&picker, window, |this, _, _: &Picked, window, cx| {
             this.confirm(window, cx)
         })
         .detach();
-        let input = cx.new(|cx| TextInput::new("¿Qué quieres hacer?", 10, cx).bare());
-        let typed = cx.new(|cx| TextInput::new("Nombre del modelo", 1, cx).bare());
+        let input = cx.new(|cx| TextInput::new(|| t!(start.placeholder), 10, cx).bare());
+        let typed = cx.new(|cx| TextInput::new(|| t!(start.model_name), 1, cx).bare());
         let model_name = engine.model.unwrap_or_default();
         let backend = engine.backend;
         Self {
@@ -248,7 +250,7 @@ impl SessionStart {
         }
         let path = expand_home(&typed);
         match repo_error(&path) {
-            Some(e) => self.error = Some(format!("Repositorio: {e}")),
+            Some(e) => self.error = Some(live!(start.repository, error = e)),
             None => self.choose_repo(path.display().to_string(), window, cx),
         }
         cx.notify();
@@ -269,11 +271,11 @@ impl SessionStart {
         let name = Some(self.model_name.as_str()).filter(|n| !n.is_empty());
         let engine = Engine::new(self.backend, name);
         self.error = if let Some(problem) = self.problem(self.backend, cx) {
-            Some(problem)
+            Some(problem.into())
         } else if !engine.valid() {
-            Some("Modelo: el nombre no es válido".into())
+            Some(live!(start.bad_model))
         } else {
-            repo_error(&repo).map(|e| format!("Repositorio: {e}"))
+            repo_error(&repo).map(|e| live!(start.repository, error = e))
         };
         if self.error.is_none() {
             let place = match &project {
@@ -297,7 +299,7 @@ impl SessionStart {
             let base = self.base.clone();
             act(&self.model, cx, |m| {
                 if let Err(e) = settings.save() {
-                    m.fail(format!("No se ha podido recordar el repositorio: {e}"));
+                    m.fail(live!(start.not_remembered, error = e));
                 }
                 m.start_session(place, base, engine, text)
             });
@@ -318,7 +320,7 @@ impl SessionStart {
             older,
             access: Access::Unknown,
         };
-        let mut all = vec![model(&("Predeterminado", ""), false)];
+        let mut all = vec![model(&(t!(start.default_model), ""), false)];
         if backend == Backend::Claude {
             all.extend(CLAUDE.iter().map(|m| model(m, false)));
             all.extend(OLDER_CLAUDE.iter().map(|m| model(m, true)));
@@ -360,10 +362,10 @@ impl SessionStart {
                 return Some(div().text_color(COLOR_TEXT_PRIMARY).child(text).into_any_element());
             }
             let command = part.to_owned();
-            let copy = icon_button("copy", "copy", "Copiar", Look::Ghost, true).on_click(
+            let copy = icon_button("copy", "copy", t!(start.copy), Look::Ghost, true).on_click(
                 cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                    act(&this.model, cx, |m| m.inform("Orden copiada".into()));
+                    act(&this.model, cx, |m| m.inform(live!(start.order_copied)));
                 }),
             );
             let row = div()
@@ -435,7 +437,7 @@ impl SessionStart {
                 .gap_2()
                 .text_color(COLOR_SEMANTIC_FAULT)
                 .child(glyph("alert", 15., COLOR_SEMANTIC_FAULT))
-                .child(div().flex_1().min_w_0().child(e))
+                .child(div().flex_1().min_w_0().child(e.to_string()))
         });
         let other = div().pt_1p5().child(self.picker.clone()).children(error);
         let list = div().id("projects").max_h(px(204.)).overflow_y_scroll().flex().flex_col();
@@ -445,9 +447,9 @@ impl SessionStart {
             .flex_col()
             .gap_0p5()
             .when(!projects.is_empty(), |d| {
-                d.child(label("Proyectos")).child(list.gap_0p5().children(projects))
+                d.child(label(t!(nav.projects))).child(list.gap_0p5().children(projects))
             })
-            .child(label("Sin proyecto, en una carpeta"))
+            .child(label(t!(start.no_project)))
             .children(rows)
             .child(other)
     }
@@ -497,18 +499,15 @@ impl SessionStart {
                 }))
         });
         let list = div().id("branches").max_h(px(238.)).overflow_y_scroll().flex().flex_col();
-        menu.child(small().pt_1p5().pb_1().child("Partir de la rama"))
-            .children(found.note.clone().map(|n| small().pb_1p5().child(n)))
+        menu.child(small().pt_1p5().pb_1().child(t!(start.from_branch)))
+            .children(found.note.clone().map(|n| small().pb_1p5().child(n.to_string())))
             .child(list.gap_0p5().children(rows.collect::<Vec<_>>()))
             .when(!worktrees.is_empty(), |d| {
                 let list = div().id("worktrees").max_h(px(136.)).overflow_y_scroll();
-                d.child(small().pt_1p5().pb_1().child("O seguir en un worktree"))
+                d.child(small().pt_1p5().pb_1().child(t!(start.in_worktree)))
                     .child(list.flex().flex_col().gap_0p5().children(worktrees))
             })
-            .child(small().pt_1p5().pb_1().child(
-                "El agente trabaja en su propio worktree. La rama y los tuyos no cambian hasta \
-                 que fusionas.",
-            ))
+            .child(small().pt_1p5().pb_1().child(t!(start.branch_note)))
     }
 
     fn agents(&self, cx: &mut Context<Self>) -> Div {
@@ -542,7 +541,7 @@ impl SessionStart {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("{} aún no está listo", self.shown.label())),
+                                .child(t!(start.not_ready, tool = self.shown.label())),
                         ),
                 )
                 .children(self.explain(&problem, cx))
@@ -554,17 +553,19 @@ impl SessionStart {
                             accounts::tool(self.shown).filter(|_| problem.contains(" login ")).map(
                                 |_| {
                                     let look = Look::Solid(COLOR_ACCENT_CERENKOV);
-                                    button("login", "Iniciar sesión", look, true)
+                                    button("login", t!(account.login), look, true)
                                         .on_click(cx.listener(|this, _, _, cx| this.login(cx)))
                                 },
                             ),
                         )
-                        .child(button("recheck", "Comprobar de nuevo", Look::Soft, true).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                act(&this.model, cx, Model::read_backends);
-                                this.read_models(cx);
-                            }),
-                        )),
+                        .child(
+                            button("recheck", t!(start.check_again), Look::Soft, true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    act(&this.model, cx, Model::read_backends);
+                                    this.read_models(cx);
+                                }),
+                            ),
+                        ),
                 ),
             None => {
                 let models = self.offered(self.shown, cx);
@@ -591,16 +592,14 @@ impl SessionStart {
                 });
                 let rows = rows.collect::<Vec<_>>();
                 let note = match self.model.read(cx).models.get(&self.shown) {
-                    Some(Offer::Reading) => Some("Buscando sus modelos…".to_owned()),
-                    Some(Offer::Failed(e)) => {
-                        Some(format!("No se han podido leer sus modelos: {e}"))
-                    }
+                    Some(Offer::Reading) => Some(t!(start.reading_models).to_owned()),
+                    Some(Offer::Failed(e)) => Some(t!(start.models_failed, error = e)),
                     _ => None,
                 };
                 let note = note.map(|n| muted().px_2p5().py_1p5().text_size(SMALL).child(n));
                 let (text, icon) = match self.older {
-                    true => ("Mostrar menos", "chevron-up"),
-                    false => ("Mostrar más", "chevron"),
+                    true => (t!(start.show_less), "chevron-up"),
+                    false => (t!(start.show_more), "chevron"),
                 };
                 let small = |id, text| button(id, text, Look::Ghost, true).text_size(SMALL).px_2();
                 let more = small("older", text).child(glyph(icon, 12., COLOR_TEXT_MUTED)).on_click(
@@ -609,11 +608,13 @@ impl SessionStart {
                         cx.notify();
                     }),
                 );
-                let other = small("other", "Otro…").on_click(cx.listener(|this, _, window, cx| {
-                    this.typing = true;
-                    window.focus(&this.typed.focus_handle(cx), cx);
-                    cx.notify();
-                }));
+                let other = small("other", t!(start.other_model)).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.typing = true;
+                        window.focus(&this.typed.focus_handle(cx), cx);
+                        cx.notify();
+                    },
+                ));
                 let foot = div().h(px(38.)).flex_none().flex().items_center();
                 let foot = match self.typing {
                     true => foot
@@ -621,7 +622,7 @@ impl SessionStart {
                         .gap_1()
                         .child(div().flex_1().min_w_0().child(self.typed.clone()))
                         .child(
-                            icon_button("use", "check", "Usar este modelo", Look::Ghost, true)
+                            icon_button("use", "check", t!(start.use_model), Look::Ghost, true)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.confirm(window, cx)),
                                 ),
@@ -693,12 +694,12 @@ impl SessionStart {
         let repo = match (self.project(cx), folder) {
             (Some(project), _) => project.name.clone(),
             (_, Some(name)) if !name.is_empty() => name.to_owned(),
-            _ => "Elige un proyecto".into(),
+            _ => t!(start.choose_project).into(),
         };
         let current = self.model.read(cx).branches.as_ref().and_then(|b| b.current.clone());
         let current = self.worktree(cx).map(|w| w.branch.clone()).or(current);
         let branch = self.place(cx).map(|_| self.base.clone().or(current));
-        let branch = branch.map(|b| b.unwrap_or_else(|| "Rama".into()));
+        let branch = branch.map(|b| b.unwrap_or_else(|| t!(start.branch).into()));
         let known = self.offered(self.backend, cx);
         let model = known.iter().find(|m| m.name == self.model_name);
         let model = model.map_or(self.model_name.as_str(), |m| &m.label);
@@ -763,13 +764,13 @@ pub(super) fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-pub(super) fn repo_error(repo: &Path) -> Option<&'static str> {
+pub(super) fn repo_error(repo: &Path) -> Option<Live> {
     if !repo.is_absolute() {
-        Some("escribe la ruta completa, desde / o ~/")
+        Some(live!(folder.not_absolute))
     } else if !repo.is_dir() {
-        Some("esta carpeta no existe")
+        Some(live!(folder.missing))
     } else if !repo.join(".git").exists() {
-        Some("no es la raíz de un repositorio git")
+        Some(live!(folder.not_a_repository))
     } else {
         None
     }
@@ -781,9 +782,9 @@ impl Render for SessionStart {
         let sending = model.starting == Create::Sending;
         let ready = model.online() && !sending;
         let send = if sending {
-            button("start", "Abriendo…", Look::Soft, false)
+            button("start", t!(start.opening), Look::Soft, false)
         } else {
-            icon_button("start", "send", "Empezar", Look::Solid(COLOR_ACCENT_CERENKOV), ready)
+            icon_button("start", "send", t!(start.start), Look::Solid(COLOR_ACCENT_CERENKOV), ready)
         };
         let send = send.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
         div()
@@ -811,7 +812,7 @@ impl Render for SessionStart {
                     .text_size(HEADLINE)
                     .line_height(px(30.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Nueva sesión"),
+                    .child(t!(nav.new_session)),
             )
             .child(
                 div()
@@ -828,7 +829,7 @@ impl Render for SessionStart {
                                 this.error = None;
                                 cx.notify();
                             }));
-                        let card = fault(&e).w_full().max_w(px(TEXT_W)).child(close);
+                        let card = fault(&e.to_string()).w_full().max_w(px(TEXT_W)).child(close);
                         div()
                             .absolute()
                             .top_full()

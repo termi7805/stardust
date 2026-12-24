@@ -5,11 +5,13 @@ use gpui::{
     Window, div, prelude::*, px, uniform_list,
 };
 use stardust_core::{JobId, ProjectId, SessionId};
+use stardust_texts::t;
 
 use super::{
     Confirm, NewProject, NewSession, SelectDown, SelectUp, ShowGraph, ShowHome, ShowSettings,
     ShowWork, ToggleEvents, act,
     input::{Changed, TextInput},
+    phases::phase_name,
     widgets::*,
 };
 use crate::{
@@ -52,8 +54,7 @@ impl EventEmitter<Picked> for Palette {}
 
 impl Palette {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx
-            .new(|cx| TextInput::new("Buscar un proyecto, una sesión o una acción…", 1, cx).bare());
+        let query = cx.new(|cx| TextInput::new(|| t!(nav.search_hint), 1, cx).bare());
         window.focus(&query.focus_handle(cx), cx);
         cx.subscribe(&query, |this, _, _: &Changed, cx| this.filter(cx)).detach();
         let items = items(model.read(cx));
@@ -106,18 +107,18 @@ fn items(model: &Model) -> Vec<Item> {
     };
     let running = model.system.is_some_and(|s| s.running);
     let mut items = vec![
-        action("plus", "Nueva sesión", "Ctrl N", Box::new(NewSession)),
-        action("folder", "Nuevo proyecto", "", Box::new(NewProject)),
-        action("home", "Ir a Home", "Ctrl H", Box::new(ShowHome)),
-        action("work", "Ir a Trabajo", "Ctrl T", Box::new(ShowWork)),
-        action("settings", "Ajustes", "Ctrl ,", Box::new(ShowSettings)),
-        action("activity", "Mostrar u ocultar los eventos", "Ctrl J", Box::new(ToggleEvents)),
+        action("plus", t!(nav.new_session), "Ctrl N", Box::new(NewSession)),
+        action("folder", t!(nav.new_project), "", Box::new(NewProject)),
+        action("home", t!(palette.home), "Ctrl H", Box::new(ShowHome)),
+        action("work", t!(palette.work), "Ctrl T", Box::new(ShowWork)),
+        action("settings", t!(nav.settings), "Ctrl ,", Box::new(ShowSettings)),
+        action("activity", t!(palette.events), "Ctrl J", Box::new(ToggleEvents)),
     ];
     if model.active.is_some() {
-        items.push(action("graph", "Ver el grafo del job", "Ctrl G", Box::new(ShowGraph)));
+        items.push(action("graph", t!(palette.graph), "Ctrl G", Box::new(ShowGraph)));
     }
     if model.online() {
-        let label = if running { "Poner en pausa" } else { "Reanudar" };
+        let label = if running { t!(palette.pause) } else { t!(nav.resume) };
         items.push(Item {
             label: label.into(),
             hint: "",
@@ -128,28 +129,28 @@ fn items(model: &Model) -> Vec<Item> {
     }
     items.extend(model.projects.iter().map(|p| Item {
         label: p.name.clone(),
-        hint: "Proyecto",
+        hint: t!(palette.project),
         icon: Some("folder"),
         color: COLOR_ACCENT_CERENKOV,
         target: Target::Project(p.id),
     }));
     items.extend(model.sessions.iter().map(|s| Item {
         label: s.title.clone(),
-        hint: "Sesión",
+        hint: t!(palette.session),
         icon: None,
         color: session_look(s).1,
         target: Target::Session(s.id),
     }));
     items.extend(model.jobs.iter().map(|w| Item {
         label: w.spec.name.clone(),
-        hint: "Job",
+        hint: t!(palette.job),
         icon: None,
         color: job_color(w),
         target: Target::Job(w.id),
     }));
     items.extend(model.jobs.iter().flat_map(|w| {
         w.nodes.iter().map(|n| Item {
-            label: format!("{} › {}", w.spec.name, n.spec.name),
+            label: format!("{} › {}", w.spec.name, phase_name(n)),
             hint: node_label(n),
             icon: None,
             color: node_color(n),
@@ -217,7 +218,7 @@ impl Render for Palette {
             )
             .child(div().h(px(height)).map(|d| {
                 if self.matches.is_empty() {
-                    d.child(placeholder("Nada coincide."))
+                    d.child(placeholder(t!(palette.none)))
                 } else {
                     d.child(list.track_scroll(&self.scroll).size_full())
                 }
@@ -228,7 +229,7 @@ impl Render for Palette {
                     .py_1()
                     .text_size(SMALL)
                     .text_color(COLOR_SYNTAX_COMMENT)
-                    .child("↑ ↓ para moverte · Intro para elegir · Esc para cerrar"),
+                    .child(t!(palette.help)),
             )
     }
 }

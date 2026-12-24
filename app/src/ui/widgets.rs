@@ -5,6 +5,7 @@ use gpui::{
     Stateful, Window, div, img, point, prelude::*, px, svg,
 };
 use stardust_core::{Backend, DiffStat, Role, Session, SessionStatus, Worktree, WorktreeStatus};
+use stardust_texts::t;
 
 use crate::theme::*;
 
@@ -153,7 +154,7 @@ pub fn fault(text: &str) -> Div {
 }
 
 pub fn dismiss(id: &'static str) -> Stateful<Div> {
-    icon_button(id, "close", "Cerrar", Look::Ghost, true)
+    icon_button(id, "close", t!(common.close), Look::Ghost, true)
 }
 
 pub fn badge(label: impl Into<SharedString>, color: Rgba) -> Div {
@@ -257,33 +258,34 @@ pub fn cable(
 
 pub fn session_look(session: &Session) -> (&'static str, Rgba) {
     match session.status {
-        _ if session.archived => ("Archivada", COLOR_SYNTAX_COMMENT),
-        SessionStatus::Working => ("Trabajando", COLOR_SEMANTIC_RUNNING),
-        SessionStatus::Done => ("Te toca", COLOR_SEMANTIC_VERIFIED),
-        SessionStatus::Stopped => ("Parada", COLOR_TEXT_MUTED),
-        SessionStatus::Failed => ("Ha fallado", COLOR_SEMANTIC_FAULT),
-        SessionStatus::Limit => ("Sin uso disponible", COLOR_SEMANTIC_CHECKPOINT),
+        _ if session.archived => (t!(session.archived), COLOR_SYNTAX_COMMENT),
+        SessionStatus::Working => (t!(session.working), COLOR_SEMANTIC_RUNNING),
+        SessionStatus::Done => (t!(session.your_turn), COLOR_SEMANTIC_VERIFIED),
+        SessionStatus::Stopped => (t!(session.stopped), COLOR_TEXT_MUTED),
+        SessionStatus::Failed => (t!(turn.failed), COLOR_SEMANTIC_FAULT),
+        SessionStatus::Limit => (t!(turn.limit), COLOR_SEMANTIC_CHECKPOINT),
     }
 }
 
 pub fn worktree_look(worktree: &Worktree) -> (&'static str, Rgba) {
     match worktree.status {
-        WorktreeStatus::Pending => ("Sin crear", COLOR_SYNTAX_COMMENT),
-        WorktreeStatus::Free if worktree.unsaved => ("Sin guardar", COLOR_SEMANTIC_CHECKPOINT),
-        WorktreeStatus::Free => ("Libre", COLOR_SEMANTIC_VERIFIED),
-        WorktreeStatus::Busy => ("En uso", COLOR_SEMANTIC_RUNNING),
-        WorktreeStatus::Saving => ("Guardando", COLOR_SEMANTIC_RUNNING),
-        WorktreeStatus::Delivering => ("Entregando", COLOR_SEMANTIC_RUNNING),
-        WorktreeStatus::Retiring => ("Retirando", COLOR_SEMANTIC_RUNNING),
-        WorktreeStatus::Retired => ("Retirado", COLOR_SYNTAX_COMMENT),
+        WorktreeStatus::Pending => (t!(worktree.pending), COLOR_SYNTAX_COMMENT),
+        WorktreeStatus::Free if worktree.unsaved => {
+            (t!(worktree.unsaved), COLOR_SEMANTIC_CHECKPOINT)
+        }
+        WorktreeStatus::Free => (t!(worktree.free), COLOR_SEMANTIC_VERIFIED),
+        WorktreeStatus::Busy => (t!(worktree.busy), COLOR_SEMANTIC_RUNNING),
+        WorktreeStatus::Saving => (t!(worktree.saving), COLOR_SEMANTIC_RUNNING),
+        WorktreeStatus::Delivering => (t!(worktree.delivering), COLOR_SEMANTIC_RUNNING),
+        WorktreeStatus::Retiring => (t!(worktree.retiring), COLOR_SEMANTIC_RUNNING),
+        WorktreeStatus::Retired => (t!(worktree.retired), COLOR_SYNTAX_COMMENT),
     }
 }
 
 pub fn files(diff: DiffStat) -> Option<String> {
     match diff.files {
         0 => None,
-        1 => Some("1 archivo".into()),
-        n => Some(format!("{n} archivos")),
+        n => Some(t!(common.files, n = n)),
     }
 }
 
@@ -316,7 +318,11 @@ pub fn boxed() -> Div {
     div().p_3().rounded(px(RADIUS_PANEL_CONTROL)).bg(COLOR_SURFACE_PANEL)
 }
 
-pub fn tab(id: &'static str, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+pub fn tab(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> Stateful<Div> {
     button(id, label, Look::Ghost, true)
         .when(active, |b| b.bg(veil(0.11)).text_color(COLOR_TEXT_PRIMARY))
 }

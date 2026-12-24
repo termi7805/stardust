@@ -1,5 +1,6 @@
 use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
 use stardust_core::{Job, Project, Session};
+use stardust_texts::t;
 
 use super::{NewProject, NewSession, ShowHome, ShowSettings, ShowWork, act, watch, widgets::*};
 use crate::{
@@ -105,7 +106,7 @@ impl Render for Sidebar {
             .map(|s| self.session(s, model.view == View::Session(s.id)))
             .collect();
         let projects: Vec<_> = model.projects.iter().map(|p| self.project(p, model)).collect();
-        let add = icon_button("new-project", "plus", "Nuevo proyecto", Look::Ghost, true)
+        let add = icon_button("new-project", "plus", t!(nav.new_project), Look::Ghost, true)
             .size(px(24.))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewProject), cx));
         let title = div()
@@ -113,7 +114,7 @@ impl Render for Sidebar {
             .items_center()
             .justify_between()
             .pr_1()
-            .child(section("Proyectos"))
+            .child(section(t!(nav.projects)))
             .child(add);
         let open = matches!(model.view, View::Job(_) | View::Graph);
         let active = |wf: &Job| open && model.active == Some(wf.id);
@@ -123,7 +124,7 @@ impl Render for Sidebar {
         let done = groups.done.iter().take(MAX_DONE);
         let done = done.map(|w| (*w, COLOR_SEMANTIC_VERIFIED)).collect();
         let sections: [(&str, Vec<(&Job, Rgba)>); 3] =
-            [("Te necesita", needs), ("En marcha", running), ("Terminados", done)];
+            [(t!(nav.needs_you), needs), (t!(job.running), running), (t!(nav.finished), done)];
         let sections = sections.into_iter().filter(|(_, jobs)| !jobs.is_empty());
         div()
             .size_full()
@@ -140,21 +141,21 @@ impl Render for Sidebar {
                     .gap_0p5()
                     .child(place(
                         ("home", "home"),
-                        "Home",
+                        t!(nav.home),
                         "Ctrl H",
                         model.view == View::Home,
                         ShowHome,
                     ))
                     .child(place(
                         ("new", "plus"),
-                        "Nueva sesión",
+                        t!(nav.new_session),
                         "Ctrl N",
                         model.view == View::NewSession,
                         NewSession,
                     ))
                     .child(place(
                         ("work", "work"),
-                        "Trabajo",
+                        t!(nav.work),
                         "Ctrl T",
                         model.view == View::Work,
                         ShowWork,
@@ -170,7 +171,9 @@ impl Render for Sidebar {
                     .flex_col()
                     .gap_5()
                     .child(div().flex().flex_col().gap_0p5().child(title).children(projects))
-                    .when(!sessions.is_empty(), |d| d.child(section("Sesiones").children(sessions)))
+                    .when(!sessions.is_empty(), |d| {
+                        d.child(section(t!(nav.sessions)).children(sessions))
+                    })
                     .children(sections.map(|(name, jobs)| {
                         section(name).children(
                             jobs.into_iter().map(|(wf, color)| self.job(wf, color, active(wf))),
@@ -179,7 +182,7 @@ impl Render for Sidebar {
             )
             .child(div().flex_none().child(place(
                 ("settings", "settings"),
-                "Ajustes",
+                t!(nav.settings),
                 "Ctrl ,",
                 model.view == View::Settings,
                 ShowSettings,

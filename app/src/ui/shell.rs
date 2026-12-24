@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, StyleRefinement,
     Subscription, Task, Window, div, prelude::*, px,
 };
+use stardust_texts::t;
 
 use super::{
     Dismiss, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, ShowGraph, ShowHome,
@@ -157,18 +158,11 @@ impl Root {
         let outdated = self.model.read(cx).status == Status::Outdated;
         let (color, text) = match &self.model.read(cx).status {
             Status::Online => return None,
-            Status::Outdated => (
-                COLOR_SEMANTIC_CHECKPOINT,
-                "La app se ha actualizado, pero el servicio sigue siendo el anterior. Al \
-                 reiniciarlo se detienen los agentes que estén trabajando; las conversaciones se \
-                 conservan."
-                    .to_owned(),
-            ),
-            Status::Connecting => (COLOR_ACCENT_CERENKOV, "Conectando con stardustd…".to_owned()),
-            Status::Offline(reason) => (
-                COLOR_SEMANTIC_FAULT,
-                format!("Sin conexión: {reason}. Reintentando; lo que ves puede estar anticuado."),
-            ),
+            Status::Outdated => (COLOR_SEMANTIC_CHECKPOINT, t!(service.outdated_banner).to_owned()),
+            Status::Connecting => (COLOR_ACCENT_CERENKOV, t!(service.connecting_banner).to_owned()),
+            Status::Offline(reason) => {
+                (COLOR_SEMANTIC_FAULT, t!(service.offline_banner, reason = reason))
+            }
         };
         Some(
             div()
@@ -187,7 +181,7 @@ impl Root {
                 .children(outdated.then(|| {
                     let model = self.model.clone();
                     let look = Look::Solid(COLOR_ACCENT_CERENKOV);
-                    button("restart-service", "Reiniciar servicio", look, true)
+                    button("restart-service", t!(service.restart), look, true)
                         .flex_none()
                         .on_click(move |_, _, cx| act(&model, cx, Model::restart_service))
                 })),
@@ -200,7 +194,7 @@ impl Root {
         let close =
             dismiss("dismiss").on_click(move |_, _, cx| act(&model, cx, Model::dismiss_notice));
         let card = if notice.error {
-            fault(&notice.text)
+            fault(&notice.text.to_string())
         } else {
             div()
                 .py_1p5()
@@ -210,7 +204,7 @@ impl Root {
                 .items_center()
                 .gap_2p5()
                 .child(glyph("check", 16., COLOR_SEMANTIC_VERIFIED))
-                .child(div().min_w_0().line_clamp(5).child(notice.text))
+                .child(div().min_w_0().line_clamp(5).child(notice.text.to_string()))
         };
         Some(
             div()
@@ -364,15 +358,15 @@ impl Render for TopBar {
         let online = model.online();
         let running = model.system.is_some_and(|s| s.running);
         let (run_icon, run_color, run_label) = if running {
-            ("pause", COLOR_TEXT_MUTED, "En marcha")
+            ("pause", COLOR_TEXT_MUTED, t!(job.running))
         } else {
-            ("play", COLOR_SEMANTIC_CHECKPOINT, "En pausa")
+            ("play", COLOR_SEMANTIC_CHECKPOINT, t!(service.paused))
         };
         let (color, connection) = match model.status {
-            Status::Online => (COLOR_SEMANTIC_VERIFIED, "Conectado"),
-            Status::Connecting => (COLOR_SEMANTIC_CHECKPOINT, "Conectando"),
-            Status::Outdated => (COLOR_SEMANTIC_CHECKPOINT, "Falta reiniciar"),
-            Status::Offline(_) => (COLOR_SEMANTIC_FAULT, "Sin conexión"),
+            Status::Online => (COLOR_SEMANTIC_VERIFIED, t!(service.online)),
+            Status::Connecting => (COLOR_SEMANTIC_CHECKPOINT, t!(service.connecting_short)),
+            Status::Outdated => (COLOR_SEMANTIC_CHECKPOINT, t!(service.needs_restart)),
+            Status::Offline(_) => (COLOR_SEMANTIC_FAULT, t!(service.offline)),
         };
         let toggle = self.model.clone();
         div()
@@ -386,20 +380,14 @@ impl Render for TopBar {
             .child(
                 div().flex_1().flex().justify_center().min_w_0().child(
                     button("palette", "", Look::Soft, true)
-                        .aria_label("Buscar un proyecto, una sesión o una acción")
+                        .aria_label(t!(nav.search_label))
                         .w(px(420.))
                         .flex_shrink(1.)
                         .min_w_0()
                         .font_weight(FontWeight::NORMAL)
                         .text_color(COLOR_TEXT_MUTED)
                         .child(glyph("search", 15., COLOR_TEXT_MUTED))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child("Buscar un proyecto, una sesión o una acción…"),
-                        )
+                        .child(div().flex_1().min_w_0().truncate().child(t!(nav.search_hint)))
                         .child(keys("Ctrl K"))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(OpenPalette), cx)
@@ -408,7 +396,7 @@ impl Render for TopBar {
             )
             .child(
                 button("running", "", Look::Soft, online)
-                    .aria_label(if running { "Pausar" } else { "Reanudar" })
+                    .aria_label(if running { t!(nav.pause) } else { t!(nav.resume) })
                     .child(glyph(run_icon, 15., run_color))
                     .child(run_label)
                     .on_click(move |_, _, cx| act(&toggle, cx, Model::toggle_running)),
@@ -443,8 +431,8 @@ impl Render for StatusBar {
         let working = model.agents_working();
         let system = model.system.map(|s| {
             let free = text::gigabytes(s.available_mb);
-            let ram = format!("RAM libre {free} de {}", text::gigabytes(s.total_mb));
-            (format!("Agentes trabajando: {}", working), ram)
+            let ram = t!(service.memory, free = free, total = text::gigabytes(s.total_mb));
+            (t!(service.working, n = working), ram)
         });
         div()
             .size_full()
@@ -457,13 +445,13 @@ impl Render for StatusBar {
             .text_color(COLOR_SYNTAX_COMMENT)
             .child(
                 button("events", "", Look::Ghost, true)
-                    .aria_label("Eventos")
+                    .aria_label(t!(events.title))
                     .h(px(24.))
                     .px_2()
                     .rounded(px(RADIUS_BADGE))
                     .text_size(SMALL)
                     .child(glyph("activity", 14., COLOR_TEXT_MUTED))
-                    .child("Eventos")
+                    .child(t!(events.title))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleEvents), cx)),
             )
             .child(div().flex_1())

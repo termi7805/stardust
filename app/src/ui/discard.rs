@@ -1,5 +1,6 @@
 use gpui::{AnyElement, App, Div, Entity, div, prelude::*};
 use stardust_core::{Job, NodeStatus};
+use stardust_texts::t;
 
 use super::{act, widgets::*};
 use crate::{model::Model, theme::*};
@@ -10,9 +11,9 @@ pub fn discard_button(model: &Entity<Model>, wf: &Job, cx: &App) -> AnyElement {
     let sent = m.discarding(id);
     let enabled = m.online() && !sent;
     let label = match delivered {
-        _ if sent => "Descartando…",
-        true => "Quitar",
-        false => "Descartar…",
+        _ if sent => t!(discard.sending),
+        true => t!(discard.remove),
+        false => t!(discard.ask),
     };
     let model = model.clone();
     button(("discard", id.0), label, Look::Ghost, enabled)
@@ -33,8 +34,8 @@ pub fn discard_confirmation(model: &Entity<Model>, wf: &Job, cx: &App) -> Option
     let (id, online) = (wf.id, m.online());
     let running = wf.nodes.iter().any(|n| n.status == NodeStatus::Running);
     let text = match running {
-        true => "Se detendrá y se perderán los cambios no entregados.",
-        false => "Se perderán los cambios no entregados.",
+        true => t!(discard.stops),
+        false => t!(discard.loses),
     };
     let (keep, discard) = (model.clone(), model.clone());
     let row = div()
@@ -43,11 +44,11 @@ pub fn discard_confirmation(model: &Entity<Model>, wf: &Job, cx: &App) -> Option
         .gap_2()
         .child(div().min_w_0().child(text))
         .child(
-            button("keep", "Conservar", Look::Soft, true)
+            button("keep", t!(common.keep), Look::Soft, true)
                 .on_click(move |_, _, cx| act(&keep, cx, Model::keep)),
         )
         .child(
-            button("discard", "Descartar el job", Look::Solid(COLOR_SEMANTIC_FAULT), online)
+            button("discard", t!(discard.confirm), Look::Solid(COLOR_SEMANTIC_FAULT), online)
                 .on_click(move |ev, _, cx| {
                     if online && ev.click_count() == 1 {
                         act(&discard, cx, |m| m.discard(id));

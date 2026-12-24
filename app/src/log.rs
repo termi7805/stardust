@@ -5,7 +5,10 @@ use std::{
 
 use gpui::SharedString;
 
-use crate::{model::NodeKey, text};
+use crate::{
+    model::NodeKey,
+    text::{self, Live},
+};
 
 const CHUNK: u64 = 200;
 const KEEP: u64 = 3;
@@ -20,7 +23,7 @@ pub struct LogStore {
     chunks: BTreeMap<u64, Vec<SharedString>>,
     in_flight: HashSet<u64>,
     stalled: Option<(u64, u64)>,
-    pub error: Option<String>,
+    pub error: Option<Live>,
 }
 
 impl LogStore {
@@ -78,7 +81,7 @@ impl LogStore {
         &mut self,
         source: &(NodeKey, u32),
         asked: u64,
-        reply: Result<(u64, u64, Vec<String>), String>,
+        reply: Result<(u64, u64, Vec<String>), Live>,
     ) -> bool {
         if self.source.as_ref() != Some(source) {
             return false;

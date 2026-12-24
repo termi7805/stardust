@@ -4,8 +4,9 @@ use gpui::{
     Context, Entity, FontWeight, StyleRefinement, UniformListScrollHandle, Window, div, prelude::*,
     px, uniform_list,
 };
+use stardust_texts::t;
 
-use super::{act, shell::sheet, widgets::*};
+use super::{act, phases::phase_name, shell::sheet, widgets::*};
 use crate::{
     model::{Changes, Model, Tab},
     text,
@@ -57,12 +58,12 @@ impl Render for Dock {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Eventos"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t!(events.title)))
                     .child(div().flex_1())
                     .child(
                         button(
                             "tall",
-                            if self.tall { "Reducir" } else { "Ampliar" },
+                            if self.tall { t!(events.shrink) } else { t!(events.grow) },
                             Look::Ghost,
                             true,
                         )
@@ -98,7 +99,7 @@ impl Render for EventBus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let total = self.model.read(cx).events.len();
         if total == 0 {
-            return placeholder("Sin eventos todavía.").into_any_element();
+            return placeholder(t!(events.none)).into_any_element();
         }
         let list = uniform_list(
             "events",
@@ -113,7 +114,7 @@ impl Render for EventBus {
                         let about = model.subject(&event.about);
                         let key = event.about.job().zip(event.about.node().cloned());
                         let phase = key.as_ref().and_then(|key| model.node(key));
-                        let phase = phase.map(|n| n.spec.name.clone());
+                        let phase = phase.map(phase_name);
                         let model = this.model.clone();
                         let cell = |width: f32| div().w(px(width)).flex_none().truncate();
                         div()

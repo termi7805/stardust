@@ -2,6 +2,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
 };
 use stardust_core::{Attention, AttentionKind, Job, Node, NodeStatus, Session};
+use stardust_texts::t;
 
 use super::{
     NewSession, act,
@@ -14,7 +15,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Model, Tab, current, ended_at, github_url, rejected, stopped},
-    text::{self, short_commit},
+    text::{self, first_line, short_commit},
     theme::*,
 };
 
@@ -49,32 +50,29 @@ impl Work {
         let (label, color) = attention_look(wf, attention);
         let key = (wf.id, attention.node.clone());
         let Ok(node) = wf.node(&attention.node) else { return div() };
-        let phase = &node.spec.name;
+        let phase = &phase_name(node);
         let look = || if first { Look::Solid(color) } else { Look::Soft };
         let on = (wf, node);
         let detail = |label| self.open("detail", label, Look::Ghost, on, Tab::Summary);
         let (sentence, mut buttons) = match attention.kind {
             AttentionKind::Decide => (
-                format!("«{phase}» no puede seguir sin que decidas."),
-                vec![detail("Ver el contexto").into_any_element()],
+                t!(work.needs_decision, phase = phase),
+                vec![detail(t!(work.see_context)).into_any_element()],
             ),
             AttentionKind::Review => {
-                let files = match node.diff.files {
-                    1 => "1 archivo cambiado".to_owned(),
-                    n => format!("{n} archivos cambiados"),
-                };
+                let files = t!(work.changed_files, n = node.diff.files);
                 let sentence = if wf.delivers_on_approve(&node.spec.id) {
-                    format!("Listo, con {files}. Si lo apruebas, {}.", delivery(wf))
+                    t!(work.ready, files = files, delivery = delivery(wf))
                 } else {
-                    format!("«{phase}» espera tu visto bueno, con {files}.")
+                    t!(work.waits_approval, phase = phase, files = files)
                 };
-                let review = self.open("review", "Revisar los cambios", look(), on, Tab::Changes);
+                let review = self.open("review", t!(job_view.review), look(), on, Tab::Changes);
                 (sentence, vec![review.into_any_element()])
             }
             AttentionKind::Repair if rejected(node) => (
-                "Lo rechazaste. Elige qué fase debe repetirse y con qué instrucción.".to_owned(),
+                t!(work.rejected).to_owned(),
                 vec![
-                    self.open("detail", "Elegir la fase", look(), on, Tab::Summary)
+                    self.open("detail", t!(job_view.choose_phase), look(), on, Tab::Summary)
                         .into_any_element(),
                 ],
             ),
@@ -82,35 +80,35 @@ impl Work {
                 let (model, id) = (self.model.clone(), wf.id);
                 let online = model.read(cx).online();
                 let look = if first { Look::Solid(COLOR_ACCENT_CERENKOV) } else { Look::Soft };
-                let resume =
-                    button("resume", "Continuar", look, online).on_click(move |ev, _, cx| {
+                let resume = button("resume", t!(job_view.continue_job), look, online).on_click(
+                    move |ev, _, cx| {
                         if online && ev.click_count() == 1 {
                             act(&model, cx, |m| m.resume(id))
                         }
-                    });
-                let sentence =
-                    format!("Lo detuviste en «{phase}». Al continuar, esa fase empieza de nuevo.");
+                    },
+                );
+                let sentence = t!(work.stopped, phase = phase);
                 (
                     sentence,
-                    vec![detail("Ver el detalle").into_any_element(), resume.into_any_element()],
+                    vec![detail(t!(work.see_detail)).into_any_element(), resume.into_any_element()],
                 )
             }
             AttentionKind::Repair => {
                 let (model, key) = (self.model.clone(), key.clone());
                 let online = model.read(cx).online();
                 let retry =
-                    button("retry", "Reintentar", look(), online).on_click(move |ev, _, cx| {
+                    button("retry", t!(common.retry), look(), online).on_click(move |ev, _, cx| {
                         if online && ev.click_count() == 1 {
                             act(&model, cx, |m| m.retry(key.clone()))
                         }
                     });
                 let sentence = match node.attempt {
-                    0 | 1 => format!("«{phase}» ha fallado."),
-                    n => format!("«{phase}» ha fallado en el intento {n}."),
+                    0 | 1 => t!(work.failed, phase = phase),
+                    n => t!(work.failed_attempt, phase = phase, n = n),
                 };
                 (
                     sentence,
-                    vec![detail("Ver el detalle").into_any_element(), retry.into_any_element()],
+                    vec![detail(t!(work.see_detail)).into_any_element(), retry.into_any_element()],
                 )
             }
         };
@@ -160,7 +158,7 @@ impl Work {
         let now = current(wf);
         let done = wf.nodes.iter().filter(|n| n.status == NodeStatus::Verified).count();
         let doing = match now.status {
-            NodeStatus::Queued => "espera su turno".to_owned(),
+            NodeStatus::Queued => t!(work.queued).to_owned(),
             _ => activity(now),
         };
         let (model, id) = (self.model.clone(), wf.id);
@@ -187,18 +185,13 @@ impl Work {
                     .items_center()
                     .gap_2()
                     .child(mark(now))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(now.spec.name.clone()),
-                    )
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(phase_name(now)))
                     .child(muted().flex_1().min_w_0().truncate().child(doing))
-                    .child(
-                        muted()
-                            .flex_none()
-                            .child(format!("{done} de {} fases hechas", wf.nodes.len())),
-                    ),
+                    .child(muted().flex_none().child(t!(
+                        work.phases_done,
+                        done = done,
+                        total = wf.nodes.len()
+                    ))),
             )
     }
 
@@ -247,35 +240,20 @@ impl Work {
             .flex()
             .flex_col()
             .gap_8()
-            .children(block("Te toca", COLOR_SEMANTIC_CHECKPOINT, waiting))
-            .children(block("En marcha", COLOR_SEMANTIC_RUNNING, working))
-            .children(block("Archivadas", COLOR_SYNTAX_COMMENT, archived))
+            .children(block(t!(session.your_turn), COLOR_SEMANTIC_CHECKPOINT, waiting))
+            .children(block(t!(job.running), COLOR_SEMANTIC_RUNNING, working))
+            .children(block(t!(work.archived), COLOR_SYNTAX_COMMENT, archived))
     }
 
     fn calm(&self, cx: &App) -> Div {
         let model = self.model.read(cx);
         let paused = model.system.is_some_and(|s| !s.running);
         let (name, color, text, detail) = if !model.online() {
-            (
-                "alert",
-                COLOR_SEMANTIC_FAULT,
-                "Sin conexión",
-                "Puede que algo te necesite y no se vea hasta que vuelva la conexión.",
-            )
+            ("alert", COLOR_SEMANTIC_FAULT, t!(service.offline), t!(work.offline_note))
         } else if paused {
-            (
-                "pause",
-                COLOR_SEMANTIC_CHECKPOINT,
-                "Nada te necesita, pero todo está en pausa",
-                "No empezará ninguna fase hasta que lo reanudes en la barra superior.",
-            )
+            ("pause", COLOR_SEMANTIC_CHECKPOINT, t!(work.nothing_but_paused), t!(work.paused_note))
         } else {
-            (
-                "check",
-                COLOR_SEMANTIC_VERIFIED,
-                "Nada te necesita",
-                "Aquí aparecerá lo que tengas que decidir, revisar o reparar.",
-            )
+            ("check", COLOR_SEMANTIC_VERIFIED, t!(work.nothing), t!(work.nothing_note))
         };
         div().py_2().flex().items_center().gap_3().child(sign(name, color)).child(
             div()
@@ -309,39 +287,19 @@ impl Work {
                             .text_size(HEADLINE)
                             .line_height(px(30.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Empieza tu primera sesión"),
+                            .child(t!(work.first_title)),
                     )
-                    .child(muted().child(
-                        "Una sesión es una conversación con un agente sobre un repositorio. Trabaja \
-                         en una copia aislada: tu rama no cambia hasta que lo apruebas.",
-                    )),
+                    .child(muted().child(t!(work.first_note))),
             )
-            .child(step(
-                "edit",
-                "Di qué quieres",
-                "Con tus palabras, y corrige sobre la marcha.",
-            ))
-            .child(step(
-                "activity",
-                "El agente trabaja a la vista",
-                "Ves lo que lee, edita y ejecuta, y puedes pararlo cuando quieras.",
-            ))
-            .child(step(
-                "check",
-                "Tú decides",
-                "Ves todos los cambios antes de fusionarlos o de abrir un PR en borrador.",
-            ))
+            .child(step("edit", t!(work.say), t!(work.say_note)))
+            .child(step("activity", t!(work.watch), t!(work.watch_note)))
+            .child(step("check", t!(work.decide), t!(work.decide_note)))
             .child(
                 div().flex().child(
-                    button(
-                        "first",
-                        "Empezar una sesión",
-                        Look::Solid(COLOR_ACCENT_CERENKOV),
-                        true,
-                    )
-                    .h(px(34.))
-                    .px_4()
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(NewSession), cx)),
+                    button("first", t!(work.start), Look::Solid(COLOR_ACCENT_CERENKOV), true)
+                        .h(px(34.))
+                        .px_4()
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(NewSession), cx)),
                 ),
             )
     }
@@ -370,9 +328,9 @@ pub fn delivered(wf: &Job, full: bool) -> Option<AnyElement> {
     let branch = &wf.spec.base_branch;
     if github_url(&result) {
         let label = match result.rsplit_once("/pull/") {
-            Some((_, number)) if full => format!("PR #{number} abierto contra {branch}"),
-            Some((_, number)) => format!("PR #{number}"),
-            None => "Abrir en GitHub".to_owned(),
+            Some((_, number)) if full => t!(work.pull_request_open, n = number, branch = branch),
+            Some((_, number)) => t!(work.pull_request, n = number),
+            None => t!(work.open_github).to_owned(),
         };
         let open = button(("pr", wf.id.0), label, Look::Soft, true)
             .text_color(COLOR_ACCENT_CERENKOV)
@@ -385,7 +343,7 @@ pub fn delivered(wf: &Job, full: bool) -> Option<AnyElement> {
     }
     let commit = short_commit(&result).to_owned();
     if full {
-        let text = format!("Fusionado en {branch} · {commit}");
+        let text = t!(work.merged, branch = branch, commit = commit);
         return Some(badge(text, COLOR_SEMANTIC_VERIFIED).text_size(SMALL).into_any_element());
     }
     Some(muted().flex_none().font_family(mono()).text_size(SMALL).child(commit).into_any_element())
@@ -439,17 +397,17 @@ impl Render for Work {
                 .gap_8()
                 .child(
                     block()
-                        .child(section("Te necesita", count, COLOR_SEMANTIC_CHECKPOINT))
+                        .child(section(t!(nav.needs_you), count, COLOR_SEMANTIC_CHECKPOINT))
                         .when(count == 0, |d| d.child(self.calm(cx)))
                         .children(cards),
                 )
                 .when(!running.is_empty(), |d| {
-                    let title = section("En marcha", running.len(), COLOR_SEMANTIC_RUNNING);
+                    let title = section(t!(job.running), running.len(), COLOR_SEMANTIC_RUNNING);
                     d.child(block().child(title).children(running))
                 })
                 .when(total > 0, |d| {
-                    let title = section("Terminados", total, COLOR_SEMANTIC_VERIFIED);
-                    let more = format!("Y {hidden} más: búscalos con Ctrl K.");
+                    let title = section(t!(nav.finished), total, COLOR_SEMANTIC_VERIFIED);
+                    let more = t!(work.hidden, n = hidden);
                     d.child(
                         block()
                             .child(title)

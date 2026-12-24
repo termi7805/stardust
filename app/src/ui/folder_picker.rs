@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
 use gpui::{Context, Entity, EventEmitter, PathPromptOptions, Window, div, prelude::*};
+use stardust_texts::t;
 
 use super::{
-    input::{Changed, TextInput},
+    input::{Changed, Hint, TextInput},
     widgets::*,
 };
 use crate::theme::*;
@@ -11,7 +12,7 @@ use crate::theme::*;
 pub struct Picked(pub PathBuf);
 
 pub struct FolderPicker {
-    label: &'static str,
+    label: Option<Hint>,
     input: Entity<TextInput>,
     open: bool,
     failed: bool,
@@ -20,7 +21,7 @@ pub struct FolderPicker {
 impl EventEmitter<Picked> for FolderPicker {}
 
 impl FolderPicker {
-    pub fn new(label: &'static str, input: Entity<TextInput>, cx: &mut Context<Self>) -> Self {
+    pub fn new(label: Option<Hint>, input: Entity<TextInput>, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&input, |this, _, _: &Changed, cx| {
             this.failed = false;
             cx.notify();
@@ -38,7 +39,7 @@ impl FolderPicker {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Elegir".into()),
+            prompt: Some(t!(folder.choose).into()),
         });
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
@@ -65,16 +66,16 @@ impl FolderPicker {
 impl Render for FolderPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let browse = button("browse", "", Look::Soft, true)
-            .aria_label("Elegir carpeta")
+            .aria_label(t!(folder.choose_folder))
             .h_auto()
             .child(glyph("folder", 15., COLOR_TEXT_PRIMARY))
-            .child("Elegir…")
+            .child(t!(folder.browse))
             .on_click(cx.listener(|this, _, _, cx| this.browse(cx)));
         div()
             .flex()
             .flex_col()
             .gap_1p5()
-            .when(!self.label.is_empty(), |d| d.child(heading(self.label)))
+            .children(self.label.map(|label| heading(label())))
             .child(
                 div()
                     .flex()
@@ -83,9 +84,12 @@ impl Render for FolderPicker {
                     .child(browse),
             )
             .when(self.failed, |d| {
-                d.child(div().text_size(SMALL).text_color(COLOR_SEMANTIC_FAULT).child(
-                    "No se ha podido abrir el selector de carpetas. Escribe la ruta a mano.",
-                ))
+                d.child(
+                    div()
+                        .text_size(SMALL)
+                        .text_color(COLOR_SEMANTIC_FAULT)
+                        .child(t!(folder.picker_failed)),
+                )
             })
     }
 }

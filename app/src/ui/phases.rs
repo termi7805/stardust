@@ -1,8 +1,13 @@
 use gpui::{Div, FontWeight, Stateful, div, prelude::*, px};
 use stardust_core::{DeliveryKind, Engine, Job, Node, NodeKind, NodeStatus};
+use stardust_texts::t;
 
 use super::widgets::*;
-use crate::{model::stopped, text, theme::*};
+use crate::{
+    model::stopped,
+    text::{self, first_line},
+    theme::*,
+};
 
 pub fn strip(wf: &Job) -> Div {
     div().flex().gap_1().children(
@@ -48,7 +53,7 @@ pub fn phase(ix: usize, node: &Node, selected: bool) -> Stateful<Div> {
                 .truncate()
                 .when(queued, |d| d.text_color(COLOR_TEXT_MUTED))
                 .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                .child(node.spec.name.clone()),
+                .child(phase_name(node)),
         )
 }
 
@@ -62,12 +67,23 @@ pub fn activity(node: &Node) -> String {
     match &node.spec.kind {
         NodeKind::Command { run, .. } => format!("$ {}", first_line(run)),
         NodeKind::Agent { engine, .. } => engine_label(engine),
-        NodeKind::Gate => "Tu decisión".into(),
+        NodeKind::Gate => t!(job_view.your_decision).into(),
     }
 }
 
-pub fn first_line(s: &str) -> String {
-    s.lines().next().unwrap_or_default().to_owned()
+pub fn phase_name(node: &Node) -> String {
+    let standard = match (node.spec.id.as_str(), node.spec.name.as_str()) {
+        ("contexto", "Contexto") => t!(step.context),
+        ("preflight", "Preflight") => t!(step.preflight),
+        ("implementar", "Implementar") => t!(step.implement),
+        ("gate", "Gate") => t!(step.gate),
+        ("revision", "Revisión") => t!(step.review),
+        ("ajustes", "Ajustes") => t!(step.fixes),
+        ("gate-final", "Gate final") => t!(step.final_gate),
+        ("aprobacion", "Aprobación") => t!(step.approval),
+        (_, name) => name,
+    };
+    standard.to_owned()
 }
 
 pub fn engine_label(engine: &Engine) -> String {
@@ -111,8 +127,8 @@ pub fn target(wf: &Job) -> String {
 pub fn delivery(wf: &Job) -> String {
     let branch = &wf.spec.base_branch;
     match wf.spec.delivery {
-        DeliveryKind::Merge => format!("se fusionará en {branch}"),
-        DeliveryKind::PullRequest => format!("se abrirá un PR en borrador contra {branch}"),
+        DeliveryKind::Merge => t!(job_view.will_merge, branch = branch),
+        DeliveryKind::PullRequest => t!(job_view.will_open_pull_request, branch = branch),
     }
 }
 

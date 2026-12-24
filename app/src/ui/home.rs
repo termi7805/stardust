@@ -6,6 +6,7 @@ use crate::{
     theme::*,
 };
 use stardust_core::Project;
+use stardust_texts::t;
 
 const CARD_W: f32 = 244.;
 const GAP: f32 = 12.;
@@ -24,8 +25,7 @@ impl Home {
         let (model, id) = (self.model.clone(), project.id);
         let sessions = match open {
             0 => None,
-            1 => Some("1 sesión".to_owned()),
-            n => Some(format!("{n} sesiones")),
+            n => Some(t!(common.sessions, n = n)),
         };
         tile(("project", id.0))
             .bg(COLOR_SURFACE_PANEL)
@@ -89,7 +89,7 @@ impl Render for Home {
                         .items_center()
                         .gap_2()
                         .child(glyph("plus", 15., COLOR_TEXT_MUTED))
-                        .child("Nuevo proyecto"),
+                        .child(t!(nav.new_project)),
                 )
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(NewProject), cx))
                 .into_any_element(),
@@ -97,9 +97,9 @@ impl Render for Home {
         let start = button("start", "", Look::Solid(COLOR_ACCENT_CERENKOV), true)
             .h(px(38.))
             .px_4()
-            .aria_label("Nueva sesión")
+            .aria_label(t!(nav.new_session))
             .child(glyph("plus", 16., COLOR_TEXT_ON_ACCENT))
-            .child("Nueva sesión")
+            .child(t!(nav.new_session))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewSession), cx));
         div().relative().size_full().overflow_hidden().children(sky()).child(
             div().id("home").size_full().overflow_y_scroll().child(
@@ -118,7 +118,7 @@ impl Render for Home {
                             .text_size(px(26.))
                             .line_height(px(34.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("¿Qué construimos hoy?"),
+                            .child(t!(home.title)),
                     )
                     .child(start)
                     .child(
@@ -128,7 +128,7 @@ impl Render for Home {
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .when(!none, |d| d.child(heading("Proyectos")))
+                            .when(!none, |d| d.child(heading(t!(nav.projects))))
                             .child(
                                 div()
                                     .flex()

@@ -3,6 +3,7 @@ use gpui::{
     StyleRefinement, Window, div, prelude::*, px, relative,
 };
 use stardust_core::{Attention, AttentionKind, Job, JobId, Node, NodeKind, NodeStatus, StepStatus};
+use stardust_texts::t;
 
 use super::{
     act,
@@ -19,7 +20,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Model, NodeKey, Tab, View, rejected, stopped},
-    text::{self, short_commit},
+    text::{self, live, short_commit},
     theme::*,
 };
 
@@ -50,7 +51,7 @@ impl JobView {
             }
         })
         .detach();
-        let directive = cx.new(|cx| TextInput::new("Qué debe tener en cuenta…", 3, cx));
+        let directive = cx.new(|cx| TextInput::new(|| t!(job_view.directive_hint), 3, cx));
         cx.subscribe(&directive, |this, input, _: &Changed, cx| {
             if !input.read(cx).text().is_empty() {
                 act(&this.model, cx, Model::hold);
@@ -87,17 +88,17 @@ impl JobView {
             let (_, color) = attention_look(wf, &attention);
             return match attention.kind {
                 AttentionKind::Decide if here(&attention, Tab::Summary) => None,
-                AttentionKind::Decide => Some(go("Responder", color, key, Tab::Summary)),
+                AttentionKind::Decide => Some(go(t!(job_view.answer), color, key, Tab::Summary)),
                 AttentionKind::Review if here(&attention, Tab::Changes) => None,
-                AttentionKind::Review => Some(go("Revisar los cambios", color, key, Tab::Changes)),
+                AttentionKind::Review => Some(go(t!(job_view.review), color, key, Tab::Changes)),
                 AttentionKind::Repair if wf.node(&attention.node).is_ok_and(rejected) => {
                     let lost =
                         model.selected.as_ref() == Some(&key) && view != View::Job(Tab::Summary);
-                    lost.then(|| go("Elegir la fase", color, key, Tab::Summary))
+                    lost.then(|| go(t!(job_view.choose_phase), color, key, Tab::Summary))
                 }
                 AttentionKind::Repair if wf.node(&attention.node).is_ok_and(stopped) => {
                     let look = Look::Solid(COLOR_ACCENT_CERENKOV);
-                    let resume = button("resume", "Continuar", look, online);
+                    let resume = button("resume", t!(job_view.continue_job), look, online);
                     let resume =
                         resume.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             if online && ev.click_count() == 1 {
@@ -108,8 +109,8 @@ impl JobView {
                     Some(resume.into_any_element())
                 }
                 AttentionKind::Repair => {
-                    let name = wf.node(&attention.node).map_or("", |n| &n.spec.name);
-                    let label = format!("Reintentar «{name}»");
+                    let name = wf.node(&attention.node).map_or(String::new(), phase_name);
+                    let label = t!(job_view.retry_phase, phase = name);
                     Some(self.retry(label, Look::Solid(color), key, online, cx))
                 }
             };
@@ -118,12 +119,12 @@ impl JobView {
             return None;
         }
         if self.confirm_cancel != Some(id) {
-            let cancel = button("cancel", "Detener…", Look::Soft, online).on_click(cx.listener(
-                move |this, _, _, cx| {
+            let cancel = button("cancel", t!(job_view.stop_ask), Look::Soft, online).on_click(
+                cx.listener(move |this, _, _, cx| {
                     this.confirm_cancel = Some(id);
                     cx.notify();
-                },
-            ));
+                }),
+            );
             return Some(cancel.into_any_element());
         }
         let keep = cx.listener(|this, _, _, cx| {
@@ -144,10 +145,10 @@ impl JobView {
             .flex()
             .items_center()
             .gap_2()
-            .child("La fase en marcha se perderá.")
-            .child(button("keep", "Seguir", Look::Soft, true).on_click(keep))
+            .child(t!(job_view.stop_loses))
+            .child(button("keep", t!(job_view.keep_going), Look::Soft, true).on_click(keep))
             .child(
-                button("stop", "Detener el job", Look::Solid(COLOR_SEMANTIC_FAULT), online)
+                button("stop", t!(job_view.stop), Look::Solid(COLOR_SEMANTIC_FAULT), online)
                     .on_click(stop),
             );
         Some(confirm.into_any_element())
@@ -191,8 +192,8 @@ impl JobView {
         let (back, graph) = (self.model.clone(), self.model.clone());
         let in_graph = view == View::Graph;
         let (label, target_view) = match in_graph {
-            true => ("Ver las fases", View::Job(Tab::Summary)),
-            false => ("Grafo", View::Graph),
+            true => (t!(job_view.see_phases), View::Job(Tab::Summary)),
+            false => (t!(job_view.graph), View::Graph),
         };
         let engines = engines(wf);
         div()
@@ -208,7 +209,7 @@ impl JobView {
                     .items_center()
                     .gap_2()
                     .child(
-                        icon_button("back", "back", "Volver a Trabajo", Look::Ghost, true)
+                        icon_button("back", "back", t!(job_view.back), Look::Ghost, true)
                             .ml(px(-6.))
                             .on_click(move |_, _, cx| act(&back, cx, |m| m.show(View::Work))),
                     )
@@ -275,19 +276,27 @@ impl JobView {
                     .mr_2()
                     .text_size(TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(node.spec.name.clone()),
+                    .child(phase_name(node)),
             )
             .child(badge(node_label(node), color).text_size(SMALL).mr_4())
-            .child(item("tab-summary", "Resumen".into(), Tab::Summary))
-            .child(item("tab-activity", count("Actividad", node.steps.len() as u64), Tab::Activity))
-            .child(item("tab-log", "Log".into(), Tab::Log))
-            .child(item("tab-changes", count("Cambios", node.diff.files.into()), Tab::Changes))
+            .child(item("tab-summary", t!(job_view.summary).into(), Tab::Summary))
+            .child(item(
+                "tab-activity",
+                count(t!(job_view.activity), node.steps.len() as u64),
+                Tab::Activity,
+            ))
+            .child(item("tab-log", t!(job_view.log).into(), Tab::Log))
+            .child(item(
+                "tab-changes",
+                count(t!(changes.title), node.diff.files.into()),
+                Tab::Changes,
+            ))
             .child(div().flex_1())
             .when(node.spec.kind != NodeKind::Gate, |d| {
                 d.child(muted().flex_none().font_family(mono()).text_size(SMALL).child(
                     match node.attempt {
                         0 | 1 => node_elapsed(node),
-                        n => format!("intento {n} · {}", node_elapsed(node)),
+                        n => t!(job_view.attempt_took, n = n, time = node_elapsed(node)),
                     },
                 ))
             })
@@ -303,32 +312,29 @@ impl JobView {
         let error = node.error.clone().filter(|_| !asking && !stopped);
         let rejected = rejected(node);
         let running = node.status == NodeStatus::Running;
-        let result = if running { "Ahora" } else { "Resultado" };
+        let result = if running { t!(job_view.now) } else { t!(job_view.result) };
         let work = match &node.spec.kind {
-            NodeKind::Agent { engine, .. } => Some(("Agente", engine_label(engine))),
-            NodeKind::Command { run, .. } => Some(("Orden", format!("$ {run}"))),
+            NodeKind::Agent { engine, .. } => Some((t!(job_view.agent), engine_label(engine))),
+            NodeKind::Command { run, .. } => Some((t!(job_view.command), format!("$ {run}"))),
             NodeKind::Gate => None,
         };
         let fixes = match &node.spec.kind {
-            NodeKind::Command { fix: Some(fix), .. } => Some(format!(
-                "Si falla, {} lo corrige y se repite, hasta {} veces.",
-                engine_label(&fix.engine),
-                fix.max_attempts
-            )),
+            NodeKind::Command { fix: Some(fix), .. } => {
+                Some(t!(job_view.fixes, agent = engine_label(&fix.engine), n = fix.max_attempts))
+            }
             _ => None,
         };
         let empty = match node.status {
-            NodeStatus::Queued => "Aún no ha empezado.".to_owned(),
+            NodeStatus::Queued => t!(job_view.not_started).to_owned(),
             NodeStatus::Running => activity(node),
-            NodeStatus::Checkpoint => "Mira los cambios y decide si se entregan.".to_owned(),
-            _ => "No dejó ningún resumen.".to_owned(),
+            NodeStatus::Checkpoint => t!(job_view.decide_delivery).to_owned(),
+            _ => t!(job_view.no_summary).to_owned(),
         };
         let main = wf.attention().is_some_and(|a| a.node == node.spec.id);
         let retry = wf.clone().retry(&node.spec.id).ok().filter(|_| !main).map(|requeued| {
             let label = match requeued.len() - 1 {
-                0 => "Repetir esta fase".to_owned(),
-                1 => "Repetir esta fase y la siguiente".to_owned(),
-                n => format!("Repetir esta fase y las {n} siguientes"),
+                0 => t!(job_view.repeat).to_owned(),
+                n => t!(job_view.repeat_with_next, n = n),
             };
             self.retry(label, Look::Soft, key.clone(), online, cx)
         });
@@ -348,15 +354,15 @@ impl JobView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(muted().child("Para seguir, el agente necesita que decidas:"))
+                    .child(muted().child(t!(job_view.needs_answers)))
                     .child(form)
             }))
             .children(error.map(|e| {
                 block()
                     .child(heading(if rejected {
-                        "Por qué lo rechazaste"
+                        t!(job_view.why_rejected)
                     } else {
-                        "Qué ha fallado"
+                        t!(job_view.what_failed)
                     }))
                     .child(
                         boxed()
@@ -368,17 +374,13 @@ impl JobView {
                     )
             }))
             .when(stopped, |d| {
-                d.child(block().child(heading("La detuviste tú")).child(muted().child(
-                    "Lo que llevaba este intento no se conserva. Al continuar, la fase empieza de \
-                     nuevo.",
-                )))
+                d.child(
+                    block()
+                        .child(heading(t!(job_view.stopped_by_you)))
+                        .child(muted().child(t!(job_view.stopped_note))),
+                )
             })
-            .when(rejected, |d| {
-                d.child(muted().child(
-                    "Para corregirlo, elige la fase que debe cambiar, dale una instrucción y \
-                     repítela.",
-                ))
-            })
+            .when(rejected, |d| d.child(muted().child(t!(job_view.fix_note))))
             .when(!asking && (node.status != NodeStatus::Failed || !node.summary.is_empty()), |d| {
                 d.child(block().child(heading(result)).child(if node.summary.is_empty() {
                     muted().child(empty)
@@ -416,7 +418,7 @@ impl JobView {
                 .child(glyph("copy", 14., COLOR_TEXT_MUTED))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(commit.clone()));
-                    act(&this.model, cx, |m| m.inform("Commit copiado".into()));
+                    act(&this.model, cx, |m| m.inform(live!(job_view.commit_copied)));
                 }))
         });
         div()
@@ -425,13 +427,16 @@ impl JobView {
             .items_center()
             .gap_6()
             .when(node.tokens > 0, |d| {
-                d.child(fact("Tokens", text::count(node.tokens).into_any_element()))
-                    .child(fact("Coste", format!("${:.2}", node.cost_usd).into_any_element()))
+                d.child(fact(t!(job_view.tokens), text::count(node.tokens).into_any_element()))
+                    .child(fact(
+                        t!(job_view.cost),
+                        format!("${:.2}", node.cost_usd).into_any_element(),
+                    ))
             })
             .when(node.diff.files > 0, |d| {
-                d.child(fact("Cambios", diff_stat(node).into_any_element()))
+                d.child(fact(t!(changes.title), diff_stat(node).into_any_element()))
             })
-            .children(copy.map(|c| fact("Commit", c.into_any_element())))
+            .children(copy.map(|c| fact(t!(job_view.commit), c.into_any_element())))
     }
 
     fn instructions(&self, node: &Node, online: bool, cx: &mut Context<Self>) -> Div {
@@ -444,7 +449,7 @@ impl JobView {
             .flex()
             .flex_col()
             .gap_1p5()
-            .child(heading("Instrucciones para el siguiente intento"))
+            .child(heading(t!(job_view.directives)))
             .children(node.directives.iter().map(|d| boxed().child(d.clone())))
             .child(self.directive.clone())
             .child(
@@ -453,18 +458,18 @@ impl JobView {
                     .items_center()
                     .gap_3()
                     .child(
-                        button("directive", "Guardar instrucción", Look::Soft, online)
+                        button("directive", t!(job_view.save_directive), Look::Soft, online)
                             .on_click(send),
                     )
-                    .child(muted().child("No interrumpe el intento en marcha.")),
+                    .child(muted().child(t!(job_view.directive_note))),
             )
     }
 
     fn activity(&self, node: &Node) -> Div {
         if node.steps.is_empty() {
             let text = match node.spec.kind {
-                NodeKind::Agent { .. } => "El agente aún no ha usado ninguna herramienta.",
-                _ => "Esta fase no usa herramientas: mira su log.",
+                NodeKind::Agent { .. } => t!(job_view.no_tools_yet),
+                _ => t!(job_view.no_tools),
             };
             return placeholder(text);
         }
@@ -478,9 +483,7 @@ impl JobView {
             .pb_5()
             .flex()
             .flex_col()
-            .when(hidden > 0, |d| {
-                d.child(muted().child(format!("{hidden} pasos anteriores no se muestran")))
-            })
+            .when(hidden > 0, |d| d.child(muted().child(t!(job_view.hidden_steps, n = hidden))))
             .children(node.steps.iter().skip(hidden).map(|step| {
                 let color = step_color(step.status);
                 let took = step.ended_at.unwrap_or(end).saturating_sub(step.started_at);
@@ -541,7 +544,7 @@ impl Render for JobView {
         let model = self.model.read(cx);
         let view = model.view;
         let Some((wf, node)) = model.selection().map(|(w, n)| (w.clone(), n.clone())) else {
-            return placeholder("Este job ya no existe.").into_any_element();
+            return placeholder(t!(job_view.gone)).into_any_element();
         };
         let page = div().size_full().flex().flex_col().child(
             div().child(self.header(&wf, view, cx)).map(|d| match view {

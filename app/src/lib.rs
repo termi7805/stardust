@@ -20,6 +20,7 @@ use gpui::{
     WindowOptions, px, size,
 };
 use stardust_core::protocol::socket_path;
+use stardust_texts::t;
 
 use crate::{client::Incoming, launch::Launcher, model::Model, ui::act};
 
@@ -28,9 +29,10 @@ pub fn run() -> Result<()> {
 }
 
 pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result<()> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("falta XDG_RUNTIME_DIR")?;
+    settings::Settings::load().language.apply();
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context(t!(app.no_runtime_dir))?;
     let runtime = PathBuf::from(runtime);
-    ensure!(runtime.is_absolute(), "XDG_RUNTIME_DIR debe ser una ruta absoluta");
+    ensure!(runtime.is_absolute(), t!(app.relative_runtime_dir));
     let mut launcher = Launcher::default();
     let (link, incoming) = client::start(socket_path(&runtime), move || launcher.launch());
 
@@ -65,7 +67,7 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
             });
             cx.spawn(async move |cx| {
                 if let Err(e) = window.await {
-                    eprintln!("no se puede abrir la ventana: {e:#}");
+                    eprintln!("{}: {e:#}", t!(app.no_window));
                     cx.update(|cx| cx.quit());
                 }
             })

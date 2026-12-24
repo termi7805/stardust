@@ -1,4 +1,5 @@
 use super::*;
+use crate::text::first_line;
 
 pub struct Cloning {
     pub dest: PathBuf,
@@ -39,7 +40,7 @@ impl Model {
         }
     }
 
-    pub(super) fn cloned(&mut self, result: Result<Reply, String>) {
+    pub(super) fn cloned(&mut self, result: Result<Reply, Live>) {
         let cancelled = self.cloning.take().is_some_and(|c| c.cancelling);
         let here = self.view == View::NewProject;
         self.creating = match result {
@@ -47,20 +48,20 @@ impl Model {
                 if here {
                     self.show(View::Project(project));
                 } else {
-                    let name = self.project(project).map_or("", |p| &p.name);
-                    self.inform(format!("Repositorio clonado: ya tienes el proyecto «{name}»"));
+                    let name = self.project(project).map_or(String::new(), |p| p.name.clone());
+                    self.inform(live!(toast.cloned, project = name));
                 }
                 Create::Created
             }
             Err(_) if cancelled => {
-                self.inform("Clonación cancelada".into());
+                self.inform(live!(toast.clone_cancelled));
                 Create::Idle
             }
-            Ok(_) => Create::Failed("respuesta inesperada de stardustd".into()),
+            Ok(_) => Create::Failed(live!(link.unexpected_reply)),
             Err(e) => {
                 if !here {
-                    let reason = e.lines().next().unwrap_or_default();
-                    self.fail(format!("No se ha clonado el repositorio: {reason}"));
+                    let error = e.clone();
+                    self.fail(live!(toast.not_cloned, error = first_line(&error.to_string())));
                 }
                 Create::Failed(e)
             }
@@ -69,11 +70,7 @@ impl Model {
     }
 
     pub(super) fn clone_lost(&mut self) {
-        self.cloned(Err(
-            "se perdió la conexión mientras se clonaba\nSi stardustd sigue en marcha, \
-                         terminará solo y el proyecto aparecerá en la lista."
-                .into(),
-        ));
+        self.cloned(Err(live!(toast.clone_dropped)));
     }
 }
 
@@ -143,6 +140,6 @@ mod tests {
         start(&mut model);
         model.receive(Incoming::Status(Status::Offline("cerrado".into())));
         let Create::Failed(e) = &model.creating else { panic!("{:?}", model.creating) };
-        assert!(e.contains("se perdió la conexión") && model.cloning.is_none());
+        assert_eq!((e, model.cloning.is_none()), (&live!(toast.clone_dropped), true));
     }
 }

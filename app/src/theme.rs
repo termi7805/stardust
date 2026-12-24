@@ -4,6 +4,7 @@ use gpui::{App, Pixels, Rgba, SharedString, px};
 use stardust_core::{
     Attention, AttentionKind, EventKind, Job, JobStatus, Node, NodeStatus, Role, StepStatus,
 };
+use stardust_texts::t;
 
 use crate::model::{rejected, stopped};
 
@@ -67,14 +68,14 @@ pub fn node_color(node: &Node) -> Rgba {
 
 pub fn node_label(node: &Node) -> &'static str {
     match node.status {
-        NodeStatus::Queued => "Pendiente",
-        NodeStatus::Running => "En marcha",
-        NodeStatus::Checkpoint => "Por revisar",
-        NodeStatus::Verified => "Hecha",
-        NodeStatus::Failed if !node.questions.is_empty() => "Pregunta",
-        NodeStatus::Failed if rejected(node) => "Rechazada",
-        NodeStatus::Failed if stopped(node) => "Detenida",
-        NodeStatus::Failed => "Fallida",
+        NodeStatus::Queued => t!(phase.queued),
+        NodeStatus::Running => t!(phase.running),
+        NodeStatus::Checkpoint => t!(phase.checkpoint),
+        NodeStatus::Verified => t!(phase.verified),
+        NodeStatus::Failed if !node.questions.is_empty() => t!(phase.asks),
+        NodeStatus::Failed if rejected(node) => t!(phase.rejected),
+        NodeStatus::Failed if stopped(node) => t!(phase.stopped),
+        NodeStatus::Failed => t!(phase.failed),
     }
 }
 
@@ -93,10 +94,10 @@ pub fn job_color(wf: &Job) -> Rgba {
 
 pub fn attention_look(wf: &Job, attention: &Attention) -> (&'static str, Rgba) {
     match attention.kind {
-        _ if wf.node(&attention.node).is_ok_and(stopped) => ("Detenido", COLOR_TEXT_MUTED),
-        AttentionKind::Decide => ("Decidir", COLOR_ACCENT_CERENKOV),
-        AttentionKind::Review => ("Revisar", COLOR_SEMANTIC_CHECKPOINT),
-        AttentionKind::Repair => ("Reparar", COLOR_SEMANTIC_FAULT),
+        _ if wf.node(&attention.node).is_ok_and(stopped) => (t!(job.stopped), COLOR_TEXT_MUTED),
+        AttentionKind::Decide => (t!(job.decide), COLOR_ACCENT_CERENKOV),
+        AttentionKind::Review => (t!(job.review), COLOR_SEMANTIC_CHECKPOINT),
+        AttentionKind::Repair => (t!(job.repair), COLOR_SEMANTIC_FAULT),
     }
 }
 
@@ -110,17 +111,17 @@ pub fn step_color(status: StepStatus) -> Rgba {
 
 pub fn event_style(kind: EventKind) -> (&'static str, Rgba) {
     match kind {
-        EventKind::Spawn => ("Creado", COLOR_ACCENT_STARLIGHT),
-        EventKind::Started => ("Inicio", COLOR_SEMANTIC_RUNNING),
-        EventKind::Tool => ("Acción", COLOR_SEMANTIC_RUNNING),
-        EventKind::Handoff => ("Relevo", COLOR_SYNTAX_KEYWORD),
-        EventKind::Gate => ("Revisión", COLOR_SEMANTIC_CHECKPOINT),
-        EventKind::Merged => ("Entregado", COLOR_SEMANTIC_VERIFIED),
-        EventKind::Fault => ("Fallo", COLOR_SEMANTIC_FAULT),
-        EventKind::Retry => ("Reintento", COLOR_SEMANTIC_CHECKPOINT),
-        EventKind::Directive => ("Instrucción", COLOR_SYNTAX_KEYWORD),
-        EventKind::Cancelled => ("Detenido", COLOR_TEXT_MUTED),
-        EventKind::System => ("Sistema", COLOR_TEXT_MUTED),
+        EventKind::Spawn => (t!(event.spawn), COLOR_ACCENT_STARLIGHT),
+        EventKind::Started => (t!(event.started), COLOR_SEMANTIC_RUNNING),
+        EventKind::Tool => (t!(event.tool), COLOR_SEMANTIC_RUNNING),
+        EventKind::Handoff => (t!(event.handoff), COLOR_SYNTAX_KEYWORD),
+        EventKind::Gate => (t!(event.gate), COLOR_SEMANTIC_CHECKPOINT),
+        EventKind::Merged => (t!(event.merged), COLOR_SEMANTIC_VERIFIED),
+        EventKind::Fault => (t!(event.fault), COLOR_SEMANTIC_FAULT),
+        EventKind::Retry => (t!(event.retry), COLOR_SEMANTIC_CHECKPOINT),
+        EventKind::Directive => (t!(event.directive), COLOR_SYNTAX_KEYWORD),
+        EventKind::Cancelled => (t!(event.cancelled), COLOR_TEXT_MUTED),
+        EventKind::System => (t!(event.system), COLOR_TEXT_MUTED),
     }
 }
 

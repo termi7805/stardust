@@ -59,12 +59,14 @@ pub fn init(cx: &mut App) {
 const MAX_BYTES: usize = 64 * 1024;
 const LINE_H: Pixels = LINE;
 
+pub type Hint = fn() -> &'static str;
+
 pub struct Changed;
 
 pub struct TextInput {
     focus: FocusHandle,
     content: SharedString,
-    placeholder: SharedString,
+    placeholder: Hint,
     rows: usize,
     selection: Range<usize>,
     reversed: bool,
@@ -78,11 +80,11 @@ pub struct TextInput {
 impl EventEmitter<Changed> for TextInput {}
 
 impl TextInput {
-    pub fn new(placeholder: impl Into<SharedString>, rows: usize, cx: &mut Context<Self>) -> Self {
+    pub fn new(placeholder: Hint, rows: usize, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             content: SharedString::default(),
-            placeholder: placeholder.into(),
+            placeholder,
             rows,
             selection: 0..0,
             reversed: false,
@@ -527,7 +529,7 @@ impl Element for TextElement {
         let input = self.0.read(cx);
         let style = window.text_style();
         let empty = input.content.is_empty();
-        let text = if empty { input.placeholder.clone() } else { input.content.clone() };
+        let text = if empty { (input.placeholder)().into() } else { input.content.clone() };
         let run = |len, marked: bool| TextRun {
             len,
             font: style.font(),

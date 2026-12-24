@@ -4,6 +4,7 @@ use gpui::{
     Context, Entity, ListHorizontalSizingBehavior, UniformListScrollHandle, Window, div,
     prelude::*, uniform_list,
 };
+use stardust_texts::t;
 
 use super::{act, watch, widgets::*};
 use crate::{
@@ -43,10 +44,10 @@ impl Render for LogView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let log = &self.model.read(cx).log;
         if let Some(error) = &log.error {
-            return placeholder(format!("No se pudo leer el log: {error}")).into_any_element();
+            return placeholder(t!(log.failed, error = error)).into_any_element();
         }
         if log.total() == 0 {
-            return placeholder("Esta fase aún no tiene log.").into_any_element();
+            return placeholder(t!(log.none)).into_any_element();
         }
         let digits = log.total().to_string().len();
         let widest = log.widest().map(|ix| ix as usize);

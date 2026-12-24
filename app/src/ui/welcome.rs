@@ -1,4 +1,5 @@
 use gpui::{Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative};
+use stardust_texts::t;
 
 use super::{NewSession, OpenPalette, ShowHome, ShowWork, widgets::*};
 use crate::theme::*;
@@ -82,10 +83,10 @@ impl Render for Welcome {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(entry("home", "Home", "Ctrl H", ShowHome))
-                    .child(entry("plus", "Nueva sesión", "Ctrl N", NewSession))
-                    .child(entry("work", "Trabajo", "Ctrl T", ShowWork))
-                    .child(entry("search", "Buscar", "Ctrl K", OpenPalette)),
+                    .child(entry("home", t!(nav.home), "Ctrl H", ShowHome))
+                    .child(entry("plus", t!(nav.new_session), "Ctrl N", NewSession))
+                    .child(entry("work", t!(nav.work), "Ctrl T", ShowWork))
+                    .child(entry("search", t!(nav.search), "Ctrl K", OpenPalette)),
             )
     }
 }

@@ -17,6 +17,9 @@ use std::{
 
 use async_channel::{Receiver, Sender};
 use stardust_core::protocol::{Command, MAX_LINE_BYTES, Request, ServerMessage, VERSION};
+use stardust_texts::t;
+
+use crate::text::{Live, live};
 
 pub const SUBSCRIBE_ID: u64 = 0;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -30,7 +33,7 @@ const QUEUE: usize = 256;
 pub enum Status {
     Connecting,
     Online,
-    Offline(String),
+    Offline(Live),
     Outdated,
 }
 
@@ -48,15 +51,16 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn send(&self, id: u64, command: Command) -> Result<(), String> {
-        let mut line = serde_json::to_vec(&Request { id, command }).map_err(|e| e.to_string())?;
+    pub fn send(&self, id: u64, command: Command) -> Result<(), Live> {
+        let mut line =
+            serde_json::to_vec(&Request { id, command }).map_err(|e| Live::from(e.to_string()))?;
         if line.len() > MAX_LINE_BYTES {
-            return Err("la petición es demasiado grande".into());
+            return Err(live!(link.too_large));
         }
         line.push(b'\n');
         let queue = self.queue.lock().unwrap();
-        let queue = queue.as_ref().ok_or("sin conexión con stardustd")?;
-        queue.try_send(line).map_err(|_| "stardustd no responde".into())
+        let queue = queue.as_ref().ok_or_else(|| live!(link.offline))?;
+        queue.try_send(line).map_err(|_| live!(link.silent))
     }
 
     pub fn restart(&self) {
@@ -78,7 +82,7 @@ impl Link {
 
 pub fn start(
     socket: impl AsRef<Path> + Send + 'static,
-    launch: impl FnMut() -> Result<(), String> + Send + 'static,
+    launch: impl FnMut() -> Result<(), Live> + Send + 'static,
 ) -> (Link, Receiver<Incoming>) {
     let (tx, rx) = async_channel::bounded(QUEUE);
     let link = Link::default();
@@ -91,14 +95,14 @@ pub fn start(
 }
 
 struct Failure {
-    reason: String,
+    reason: Live,
     absent: bool,
     was_online: bool,
     status: Option<Status>,
 }
 
-impl From<String> for Failure {
-    fn from(reason: String) -> Self {
+impl From<Live> for Failure {
+    fn from(reason: Live) -> Self {
         Self { reason, absent: false, was_online: false, status: None }
     }
 }
@@ -107,7 +111,7 @@ fn run(
     socket: &Path,
     link: &Link,
     tx: &Sender<Incoming>,
-    mut launch: impl FnMut() -> Result<(), String>,
+    mut launch: impl FnMut() -> Result<(), Live>,
 ) {
     let mut wait = MIN_RETRY;
     loop {
@@ -167,7 +171,7 @@ fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
                     let _ = tx.send_blocking(Incoming::Status(Status::Online));
                 }
                 if tx.send_blocking(Incoming::Message(message)).is_err() {
-                    break "la ventana se ha cerrado".into();
+                    break live!(link.window_closed);
                 }
             }
         }
@@ -184,9 +188,12 @@ fn connect(socket: &Path, link: &Link) -> Result<(BufReader<UnixStream>, UnixStr
         absent: matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused),
         reason: match e.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-                "stardustd no está en marcha".into()
+                live!(link.not_running)
             }
-            _ => format!("no se puede usar el socket: {e}"),
+            _ => {
+                let e = e.to_string();
+                live!(link.bad_socket, error = e)
+            }
         },
         was_online: false,
         status: None,
@@ -194,16 +201,18 @@ fn connect(socket: &Path, link: &Link) -> Result<(BufReader<UnixStream>, UnixStr
     let dir = socket.parent().unwrap_or(Path::new("/"));
     let meta = fs::symlink_metadata(dir).map_err(io_failure)?;
     if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-        return Err(format!("{} no es un directorio privado del usuario", dir.display()).into());
+        let dir = dir.to_owned();
+        return Err(live!(link.open_folder, path = dir.display()).into());
     }
     let meta = fs::symlink_metadata(socket).map_err(io_failure)?;
     if !meta.file_type().is_socket() || meta.uid() != uid {
-        return Err(format!("{} no es un socket del usuario", socket.display()).into());
+        let socket = socket.to_owned();
+        return Err(live!(link.not_a_socket, path = socket.display()).into());
     }
     let stream = UnixStream::connect(socket).map_err(io_failure)?;
     let peer = rustix::net::sockopt::socket_peercred(&stream).map_err(|e| io_failure(e.into()))?;
     if peer.uid.as_raw() != uid {
-        return Err("el socket lo atiende otro usuario".to_owned().into());
+        return Err(live!(link.foreign_socket).into());
     }
     stream.set_read_timeout(Some(HELLO_TIMEOUT)).map_err(io_failure)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT)).map_err(io_failure)?;
@@ -220,9 +229,9 @@ fn connect(socket: &Path, link: &Link) -> Result<(BufReader<UnixStream>, UnixStr
             } else {
                 Status::Outdated
             };
-            return Err(Failure { status: Some(status), ..String::new().into() });
+            return Err(Failure { status: Some(status), ..Live::from(String::new()).into() });
         }
-        Ok(_) => return Err("stardustd no ha saludado al conectar".to_owned().into()),
+        Ok(_) => return Err(live!(link.no_greeting).into()),
         Err(e) => return Err(describe(&e).into()),
     }
     reader.get_ref().set_read_timeout(None).map_err(io_failure)?;
@@ -245,11 +254,14 @@ fn shut_down(mut reader: BufReader<UnixStream>, mut writer: UnixStream) -> io::R
     Ok(())
 }
 
-fn describe(e: &io::Error) -> String {
+fn describe(e: &io::Error) -> Live {
     match e.kind() {
-        io::ErrorKind::UnexpectedEof => "stardustd ha cerrado la conexión".into(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => "stardustd no responde".into(),
-        _ => format!("conexión con stardustd perdida: {e}"),
+        io::ErrorKind::UnexpectedEof => live!(link.closed),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => live!(link.silent),
+        _ => {
+            let e = e.to_string();
+            live!(link.lost, error = e)
+        }
     }
 }
 
@@ -262,7 +274,7 @@ fn read_message(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Ser
     }
     if line.pop() != Some(b'\n') {
         return Err(if line.len() >= MAX_LINE_BYTES {
-            io::Error::new(io::ErrorKind::InvalidData, "mensaje demasiado largo")
+            io::Error::new(io::ErrorKind::InvalidData, t!(link.too_long))
         } else {
             io::ErrorKind::UnexpectedEof.into()
         });
@@ -279,6 +291,7 @@ mod tests {
     };
 
     use stardust_core::protocol::{Reply, System, socket_path};
+    use stardust_texts::{Lang, set_lang};
 
     use super::*;
 
@@ -317,14 +330,14 @@ mod tests {
         (stream, reader)
     }
 
-    fn no_launch() -> Result<(), String> {
+    fn no_launch() -> Result<(), Live> {
         panic!("no debía arrancar el daemon")
     }
 
     fn offline(rx: &Receiver<Incoming>) -> String {
         loop {
             if let Incoming::Status(Status::Offline(reason)) = rx.recv_blocking().unwrap() {
-                return reason;
+                return reason.to_string();
             }
         }
     }
@@ -335,6 +348,7 @@ mod tests {
 
     #[test]
     fn subscribes_sends_and_reconnects() {
+        set_lang(Lang::Es);
         let (_dir, path) = socket();
         let listener = UnixListener::bind(&path).unwrap();
         let (link, rx) = start(path, no_launch);
@@ -403,6 +417,7 @@ mod tests {
 
     #[test]
     fn refuses_a_directory_open_to_others() {
+        set_lang(Lang::Es);
         let (_dir, path) = socket();
         let _listener = UnixListener::bind(&path).unwrap();
         fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
@@ -412,6 +427,7 @@ mod tests {
 
     #[test]
     fn launches_only_when_nobody_listens() {
+        set_lang(Lang::Es);
         let (_dir, path) = socket();
         let launches = Arc::new(AtomicU32::new(0));
         let counter = launches.clone();

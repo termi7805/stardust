@@ -1,6 +1,7 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::{App, Context, Entity, FontWeight, Window, div, prelude::*};
+use stardust_texts::t;
 
 use super::{Confirm, act, input::TextInput, watch, widgets::*};
 use crate::{
@@ -49,7 +50,7 @@ impl AnswerForm {
         cx: &mut Context<Self>,
     ) -> Self {
         watch(&model, Changes::JOBS | Changes::STATUS, cx);
-        let field = |q| (q, cx.new(|cx| TextInput::new("Tu respuesta…", 2, cx)));
+        let field = |q| (q, cx.new(|cx| TextInput::new(|| t!(answer.placeholder), 2, cx)));
         Self { model, node, fields: questions.into_iter().map(field).collect(), incomplete: false }
     }
 
@@ -74,7 +75,7 @@ impl Render for AnswerForm {
         let model = self.model.read(cx);
         let sending = model.answering(&self.node);
         let enabled = model.online() && !sending;
-        let label = if sending { "Enviando…" } else { "Responder y continuar" };
+        let label = if sending { t!(answer.sending) } else { t!(answer.send) };
         div()
             .key_context("Form")
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.submit(cx)))
@@ -103,9 +104,7 @@ impl Render for AnswerForm {
                             })),
                     )
                     .when(self.incomplete, |d| {
-                        d.child(
-                            div().text_color(COLOR_SEMANTIC_FAULT).child("Falta alguna respuesta."),
-                        )
+                        d.child(div().text_color(COLOR_SEMANTIC_FAULT).child(t!(answer.incomplete)))
                     }),
             )
     }

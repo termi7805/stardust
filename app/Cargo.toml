@@ -20,6 +20,7 @@ rustix = { version = "1", features = ["fs", "net", "pipe", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 stardust-core.workspace = true
+stardust-texts.workspace = true
 unicode-segmentation = "1"
 
 [dev-dependencies]
