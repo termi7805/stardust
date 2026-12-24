@@ -45,6 +45,8 @@ pub struct SessionStart {
     menu: Option<Menu>,
     /// Agente cuyos modelos enseña el menú.
     shown: Backend,
+    /// Si enseña también los modelos anteriores.
+    older: bool,
     error: Option<String>,
 }
 
@@ -89,6 +91,7 @@ impl SessionStart {
             recent,
             menu: None,
             shown: backend,
+            older: false,
             error: None,
         }
     }
@@ -103,6 +106,7 @@ impl SessionStart {
         }
         self.menu = Some(menu);
         (self.shown, self.error) = (self.backend, None);
+        self.older = older_models(self.backend).iter().any(|(_, name)| *name == self.model_name);
         // Se escribe aparte de lo elegido, que solo cambia al confirmar.
         self.typed.update(cx, |input, cx| input.set_text("", cx));
         let field = if menu == Menu::Repo { &self.path } else { &self.typed };
@@ -261,18 +265,38 @@ impl SessionStart {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Aún no está listo"))
                 .child(muted().text_size(TEXT).child(problem)),
             None => {
-                let models = models(self.shown).iter().map(|&(label, name)| {
+                let row = |&(label, name): &(&'static str, &'static str)| {
                     let chosen = self.backend == self.shown && self.model_name == name;
                     option(label, chosen, true)
+                        .flex_none()
                         .child(div().flex_1().child(label))
                         .when(chosen, |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.choose_model(name.into(), window, cx)
                         }))
-                });
-                let models = models.collect::<Vec<_>>();
-                let other = div().pt_1p5().child(self.typed.clone());
-                div().flex().flex_col().gap_0p5().children(models).child(other)
+                };
+                let older = older_models(self.shown);
+                let rows = models(self.shown).iter().chain(older.iter().filter(|_| self.older));
+                let rows = rows.map(row).collect::<Vec<_>>();
+                let (text, icon) = match self.older {
+                    true => ("Mostrar menos", "chevron-up"),
+                    false => ("Mostrar más", "chevron"),
+                };
+                let more = option("older", false, false)
+                    .child(div().flex_1().child(text))
+                    .child(glyph(icon, 14., COLOR_TEXT_MUTED))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.older = !this.older;
+                        cx.notify();
+                    }));
+                let list = div().id("models").max_h(px(222.)).overflow_y_scroll();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(list.flex().flex_col().gap_0p5().children(rows))
+                    .when(!older.is_empty(), |d| d.child(more))
+                    .child(div().pt_1p5().child(self.typed.clone()))
             }
         };
         let side = |d: Div| d.p_1p5().flex().flex_col().gap_0p5();
@@ -325,7 +349,8 @@ impl SessionStart {
             Some(name) if !name.is_empty() => name.to_owned(),
             _ => "Elige un repositorio".into(),
         };
-        let model = models(self.backend).iter().find(|(_, name)| *name == self.model_name);
+        let mut known = models(self.backend).iter().chain(older_models(self.backend));
+        let model = known.find(|(_, name)| *name == self.model_name);
         let model = model.map_or(self.model_name.as_str(), |(label, _)| label);
         let agent = match self.model_name.as_str() {
             "" => self.backend.label().to_owned(),
@@ -343,18 +368,39 @@ impl SessionStart {
     }
 }
 
-/// Nombres que cada agente entiende siempre. De los demás solo se sabe el predeterminado: el resto
-/// depende de la cuenta y se escribe.
+/// Los modelos actuales, con su nombre completo para que la versión sea la que se lee. De los demás
+/// agentes solo se sabe el predeterminado: el resto depende de la cuenta y se escribe.
 fn models(backend: Backend) -> &'static [(&'static str, &'static str)] {
     match backend {
         Backend::Claude => &[
             ("Predeterminado", ""),
-            ("Fable", "fable"),
-            ("Opus", "opus"),
-            ("Sonnet", "sonnet"),
-            ("Haiku", "haiku"),
+            ("Fable 5.2", "claude-fable-5-2"),
+            ("Opus 5.6", "claude-opus-5-6"),
+            ("Sonnet 5.6", "claude-sonnet-5-6"),
+            ("Haiku 5.5", "claude-haiku-5-5"),
         ],
         _ => &[("Predeterminado", "")],
+    }
+}
+
+/// Los anteriores que siguen en servicio y sin fecha de retirada:
+/// <https://platform.claude.com/docs/en/about-claude/model-deprecations>.
+fn older_models(backend: Backend) -> &'static [(&'static str, &'static str)] {
+    match backend {
+        Backend::Claude => &[
+            ("Fable 5.1", "claude-fable-5-1"),
+            ("Fable 5", "claude-fable-5"),
+            ("Opus 5.5", "claude-opus-5-5"),
+            ("Opus 5", "claude-opus-5"),
+            ("Opus 4.8", "claude-opus-4-8"),
+            ("Opus 4.7", "claude-opus-4-7"),
+            ("Opus 4.6", "claude-opus-4-6"),
+            ("Sonnet 5.5", "claude-sonnet-5-5"),
+            ("Sonnet 5", "claude-sonnet-5"),
+            ("Sonnet 4.6", "claude-sonnet-4-6"),
+            ("Haiku 4.5", "claude-haiku-4-5"),
+        ],
+        _ => &[],
     }
 }
 
