@@ -3,7 +3,7 @@
 use gpui::{Div, FontWeight, Stateful, div, prelude::*, px};
 use stardust_core::{Delivery, Engine, Node, NodeKind, NodeStatus, Workflow};
 
-use crate::{text, theme::*};
+use crate::{model::stopped, text, theme::*};
 
 /// Una raya por fase, sin nombres.
 pub fn strip(wf: &Workflow) -> Div {
@@ -20,6 +20,7 @@ pub fn mark(node: &Node) -> &'static str {
         NodeStatus::Checkpoint => "?",
         NodeStatus::Verified => "✓",
         NodeStatus::Failed if !node.questions.is_empty() => "?",
+        NodeStatus::Failed if stopped(node) => "■",
         NodeStatus::Failed => "✕",
     }
 }

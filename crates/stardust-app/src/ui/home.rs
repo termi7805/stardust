@@ -5,9 +5,16 @@ use gpui::{
 };
 use stardust_core::{Attention, AttentionKind, Node, NodeStatus, Workflow};
 
-use super::{NewJob, act, answer::Answers, phases::*, watch, widgets::*};
+use super::{
+    NewJob, act,
+    answer::Answers,
+    discard::{discard_button, discard_confirmation},
+    phases::*,
+    watch,
+    widgets::*,
+};
 use crate::{
-    model::{Changes, Model, Tab, current, ended_at, github_url},
+    model::{Changes, Model, Tab, current, ended_at, github_url, rejected, stopped},
     text::{self, short_commit},
     theme::*,
 };
@@ -43,17 +50,17 @@ impl Home {
 
     /// `first`: solo lo más urgente lleva el botón relleno.
     fn needs(&self, wf: &Workflow, attention: &Attention, first: bool, cx: &mut App) -> Div {
-        let (label, color) = attention_look(attention.kind);
+        let (label, color) = attention_look(wf, attention);
         let key = (wf.id, attention.node.clone());
         let Ok(node) = wf.node(&attention.node) else { return div() };
         let phase = &node.spec.name;
         let look = || if first { Look::Solid(color) } else { Look::Outline };
         let on = (wf, node);
         let detail = |label| self.open("detail", label, Look::Ghost, on, Tab::Summary);
-        let (sentence, buttons) = match attention.kind {
+        let (sentence, mut buttons) = match attention.kind {
             AttentionKind::Decide => (
                 format!("«{phase}» no puede seguir sin que decidas."),
-                vec![detail("Ver el contexto")],
+                vec![detail("Ver el contexto").into_any_element()],
             ),
             AttentionKind::Review => {
                 let files = match node.diff.files {
@@ -66,12 +73,32 @@ impl Home {
                     format!("«{phase}» espera tu visto bueno, con {files}.")
                 };
                 let review = self.open("review", "Revisar los cambios", look(), on, Tab::Changes);
-                (sentence, vec![review])
+                (sentence, vec![review.into_any_element()])
             }
             AttentionKind::Repair if rejected(node) => (
                 "Lo rechazaste. Elige qué fase debe repetirse y con qué instrucción.".to_owned(),
-                vec![self.open("detail", "Elegir la fase", look(), on, Tab::Summary)],
+                vec![
+                    self.open("detail", "Elegir la fase", look(), on, Tab::Summary)
+                        .into_any_element(),
+                ],
             ),
+            AttentionKind::Repair if stopped(node) => {
+                let (model, id) = (self.model.clone(), wf.id);
+                let online = model.read(cx).online();
+                let look = if first { Look::Solid(COLOR_ACCENT_CERENKOV) } else { Look::Outline };
+                let resume =
+                    button("resume", "Continuar", look, online).on_click(move |ev, _, cx| {
+                        if online && ev.click_count() == 1 {
+                            act(&model, cx, |m| m.resume(id))
+                        }
+                    });
+                let sentence =
+                    format!("Lo detuviste en «{phase}». Al continuar, esa fase empieza de nuevo.");
+                (
+                    sentence,
+                    vec![detail("Ver el detalle").into_any_element(), resume.into_any_element()],
+                )
+            }
             AttentionKind::Repair => {
                 let (model, key) = (self.model.clone(), key.clone());
                 let online = model.read(cx).online();
@@ -85,13 +112,22 @@ impl Home {
                     0 | 1 => format!("«{phase}» ha fallado."),
                     n => format!("«{phase}» ha fallado en el intento {n}."),
                 };
-                (sentence, vec![detail("Ver el detalle"), retry])
+                (
+                    sentence,
+                    vec![detail("Ver el detalle").into_any_element(), retry.into_any_element()],
+                )
             }
         };
         let error = match attention.kind {
-            AttentionKind::Repair => node.error.as_deref().map(first_line),
+            AttentionKind::Repair if !stopped(node) => node.error.as_deref().map(first_line),
             _ => None,
         };
+        let confirmation = discard_confirmation(&self.model, wf, cx);
+        if confirmation.is_some() {
+            buttons.clear();
+        } else if attention.kind == AttentionKind::Repair {
+            buttons.insert(0, discard_button(&self.model, wf, cx));
+        }
         let form = self.answers.form(&key, &self.model, cx);
         card(fade(color, 0.45))
             .child(
@@ -116,7 +152,9 @@ impl Home {
                             .text_color(COLOR_SEMANTIC_FAULT)
                             .child(e)
                     })))
-                    .child(div().flex_none().flex().gap_2().children(buttons)),
+                    .child(
+                        div().flex_none().flex().gap_2().children(buttons).children(confirmation),
+                    ),
             )
             .children(form)
     }
@@ -166,7 +204,7 @@ impl Home {
             )
     }
 
-    fn done(&self, wf: &Workflow) -> Stateful<Div> {
+    fn done(&self, wf: &Workflow, cx: &App) -> Stateful<Div> {
         let (model, id) = (self.model.clone(), wf.id);
         div()
             .id(("done", id.0))
@@ -186,9 +224,13 @@ impl Home {
             .child(div().flex_none().text_color(COLOR_SEMANTIC_VERIFIED).child("✓"))
             .child(title(wf).text_size(TEXT).font_weight(FontWeight::NORMAL))
             .child(muted().flex_none().child(target(wf)))
-            .children(delivered(wf))
+            .children(delivered(wf, false))
             .child(numbers().child(cost(wf)))
             .child(muted().w(px(96.)).flex_none().text_right().child(text::ago(ended_at(wf))))
+            .children(match discard_confirmation(&self.model, wf, cx) {
+                Some(confirmation) => vec![confirmation.into_any_element()],
+                None => vec![discard_button(&self.model, wf, cx)],
+            })
     }
 
     /// Sin nada que hacer, que se sepa por qué.
@@ -311,11 +353,13 @@ fn title(wf: &Workflow) -> Div {
         .child(wf.spec.name.clone())
 }
 
-/// El commit fusionado, o el enlace al PR.
-pub fn delivered(wf: &Workflow) -> Option<AnyElement> {
+/// El commit fusionado o el enlace al PR; con `full`, también dónde ha acabado.
+pub fn delivered(wf: &Workflow, full: bool) -> Option<AnyElement> {
     let result = wf.delivered.clone()?;
+    let branch = &wf.spec.base_branch;
     if github_url(&result) {
         let label = match result.rsplit_once("/pull/") {
+            Some((_, number)) if full => format!("PR #{number} abierto contra {branch} ↗"),
             Some((_, number)) => format!("PR #{number} ↗"),
             None => "Abrir en GitHub ↗".to_owned(),
         };
@@ -328,6 +372,12 @@ pub fn delivered(wf: &Workflow) -> Option<AnyElement> {
         return Some(open.into_any_element());
     }
     let commit = short_commit(&result).to_owned();
+    if full {
+        let text = format!("✓ Fusionado en {branch} · {commit}");
+        return Some(
+            div().flex_none().text_color(COLOR_SEMANTIC_VERIFIED).child(text).into_any_element(),
+        );
+    }
     Some(muted().flex_none().font_family(mono()).child(commit).into_any_element())
 }
 
@@ -359,7 +409,7 @@ impl Render for Home {
         let running: Vec<_> = groups.running.iter().map(|w| self.running(w)).collect();
         let total = groups.done.len();
         let hidden = total.saturating_sub(MAX_DONE);
-        let done: Vec<_> = groups.done.iter().take(MAX_DONE).map(|w| self.done(w)).collect();
+        let done: Vec<_> = groups.done.iter().take(MAX_DONE).map(|w| self.done(w, cx)).collect();
         // Se clona solo esto: los formularios de respuesta necesitan `cx`.
         let needs: Vec<_> = groups.needs.into_iter().map(|(w, a)| (w.clone(), a)).collect();
         let count = needs.len();

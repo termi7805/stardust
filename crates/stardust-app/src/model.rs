@@ -182,6 +182,9 @@ enum Pending {
     Answer {
         node: NodeKey,
     },
+    Discard {
+        workflow: WorkflowId,
+    },
     Issue,
     Backends,
     /// Orden sin más seguimiento; el texto se muestra si se acepta.
@@ -216,6 +219,10 @@ pub struct Model {
     /// `None` mientras no se sepa.
     pub backends: Option<Vec<BackendInfo>>,
     pub notice: Option<Notice>,
+    /// Job que se ha pedido descartar y falta confirmarlo.
+    pub confirming: Option<WorkflowId>,
+    /// Descartes enviados y aún sin reflejar en el estado.
+    discarding: Vec<WorkflowId>,
 }
 
 impl Model {
@@ -242,6 +249,8 @@ impl Model {
             issue: Issue::Idle,
             backends: None,
             notice: None,
+            confirming: None,
+            discarding: vec![],
         }
     }
 
@@ -287,13 +296,19 @@ impl Model {
                 None => groups.running.push(wf),
             }
         }
-        groups.needs.sort_by_key(|(_, a)| (a.kind, a.since));
+        // Lo que detuvo la persona corre menos prisa que una avería.
+        let stopped = |w: &Workflow, a: &Attention| w.node(&a.node).is_ok_and(stopped);
+        groups.needs.sort_by_key(|(w, a)| (a.kind, stopped(w, a), a.since));
         groups.done.sort_by_key(|w| Reverse(ended_at(w)));
         groups
     }
 
     pub fn answering(&self, key: &NodeKey) -> bool {
         self.answering.contains(key)
+    }
+
+    pub fn discarding(&self, id: WorkflowId) -> bool {
+        self.discarding.contains(&id)
     }
 
     // --- Mensajes del daemon ---
@@ -325,6 +340,7 @@ impl Model {
             }
             self.approving.clear();
             self.answering.clear();
+            self.discarding.clear();
             self.log.disconnected();
             if let Some(diff) = &mut self.diff
                 && let DiffState::Loading = diff.state
@@ -360,6 +376,11 @@ impl Model {
             }
             ServerMessage::Workflow { workflow } => {
                 self.put_workflow(sanitized(workflow));
+                self.reconcile();
+            }
+            ServerMessage::Discarded { workflow } => {
+                self.workflows.retain(|w| w.id != workflow);
+                self.changes |= Changes::WORKFLOWS;
                 self.reconcile();
             }
             ServerMessage::Event { event } => {
@@ -431,11 +452,20 @@ impl Model {
         answering.retain(|key| self.node(key).is_some_and(|n| !n.questions.is_empty()));
         self.answering = answering;
 
+        let mut discarding = std::mem::take(&mut self.discarding);
+        discarding.retain(|id| self.workflow(*id).is_some());
+        self.discarding = discarding;
+        // Lo entregado mientras tanto ya no se pierde: la pregunta sobra.
+        let asked = self.confirming.and_then(|id| self.workflow(id));
+        if asked.is_none_or(|w| w.delivered.is_some()) {
+            self.confirming = None;
+        }
+
         if let Some(id) = self.opening.take_if(|id| self.workflows.iter().any(|w| w.id == *id)) {
             self.open_workflow(id);
         }
         if self.active.is_some_and(|id| self.workflow(id).is_none()) {
-            // El daemon deja de enviar los jobs terminados más antiguos.
+            // Se ha descartado, o es de los terminados más antiguos, que ya no se envían.
             self.active = None;
             if matches!(self.view, View::Job(_) | View::Graph) {
                 self.show(View::Home);
@@ -526,6 +556,15 @@ impl Model {
                     self.fail(format!("No se ha enviado la respuesta: {e}"));
                 }
             },
+            Pending::Discard { workflow } => match result {
+                // El job desaparece al llegar `Discarded`.
+                Ok(_) => self.inform("Job descartado".into()),
+                Err(e) => {
+                    self.discarding.retain(|id| *id != workflow);
+                    self.changes |= Changes::WORKFLOWS;
+                    self.fail(format!("No se ha descartado: {e}"));
+                }
+            },
             Pending::Issue => {
                 self.issue = match result {
                     Ok(Reply::Issue { title, body, url }) => Issue::Ready {
@@ -596,6 +635,7 @@ impl Model {
         }
         // Un diff puede ocupar megas: no se guarda fuera de su vista.
         self.diff = None;
+        self.confirming = None;
         self.view = view;
         self.changes |= Changes::VIEW | Changes::DIFF;
     }
@@ -611,6 +651,9 @@ impl Model {
 
     /// Abre un job por una fase concreta.
     pub fn open_node(&mut self, key: NodeKey, tab: Tab) {
+        if self.node(&key).is_none() {
+            return; // Descartado mientras se elegía.
+        }
         self.open_workflow(key.0);
         self.select(key);
         self.show(View::Job(tab));
@@ -729,7 +772,43 @@ impl Model {
     }
 
     pub fn cancel(&mut self, workflow: WorkflowId) {
-        self.action(Command::Cancel { workflow }, "Job cancelado");
+        self.action(Command::Cancel { workflow }, "Job detenido");
+    }
+
+    /// Repite todas las fases que la persona detuvo: en un grafo pueden ser varias.
+    pub fn resume(&mut self, workflow: WorkflowId) {
+        let Some(wf) = self.workflow(workflow) else { return };
+        let nodes = wf.nodes.iter().filter(|n| stopped(n)).map(|n| n.spec.id.clone());
+        for node in nodes.collect::<Vec<_>>() {
+            self.retry((workflow, node));
+        }
+    }
+
+    pub fn confirm_discard(&mut self, workflow: WorkflowId) {
+        self.confirming = Some(workflow);
+        // En una ventana baja, el aviso anterior taparía la pregunta.
+        if self.notice.as_ref().is_some_and(|n| !n.error) {
+            self.dismiss_notice();
+        }
+        self.changes |= Changes::WORKFLOWS;
+    }
+
+    /// No se descarta.
+    pub fn keep(&mut self) {
+        self.confirming = None;
+        self.changes |= Changes::WORKFLOWS;
+    }
+
+    /// Mientras se resuelve no se envía otra vez.
+    pub fn discard(&mut self, workflow: WorkflowId) {
+        if self.discarding(workflow) {
+            return;
+        }
+        match self.request(Command::Discard { workflow }, Pending::Discard { workflow }) {
+            Ok(()) => self.discarding.push(workflow),
+            Err(e) => self.fail(e),
+        }
+        self.keep();
     }
 
     pub fn directive(&mut self, (workflow, node): NodeKey, text: String) {
@@ -832,6 +911,20 @@ pub fn current(workflow: &Workflow) -> &Node {
         .or_else(|| first(NodeStatus::Running))
         .or_else(|| first(NodeStatus::Queued))
         .unwrap_or(&nodes[nodes.len() - 1])
+}
+
+/// La persona rechazó el trabajo: el gate llegó a tener algo que revisar.
+pub fn rejected(node: &Node) -> bool {
+    node.spec.kind == NodeKind::Gate && node.status == NodeStatus::Failed && node.commit.is_some()
+}
+
+/// La persona detuvo la fase: no es una avería. El protocolo solo lo distingue por el texto, así
+/// que se compara entero para no ocultar un fallo que lo contenga.
+pub fn stopped(node: &Node) -> bool {
+    node.status == NodeStatus::Failed
+        && node.questions.is_empty()
+        && !rejected(node)
+        && matches!(node.error.as_deref(), Some("detenido por ti" | "cancelado"))
 }
 
 pub fn ended_at(workflow: &Workflow) -> u64 {
@@ -1108,6 +1201,66 @@ mod tests {
             model.receive(Incoming::Message(ServerMessage::Event { event }));
         }
         assert_eq!((model.events.len(), model.events[0].seq), (MAX_EVENTS, 10));
+    }
+
+    fn failed(error: &str) -> Workflow {
+        let mut wf = Workflow::new(WorkflowId(1), job("/r").spec(), 0).unwrap();
+        let id = wf.nodes[0].spec.id.clone();
+        let attempt = wf.start(&id, 1).unwrap();
+        wf.fail(&id, attempt, error.into(), 2).unwrap();
+        wf
+    }
+
+    #[test]
+    fn a_discard_is_confirmed_sent_once_and_leaves_the_job() {
+        let id = WorkflowId(1);
+        let (mut model, rx) = model(failed("código 1"));
+        model.confirm_discard(id);
+        assert!(sent(&rx).is_empty(), "preguntar no descarta");
+        model.keep();
+        assert_eq!(model.confirming, None);
+
+        model.confirm_discard(id);
+        model.discard(id);
+        model.discard(id); // Doble clic.
+        let [request] = &sent(&rx)[..] else { panic!("debe salir un solo descarte") };
+        assert!(matches!(request.command, Command::Discard { workflow } if workflow == id));
+        assert_eq!(model.confirming, None);
+
+        // Si falla, sigue ahí y se puede repetir.
+        reply(&mut model, request.id, Err("ocupado".into()));
+        assert!(model.workflow(id).is_some() && !model.discarding(id));
+        model.discard(id);
+        assert_eq!(sent(&rx).len(), 1);
+
+        model.receive(Incoming::Message(ServerMessage::Discarded { workflow: id }));
+        assert!(model.workflows.is_empty() && !model.discarding(id));
+        assert_eq!((model.view, model.active, &model.selected), (View::Home, None, &None));
+    }
+
+    #[test]
+    fn discarding_another_job_does_not_move_the_view() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        let other = Workflow::new(WorkflowId(2), job("/r").spec(), 0).unwrap();
+        update(&mut model, other);
+        model.receive(Incoming::Message(ServerMessage::Discarded { workflow: WorkflowId(2) }));
+        assert_eq!((model.view, &model.selected), (View::Job(Tab::Summary), &Some(gate())));
+    }
+
+    #[test]
+    fn a_stopped_job_is_not_a_failure() {
+        let is_stopped = |error| stopped(&failed(error).nodes[0]);
+        assert!(is_stopped("detenido por ti") && is_stopped("cancelado"));
+        assert!(!is_stopped("código 1: cancelado"), "un fallo no se disfraza de parada");
+        let mut refused = at_gate("aaa1");
+        refused.reject(&gate().1, "cancelado".into(), 3).unwrap();
+        let node = refused.node(&gate().1).unwrap();
+        assert!(rejected(node) && !stopped(node), "un rechazo es un rechazo, diga lo que diga");
+
+        let (mut model, rx) = model(failed("detenido por ti"));
+        model.resume(WorkflowId(1));
+        let [request] = &sent(&rx)[..] else { panic!("se repite solo la fase detenida") };
+        assert!(matches!(request.command, Command::Retry { .. }));
     }
 
     #[test]

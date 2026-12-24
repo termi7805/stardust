@@ -3,6 +3,7 @@
 mod answer;
 mod dag;
 mod diff_view;
+mod discard;
 mod dock;
 mod home;
 mod input;

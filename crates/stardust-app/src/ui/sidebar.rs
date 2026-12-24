@@ -66,8 +66,8 @@ impl Render for Sidebar {
         let open = matches!(model.view, View::Job(_) | View::Graph);
         let active = |wf: &Workflow| open && model.active == Some(wf.id);
         let groups = model.groups();
-        let needs = groups.needs.iter().map(|(w, a)| (*w, attention_look(a.kind).1)).collect();
-        let running = groups.running.iter().map(|w| (*w, workflow_color(w.status()))).collect();
+        let needs = groups.needs.iter().map(|(w, _)| (*w, workflow_color(w))).collect();
+        let running = groups.running.iter().map(|w| (*w, workflow_color(w))).collect();
         let done = groups.done.iter().take(MAX_DONE);
         let done = done.map(|w| (*w, COLOR_SEMANTIC_VERIFIED)).collect();
         let sections: [(&str, Vec<(&Workflow, Rgba)>); 3] =

@@ -121,7 +121,7 @@ fn items(model: &Model) -> Vec<Item> {
     items.extend(model.workflows.iter().map(|w| Item {
         label: w.spec.name.clone(),
         hint: "job",
-        color: workflow_color(w.status()),
+        color: workflow_color(w),
         target: Target::Workflow(w.id),
     }));
     items.extend(model.workflows.iter().flat_map(|w| {

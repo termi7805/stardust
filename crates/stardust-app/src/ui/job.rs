@@ -1,8 +1,8 @@
 //! Un job: sus fases y, de la elegida, qué ha hecho, con qué, su log y sus cambios.
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, ScrollHandle, StyleRefinement,
-    Window, div, prelude::*, px, relative,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, ScrollHandle,
+    StyleRefinement, Window, div, prelude::*, px, relative,
 };
 use stardust_core::{
     Attention, AttentionKind, Node, NodeKind, NodeStatus, StepStatus, Workflow, WorkflowId,
@@ -13,6 +13,7 @@ use super::{
     answer::Answers,
     dag::Dag,
     diff_view::DiffView,
+    discard::{discard_button, discard_confirmation},
     home::delivered,
     input::{Changed, TextInput},
     log_view::LogView,
@@ -21,7 +22,7 @@ use super::{
     widgets::*,
 };
 use crate::{
-    model::{Changes, Model, NodeKey, Tab, View},
+    model::{Changes, Model, NodeKey, Tab, View, rejected, stopped},
     text::{self, short_commit},
     theme::*,
 };
@@ -91,7 +92,7 @@ impl JobView {
         };
         if let Some(attention) = wf.attention() {
             let key = (id, attention.node.clone());
-            let (_, color) = attention_look(attention.kind);
+            let (_, color) = attention_look(wf, &attention);
             return match attention.kind {
                 AttentionKind::Decide if here(&attention, Tab::Summary) => None,
                 AttentionKind::Decide => Some(go("Responder", color, key, Tab::Summary)),
@@ -99,11 +100,28 @@ impl JobView {
                 AttentionKind::Review if here(&attention, Tab::Changes) => None,
                 AttentionKind::Review => Some(go("Revisar los cambios", color, key, Tab::Changes)),
                 // Repetir solo la aprobación volvería a enseñar lo mismo.
-                AttentionKind::Repair if wf.node(&attention.node).is_ok_and(rejected) => None,
+                AttentionKind::Repair if wf.node(&attention.node).is_ok_and(rejected) => {
+                    // Al abrir otra fase ya se está eligiendo.
+                    let lost =
+                        model.selected.as_ref() == Some(&key) && view != View::Job(Tab::Summary);
+                    lost.then(|| go("Elegir la fase", color, key, Tab::Summary))
+                }
+                AttentionKind::Repair if wf.node(&attention.node).is_ok_and(stopped) => {
+                    let look = Look::Solid(COLOR_ACCENT_CERENKOV);
+                    let resume = button("resume", "Continuar", look, online);
+                    let resume =
+                        resume.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            if online && ev.click_count() == 1 {
+                                this.send_directive(cx);
+                                act(&this.model, cx, |m| m.resume(id));
+                            }
+                        }));
+                    Some(resume.into_any_element())
+                }
                 AttentionKind::Repair => {
                     let name = wf.node(&attention.node).map_or("", |n| &n.spec.name);
                     let label = format!("Reintentar «{name}»");
-                    Some(self.retry(label, Look::Solid(color), key, online))
+                    Some(self.retry(label, Look::Solid(color), key, online, cx))
                 }
             };
         }
@@ -123,7 +141,10 @@ impl JobView {
             this.confirm_cancel = None;
             cx.notify();
         });
-        let stop = cx.listener(move |this, _, _, cx| {
+        let stop = cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            if ev.click_count() != 1 {
+                return;
+            }
             this.confirm_cancel = None;
             if online {
                 act(&this.model, cx, |m| m.cancel(id));
@@ -143,19 +164,43 @@ impl JobView {
         Some(confirm.into_any_element())
     }
 
-    fn retry(&self, label: String, look: Look, key: NodeKey, online: bool) -> AnyElement {
-        let model = self.model.clone();
+    fn retry(
+        &self,
+        label: String,
+        look: Look,
+        key: NodeKey,
+        online: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         button("retry", label, look, online)
-            .on_click(move |ev, _, cx| {
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 if online && ev.click_count() == 1 {
-                    act(&model, cx, |m| m.retry(key.clone()))
+                    // Lo escrito es para el intento que empieza ahora, aunque no se guardara.
+                    this.send_directive(cx);
+                    act(&this.model, cx, |m| m.retry(key.clone()));
                 }
-            })
+            }))
             .into_any_element()
     }
 
+    /// Envía la instrucción escrita para la fase que se ve, si hay alguna.
+    fn send_directive(&mut self, cx: &mut Context<Self>) {
+        let text = self.directive.read(cx).text().trim().to_owned();
+        let Some(key) = self.shown.clone().filter(|_| !text.is_empty()) else { return };
+        act(&self.model, cx, |m| m.directive(key, text));
+        self.directive.update(cx, |input, cx| input.set_text("", cx));
+    }
+
     fn header(&self, wf: &Workflow, view: View, cx: &mut Context<Self>) -> Div {
-        let action = self.main_action(wf, view, cx);
+        let actions = match discard_confirmation(&self.model, wf, cx) {
+            Some(confirmation) => vec![confirmation.into_any_element()],
+            None => {
+                let action = self.main_action(wf, view, cx);
+                let discard = (self.confirm_cancel != Some(wf.id))
+                    .then(|| discard_button(&self.model, wf, cx));
+                discard.into_iter().chain(action).collect()
+            }
+        };
         let (back, graph) = (self.model.clone(), self.model.clone());
         let in_graph = view == View::Graph;
         let (label, target_view) = match in_graph {
@@ -189,12 +234,12 @@ impl JobView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(wf.spec.name.clone()),
                     )
-                    .children(delivered(wf))
+                    .children(delivered(wf, true))
                     .child(
                         button("graph", label, Look::Ghost, true)
                             .on_click(move |_, _, cx| act(&graph, cx, |m| m.show(target_view))),
                     )
-                    .children(action),
+                    .children(actions),
             )
             .child(
                 muted()
@@ -267,7 +312,8 @@ impl JobView {
         let form = self.answers.form(&key, &self.model, cx);
         let asking = form.is_some();
         let block = || div().flex().flex_col().gap_1p5();
-        let error = node.error.clone().filter(|_| !asking);
+        let stopped = stopped(node);
+        let error = node.error.clone().filter(|_| !asking && !stopped);
         let rejected = rejected(node);
         let running = node.status == NodeStatus::Running;
         let result = if running { "Ahora" } else { "Resultado" };
@@ -299,7 +345,7 @@ impl JobView {
                 1 => "Repetir esta fase y la siguiente".to_owned(),
                 n => format!("Repetir esta fase y las {n} siguientes"),
             };
-            self.retry(label, Look::Outline, key.clone(), online)
+            self.retry(label, Look::Outline, key.clone(), online, cx)
         });
         let instructions =
             matches!(node.spec.kind, NodeKind::Agent { .. }) && wf.delivered.is_none() && !asking;
@@ -332,6 +378,12 @@ impl JobView {
                             .child(e),
                     )
             }))
+            .when(stopped, |d| {
+                d.child(block().child(heading("La detuviste tú")).child(muted().child(
+                    "Lo que llevaba este intento no se conserva. Al continuar, la fase empieza de \
+                     nuevo.",
+                )))
+            })
             .when(rejected, |d| {
                 d.child(muted().child(
                     "Para corregirlo, elige la fase que debe cambiar, dale una instrucción y \
@@ -389,12 +441,9 @@ impl JobView {
 
     fn instructions(&self, node: &Node, online: bool, cx: &mut Context<Self>) -> Div {
         let send = cx.listener(move |this, _, _, cx| {
-            let text = this.directive.read(cx).text().trim().to_owned();
-            let Some(key) = this.shown.clone().filter(|_| online && !text.is_empty()) else {
-                return;
-            };
-            act(&this.model, cx, |m| m.directive(key, text));
-            this.directive.update(cx, |input, cx| input.set_text("", cx));
+            if online {
+                this.send_directive(cx);
+            }
         });
         div()
             .flex()

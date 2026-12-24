@@ -286,13 +286,13 @@ impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let gate = self.gate(cx);
         let model = self.model.read(cx);
-        let Some((_, node)) = model.selection() else {
+        let Some((wf, node)) = model.selection() else {
             return placeholder("Elige una fase para ver sus cambios.").into_any_element();
         };
-        let scope = if node.spec.kind == NodeKind::Gate {
-            "Todo lo que se entregaría"
-        } else {
-            "Lo que ha cambiado esta fase"
+        let scope = match node.spec.kind {
+            NodeKind::Gate if wf.delivered.is_some() => "Todo lo que se entregó",
+            NodeKind::Gate => "Todo lo que se entregaría",
+            _ => "Lo que ha cambiado esta fase",
         };
         let stat = diff_stat(node);
         let files = node.diff.files;

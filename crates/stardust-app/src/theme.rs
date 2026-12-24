@@ -4,8 +4,11 @@ use std::sync::OnceLock;
 
 use gpui::{App, Pixels, Rgba, SharedString, px};
 use stardust_core::{
-    AttentionKind, EventKind, Node, NodeKind, NodeStatus, Role, StepStatus, WorkflowStatus,
+    Attention, AttentionKind, EventKind, Node, NodeStatus, Role, StepStatus, Workflow,
+    WorkflowStatus,
 };
+
+use crate::model::{rejected, stopped};
 
 // No todos los tokens se usan aún.
 #[allow(dead_code)]
@@ -61,6 +64,7 @@ pub fn node_color(node: &Node) -> Rgba {
         NodeStatus::Verified => COLOR_SEMANTIC_VERIFIED,
         // No ha fallado: está preguntando.
         NodeStatus::Failed if !node.questions.is_empty() => COLOR_ACCENT_CERENKOV,
+        NodeStatus::Failed if stopped(node) => COLOR_TEXT_MUTED,
         NodeStatus::Failed => COLOR_SEMANTIC_FAULT,
     }
 }
@@ -73,17 +77,17 @@ pub fn node_label(node: &Node) -> &'static str {
         NodeStatus::Verified => "Hecha",
         NodeStatus::Failed if !node.questions.is_empty() => "Pregunta",
         NodeStatus::Failed if rejected(node) => "Rechazada",
+        NodeStatus::Failed if stopped(node) => "Detenida",
         NodeStatus::Failed => "Fallida",
     }
 }
 
-/// La persona rechazó el trabajo: el gate llegó a tener algo que revisar.
-pub fn rejected(node: &Node) -> bool {
-    node.spec.kind == NodeKind::Gate && node.status == NodeStatus::Failed && node.commit.is_some()
-}
-
-pub fn workflow_color(status: WorkflowStatus) -> Rgba {
-    match status {
+/// Si espera a la persona, el color de lo que le pide; si no, el de su estado.
+pub fn workflow_color(wf: &Workflow) -> Rgba {
+    if let Some(attention) = wf.attention() {
+        return attention_look(wf, &attention).1;
+    }
+    match wf.status() {
         WorkflowStatus::Queued => COLOR_SEMANTIC_QUEUED,
         WorkflowStatus::Running => COLOR_SEMANTIC_RUNNING,
         WorkflowStatus::Checkpoint => COLOR_SEMANTIC_CHECKPOINT,
@@ -93,8 +97,9 @@ pub fn workflow_color(status: WorkflowStatus) -> Rgba {
 }
 
 /// Qué se pide a la persona y con qué color.
-pub fn attention_look(kind: AttentionKind) -> (&'static str, Rgba) {
-    match kind {
+pub fn attention_look(wf: &Workflow, attention: &Attention) -> (&'static str, Rgba) {
+    match attention.kind {
+        _ if wf.node(&attention.node).is_ok_and(stopped) => ("Detenido", COLOR_TEXT_MUTED),
         AttentionKind::Decide => ("Decidir", COLOR_ACCENT_CERENKOV),
         AttentionKind::Review => ("Revisar", COLOR_SEMANTIC_CHECKPOINT),
         AttentionKind::Repair => ("Reparar", COLOR_SEMANTIC_FAULT),
@@ -120,7 +125,7 @@ pub fn event_style(kind: EventKind) -> (&'static str, Rgba) {
         EventKind::Fault => ("FALLO", COLOR_SEMANTIC_FAULT),
         EventKind::Retry => ("REINTENTO", COLOR_SEMANTIC_CHECKPOINT),
         EventKind::Directive => ("INSTRUCCIÓN", COLOR_SYNTAX_KEYWORD),
-        EventKind::Cancelled => ("CANCELADO", COLOR_SEMANTIC_FAULT),
+        EventKind::Cancelled => ("DETENIDO", COLOR_TEXT_MUTED),
         EventKind::System => ("SISTEMA", COLOR_TEXT_MUTED),
     }
 }

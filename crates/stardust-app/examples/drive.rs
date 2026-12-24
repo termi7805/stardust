@@ -1,13 +1,13 @@
 //! La app real, manejada desde la entrada estándar para probarla sin tocar el ratón de la sesión.
 //!
 //! Órdenes, una por línea: `click X Y`, `double X Y`, `drag X Y X2 Y2`, `scroll X Y DY`,
-//! `key ctrl-k`, `type texto` y `quit`.
+//! `key ctrl-k`, `type texto`, `size W H` y `quit`.
 
 use std::{io, thread, time::Duration};
 
 use gpui::{
     App, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, ScrollDelta, ScrollEvent, Window, point, px,
+    PlatformInput, ScrollDelta, ScrollEvent, Window, point, px, size,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -72,6 +72,7 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
                 window.dispatch_keystroke(key, cx);
             }
         }
+        ("size", &[w, h]) => window.resize(size(px(w), px(h))),
         ("quit", _) => cx.quit(),
         _ => eprintln!("orden desconocida: {line}"),
     }

@@ -32,7 +32,7 @@ pub struct Dag {
 /// Grosor y color de un cable según los nodos que une.
 fn cable_look(from: &Node, to: &Node) -> (f32, Rgba) {
     match (from.status, to.status) {
-        (NodeStatus::Failed, _) => (1.8, fade(COLOR_SEMANTIC_FAULT, 0.8)),
+        (NodeStatus::Failed, _) => (1.8, fade(node_color(from), 0.8)),
         (_, NodeStatus::Running) => (2., COLOR_SEMANTIC_RUNNING),
         (_, NodeStatus::Checkpoint) => (2., COLOR_SEMANTIC_CHECKPOINT),
         (NodeStatus::Verified, _) => (1.6, fade(COLOR_SEMANTIC_VERIFIED, 0.6)),

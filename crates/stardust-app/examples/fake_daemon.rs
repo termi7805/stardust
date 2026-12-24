@@ -27,13 +27,13 @@ use std::{
 
 use stardust_core::{
     Backend, Delivery, DiffStat, EdgeSpec, Engine, Engines, Event, EventKind, Job, NodeId,
-    NodeKind, NodeSpec, Role, StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec,
+    NodeKind, NodeSpec, NodeStatus, Role, StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec,
     protocol::{BackendInfo, Command, Reply, Request, ServerMessage, System, VERSION, socket_path},
 };
 
-/// Posición del job en marcha y del que espera revisión.
-const RUNNING: usize = 3;
-const REVIEW: usize = 0;
+/// El job en marcha y el que espera revisión.
+const RUNNING: WorkflowId = WorkflowId(4);
+const REVIEW: WorkflowId = WorkflowId(1);
 
 const COMMIT_A: &str = "4f1c9a7be2d05836ac91";
 const COMMIT_B: &str = "b80e3d61f7a24c95de02";
@@ -117,7 +117,12 @@ fn live(state: &Mutex<State>) {
     for i in 1..=u64::MAX {
         thread::sleep(Duration::from_millis(300));
         let mut state = state.lock().unwrap();
-        let node = state.workflows[RUNNING].node_mut(&id("implementar")).unwrap();
+        // Puede que se haya descartado o detenido.
+        let Some(ix) = state.workflows.iter().position(|w| w.id == RUNNING) else { continue };
+        let node = state.workflows[ix].node_mut(&id("implementar")).unwrap();
+        if node.status != NodeStatus::Running {
+            continue;
+        }
         node.log_lines += 3;
         if i % 10 == 0 {
             node.tokens += 420;
@@ -129,11 +134,11 @@ fn live(state: &Mutex<State>) {
                 }
             }
             node.steps.push(step("Edit", &detail, now(), None));
-            state.event(RUNNING as u32 + 1, "implementar", EventKind::Tool, &detail);
+            state.event(RUNNING.0, "implementar", EventKind::Tool, &detail);
         }
         state.system.available_mb = 2900 + i % 7 * 40;
         let system = state.system;
-        state.broadcast_workflow(RUNNING);
+        state.broadcast_workflow(ix);
         state.broadcast(&ServerMessage::System { system });
     }
 }
@@ -156,7 +161,7 @@ impl State {
                 if !spec.repo.join(".git").exists() {
                     return Err(format!("{} no es un repositorio git", spec.repo.display()));
                 }
-                let id = WorkflowId(self.workflows.len() as u32 + 1);
+                let id = WorkflowId(self.workflows.last().map_or(1, |w| w.id.0 + 1));
                 let workflow = Workflow::new(id, spec, now()).map_err(|e| e.to_string())?;
                 self.workflows.push(workflow);
                 self.event(id.0, "contexto", EventKind::Spawn, "job creado");
@@ -190,9 +195,17 @@ impl State {
             }
             Command::Cancel { workflow } => {
                 let ix = position(&self.workflows, workflow)?;
-                self.workflows[ix].recover(now());
-                self.event(workflow.0, "implementar", EventKind::Cancelled, "cancelado");
+                let wf = &mut self.workflows[ix];
+                for node in wf.recover(now()) {
+                    wf.node_mut(&node).unwrap().error = Some("detenido por ti".into());
+                }
+                self.event(workflow.0, "implementar", EventKind::Cancelled, "detenido por ti");
                 changed = Some(ix);
+            }
+            Command::Discard { workflow } => {
+                let ix = position(&self.workflows, workflow)?;
+                self.workflows.remove(ix);
+                self.broadcast(&ServerMessage::Discarded { workflow });
             }
             Command::SetRunning { running } => {
                 self.system.running = running;
@@ -263,11 +276,12 @@ impl State {
     fn console(&mut self, line: &str) {
         match line {
             "commit" => {
-                let gate = self.workflows[REVIEW].node_mut(&id("firma")).unwrap();
+                let Some(ix) = self.workflows.iter().position(|w| w.id == REVIEW) else { return };
+                let gate = self.workflows[ix].node_mut(&id("firma")).unwrap();
                 let other =
                     if gate.commit.as_deref() == Some(COMMIT_A) { COMMIT_B } else { COMMIT_A };
                 gate.commit = Some(other.into());
-                self.broadcast_workflow(REVIEW);
+                self.broadcast_workflow(ix);
             }
             "recorta" => self.truncated = !self.truncated,
             "cae" => {
