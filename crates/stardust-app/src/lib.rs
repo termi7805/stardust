@@ -14,7 +14,7 @@ mod text;
 mod theme;
 mod ui;
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result, ensure};
 use async_channel::Receiver;
@@ -60,6 +60,7 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
                     ..Default::default()
                 }),
                 app_id: Some("dev.stardust.app".into()),
+                icon: assets::app_icon().map(Arc::new),
                 ..Default::default()
             };
             let window = cx.open_window(options, |window, cx| {

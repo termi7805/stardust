@@ -4699,6 +4699,7 @@ dependencies = [
  "close_fds",
  "gpui",
  "gpui_platform",
+ "image",
  "jiff",
  "rustix",
  "serde",
