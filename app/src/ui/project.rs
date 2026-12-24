@@ -1,11 +1,13 @@
-use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*, px,
+use gpui::{Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*, px};
+use stardust_core::{
+    Backend, Engine, Project, ProjectDefaults, ProjectId, Session, SessionStatus, Worktree,
+    WorktreeId,
 };
-use stardust_core::{Project, ProjectId, Session, SessionStatus};
 
 use super::{
     Confirm, NewSession, act,
     clone_form::{CloneForm, column, field},
+    folder_picker::FolderPicker,
     input::TextInput,
     session_start::{expand_home, repo_error},
     watch,
@@ -22,9 +24,22 @@ pub struct ProjectView {
     from_github: bool,
     clone: Entity<CloneForm>,
     path: Entity<TextInput>,
+    picker: Entity<FolderPicker>,
     name: Entity<TextInput>,
-    renaming: Option<(ProjectId, Entity<TextInput>)>,
+    editing: Option<Editing>,
+    archived: bool,
+    discarding: Option<WorktreeId>,
     error: Option<String>,
+}
+
+struct Editing {
+    project: ProjectId,
+    name: Entity<TextInput>,
+    setup: Entity<TextInput>,
+    check: Entity<TextInput>,
+    model: Entity<TextInput>,
+    backend: Option<Backend>,
+    error: Option<&'static str>,
 }
 
 impl ProjectView {
@@ -56,13 +71,17 @@ impl ProjectView {
             }
         })
         .detach();
+        let path = cx.new(|cx| TextInput::new("~/proyectos/mi-repo", 1, cx));
         Self {
             from_github: false,
             clone: cx.new(|cx| CloneForm::new(model.clone(), cx)),
             model,
-            path: cx.new(|cx| TextInput::new("~/proyectos/mi-repo", 1, cx)),
+            picker: cx.new(|cx| FolderPicker::new("Carpeta del repositorio", path.clone(), cx)),
+            path,
             name: cx.new(|cx| TextInput::new("Si lo dejas vacío, el de la carpeta", 1, cx)),
-            renaming: None,
+            editing: None,
+            archived: false,
+            discarding: None,
             error: None,
         }
     }
@@ -108,7 +127,7 @@ impl ProjectView {
             .rounded(px(RADIUS_NODE_CARD))
             .bg(veil(0.05))
             .child(source("from-folder", "folder", "Carpeta de este equipo", false))
-            .child(source("from-github", "globe", "Clonar de GitHub", true))
+            .child(source("from-github", "logo-github", "Clonar de GitHub", true))
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
@@ -127,25 +146,199 @@ impl ProjectView {
         cx.notify();
     }
 
-    fn rename(&mut self, project: &Project, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| TextInput::new("Nombre del proyecto", 1, cx));
-        input.update(cx, |input, cx| input.set_text(project.name.clone(), cx));
-        window.focus(&input.focus_handle(cx), cx);
-        self.renaming = Some((project.id, input));
+    fn edit(&mut self, project: &Project, window: &mut Window, cx: &mut Context<Self>) {
+        let mut input = |hint: &'static str, text: &str| {
+            let input = cx.new(|cx| TextInput::new(hint, 1, cx));
+            input.update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+            input
+        };
+        let ProjectDefaults { setup, check, engine } = &project.defaults;
+        let model = engine.as_ref().and_then(|e| e.model.as_deref()).unwrap_or_default();
+        let editing = Editing {
+            project: project.id,
+            name: input("Nombre del proyecto", &project.name),
+            setup: input("Por ejemplo, pnpm install", setup),
+            check: input("Por ejemplo, pnpm check", check),
+            model: input("Modelo: vacío para el predeterminado", model),
+            backend: engine.as_ref().map(|e| e.backend),
+            error: None,
+        };
+        window.focus(&editing.name.focus_handle(cx), cx);
+        self.editing = Some(editing);
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(editing) = &mut self.editing else { return };
+        let text = |input: &Entity<TextInput>| input.read(cx).text().trim().to_owned();
+        let (id, name) = (editing.project, text(&editing.name));
+        let model = text(&editing.model);
+        let model = Some(model.as_str()).filter(|m| !m.is_empty());
+        let defaults = ProjectDefaults {
+            setup: text(&editing.setup),
+            check: text(&editing.check),
+            engine: editing.backend.map(|b| Engine::new(b, model)),
+        };
+        if name.is_empty() {
+            editing.error = Some("El proyecto necesita un nombre");
+        } else if !defaults.valid() {
+            editing.error = Some("El modelo o alguna de las órdenes no son válidos");
+        } else {
+            self.editing = None;
+            act(&self.model, cx, |m| m.update_project(id, name, defaults));
+        }
         cx.notify();
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if self.model.read(cx).view == View::NewProject {
-            return self.create(cx);
-        }
-        if let Some((id, input)) = self.renaming.take() {
-            let name = input.read(cx).text().trim().to_owned();
-            if !name.is_empty() {
-                act(&self.model, cx, |m| m.rename_project(id, name));
-            }
-            cx.notify();
-        }
+        if self.model.read(cx).view == View::NewProject { self.create(cx) } else { self.save(cx) }
+    }
+
+    fn preferences(&self, editing: &Editing, cx: &mut Context<Self>) -> Div {
+        let agents = [None].into_iter().chain(Backend::ALL.map(Some)).map(|backend| {
+            let active = editing.backend == backend;
+            let label = backend.map_or("El último usado", Backend::label);
+            button(label, "", Look::Ghost, true)
+                .aria_label(label)
+                .when(active, |b| b.bg(veil(0.11)).text_color(COLOR_TEXT_PRIMARY))
+                .children(backend.map(|b| logo(b, 15.)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(editing) = &mut this.editing {
+                        editing.backend = backend;
+                    }
+                    cx.notify();
+                }))
+        });
+        let agents = agents.collect::<Vec<_>>();
+        let note = |text: &'static str| muted().text_size(SMALL).child(text);
+        card()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(field("Nombre", &editing.name))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(heading("Agente por defecto"))
+                    .child(div().flex().flex_wrap().gap_1().children(agents))
+                    .when(editing.backend.is_some(), |d| d.child(editing.model.clone())),
+            )
+            .child(
+                field("Preparación", &editing.setup)
+                    .child(note("Orden que deja listo el worktree de un job antes de empezar.")),
+            )
+            .child(
+                field("Comprobación", &editing.check)
+                    .child(note("Orden que debe pasar un job para poder entregarse.")),
+            )
+            .children(editing.error.map(fault))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(button("cancel", "Cancelar", Look::Ghost, true).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.editing = None;
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        button("save", "Guardar", Look::Solid(COLOR_ACCENT_CERENKOV), true)
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    ),
+            )
+    }
+
+    fn worktree(&self, worktree: &Worktree, cx: &mut Context<Self>) -> Div {
+        let model = self.model.read(cx);
+        let (id, online) = (worktree.id, model.online());
+        let (state, color) = worktree_look(worktree);
+        let sessions = model.sessions.iter().filter(|s| s.worktree == id && !s.archived).count();
+        let used = match (worktree.job, sessions) {
+            (Some(job), _) => Some(job.to_string()),
+            (None, 0) => None,
+            (None, 1) => Some("1 sesión".into()),
+            (None, n) => Some(format!("{n} sesiones")),
+        };
+        let small = |text: String| muted().flex_none().text_size(SMALL).child(text);
+        let free = online && worktree.clone().retire().is_ok();
+        let enter = online && worktree.can_enter().is_ok();
+        let discards = worktree.ready || worktree.keeps_work();
+        let line = div()
+            .h(px(44.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .child(glyph("branch", 15., COLOR_TEXT_MUTED))
+            .child(div().flex_1().min_w_0().truncate().child(worktree.branch.clone()))
+            .children(files(worktree.diff).map(small))
+            .children(used.map(small))
+            .child(badge(state, color).text_size(SMALL))
+            .when(worktree.job.is_none(), |d| {
+                d.child(
+                    icon_button(("enter", id.0), "plus", "Nueva sesión aquí", Look::Ghost, enter)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if enter {
+                                act(&this.model, cx, |m| m.place = Some(id));
+                                window.dispatch_action(Box::new(NewSession), cx);
+                            }
+                        })),
+                )
+                .child(
+                    button(("retire", id.0), "Retirar", Look::Ghost, free && worktree.ready)
+                        .text_size(SMALL)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let ready = |w: &Worktree| w.ready && w.clone().retire().is_ok();
+                            if this.model.read(cx).worktree(id).is_some_and(ready) {
+                                act(&this.model, cx, |m| m.retire_worktree(id));
+                            }
+                        })),
+                )
+                .child(
+                    icon_button(
+                        ("discard", id.0),
+                        "trash",
+                        "Descartar los cambios",
+                        Look::Ghost,
+                        free && discards,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if free && discards {
+                            this.discarding = Some(id);
+                            cx.notify();
+                        }
+                    })),
+                )
+            });
+        let asking = (self.discarding == Some(id)).then(|| {
+            let branch = &worktree.branch;
+            warning(format!(
+                "Se borrarán la carpeta y la rama {branch}, con lo que no hayas entregado."
+            ))
+            .m_1()
+            .child(button("keep", "Conservar", Look::Soft, true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.discarding = None;
+                    cx.notify();
+                },
+            )))
+            .child(
+                button("confirm", "Descartar", Look::Solid(COLOR_SEMANTIC_FAULT), true).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.discarding = None;
+                        act(&this.model, cx, |m| m.discard_worktree(id));
+                        cx.notify();
+                    }),
+                ),
+            )
+        });
+        div().child(line).children(asking)
     }
 
     fn folder(&self, cx: &mut Context<Self>) -> Div {
@@ -154,7 +347,7 @@ impl ProjectView {
         let ready = model.online() && !sending && !self.path.read(cx).text().trim().is_empty();
         let label = if sending { "Creando…" } else { "Crear proyecto" };
         column()
-            .child(field("Carpeta del repositorio", &self.path))
+            .child(self.picker.clone())
             .child(field("Nombre", &self.name))
             .children(self.error.as_deref().map(fault))
             .child(
@@ -193,19 +386,19 @@ impl ProjectView {
     fn page(&self, project: &Project, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
         let online = model.online();
-        let sessions: Vec<_> =
-            model.sessions_of(Some(project.id)).map(|s| session_row(&self.model, s)).collect();
-        let renaming = self.renaming.as_ref().filter(|(id, _)| *id == project.id);
-        let name: AnyElement = match renaming {
-            Some((_, input)) => div().w(px(320.)).child(input.clone()).into_any_element(),
-            None => div()
-                .truncate()
-                .text_size(px(22.))
-                .line_height(px(30.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(project.name.clone())
-                .into_any_element(),
-        };
+        let listed = |s| session_row(&self.model, model, s);
+        let sessions: Vec<_> = model.sessions_of(Some(project.id)).map(listed).collect();
+        let archived: Vec<_> = model.archived_of(Some(project.id)).map(listed).collect();
+        let worktrees: Vec<_> = model.worktrees_of(&project.repo).cloned().collect();
+        let worktrees: Vec<_> = worktrees.iter().map(|w| self.worktree(w, cx)).collect();
+        let editing = self.editing.as_ref().filter(|e| e.project == project.id);
+        let preferences = editing.map(|editing| self.preferences(editing, cx));
+        let name = div()
+            .truncate()
+            .text_size(px(22.))
+            .line_height(px(30.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(project.name.clone());
         let (edited, model, id) = (project.clone(), self.model.clone(), project.id);
         let header = div()
             .flex()
@@ -219,10 +412,10 @@ impl ProjectView {
                     .child(name)
                     .child(muted().truncate().text_size(SMALL).child(short_path(&project.repo))),
             )
-            .child(button("rename", "Cambiar nombre", Look::Ghost, online).on_click(cx.listener(
+            .child(button("edit", "Preferencias", Look::Ghost, online).on_click(cx.listener(
                 move |this, _, window, cx| {
                     if online {
-                        this.rename(&edited, window, cx)
+                        this.edit(&edited, window, cx)
                     }
                 },
             )))
@@ -239,6 +432,8 @@ impl ProjectView {
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(NewSession), cx)),
             );
         let empty = sessions.is_empty();
+        let section = |name: &'static str| div().flex().flex_col().gap_2().child(heading(name));
+        let hidden = archived.len();
         div()
             .mx_auto()
             .w_full()
@@ -249,12 +444,9 @@ impl ProjectView {
             .flex_col()
             .gap_8()
             .child(header)
+            .children(preferences)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(heading("Sesiones"))
+                section("Sesiones")
                     .when(empty, |d| {
                         d.child(
                             card().p_6().flex().justify_center().child(
@@ -264,6 +456,28 @@ impl ProjectView {
                     })
                     .when(!empty, |d| d.child(card().p_1().children(sessions))),
             )
+            .when(!worktrees.is_empty(), |d| {
+                d.child(section("Worktrees").child(card().p_1().children(worktrees)))
+            })
+            .when(hidden > 0, |d| {
+                let icon = if self.archived { "chevron-up" } else { "chevron" };
+                let toggle =
+                    button("archived", format!("Archivadas · {hidden}"), Look::Ghost, true)
+                        .self_start()
+                        .child(glyph(icon, 13., COLOR_TEXT_MUTED))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.archived = !this.archived;
+                            cx.notify();
+                        }));
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(toggle)
+                        .when(self.archived, |d| d.child(card().p_1().children(archived))),
+                )
+            })
     }
 }
 
@@ -288,19 +502,16 @@ impl Render for ProjectView {
     }
 }
 
-pub fn session_row(model: &Entity<Model>, session: &Session) -> Stateful<Div> {
-    let (model, id) = (model.clone(), session.id);
+pub fn session_row(target: &Entity<Model>, model: &Model, session: &Session) -> Stateful<Div> {
+    let (target, id) = (target.clone(), session.id);
     let (state, color) = session_look(session);
-    let changes = match session.diff.files {
-        0 => None,
-        1 => Some("1 archivo cambiado".to_owned()),
-        n => Some(format!("{n} archivos cambiados")),
-    };
-    let quiet = session.status == SessionStatus::Waiting;
+    let worktree = model.worktree(session.worktree);
+    let changes = worktree.and_then(|w| files(w.diff));
+    let quiet = session.archived || session.status == SessionStatus::Done;
     row(("project-session", id.0), false)
         .h(px(44.))
         .px_3()
-        .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
+        .on_click(move |_, _, cx| act(&target, cx, |m| m.open_session(id)))
         .child(logo(session.engine.backend, 16.))
         .child(div().flex_1().min_w_0().truncate().child(session.title.clone()))
         .child(
@@ -311,7 +522,7 @@ pub fn session_row(model: &Entity<Model>, session: &Session) -> Stateful<Div> {
                 .gap_1()
                 .text_size(SMALL)
                 .child(glyph("branch", 13., COLOR_TEXT_MUTED))
-                .child(session.base_branch.clone()),
+                .children(worktree.map(|w| w.base_branch.clone())),
         )
         .children(changes.map(|c| muted().flex_none().text_size(SMALL).child(c)))
         .when(!quiet, |d| d.child(badge(state, color).text_size(SMALL)))

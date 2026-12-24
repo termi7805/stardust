@@ -1,431 +1,148 @@
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 
-use crate::spec::{Delivery, NodeId, NodeKind, NodeSpec, SpecError, WorkflowSpec};
+use crate::spec::{Backend, EdgeSpec, Engine, FixLoop, NodeId, NodeKind, NodeSpec, Role};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct WorkflowId(pub u32);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Engines {
+    pub deep: Engine,
+    pub standard: Engine,
+}
 
-impl fmt::Display for WorkflowId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "WF-{:02}", self.0)
+impl Engines {
+    pub fn recommended() -> Self {
+        Self {
+            deep: Engine::new(Backend::Claude, Some("opus")),
+            standard: Engine::new(Backend::Claude, Some("sonnet")),
+        }
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NodeStatus {
-    Queued,
-    Running,
-    Checkpoint,
-    Verified,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttentionKind {
-    Decide,
-    Review,
-    Repair,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Attention {
-    pub kind: AttentionKind,
-    pub node: NodeId,
-    pub since: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkflowStatus {
-    Queued,
-    Running,
-    Checkpoint,
-    Fault,
-    Completed,
+    pub fn all(engine: Engine) -> Self {
+        Self { deep: engine.clone(), standard: engine }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiffStat {
-    pub files: u32,
-    pub added: u32,
-    pub removed: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StepStatus {
-    Running,
-    Ok,
-    Failed,
+pub enum WorkflowOrigin {
+    Builtin,
+    #[default]
+    Custom,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolStep {
-    pub id: String,
-    pub tool: String,
-    pub detail: String,
-    pub status: StepStatus,
-    pub started_at: u64,
-    pub ended_at: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Node {
-    #[serde(flatten)]
-    pub spec: NodeSpec,
-    pub status: NodeStatus,
-    pub attempt: u32,
-    pub started_at: Option<u64>,
-    pub ended_at: Option<u64>,
-    pub steps: Vec<ToolStep>,
-    pub tokens: u64,
-    pub cost_usd: f64,
-    #[serde(default)]
-    pub past_cost_usd: f64,
-    pub diff: DiffStat,
-    pub commit: Option<String>,
-    pub summary: String,
-    pub error: Option<String>,
-    #[serde(default)]
-    pub questions: Vec<String>,
-    pub log_lines: u64,
-    pub directives: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Workflow {
-    pub id: WorkflowId,
-    pub spec: WorkflowHeader,
-    pub nodes: Vec<Node>,
-    pub created_at: u64,
-    #[serde(default)]
-    pub delivered: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkflowHeader {
     pub name: String,
-    pub repo: std::path::PathBuf,
-    pub base_branch: String,
     #[serde(default)]
-    pub delivery: Delivery,
-    pub edges: Vec<crate::spec::EdgeSpec>,
+    pub origin: WorkflowOrigin,
+    pub nodes: Vec<NodeSpec>,
+    pub edges: Vec<EdgeSpec>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EventKind {
-    Spawn,
-    Started,
-    Tool,
-    Handoff,
-    Gate,
-    Merged,
-    Fault,
-    Retry,
-    Directive,
-    Cancelled,
-    System,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Event {
-    pub seq: u64,
-    pub at: u64,
-    pub workflow: Option<WorkflowId>,
-    pub node: Option<NodeId>,
-    pub kind: EventKind,
-    pub message: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TransitionError {
-    UnknownNode(NodeId),
-    Invalid { node: NodeId, status: NodeStatus, action: &'static str },
-    StaleAttempt,
-    DownstreamRunning(NodeId),
-    AlreadyDelivered,
-}
-
-impl fmt::Display for TransitionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownNode(id) => write!(f, "no existe el nodo {id}"),
-            Self::Invalid { node, status, action } => {
-                write!(f, "no se puede {action} {node}: está en estado {status:?}")
-            }
-            Self::StaleAttempt => write!(f, "resultado de un intento anterior"),
-            Self::DownstreamRunning(id) => write!(f, "{id} depende de este nodo y está en marcha"),
-            Self::AlreadyDelivered => write!(f, "el workflow ya está entregado"),
-        }
-    }
-}
-
-impl std::error::Error for TransitionError {}
-
-type Result<T = (), E = TransitionError> = std::result::Result<T, E>;
+const TASK: &str = "{tarea}";
+const MAX_GATE_FIXES: u8 = 3;
 
 impl Workflow {
-    pub fn new(id: WorkflowId, spec: WorkflowSpec, now: u64) -> Result<Self, SpecError> {
-        spec.validate()?;
-        let nodes = spec
-            .nodes
-            .into_iter()
-            .map(|spec| Node {
-                spec,
-                status: NodeStatus::Queued,
-                attempt: 0,
-                started_at: None,
-                ended_at: None,
-                steps: vec![],
-                tokens: 0,
-                cost_usd: 0.,
-                past_cost_usd: 0.,
-                diff: DiffStat::default(),
-                commit: None,
-                summary: String::new(),
-                error: None,
-                questions: vec![],
-                log_lines: 0,
-                directives: vec![],
-            })
+    pub fn standard(setup: &str, check: &str, engines: &Engines) -> Self {
+        let agent = |prompt: &str, engine: &Engine, may_ask| NodeKind::Agent {
+            prompt: prompt.into(),
+            engine: engine.clone(),
+            may_ask,
+        };
+        let verify = || NodeKind::Command {
+            run: check.into(),
+            fix: Some(FixLoop { max_attempts: MAX_GATE_FIXES, engine: engines.standard.clone() }),
+        };
+        let deep = &engines.deep;
+        let mut steps = vec![(
+            "contexto",
+            "Contexto",
+            Role::Planner,
+            agent(
+                "Lee la tarea y el código al que afecta, sin modificar nada. Responde con:\n\
+                     1. Criterios de aceptación comprobables, sacados de la tarea; no inventes \
+                     ninguno.\n\
+                     2. Supuestos razonables donde la tarea no sea clara.\n\
+                     3. Plan: qué cambiar y qué test demuestra cada criterio.\n\
+                     4. Mapa del código: archivos y rangos de líneas que importan.\n\n\
+                     Pregunta solo si falta una decisión que deba tomar una persona y que no tenga \
+                     una respuesta por defecto razonable.\n\nTarea:\n{tarea}",
+                deep,
+                true,
+            ),
+        )];
+        if !setup.trim().is_empty() {
+            let run = setup.into();
+            let kind = NodeKind::Command { run, fix: None };
+            steps.push(("preflight", "Preflight", Role::Schema, kind));
+        }
+        steps.extend([
+            (
+                "implementar",
+                "Implementar",
+                Role::Backend,
+                agent(
+"Implementa la tarea siguiendo el análisis recibido. Escribe primero el \
+                         test de cada criterio y comprueba que falla por el motivo correcto. No \
+                         relajes ni saltes tests, y no cambies nada que la tarea no pida: lo que \
+                         encuentres fuera de alcance, cuéntalo en la respuesta. Termina con un \
+                         resumen breve de qué cambia y por qué.\n\nTarea:\n{tarea}",
+                    deep,
+                    false,
+                ),
+            ),
+            ("gate", "Gate", Role::Verifier, verify()),
+            (
+                "revision",
+                "Revisión",
+                Role::Verifier,
+                agent(
+"Revisa los cambios de esta rama frente a la tarea buscando lo que esté \
+                         mal. No modifiques archivos: la comprobación ya pasó. Informa solo de lo \
+                         que puedas señalar: un criterio sin cumplir, una entrada que lo rompe o un \
+                         cambio que nadie pidió. Marca cada hallazgo como CRÍTICO o MEJORA, con \
+                         archivo y línea. Si no hay ninguno, dilo.\n\nTarea:\n{tarea}",
+                    deep,
+                    false,
+                ),
+            ),
+            (
+                "ajustes",
+                "Ajustes",
+                Role::Backend,
+                agent(
+"Has recibido una revisión de los cambios de esta rama. Intenta refutar \
+                         cada hallazgo CRÍTICO leyendo el código. Corrige con un cambio mínimo solo \
+                         los que confirmes, empezando por el test. Responde con tres listas: \
+                         corregido, descartado con su motivo y en duda. No apliques las mejoras: \
+                         enuméralas.\n\nTarea:\n{tarea}",
+                    &engines.standard,
+                    false,
+                ),
+            ),
+            ("gate-final", "Gate final", Role::Verifier, verify()),
+            ("aprobacion", "Aprobación", Role::Gate, NodeKind::Gate),
+        ]);
+
+        let id = |s: &str| NodeId::try_from(s).expect("id constante");
+        let edges = steps
+            .windows(2)
+            .map(|w| EdgeSpec { from: id(w[0].0), to: id(w[1].0), label: String::new() })
             .collect();
-        let spec = WorkflowHeader {
-            name: spec.name,
-            repo: spec.repo,
-            base_branch: spec.base_branch,
-            delivery: spec.delivery,
-            edges: spec.edges,
-        };
-        Ok(Self { id, spec, nodes, created_at: now, delivered: None })
+        let nodes = steps
+            .into_iter()
+            .map(|(key, name, role, kind)| NodeSpec { id: id(key), name: name.into(), role, kind })
+            .collect();
+        Self { name: "Estándar".into(), origin: WorkflowOrigin::Builtin, nodes, edges }
     }
 
-    pub fn status(&self) -> WorkflowStatus {
-        let any = |s| self.nodes.iter().any(|n| n.status == s);
-        if any(NodeStatus::Failed) {
-            WorkflowStatus::Fault
-        } else if any(NodeStatus::Checkpoint) {
-            WorkflowStatus::Checkpoint
-        } else if self.nodes.iter().all(|n| n.status == NodeStatus::Verified) {
-            WorkflowStatus::Completed
-        } else if self.nodes.iter().all(|n| n.status == NodeStatus::Queued) {
-            WorkflowStatus::Queued
-        } else {
-            WorkflowStatus::Running
-        }
-    }
-
-    pub fn node(&self, id: &NodeId) -> Result<&Node> {
-        self.nodes
-            .iter()
-            .find(|n| n.spec.id == *id)
-            .ok_or_else(|| TransitionError::UnknownNode(id.clone()))
-    }
-
-    pub fn node_mut(&mut self, id: &NodeId) -> Result<&mut Node> {
-        self.nodes
-            .iter_mut()
-            .find(|n| n.spec.id == *id)
-            .ok_or_else(|| TransitionError::UnknownNode(id.clone()))
-    }
-
-    pub fn upstream<'a>(&'a self, id: &'a NodeId) -> impl Iterator<Item = &'a Node> {
-        self.nodes
-            .iter()
-            .filter(move |n| self.spec.edges.iter().any(|e| e.from == n.spec.id && e.to == *id))
-    }
-
-    pub fn delivers_on_approve(&self, id: &NodeId) -> bool {
-        self.node(id).is_ok_and(|n| n.spec.kind == NodeKind::Gate)
-            && !self.spec.edges.iter().any(|e| e.from == *id)
-    }
-
-    pub fn is_ready(&self, id: &NodeId) -> bool {
-        self.node(id).is_ok_and(|n| n.status == NodeStatus::Queued)
-            && self.upstream(id).all(|n| n.status == NodeStatus::Verified)
-    }
-
-    pub fn start(&mut self, id: &NodeId, now: u64) -> Result<u32> {
-        if !self.is_ready(id) {
-            let status = self.node(id)?.status;
-            return Err(TransitionError::Invalid { node: id.clone(), status, action: "iniciar" });
-        }
-        let node = self.node_mut(id)?;
-        node.reset();
-        node.status = NodeStatus::Running;
-        node.attempt += 1;
-        node.started_at = Some(now);
-        Ok(node.attempt)
-    }
-
-    pub fn running_mut(&mut self, id: &NodeId, attempt: u32) -> Result<&mut Node> {
-        let node = self.node_mut(id)?;
-        if node.attempt != attempt || node.status != NodeStatus::Running {
-            return Err(TransitionError::StaleAttempt);
-        }
-        Ok(node)
-    }
-
-    pub fn finish(
-        &mut self,
-        id: &NodeId,
-        attempt: u32,
-        commit: String,
-        diff: DiffStat,
-        summary: String,
-        now: u64,
-    ) -> Result {
-        let node = self.running_mut(id, attempt)?;
-        node.commit = Some(commit);
-        node.diff = diff;
-        node.summary = summary;
-        if node.spec.kind == NodeKind::Gate {
-            node.status = NodeStatus::Checkpoint;
-        } else {
-            node.status = NodeStatus::Verified;
-            node.ended_at = Some(now);
-        }
-        Ok(())
-    }
-
-    pub fn fail(&mut self, id: &NodeId, attempt: u32, error: String, now: u64) -> Result {
-        let node = self.running_mut(id, attempt)?;
-        node.set_failed(error, now);
-        Ok(())
-    }
-
-    pub fn ask(&mut self, id: &NodeId, attempt: u32, questions: Vec<String>, now: u64) -> Result {
-        let node = self.running_mut(id, attempt)?;
-        node.set_failed("necesita que decidas para continuar".into(), now);
-        node.questions = questions;
-        Ok(())
-    }
-
-    pub fn attention(&self) -> Option<Attention> {
-        let kind = |n: &Node| match n.status {
-            NodeStatus::Checkpoint => Some(AttentionKind::Review),
-            NodeStatus::Failed if !n.questions.is_empty() => Some(AttentionKind::Decide),
-            NodeStatus::Failed => Some(AttentionKind::Repair),
-            _ => None,
-        };
-        self.nodes
-            .iter()
-            .filter_map(|n| {
-                let since = n.ended_at.or(n.started_at).unwrap_or(self.created_at);
-                Some(Attention { kind: kind(n)?, node: n.spec.id.clone(), since })
-            })
-            .min_by_key(|a| (a.kind, a.since))
-    }
-
-    fn checkpoint_mut(&mut self, id: &NodeId, action: &'static str) -> Result<&mut Node> {
-        let node = self.node_mut(id)?;
-        if node.status != NodeStatus::Checkpoint {
-            return Err(TransitionError::Invalid { node: id.clone(), status: node.status, action });
-        }
-        Ok(node)
-    }
-
-    pub fn approve(&mut self, id: &NodeId, now: u64) -> Result {
-        let node = self.checkpoint_mut(id, "aprobar")?;
-        node.status = NodeStatus::Verified;
-        node.ended_at = Some(now);
-        Ok(())
-    }
-
-    pub fn reject(&mut self, id: &NodeId, reason: String, now: u64) -> Result {
-        self.checkpoint_mut(id, "rechazar")?.set_failed(reason, now);
-        Ok(())
-    }
-
-    pub fn retry(&mut self, id: &NodeId) -> Result<Vec<NodeId>> {
-        let node = self.node(id)?;
-        if !matches!(node.status, NodeStatus::Failed | NodeStatus::Verified) {
-            return Err(TransitionError::Invalid {
-                node: id.clone(),
-                status: node.status,
-                action: "reintentar",
-            });
-        }
-        let delivered =
-            |n: &Node| n.status == NodeStatus::Verified && self.delivers_on_approve(&n.spec.id);
-        if self.nodes.iter().any(delivered) {
-            return Err(TransitionError::AlreadyDelivered);
-        }
-        let affected = self.with_descendants(id);
-        let running = |id: &&NodeId| self.node(id).is_ok_and(|n| n.status == NodeStatus::Running);
-        if let Some(id) = affected.iter().find(running) {
-            return Err(TransitionError::DownstreamRunning(id.clone()));
-        }
-        for id in &affected {
-            let node = self.node_mut(id)?;
-            node.reset();
-            node.status = NodeStatus::Queued;
-        }
-        Ok(affected)
-    }
-
-    fn with_descendants(&self, id: &NodeId) -> Vec<NodeId> {
-        let mut found = vec![id.clone()];
-        let mut next = 0;
-        while next < found.len() {
-            for e in &self.spec.edges {
-                if e.from == found[next] && !found.contains(&e.to) {
-                    found.push(e.to.clone());
-                }
-            }
-            next += 1;
-        }
-        found
-    }
-
-    pub fn recover(&mut self, now: u64) -> Vec<NodeId> {
-        let mut lost = vec![];
-        for node in &mut self.nodes {
-            if node.status == NodeStatus::Running {
-                node.set_failed("interrumpido al detenerse el daemon".into(), now);
-                lost.push(node.spec.id.clone());
+    pub fn for_task(self, task: &str) -> Self {
+        let mut workflow = self;
+        for node in &mut workflow.nodes {
+            if let NodeKind::Agent { prompt, .. } = &mut node.kind {
+                *prompt = prompt.replace(TASK, task.trim());
             }
         }
-        lost
-    }
-}
-
-impl Workflow {
-    pub fn cost_usd(&self) -> f64 {
-        self.nodes.iter().map(|n| n.cost_usd + n.past_cost_usd).sum()
-    }
-}
-
-impl Node {
-    fn reset(&mut self) {
-        self.started_at = None;
-        self.ended_at = None;
-        self.steps.clear();
-        self.tokens = 0;
-        self.past_cost_usd += std::mem::take(&mut self.cost_usd);
-        self.diff = DiffStat::default();
-        self.commit = None;
-        self.summary.clear();
-        self.error = None;
-        self.questions.clear();
-        self.log_lines = 0;
-    }
-
-    fn set_failed(&mut self, error: String, now: u64) {
-        self.status = NodeStatus::Failed;
-        self.error = Some(error);
-        self.ended_at = Some(now);
-        for step in &mut self.steps {
-            if step.status == StepStatus::Running {
-                step.status = StepStatus::Failed;
-                step.ended_at = Some(now);
-            }
-        }
+        workflow
     }
 }
 
@@ -433,101 +150,25 @@ impl Node {
 mod tests {
     use super::*;
 
-    fn id(s: &str) -> NodeId {
-        s.try_into().unwrap()
-    }
-
-    fn workflow() -> Workflow {
-        Workflow::new(WorkflowId(1), crate::test_spec(), 0).unwrap()
-    }
-
-    fn pass(wf: &mut Workflow, node: &str) {
-        let attempt = wf.start(&id(node), 1).unwrap();
-        wf.finish(&id(node), attempt, "abc".into(), DiffStat::default(), "ok".into(), 2).unwrap();
-    }
-
     #[test]
-    fn happy_path_waits_for_human() {
-        let mut wf = workflow();
-        assert_eq!(wf.status(), WorkflowStatus::Queued);
-        assert!(wf.start(&id("work"), 1).is_err(), "work depende de plan");
-        for n in ["plan", "work", "verify", "gate"] {
-            pass(&mut wf, n);
+    fn the_standard_workflow_is_valid_and_linear() {
+        for (setup, nodes) in [("pnpm install", 8), ("", 7)] {
+            let workflow = Workflow::standard(setup, "pnpm check", &Engines::recommended());
+            assert_eq!(workflow.validate(), Ok(()));
+            assert_eq!((workflow.nodes.len(), workflow.edges.len()), (nodes, nodes - 1));
+            assert_eq!(workflow.nodes.last().unwrap().kind, NodeKind::Gate);
         }
-        assert_eq!(wf.status(), WorkflowStatus::Checkpoint);
-        wf.approve(&id("gate"), 3).unwrap();
-        assert_eq!(wf.status(), WorkflowStatus::Completed);
-        assert!(wf.approve(&id("gate"), 4).is_err(), "aprobar dos veces no reabre el gate");
-        assert_eq!(wf.retry(&id("work")), Err(TransitionError::AlreadyDelivered));
     }
 
     #[test]
-    fn retry_requeues_descendants_only() {
-        let mut wf = workflow();
-        for n in ["plan", "work", "verify", "gate"] {
-            pass(&mut wf, n);
-        }
-        wf.reject(&id("gate"), "falta un test".into(), 3).unwrap();
-        assert_eq!(wf.status(), WorkflowStatus::Fault);
-        assert_eq!(wf.retry(&id("work")).unwrap(), [id("work"), id("verify"), id("gate")]);
-        assert_eq!(wf.node(&id("plan")).unwrap().status, NodeStatus::Verified);
-        assert!(wf.is_ready(&id("work")));
-        assert!(!wf.is_ready(&id("verify")));
-    }
-
-    #[test]
-    fn late_results_from_old_attempts_are_ignored() {
-        let mut wf = workflow();
-        let old = wf.start(&id("plan"), 1).unwrap();
-        wf.running_mut(&id("plan"), old).unwrap().cost_usd = 0.25;
-        wf.fail(&id("plan"), old, "timeout".into(), 2).unwrap();
-        wf.retry(&id("plan")).unwrap();
-        assert_eq!(wf.cost_usd(), 0.25, "reintentar no borra lo gastado");
-        let new = wf.start(&id("plan"), 3).unwrap();
-        assert_ne!(old, new);
-        let late = wf.finish(&id("plan"), old, "abc".into(), DiffStat::default(), String::new(), 4);
-        assert_eq!(late, Err(TransitionError::StaleAttempt));
-    }
-
-    #[test]
-    fn retry_refuses_while_downstream_runs() {
-        let mut wf = workflow();
-        pass(&mut wf, "plan");
-        wf.start(&id("work"), 3).unwrap();
-        assert_eq!(wf.retry(&id("plan")), Err(TransitionError::DownstreamRunning(id("work"))));
-    }
-
-    #[test]
-    fn recover_fails_running_nodes() {
-        let mut wf = workflow();
-        wf.start(&id("plan"), 1).unwrap();
-        assert_eq!(wf.recover(2), [id("plan")]);
-        assert_eq!(wf.status(), WorkflowStatus::Fault);
-    }
-
-    #[test]
-    fn questions_are_answered_with_a_retry() {
-        let mut wf = workflow();
-        assert_eq!(wf.attention(), None);
-        let attempt = wf.start(&id("plan"), 1).unwrap();
-        wf.ask(&id("plan"), attempt, vec!["¿A o B?".into()], 2).unwrap();
-        let attention = wf.attention().unwrap();
-        assert_eq!((attention.kind, attention.since), (AttentionKind::Decide, 2));
-        wf.retry(&id("plan")).unwrap();
-        assert!(wf.node(&id("plan")).unwrap().questions.is_empty());
-        assert_eq!(wf.attention(), None);
-    }
-
-    #[test]
-    fn failures_and_gates_ask_for_different_acts() {
-        let mut wf = workflow();
-        let attempt = wf.start(&id("plan"), 1).unwrap();
-        wf.fail(&id("plan"), attempt, "timeout".into(), 2).unwrap();
-        assert_eq!(wf.attention().unwrap().kind, AttentionKind::Repair);
-        wf.retry(&id("plan")).unwrap();
-        for n in ["plan", "work", "verify", "gate"] {
-            pass(&mut wf, n);
-        }
-        assert_eq!(wf.attention().unwrap().kind, AttentionKind::Review);
+    fn the_task_reaches_every_agent() {
+        let workflow = Workflow::standard("", "true", &Engines::recommended());
+        let agents = |w: &Workflow, text: &str| {
+            let has = |n: &&NodeSpec| matches!(&n.kind, NodeKind::Agent { prompt, .. } if prompt.contains(text));
+            w.nodes.iter().filter(has).count()
+        };
+        assert_eq!(agents(&workflow, TASK), 4);
+        let job = workflow.for_task("  arregla {tarea} \n");
+        assert_eq!(agents(&job, "arregla {tarea}"), 4);
     }
 }

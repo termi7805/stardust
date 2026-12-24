@@ -7,7 +7,9 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
     SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, svg,
 };
-use stardust_core::{Access, Backend, Engine, Place, Project, ProjectId, protocol::ModelInfo};
+use stardust_core::{
+    Access, Backend, Engine, Place, Project, ProjectId, Worktree, WorktreeId, protocol::ModelInfo,
+};
 
 use super::{
     Confirm, Dismiss,
@@ -37,6 +39,7 @@ pub struct SessionStart {
     model: Entity<Model>,
     input: Entity<TextInput>,
     project: Option<ProjectId>,
+    worktree: Option<WorktreeId>,
     repo: String,
     base: Option<String>,
     path: Entity<TextInput>,
@@ -92,6 +95,7 @@ impl SessionStart {
             model,
             input,
             project,
+            worktree: None,
             repo,
             base: None,
             backend,
@@ -119,8 +123,33 @@ impl SessionStart {
         cx: &mut Context<Self>,
     ) {
         (self.project, self.base, self.error) = (Some(project), None, None);
+        self.worktree = None;
+        let defaults = self.project(cx).and_then(|p| p.defaults.engine.clone());
+        if let Some(engine) = defaults {
+            (self.backend, self.model_name) = (engine.backend, engine.model.unwrap_or_default());
+        }
         self.read_branches(cx);
         self.close(window, cx);
+    }
+
+    pub fn choose_worktree(
+        &mut self,
+        worktree: Option<WorktreeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let model = self.model.read(cx);
+        if let Some(found) = worktree.and_then(|id| model.worktree(id)) {
+            self.project = model.project_of(&found.repo);
+            self.repo = found.repo.display().to_string();
+            (self.worktree, self.base, self.error) = (worktree, None, None);
+        }
+        self.read_branches(cx);
+        self.close(window, cx);
+    }
+
+    fn worktree<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Worktree> {
+        self.model.read(cx).worktree(self.worktree?)
     }
 
     fn place(&self, cx: &Context<Self>) -> Option<Place> {
@@ -178,6 +207,7 @@ impl SessionStart {
 
     fn choose_repo(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         (self.project, self.repo, self.base, self.error) = (None, path, None, None);
+        self.worktree = None;
         self.read_branches(cx);
         self.path.update(cx, |input, cx| input.set_text("", cx));
         self.close(window, cx);
@@ -239,6 +269,9 @@ impl SessionStart {
         };
         if self.error.is_none() {
             let place = match &project {
+                _ if self.worktree(cx).is_some() => {
+                    Place::Worktree { worktree: self.worktree.take().expect("elegido") }
+                }
                 Some(project) => Place::Project { project: project.id },
                 None => {
                     self.recent.retain(|r| *r != self.repo);
@@ -416,6 +449,26 @@ impl SessionStart {
         let menu = menu(420.).track_focus(&self.menu_focus).p_1p5().flex().flex_col().gap_0p5();
         let Some(found) = &self.model.read(cx).branches else { return menu };
         let chosen = self.base.clone().or(found.current.clone());
+        let chosen = chosen.filter(|_| self.worktree(cx).is_none());
+        let model = self.model.read(cx);
+        let repo = self.project(cx).map_or(Path::new(&self.repo), |p| &p.repo);
+        let free = |w: &&Worktree| w.can_enter().is_ok();
+        let worktrees = model.worktrees_of(repo).filter(free).map(|worktree| {
+            let id = worktree.id;
+            let chosen = self.worktree == Some(id);
+            let (state, color) = worktree_look(worktree);
+            option(("worktree", id.0), chosen, true)
+                .flex_none()
+                .child(glyph("folder", 15., COLOR_TEXT_MUTED))
+                .child(div().flex_1().min_w_0().truncate().child(worktree.branch.clone()))
+                .children(files(worktree.diff).map(|f| small().px_0().child(f)))
+                .child(div().flex_none().text_size(SMALL).text_color(color).child(state))
+                .when(chosen, |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose_worktree(Some(id), window, cx)
+                }))
+        });
+        let worktrees = worktrees.collect::<Vec<_>>();
         let rows = found.list.iter().map(|branch| {
             let name = branch.name.clone();
             let chosen = chosen.as_ref() == Some(&name);
@@ -431,7 +484,7 @@ impl SessionStart {
                 }))
                 .when(chosen, |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.base = Some(name.clone());
+                    (this.base, this.worktree) = (Some(name.clone()), None);
                     this.close(window, cx);
                 }))
         });
@@ -439,6 +492,11 @@ impl SessionStart {
         menu.child(small().pt_1p5().pb_1().child("Partir de la rama"))
             .children(found.note.clone().map(|n| small().pb_1p5().child(n)))
             .child(list.gap_0p5().children(rows.collect::<Vec<_>>()))
+            .when(!worktrees.is_empty(), |d| {
+                let list = div().id("worktrees").max_h(px(136.)).overflow_y_scroll();
+                d.child(small().pt_1p5().pb_1().child("O seguir en un worktree"))
+                    .child(list.flex().flex_col().gap_0p5().children(worktrees))
+            })
             .child(small().pt_1p5().pb_1().child(
                 "El agente trabaja en su propio worktree. La rama y los tuyos no cambian hasta \
                  que fusionas.",
@@ -630,6 +688,7 @@ impl SessionStart {
             _ => "Elige un proyecto".into(),
         };
         let current = self.model.read(cx).branches.as_ref().and_then(|b| b.current.clone());
+        let current = self.worktree(cx).map(|w| w.branch.clone()).or(current);
         let branch = self.place(cx).map(|_| self.base.clone().or(current));
         let branch = branch.map(|b| b.unwrap_or_else(|| "Rama".into()));
         let known = self.offered(self.backend, cx);
@@ -691,6 +750,7 @@ fn option(id: impl Into<ElementId>, active: bool, ready: bool) -> Stateful<Div> 
 pub(super) fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), std::env::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
+        (None, Some(home)) if path == "~" => home,
         _ => path.into(),
     }
 }

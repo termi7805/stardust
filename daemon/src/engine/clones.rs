@@ -71,12 +71,12 @@ impl<B: Backend> Engine<B> {
                 match &result {
                     Ok(_) => {
                         let text = format!("repositorio clonado en {}", dest.display());
-                        self.event(None, None, EventKind::System, &text);
+                        self.event(Subject::System, EventKind::System, &text);
                     }
                     Err(_) if cancelled => {}
                     Err(e) => {
                         let text = format!("no se pudo clonar en {}: {e:#}", dest.display());
-                        self.event(None, None, EventKind::Fault, &text);
+                        self.event(Subject::System, EventKind::Fault, &text);
                     }
                 }
                 self.project_checked(respond, name, result);

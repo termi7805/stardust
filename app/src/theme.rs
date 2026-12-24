@@ -2,8 +2,7 @@ use std::sync::OnceLock;
 
 use gpui::{App, Pixels, Rgba, SharedString, px};
 use stardust_core::{
-    Attention, AttentionKind, EventKind, Node, NodeStatus, Role, StepStatus, Workflow,
-    WorkflowStatus,
+    Attention, AttentionKind, EventKind, Job, JobStatus, Node, NodeStatus, Role, StepStatus,
 };
 
 use crate::model::{rejected, stopped};
@@ -79,20 +78,20 @@ pub fn node_label(node: &Node) -> &'static str {
     }
 }
 
-pub fn workflow_color(wf: &Workflow) -> Rgba {
+pub fn job_color(wf: &Job) -> Rgba {
     if let Some(attention) = wf.attention() {
         return attention_look(wf, &attention).1;
     }
     match wf.status() {
-        WorkflowStatus::Queued => COLOR_SEMANTIC_QUEUED,
-        WorkflowStatus::Running => COLOR_SEMANTIC_RUNNING,
-        WorkflowStatus::Checkpoint => COLOR_SEMANTIC_CHECKPOINT,
-        WorkflowStatus::Fault => COLOR_SEMANTIC_FAULT,
-        WorkflowStatus::Completed => COLOR_SEMANTIC_VERIFIED,
+        JobStatus::Queued => COLOR_SEMANTIC_QUEUED,
+        JobStatus::Running => COLOR_SEMANTIC_RUNNING,
+        JobStatus::Checkpoint => COLOR_SEMANTIC_CHECKPOINT,
+        JobStatus::Fault => COLOR_SEMANTIC_FAULT,
+        JobStatus::Completed => COLOR_SEMANTIC_VERIFIED,
     }
 }
 
-pub fn attention_look(wf: &Workflow, attention: &Attention) -> (&'static str, Rgba) {
+pub fn attention_look(wf: &Job, attention: &Attention) -> (&'static str, Rgba) {
     match attention.kind {
         _ if wf.node(&attention.node).is_ok_and(stopped) => ("Detenido", COLOR_TEXT_MUTED),
         AttentionKind::Decide => ("Decidir", COLOR_ACCENT_CERENKOV),

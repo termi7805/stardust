@@ -2,9 +2,7 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, ScrollHandle,
     StyleRefinement, Window, div, prelude::*, px, relative,
 };
-use stardust_core::{
-    Attention, AttentionKind, Node, NodeKind, NodeStatus, StepStatus, Workflow, WorkflowId,
-};
+use stardust_core::{Attention, AttentionKind, Job, JobId, Node, NodeKind, NodeStatus, StepStatus};
 
 use super::{
     act,
@@ -36,12 +34,12 @@ pub struct JobView {
     scroll: ScrollHandle,
     shown: Option<NodeKey>,
     directive: Entity<TextInput>,
-    confirm_cancel: Option<WorkflowId>,
+    confirm_cancel: Option<JobId>,
 }
 
 impl JobView {
     pub fn new(model: Entity<Model>, answers: Answers, cx: &mut Context<Self>) -> Self {
-        let mask = Changes::WORKFLOWS | Changes::VIEW | Changes::STATUS | Changes::CLOCK;
+        let mask = Changes::JOBS | Changes::VIEW | Changes::STATUS | Changes::CLOCK;
         watch(&model, mask, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
             if changes.intersects(Changes::VIEW) && model.read(cx).selected != this.shown {
@@ -72,7 +70,7 @@ impl JobView {
         }
     }
 
-    fn main_action(&self, wf: &Workflow, view: View, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn main_action(&self, wf: &Job, view: View, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model = self.model.read(cx);
         let (online, id) = (model.online(), wf.id);
         let here = |a: &Attention, tab| {
@@ -180,7 +178,7 @@ impl JobView {
         self.directive.update(cx, |input, cx| input.set_text("", cx));
     }
 
-    fn header(&self, wf: &Workflow, view: View, cx: &mut Context<Self>) -> Div {
+    fn header(&self, wf: &Job, view: View, cx: &mut Context<Self>) -> Div {
         let actions = match discard_confirmation(&self.model, wf, cx) {
             Some(confirmation) => vec![confirmation.into_any_element()],
             None => {
@@ -244,7 +242,7 @@ impl JobView {
             )
     }
 
-    fn phases(&self, wf: &Workflow, node: &Node) -> Div {
+    fn phases(&self, wf: &Job, node: &Node) -> Div {
         div().flex_none().px_5().pt_4().flex().flex_wrap().gap_1p5().children(
             wf.nodes.iter().enumerate().map(|(ix, n)| {
                 let (model, key) = (self.model.clone(), (wf.id, n.spec.id.clone()));
@@ -295,7 +293,7 @@ impl JobView {
             })
     }
 
-    fn summary(&self, wf: &Workflow, node: &Node, cx: &mut Context<Self>) -> Div {
+    fn summary(&self, wf: &Job, node: &Node, cx: &mut Context<Self>) -> Div {
         let key = (wf.id, node.spec.id.clone());
         let online = self.model.read(cx).online();
         let form = self.answers.form(&key, &self.model, cx);

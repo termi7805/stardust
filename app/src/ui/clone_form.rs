@@ -8,6 +8,7 @@ use stardust_core::{GithubRepo, protocol::CloneStage};
 
 use super::{
     Confirm, act,
+    folder_picker::{FolderPicker, Picked},
     input::{Changed, TextInput},
     session_start::expand_home,
     watch,
@@ -22,6 +23,8 @@ pub struct CloneForm {
     model: Entity<Model>,
     source: Entity<TextInput>,
     dest: Entity<TextInput>,
+    picker: Entity<FolderPicker>,
+    parent: Option<PathBuf>,
     name: Entity<TextInput>,
     proposed: (String, String),
     pub error: Option<String>,
@@ -33,10 +36,20 @@ impl CloneForm {
         watch(&model, Changes::PROJECTS | Changes::STATUS, cx);
         let source = cx.new(|cx| TextInput::new("dueño/repositorio, o su dirección", 1, cx));
         cx.subscribe(&source, |this, _, _: &Changed, cx| this.propose(cx)).detach();
+        let dest = cx.new(|cx| TextInput::new("~/proyectos/mi-repo", 1, cx));
+        let picker = cx.new(|cx| FolderPicker::new("Carpeta de destino", dest.clone(), cx));
+        cx.subscribe(&picker, |this, _, Picked(folder), cx| {
+            this.parent = Some(folder.clone());
+            this.proposed.0 = this.dest.read(cx).text().to_owned();
+            this.propose(cx);
+        })
+        .detach();
         Self {
             model,
             source,
-            dest: cx.new(|cx| TextInput::new("~/proyectos/mi-repo", 1, cx)),
+            dest,
+            picker,
+            parent: None,
             name: cx.new(|cx| TextInput::new("Si lo dejas vacío, el del repositorio", 1, cx)),
             proposed: Default::default(),
             error: None,
@@ -48,19 +61,15 @@ impl CloneForm {
         for input in [&self.source, &self.dest, &self.name] {
             input.update(cx, |input, cx| input.set_text("", cx));
         }
-        self.proposed = Default::default();
+        (self.parent, self.proposed) = Default::default();
     }
 
     fn propose(&mut self, cx: &mut Context<Self>) {
         self.error = None;
-        let repo = GithubRepo::parse(self.source.read(cx).text());
-        let next = repo.map_or_else(
-            |_| Default::default(),
-            |repo| {
-                let last = self.model.read(cx).projects.last().map(|p| p.repo.as_path());
-                (short_path(&home_for(last).join(&repo.name)), repo.name)
-            },
-        );
+        let name = GithubRepo::parse(self.source.read(cx).text()).ok().map(|repo| repo.name);
+        let last = self.model.read(cx).projects.last().map(|p| p.repo.as_path());
+        let dest = proposed_dest(self.parent.as_deref(), last, name.as_deref());
+        let next = (dest, name.unwrap_or_default());
         let fields =
             [(&self.dest, &self.proposed.0, &next.0), (&self.name, &self.proposed.1, &next.1)];
         for (input, old, new) in fields {
@@ -104,7 +113,7 @@ impl CloneForm {
         let ready = model.online() && !self.source.read(cx).text().trim().is_empty();
         column()
             .child(field("Repositorio", &self.source))
-            .child(field("Carpeta de destino", &self.dest))
+            .child(self.picker.clone())
             .child(field("Nombre", &self.name))
             .children(self.error.as_deref().map(fault))
             .child(
@@ -151,7 +160,7 @@ impl CloneForm {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(sign("branch", COLOR_ACCENT_CERENKOV))
+                            .child(sign("logo-github", COLOR_TEXT_PRIMARY))
                             .child(
                                 div()
                                     .flex_1()
@@ -201,6 +210,15 @@ impl CloneForm {
     }
 }
 
+fn proposed_dest(parent: Option<&Path>, last: Option<&Path>, name: Option<&str>) -> String {
+    match (parent, name) {
+        (Some(parent), Some(name)) => short_path(&parent.join(name)),
+        (Some(parent), None) => short_path(parent),
+        (None, Some(name)) => short_path(&home_for(last).join(name)),
+        (None, None) => String::new(),
+    }
+}
+
 fn home_for(last: Option<&Path>) -> PathBuf {
     let beside = last.and_then(Path::parent).filter(|p| p.parent().is_some());
     beside.map_or_else(|| expand_home("~/proyectos"), Path::to_owned)
@@ -246,5 +264,20 @@ mod tests {
         assert_eq!(home_for(Some(Path::new("/datos/repos/x"))), Path::new("/datos/repos"));
         assert!(home_for(None).ends_with("proyectos"));
         assert!(home_for(Some(Path::new("/x"))).ends_with("proyectos"), "no en la raíz");
+    }
+
+    #[test]
+    fn a_picked_folder_holds_the_clone() {
+        let (picked, last) = (Some(Path::new("/datos/otros")), Some(Path::new("/datos/repos/x")));
+        assert_eq!(proposed_dest(picked, last, Some("mi-repo")), "/datos/otros/mi-repo");
+        assert_eq!(proposed_dest(picked, last, None), "/datos/otros");
+        assert_eq!(proposed_dest(None, last, Some("mi-repo")), "/datos/repos/mi-repo");
+        assert_eq!(proposed_dest(None, last, None), "");
+    }
+
+    #[test]
+    fn the_home_folder_can_be_picked() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(expand_home(&short_path(&home)), home);
     }
 }

@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use stardust_core::{Node, NodeId, NodeKind, Role, Workflow, WorkflowId};
+use stardust_core::{Job, JobId, Node, NodeId, NodeKind, Role};
 
 use crate::{
     prompt::{ancestors, is_read_only},
@@ -9,7 +9,7 @@ use crate::{
 
 const MAX_SECTION_BYTES: usize = 12 * 1024;
 
-pub fn branch(id: WorkflowId, name: &str) -> String {
+pub fn branch(id: JobId, name: &str) -> String {
     let mut slug = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
         let c = match c {
@@ -34,11 +34,11 @@ pub fn branch(id: WorkflowId, name: &str) -> String {
     format!("stardust/wf-{}-{}", id.0, if slug.is_empty() { "job" } else { slug })
 }
 
-pub fn title(wf: &Workflow) -> String {
+pub fn title(wf: &Job) -> String {
     visible_line(&wf.spec.name)
 }
 
-pub fn body(wf: &Workflow, gate: &NodeId) -> String {
+pub fn body(wf: &Job, gate: &NodeId) -> String {
     let mut phases = ancestors(wf, gate);
     phases.reverse();
     let agents = |filter: fn(&Node) -> bool| {
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn branch_is_a_safe_slug() {
-        let id = WorkflowId(3);
+        let id = JobId(3);
         assert_eq!(branch(id, "Añade: el LOGIN  (v2)!"), "stardust/wf-3-anade-el-login-v2");
         assert_eq!(branch(id, "日本 ../.. --x"), "stardust/wf-3-x");
         assert_eq!(branch(id, "…"), "stardust/wf-3-job");

@@ -11,10 +11,11 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
-    Access, AttentionKind, Backend as Tool, Conversation, Delivery, DiffStat, EdgeSpec, Engine,
-    Engines, Entry, EventKind, FixLoop, GithubRepo, Job, Node, NodeKind, NodeSpec, NodeStatus,
-    Place, Role, Session, SessionId, SessionStatus, Workflow, WorkflowId, WorkflowSpec,
-    WorkflowStatus,
+    Access, AttentionKind, Backend as Tool, Conversation, DeliveryKind, DeliveryState, DiffStat,
+    EdgeSpec, Engine, Engines, Entry, EventKind, FixLoop, GithubRepo, Job, JobId, JobSpec,
+    JobStatus, Node, NodeKind, NodeSpec, NodeStatus, Place, Project, ProjectDefaults, Role,
+    Session, SessionId, SessionStatus, Workflow, WorkflowOrigin, Worktree as Tree, WorktreeId,
+    WorktreeStatus,
     protocol::{
         self, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, Request, ServerMessage,
     },
@@ -43,7 +44,7 @@ use crate::{
     server::read_line,
 };
 
-const WF: WorkflowId = WorkflowId(1);
+const WF: JobId = JobId(1);
 const GIT_LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
@@ -81,6 +82,10 @@ struct Fake {
     said: RefCell<Vec<(String, String)>>,
     resumed: RefCell<Vec<(Option<String>, String)>>,
     talking: Cell<u32>,
+    retired: RefCell<Vec<String>>,
+    pull_state: Cell<Option<DeliveryState>>,
+    commit_fails: Cell<bool>,
+    unchanged: Cell<bool>,
 }
 
 impl Fake {
@@ -277,9 +282,15 @@ impl Backend for Fake {
         result
     }
 
-    async fn commit(&self, _: &Target, _: &Worktree, _: &str) -> Result<Committed> {
-        self.commits.set(self.commits.get() + 1);
+    async fn commit(&self, _: &Target, wt: &Worktree, _: &str) -> Result<Committed> {
+        if self.commit_fails.get() {
+            bail!("no cabe");
+        }
         let diff = DiffStat { files: 1, added: 2, removed: 0 };
+        if self.unchanged.get() {
+            return Ok(Committed { commit: wt.base.clone(), diff: DiffStat::default() });
+        }
+        self.commits.set(self.commits.get() + 1);
         Ok(Committed { commit: format!("c{}", self.commits.get()), diff })
     }
 
@@ -303,6 +314,20 @@ impl Backend for Fake {
         let request = [r.commit, r.branch, r.base, r.title, r.body].map(String::from);
         self.pull_requests.borrow_mut().push(request);
         Ok("https://github.com/a/b/pull/7".into())
+    }
+
+    async fn pull_request_state(&self, _: &Target, _: &str) -> Result<DeliveryState> {
+        self.pull_state.get().ok_or_else(|| anyhow::anyhow!("sin red"))
+    }
+
+    async fn person(&self, _: &Target) -> Option<String> {
+        Some("Ana".into())
+    }
+
+    async fn retire(&self, _: &Target, path: &Path, branch: &str) -> Result<()> {
+        fs::remove_dir_all(path)?;
+        self.retired.borrow_mut().push(branch.into());
+        Ok(())
     }
 
     async fn remove(&self, _: &Target, path: &Path, branch: &str) -> Result<()> {
@@ -417,7 +442,7 @@ impl Daemon {
         protocol::socket_path(&self.dir.path().join("run"))
     }
 
-    fn spec(&self) -> WorkflowSpec {
+    fn spec(&self) -> JobSpec {
         let agent = |may_ask| NodeKind::Agent {
             prompt: "haz algo".into(),
             engine: Engine::default(),
@@ -434,47 +459,49 @@ impl Daemon {
             to: to.try_into().unwrap(),
             label: String::new(),
         };
-        WorkflowSpec {
+        JobSpec {
             name: "Demo".into(),
             repo: self.dir.path().join("repo"),
             base_branch: "main".into(),
-            delivery: Delivery::Merge,
-            nodes: vec![
-                node("plan", Role::Planner, agent(true)),
-                node("work", Role::Backend, agent(false)),
-                node(
-                    "verify",
-                    Role::Verifier,
-                    NodeKind::Command { run: "cargo test".into(), fix: None },
-                ),
-                node("gate", Role::Gate, NodeKind::Gate),
-            ],
-            edges: vec![edge("plan", "work"), edge("work", "verify"), edge("verify", "gate")],
+            task: String::new(),
+            delivery: DeliveryKind::Merge,
+            workflow: Workflow {
+                name: "Prueba".into(),
+                origin: WorkflowOrigin::Custom,
+                nodes: vec![
+                    node("plan", Role::Planner, agent(true)),
+                    node("work", Role::Backend, agent(false)),
+                    node(
+                        "verify",
+                        Role::Verifier,
+                        NodeKind::Command { run: "cargo test".into(), fix: None },
+                    ),
+                    node("gate", Role::Gate, NodeKind::Gate),
+                ],
+                edges: vec![edge("plan", "work"), edge("work", "verify"), edge("verify", "gate")],
+            },
         }
     }
 
-    fn fixing(&self, max_attempts: u8) -> WorkflowSpec {
+    fn fixing(&self, max_attempts: u8) -> JobSpec {
         let mut spec = self.spec();
         let engine = Engine::new(Tool::Codex, Some("m"));
-        spec.nodes[2].kind = NodeKind::Command {
+        spec.workflow.nodes[2].kind = NodeKind::Command {
             run: "cargo test".into(),
             fix: Some(FixLoop { max_attempts, engine }),
         };
         spec
     }
 
-    fn job(&self, delivery: Delivery) -> WorkflowSpec {
-        Job {
+    fn job(&self, delivery: DeliveryKind) -> JobSpec {
+        JobSpec {
             name: "Añade el login".into(),
             repo: self.dir.path().join("repo"),
             base_branch: "main".into(),
             task: "LA TAREA".into(),
-            setup: "pnpm install".into(),
-            check: "pnpm check".into(),
-            engines: Engines::recommended(),
             delivery,
+            workflow: Workflow::standard("pnpm install", "pnpm check", &Engines::recommended()),
         }
-        .spec()
     }
 
     async fn client(&self) -> Client {
@@ -554,7 +581,7 @@ impl Client {
     async fn turn(&mut self, id: SessionId) -> (Session, Vec<Entry>) {
         for _ in 0..500 {
             let session = self.sessions().await.into_iter().find(|s| s.id == id).unwrap();
-            if session.status == SessionStatus::Waiting {
+            if session.status.waiting() {
                 let command = Command::ReadConversation { session: id };
                 let Ok(Reply::Conversation { conversation }) = self.call(command).await else {
                     panic!()
@@ -566,40 +593,77 @@ impl Client {
         panic!("el turno no acaba");
     }
 
-    async fn workflow(&mut self) -> Workflow {
-        match self.call(Command::Subscribe).await {
-            Ok(Reply::State { workflows, .. }) => workflows.into_iter().find(|w| w.id == WF),
+    async fn conversation(&mut self, session: SessionId) -> Conversation {
+        match self.call(Command::ReadConversation { session }).await {
+            Ok(Reply::Conversation { conversation }) => conversation,
             other => panic!("{other:?}"),
         }
-        .expect("falta el workflow")
     }
 
-    async fn until(&mut self, what: &str, done: impl Fn(&Workflow) -> bool) -> Workflow {
+    async fn projects(&mut self) -> Vec<Project> {
+        match self.call(Command::Subscribe).await {
+            Ok(Reply::State { projects, .. }) => projects,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn worktrees(&mut self) -> Vec<Tree> {
+        match self.call(Command::Subscribe).await {
+            Ok(Reply::State { worktrees, .. }) => worktrees,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn worktree(&mut self, session: SessionId) -> Tree {
+        let sessions = self.sessions().await;
+        let id = sessions.iter().find(|s| s.id == session).unwrap().worktree;
+        self.worktrees().await.into_iter().find(|w| w.id == id).unwrap()
+    }
+
+    async fn until_worktrees(&mut self, what: &str, done: impl Fn(&[Tree]) -> bool) {
         for _ in 0..500 {
-            let wf = self.workflow().await;
+            if done(&self.worktrees().await) {
+                return;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        panic!("no se alcanza: {what}\n{:#?}", self.worktrees().await);
+    }
+
+    async fn job(&mut self) -> Job {
+        match self.call(Command::Subscribe).await {
+            Ok(Reply::State { jobs, .. }) => jobs.into_iter().find(|w| w.id == WF),
+            other => panic!("{other:?}"),
+        }
+        .expect("falta el job")
+    }
+
+    async fn until(&mut self, what: &str, done: impl Fn(&Job) -> bool) -> Job {
+        for _ in 0..500 {
+            let wf = self.job().await;
             if done(&wf) {
                 return wf;
             }
             sleep(Duration::from_millis(5)).await;
         }
-        panic!("no se alcanza: {what}\n{:#?}", self.workflow().await);
+        panic!("no se alcanza: {what}\n{:#?}", self.job().await);
     }
 
-    async fn until_status(&mut self, status: WorkflowStatus) -> Workflow {
+    async fn until_status(&mut self, status: JobStatus) -> Job {
         self.until(&format!("{status:?}"), |wf| wf.status() == status).await
     }
 
-    async fn until_node(&mut self, id: &str, status: NodeStatus) -> Workflow {
+    async fn until_node(&mut self, id: &str, status: NodeStatus) -> Job {
         self.until(&format!("{id} {status:?}"), |wf| node(wf, id).status == status).await
     }
 
     async fn at_gate(&mut self, daemon: &Daemon) -> String {
         self.create(daemon.spec()).await;
-        let wf = self.until_status(WorkflowStatus::Checkpoint).await;
+        let wf = self.until_status(JobStatus::Checkpoint).await;
         node(&wf, "gate").commit.clone().unwrap()
     }
 
-    async fn create(&mut self, spec: WorkflowSpec) {
+    async fn create(&mut self, spec: JobSpec) {
         self.call(Command::Create { spec }).await.unwrap();
     }
 
@@ -607,7 +671,7 @@ impl Client {
         let (mut node, mut all) = (node.try_into().unwrap(), vec![]);
         loop {
             let start = all.len() as u64;
-            let read = Command::ReadLog { workflow: WF, node, start, count: 2 };
+            let read = Command::ReadLog { job: WF, node, start, count: 2 };
             let Ok(Reply::Log { lines, total, .. }) = self.call(read.clone()).await else {
                 panic!()
             };
@@ -622,20 +686,20 @@ impl Client {
     }
 }
 
-fn node<'a>(wf: &'a Workflow, id: &str) -> &'a Node {
+fn node<'a>(wf: &'a Job, id: &str) -> &'a Node {
     wf.node(&id.try_into().unwrap()).unwrap()
 }
 
 fn answer(id: &str, text: &str) -> Command {
-    Command::Answer { workflow: WF, node: id.try_into().unwrap(), text: text.into() }
+    Command::Answer { job: WF, node: id.try_into().unwrap(), text: text.into() }
 }
 
 fn approve(commit: &str) -> Command {
-    Command::Approve { workflow: WF, node: "gate".try_into().unwrap(), commit: commit.into() }
+    Command::Approve { job: WF, node: "gate".try_into().unwrap(), commit: commit.into() }
 }
 
 fn retry(id: &str) -> Command {
-    Command::Retry { workflow: WF, node: id.try_into().unwrap() }
+    Command::Retry { job: WF, node: id.try_into().unwrap() }
 }
 
 fn local(test: impl Future<Output = ()>) {
@@ -643,7 +707,7 @@ fn local(test: impl Future<Output = ()>) {
     LocalSet::new().block_on(&runtime, test);
 }
 
-const DISCARD: Command = Command::Discard { workflow: WF };
+const DISCARD: Command = Command::Discard { job: WF };
 
 fn traces(d: &Daemon) -> Vec<String> {
     let names = |dir: &str| {
@@ -684,14 +748,14 @@ fn happy_path_until_merge() {
 
         for id in ["gate", "work"] {
             let node = id.try_into().unwrap();
-            let diff = c.call(Command::ReadDiff { workflow: WF, node }).await;
+            let diff = c.call(Command::ReadDiff { job: WF, node }).await;
             assert!(matches!(diff, Ok(Reply::Diff { truncated: true, .. })));
         }
         let expected = [("base".into(), "c2".into()), ("base".into(), "c1".into())];
         assert_eq!(*d.fake.diffs.borrow(), expected);
 
         c.call(approve("c2")).await.unwrap();
-        let wf = c.until_status(WorkflowStatus::Completed).await;
+        let wf = c.until_status(JobStatus::Completed).await;
         assert_eq!(wf.delivered.as_deref(), Some("fusionado"));
         let merged = [("base".into(), "c2".into())];
         assert_eq!(*d.fake.merges.borrow(), merged, "se fusiona exactamente lo revisado");
@@ -712,11 +776,11 @@ fn stale_commit_is_not_approved() {
         let mut c = d.client().await;
         let old = c.at_gate(&d).await;
         c.call(retry("work")).await.unwrap();
-        let wf = c.until_status(WorkflowStatus::Checkpoint).await;
+        let wf = c.until_status(JobStatus::Checkpoint).await;
         assert_ne!(node(&wf, "gate").commit.as_ref(), Some(&old));
         assert!(c.call(approve(&old)).await.unwrap_err().contains("ha cambiado"));
         assert!(d.fake.merges.borrow().is_empty());
-        assert_eq!(c.workflow().await.status(), WorkflowStatus::Checkpoint);
+        assert_eq!(c.job().await.status(), JobStatus::Checkpoint);
     });
 }
 
@@ -730,7 +794,7 @@ fn double_approval_merges_once() {
         sleep(Duration::from_millis(50)).await;
         assert!(b.call(approve(&commit)).await.unwrap_err().contains("en curso"));
         assert!(b.call(retry("work")).await.is_err());
-        assert!(b.call(Command::Cancel { workflow: WF }).await.is_err());
+        assert!(b.call(Command::Cancel { job: WF }).await.is_err());
         d.fake.release.notify_one();
         assert!(matches!(a.reply().await, (7, Ok(Reply::Done))));
         assert!(b.call(approve(&commit)).await.is_err());
@@ -745,11 +809,11 @@ fn failed_merge_keeps_gate_open() {
         let mut c = d.client().await;
         let commit = c.at_gate(&d).await;
         assert!(c.call(approve(&commit)).await.unwrap_err().contains("sin guardar"));
-        assert_eq!(c.workflow().await.status(), WorkflowStatus::Checkpoint);
+        assert_eq!(c.job().await.status(), JobStatus::Checkpoint);
         assert!(d.fake.removed.borrow().is_empty());
         d.fake.delivery_error.set(false);
         c.call(approve(&commit)).await.unwrap();
-        assert_eq!(c.workflow().await.status(), WorkflowStatus::Completed);
+        assert_eq!(c.job().await.status(), JobStatus::Completed);
     });
 }
 
@@ -760,16 +824,16 @@ fn rejection_reaches_the_retried_worker() {
         let mut c = d.client().await;
         c.at_gate(&d).await;
         let gate = || "gate".try_into().unwrap();
-        let long = Command::Reject { workflow: WF, node: gate(), reason: "x".repeat(5000) };
+        let long = Command::Reject { job: WF, node: gate(), reason: "x".repeat(5000) };
         assert!(c.call(long).await.is_err());
         let reason = "falta un test".into();
-        c.call(Command::Reject { workflow: WF, node: gate(), reason }).await.unwrap();
-        assert_eq!(c.workflow().await.status(), WorkflowStatus::Fault);
+        c.call(Command::Reject { job: WF, node: gate(), reason }).await.unwrap();
+        assert_eq!(c.job().await.status(), JobStatus::Fault);
         let text = "usa tabs".into();
         let work = "work".try_into().unwrap();
-        c.call(Command::Directive { workflow: WF, node: work, text }).await.unwrap();
+        c.call(Command::Directive { job: WF, node: work, text }).await.unwrap();
         c.call(retry("work")).await.unwrap();
-        let wf = c.until_status(WorkflowStatus::Checkpoint).await;
+        let wf = c.until_status(JobStatus::Checkpoint).await;
         assert_eq!((node(&wf, "plan").attempt, node(&wf, "work").attempt), (1, 2));
         let prompt = d.fake.prompt("wf1-work-2");
         assert!(prompt.contains("falta un test") && prompt.contains("usa tabs"));
@@ -783,13 +847,10 @@ fn cancel_stops_running_and_keeps_worktree() {
         let mut c = d.client().await;
         c.call(Command::Create { spec: d.spec() }).await.unwrap();
         c.until_node("work", NodeStatus::Running).await;
-        c.call(Command::Cancel { workflow: WF }).await.unwrap();
-        let wf = c.workflow().await;
+        c.call(Command::Cancel { job: WF }).await.unwrap();
+        let wf = c.job().await;
         assert_eq!(node(&wf, "work").error.as_deref(), Some("detenido por ti"));
-        assert!(
-            c.call(Command::Cancel { workflow: WF }).await.is_err(),
-            "ya no hay nada en marcha"
-        );
+        assert!(c.call(Command::Cancel { job: WF }).await.is_err(), "ya no hay nada en marcha");
         assert!(d.dir.path().join("data/worktrees/wf-1/plan").exists());
         assert!(d.fake.removed.borrow().is_empty());
     });
@@ -802,10 +863,10 @@ fn late_result_is_discarded_and_attempts_never_overlap() {
         let mut c = d.client().await;
         c.call(Command::Create { spec: d.spec() }).await.unwrap();
         c.until("herramienta en curso", |wf| !node(wf, "plan").steps.is_empty()).await;
-        c.call(Command::Cancel { workflow: WF }).await.unwrap();
+        c.call(Command::Cancel { job: WF }).await.unwrap();
         c.call(retry("plan")).await.unwrap();
         sleep(Duration::from_millis(50)).await;
-        let wf = c.workflow().await;
+        let wf = c.job().await;
         assert_eq!(node(&wf, "plan").status, NodeStatus::Queued, "el intento 1 aún vive");
         assert!(node(&wf, "plan").steps.is_empty(), "ignora el progreso tardío");
         assert_eq!(d.fake.prompts.borrow().len(), 1);
@@ -815,7 +876,7 @@ fn late_result_is_discarded_and_attempts_never_overlap() {
         assert_eq!((node(&wf, "plan").attempt, &node(&wf, "plan").commit), (2, &None));
         c.until("segundo intento", |_| d.fake.prompts.borrow().len() == 2).await;
         d.fake.release.notify_one();
-        c.until_status(WorkflowStatus::Checkpoint).await;
+        c.until_status(JobStatus::Checkpoint).await;
     });
 }
 
@@ -830,20 +891,19 @@ fn restart_recovers_state() {
         d.restart().await;
 
         let mut c = d.client().await;
-        let Ok(Reply::State { workflows, events, system, .. }) = c.call(Command::Subscribe).await
-        else {
+        let Ok(Reply::State { jobs, events, system, .. }) = c.call(Command::Subscribe).await else {
             panic!()
         };
         assert!(!system.running, "la pausa sobrevive al reinicio");
-        assert_eq!(node(&workflows[0], "plan").status, NodeStatus::Verified);
-        assert_eq!(node(&workflows[0], "work").status, NodeStatus::Failed);
+        assert_eq!(node(&jobs[0], "plan").status, NodeStatus::Verified);
+        assert_eq!(node(&jobs[0], "work").status, NodeStatus::Failed);
         assert!(events.windows(2).all(|w| w[1].seq == w[0].seq + 1), "sin huecos");
         d.fake.hold.borrow_mut().clear();
         c.call(retry("work")).await.unwrap();
         sleep(Duration::from_millis(50)).await;
-        assert_eq!(node(&c.workflow().await, "work").status, NodeStatus::Queued, "en pausa");
+        assert_eq!(node(&c.job().await, "work").status, NodeStatus::Queued, "en pausa");
         c.call(Command::SetRunning { running: true }).await.unwrap();
-        c.until_status(WorkflowStatus::Checkpoint).await;
+        c.until_status(JobStatus::Checkpoint).await;
         c.call(Command::Create { spec: d.spec() }).await.unwrap();
         assert!(d.dir.path().join("data/worktrees/wf-1").exists());
     });
@@ -866,7 +926,7 @@ fn crash_leaves_no_node_running() {
         fs::remove_dir_all(d.dir.path().join("data")).unwrap();
         fs::rename(&copy, d.dir.path().join("data")).unwrap();
         (d.stop, d.task) = start(d.dir.path(), &d.fake);
-        let wf = d.client().await.workflow().await;
+        let wf = d.client().await.job().await;
         assert_eq!(node(&wf, "plan").status, NodeStatus::Failed);
     });
 }
@@ -878,10 +938,10 @@ fn low_memory_waits_and_resumes() {
         let mut c = d.client().await;
         c.call(Command::Create { spec: d.spec() }).await.unwrap();
         sleep(Duration::from_millis(100)).await;
-        assert_eq!(c.workflow().await.status(), WorkflowStatus::Queued);
+        assert_eq!(c.job().await.status(), JobStatus::Queued);
         d.fake.no_memory.set(false);
         sleep(Duration::from_millis(5500)).await;
-        c.until_status(WorkflowStatus::Checkpoint).await;
+        c.until_status(JobStatus::Checkpoint).await;
     });
 }
 
@@ -891,19 +951,19 @@ fn slow_client_is_dropped_without_blocking_others() {
         let d = Daemon::new(Fake::default()).await;
         let (mut slow, mut c) = (d.client().await, d.client().await);
         c.at_gate(&d).await;
-        let read = Command::ReadDiff { workflow: WF, node: "gate".try_into().unwrap() };
+        let read = Command::ReadDiff { job: WF, node: "gate".try_into().unwrap() };
         for id in 0..8 {
             slow.send(id, read.clone()).await;
         }
         let begin = std::time::Instant::now();
-        c.workflow().await;
+        c.job().await;
         assert!(begin.elapsed() < Duration::from_secs(2));
         sleep(Duration::from_millis(500)).await;
         let mut rest = vec![];
         let end = timeout(Duration::from_secs(5), slow.reader.read_to_end(&mut rest)).await;
         assert!(end.is_ok(), "debe haberse cerrado");
         assert!(rest.len() < 8 * 3 * 1024 * 1024);
-        c.workflow().await;
+        c.job().await;
     });
 }
 
@@ -932,7 +992,7 @@ fn replies_always_fit_in_a_line() {
         c.at_gate(&d).await;
         d.fake.huge_log.set(true);
         let node = "work".try_into().unwrap();
-        let log = Command::ReadLog { workflow: WF, node, start: 0, count: u32::MAX };
+        let log = Command::ReadLog { job: WF, node, start: 0, count: u32::MAX };
         let Ok(Reply::Log { total: 3, lines, .. }) = c.call(log).await else { panic!() };
         assert!(!lines.is_empty() && lines.len() <= 3);
     });
@@ -943,7 +1003,7 @@ fn create_enforces_limits() {
     local(async {
         let d = Daemon::new(Fake::default()).await;
         let mut c = d.client().await;
-        let mut create = async |edit: &dyn Fn(&mut WorkflowSpec)| {
+        let mut create = async |edit: &dyn Fn(&mut JobSpec)| {
             let mut spec = d.spec();
             edit(&mut spec);
             c.call(Command::Create { spec }).await
@@ -953,16 +1013,24 @@ fn create_enforces_limits() {
             engine: Engine::new(Tool::Claude, model),
             may_ask: false,
         };
-        assert!(create(&|s| s.nodes[0].kind = agent("x".repeat(40_000), None)).await.is_err());
-        assert!(create(&|s| s.nodes[0].kind = agent("x".into(), Some("--yolo"))).await.is_err());
-        let hidden = |s: &mut WorkflowSpec| {
-            s.nodes[2].kind = NodeKind::Command { run: "true\u{202e}".into(), fix: None };
+        assert!(
+            create(&|s| s.workflow.nodes[0].kind = agent("x".repeat(40_000), None)).await.is_err()
+        );
+        assert!(
+            create(&|s| s.workflow.nodes[0].kind = agent("x".into(), Some("--yolo")))
+                .await
+                .is_err()
+        );
+        let hidden = |s: &mut JobSpec| {
+            s.workflow.nodes[2].kind = NodeKind::Command { run: "true\u{202e}".into(), fix: None };
         };
         assert!(create(&hidden).await.is_err());
-        assert!(create(&|s| s.edges[0].label = "x".repeat(300_000)).await.is_err());
+        assert!(create(&|s| s.workflow.edges[0].label = "x".repeat(300_000)).await.is_err());
         assert!(create(&|s| s.repo = "/no/existe".into()).await.is_err());
         assert!(create(&|s| s.base_branch = "missing".into()).await.is_err());
-        assert!(create(&|s| s.nodes[0].kind = agent("x".into(), Some("opus"))).await.is_ok());
+        assert!(
+            create(&|s| s.workflow.nodes[0].kind = agent("x".into(), Some("opus"))).await.is_ok()
+        );
     });
 }
 
@@ -1035,8 +1103,8 @@ fn job_runs_every_phase_in_one_worktree() {
     local(async {
         let d = Daemon::new(Fake { delivery_error: Cell::new(true), ..Fake::default() }).await;
         let mut c = d.client().await;
-        c.create(d.job(Delivery::PullRequest)).await;
-        let wf = c.until_status(WorkflowStatus::Checkpoint).await;
+        c.create(d.job(DeliveryKind::PullRequest)).await;
+        let wf = c.until_status(JobStatus::Checkpoint).await;
         let phases =
             ["contexto", "preflight", "implementar", "gate", "revision", "ajustes", "gate-final"];
         assert_eq!(d.fake.runs(), phases.map(|p| format!("wf1-{p}-1")));
@@ -1052,15 +1120,15 @@ fn job_runs_every_phase_in_one_worktree() {
         assert!(d.fake.pull_requests.borrow().is_empty());
         let commit = node(&wf, "aprobacion").commit.clone().unwrap();
         let approve = Command::Approve {
-            workflow: WF,
+            job: WF,
             node: "aprobacion".try_into().unwrap(),
             commit: commit.clone(),
         };
         assert!(c.call(approve.clone()).await.is_err());
-        assert_eq!(c.workflow().await.status(), WorkflowStatus::Checkpoint);
+        assert_eq!(c.job().await.status(), JobStatus::Checkpoint);
         d.fake.delivery_error.set(false);
         c.call(approve).await.unwrap();
-        let wf = c.workflow().await;
+        let wf = c.job().await;
         assert_eq!(wf.delivered.as_deref(), Some("https://github.com/a/b/pull/7"));
         assert!(d.fake.merges.borrow().is_empty());
         let [sent, branch, base, title, body] = d.fake.pull_requests.borrow()[0].clone();
@@ -1090,8 +1158,7 @@ fn questions_are_answered_once_and_reach_the_next_attempt() {
         let d = Daemon::new(Fake { asks: Cell::new(2), ..Fake::default() }).await;
         let (mut a, mut b) = (d.client().await, d.client().await);
         a.create(d.spec()).await;
-        let asking =
-            |wf: &Workflow| wf.attention().is_some_and(|a| a.kind == AttentionKind::Decide);
+        let asking = |wf: &Job| wf.attention().is_some_and(|a| a.kind == AttentionKind::Decide);
         let wf = a.until("preguntas", asking).await;
         assert_eq!(node(&wf, "plan").questions, ["¿A o B?", "¿Y C?"]);
         assert!(a.call(answer("work", "x")).await.is_err(), "work no ha preguntado");
@@ -1107,7 +1174,7 @@ fn questions_are_answered_once_and_reach_the_next_attempt() {
         assert!(prompt.contains("¿A o B?") && prompt.contains(chosen));
 
         a.call(answer("plan", "la segunda")).await.unwrap();
-        a.until_status(WorkflowStatus::Checkpoint).await;
+        a.until_status(JobStatus::Checkpoint).await;
         let prompt = d.fake.prompt("wf1-plan-3");
         assert_eq!(prompt.matches("¿A o B?").count(), 2, "las dos rondas");
         assert!(prompt.contains(chosen) && prompt.contains("la segunda"));
@@ -1121,7 +1188,7 @@ fn failing_check_is_fixed_and_repeated() {
         let d = Daemon::new(Fake { commands_fail: Cell::new(2), ..Fake::default() }).await;
         let mut c = d.client().await;
         c.create(d.fixing(3)).await;
-        let wf = c.until_status(WorkflowStatus::Checkpoint).await;
+        let wf = c.until_status(JobStatus::Checkpoint).await;
         let runs = [
             "plan-1",
             "work-1",
@@ -1190,15 +1257,15 @@ fn cancelling_a_fix_stops_the_loop() {
         let mut c = d.client().await;
         c.create(d.fixing(3)).await;
         c.until("corrigiendo", |_| d.fake.runs().last().is_some_and(|r| r.ends_with("-f1"))).await;
-        c.call(Command::Cancel { workflow: WF }).await.unwrap();
+        c.call(Command::Cancel { job: WF }).await.unwrap();
         sleep(Duration::from_millis(100)).await;
         assert!(d.fake.runs().last().unwrap().ends_with("-f1"), "no repite la comprobación");
-        let wf = c.workflow().await;
+        let wf = c.job().await;
         assert_eq!(node(&wf, "verify").error.as_deref(), Some("detenido por ti"));
         assert_eq!(d.fake.commits.get(), 1, "no guarda la corrección a medias");
         d.fake.commands_fail.set(0);
         c.call(retry("verify")).await.unwrap();
-        c.until_status(WorkflowStatus::Checkpoint).await;
+        c.until_status(JobStatus::Checkpoint).await;
     });
 }
 
@@ -1209,14 +1276,14 @@ fn retrying_an_earlier_phase_waits_for_the_shared_worktree() {
         let mut c = d.client().await;
         c.create(d.spec()).await;
         c.until("work en marcha", |_| d.fake.runs().len() == 2).await;
-        c.call(Command::Cancel { workflow: WF }).await.unwrap();
+        c.call(Command::Cancel { job: WF }).await.unwrap();
         d.fake.hold.borrow_mut().clear();
         c.call(retry("plan")).await.unwrap();
         sleep(Duration::from_millis(100)).await;
-        assert_eq!(node(&c.workflow().await, "plan").status, NodeStatus::Queued);
+        assert_eq!(node(&c.job().await, "plan").status, NodeStatus::Queued);
         assert_eq!(d.fake.worktrees.borrow().len(), 2, "no se toca un worktree en uso");
         d.fake.release.notify_one();
-        c.until_status(WorkflowStatus::Checkpoint).await;
+        c.until_status(JobStatus::Checkpoint).await;
         assert_eq!(d.fake.runs()[2..4], ["wf1-plan-2", "wf1-work-2"]);
         assert!(d.fake.worktrees.borrow()[2].0, "la primera fase crea el worktree de nuevo");
     });
@@ -1228,15 +1295,15 @@ fn parallel_branches_do_not_share_worktrees() {
         let d = Daemon::new(Fake::default()).await;
         let mut c = d.client().await;
         let mut spec = d.spec();
-        spec.edges[1].from = "plan".try_into().unwrap();
+        spec.workflow.edges[1].from = "plan".try_into().unwrap();
         let edge = EdgeSpec {
             from: "work".try_into().unwrap(),
             to: "gate".try_into().unwrap(),
             label: String::new(),
         };
-        spec.edges.push(edge);
+        spec.workflow.edges.push(edge);
         c.create(spec).await;
-        c.until_status(WorkflowStatus::Checkpoint).await;
+        c.until_status(JobStatus::Checkpoint).await;
         let mut names: Vec<_> =
             d.fake.worktrees.borrow().iter().map(|w| (w.0, w.1.clone())).collect();
         names.sort();
@@ -1251,7 +1318,7 @@ fn hung_git_can_be_cancelled_and_expires() {
         let mut c = d.client().await;
         c.create(d.spec()).await;
         c.until_node("plan", NodeStatus::Running).await;
-        c.call(Command::Cancel { workflow: WF }).await.unwrap();
+        c.call(Command::Cancel { job: WF }).await.unwrap();
         c.call(retry("plan")).await.unwrap();
         c.until("segundo intento", |wf| node(wf, "plan").attempt == 2).await;
         sleep(GIT_LIMIT).await;
@@ -1281,7 +1348,7 @@ fn event_flood_is_bounded() {
                 .all(|s| s.detail.len() < 210 && !s.detail.contains('\x1b'))
         );
         let begin = Instant::now();
-        c.workflow().await;
+        c.job().await;
         assert!(begin.elapsed() < Duration::from_secs(1), "el motor sigue atendiendo");
         sleep(Duration::from_millis(500)).await;
         let Ok(Reply::State { events, .. }) = c.call(Command::Subscribe).await else { panic!() };
@@ -1349,20 +1416,19 @@ fn unreadable_state_does_not_prevent_startup() {
         d.stop.cancel();
         (&mut d.task).await.unwrap().unwrap();
         let db = rusqlite::Connection::open(d.dir.path().join("data/stardust.db")).unwrap();
-        db.execute("UPDATE workflows SET data = '{' WHERE id = 1", []).unwrap();
+        db.execute("UPDATE jobs SET data = '{' WHERE id = 1", []).unwrap();
         drop(db);
         (d.stop, d.task) = start(d.dir.path(), &d.fake);
         let mut c = d.client().await;
-        let Ok(Reply::State { workflows, events, .. }) = c.call(Command::Subscribe).await else {
+        let Ok(Reply::State { jobs, events, .. }) = c.call(Command::Subscribe).await else {
             panic!()
         };
-        assert_eq!(workflows.iter().map(|w| w.id.0).collect::<Vec<_>>(), [2]);
-        assert!(events.iter().any(|e| e.message.contains("WF-01 no se pudo leer")));
-        let Ok(Reply::Created { workflow }) = c.call(Command::Create { spec: d.spec() }).await
-        else {
+        assert_eq!(jobs.iter().map(|w| w.id.0).collect::<Vec<_>>(), [2]);
+        assert!(events.iter().any(|e| e.message.contains("J-01 no se pudo leer")));
+        let Ok(Reply::Created { job }) = c.call(Command::Create { spec: d.spec() }).await else {
             panic!()
         };
-        assert_eq!(workflow, WorkflowId(3));
+        assert_eq!(job, JobId(3));
     });
 }
 
@@ -1373,7 +1439,7 @@ fn discard_waits_for_the_dying_and_forgets_everything() {
         let (mut a, mut b) = (d.client().await, d.client().await);
         a.create(d.spec()).await;
         a.until("herramienta en curso", |wf| !node(wf, "work").steps.is_empty()).await;
-        b.workflow().await;
+        b.job().await;
         let logs = d.dir.path().join("data/logs");
         fs::create_dir_all(&logs).unwrap();
         for name in ["wf1-plan-1.log", "wf1-work-1-r1.log", "wf12-plan-1.log"] {
@@ -1383,9 +1449,9 @@ fn discard_waits_for_the_dying_and_forgets_everything() {
         a.send(7, DISCARD).await;
         sleep(Duration::from_millis(50)).await;
         assert!(d.fake.removed.borrow().is_empty(), "el agente aún no ha muerto");
-        let wf = b.workflow().await;
+        let wf = b.job().await;
         assert_eq!(node(&wf, "work").error.as_deref(), Some("detenido por ti"));
-        for command in [retry("work"), answer("work", "x"), Command::Cancel { workflow: WF }] {
+        for command in [retry("work"), answer("work", "x"), Command::Cancel { job: WF }] {
             assert!(b.call(command).await.is_err(), "ya no admite órdenes");
         }
         d.fake.release.notify_one();
@@ -1400,16 +1466,16 @@ fn discard_waits_for_the_dying_and_forgets_everything() {
         );
         assert!(b.call(retry("work")).await.unwrap_err().contains("no existe"));
         for c in [&a, &b] {
-            let gone = |m: &ServerMessage| matches!(m, ServerMessage::Discarded { workflow: WF });
+            let gone = |m: &ServerMessage| matches!(m, ServerMessage::Discarded { job: WF });
             assert!(c.seen.iter().any(gone), "se avisa a todos");
         }
         d.fake.hold.borrow_mut().clear();
         d.restart().await;
         let mut c = d.client().await;
-        let Ok(Reply::State { workflows, .. }) = c.call(Command::Subscribe).await else { panic!() };
-        assert!(workflows.is_empty());
+        let Ok(Reply::State { jobs, .. }) = c.call(Command::Subscribe).await else { panic!() };
+        assert!(jobs.is_empty());
         let created = c.call(Command::Create { spec: d.spec() }).await;
-        let new = matches!(created, Ok(Reply::Created { workflow: WorkflowId(2) }));
+        let new = matches!(created, Ok(Reply::Created { job: JobId(2) }));
         assert!(new, "no reutiliza el número: {created:?}");
     });
 }
@@ -1440,10 +1506,10 @@ fn discard_without_repository_says_what_is_left() {
         c.at_gate(&d).await;
         c.call(DISCARD).await.unwrap();
         assert_eq!(traces(&d), Vec::<String>::new(), "lo del daemon se borra sin git");
-        let Ok(Reply::State { workflows, events, .. }) = c.call(Command::Subscribe).await else {
+        let Ok(Reply::State { jobs, events, .. }) = c.call(Command::Subscribe).await else {
             panic!()
         };
-        assert!(workflows.is_empty());
+        assert!(jobs.is_empty());
         let last = events.last().unwrap();
         assert_eq!(last.kind, EventKind::Fault);
         assert!(last.message.contains("stardust/wf-1/gate"), "{}", last.message);
@@ -1476,8 +1542,8 @@ fn interrupted_discard_is_resumed() {
         let mut c = d.client().await;
         for _ in 0..200 {
             let state = c.call(Command::Subscribe).await;
-            let Ok(Reply::State { workflows, .. }) = state else { panic!() };
-            if workflows.is_empty() {
+            let Ok(Reply::State { jobs, .. }) = state else { panic!() };
+            if jobs.is_empty() {
                 return assert_eq!(traces(&d), Vec::<String>::new());
             }
             sleep(Duration::from_millis(5)).await;
@@ -1504,37 +1570,178 @@ async fn a_session_talks_delivers_and_goes_on() {
             let id = client.open(&daemon, "Añade la resta\ncon su test").await;
             let (session, entries) = client.turn(id).await;
             assert_eq!((session.title.as_str(), session.cost_usd), ("Añade la resta", 0.5));
-            assert_eq!(session.base_branch, "main");
+            assert_eq!(session.status, SessionStatus::Done);
             let text = |text: &str| Entry::Agent { text: text.into() };
             assert_eq!((&entries[1], &entries[3]), (&text("Va"), &text("hecho")));
             assert!(matches!(&entries[2], Entry::Step { failed: Some(false), .. }));
 
-            let commit = session.commit.unwrap();
-            let deliver = |commit: &str, delivery| Command::Deliver {
-                session: id,
+            let tree = client.worktree(id).await;
+            assert_eq!((tree.base_branch.as_str(), tree.status), ("main", WorktreeStatus::Free));
+            let commit = tree.commit().unwrap().to_owned();
+            let deliver = |commit: &str, kind| Command::Deliver {
+                worktree: tree.id,
                 commit: commit.into(),
-                delivery,
+                kind,
             };
-            let stale = client.call(deliver("otro", Delivery::Merge)).await;
+            let stale = client.call(deliver("otro", DeliveryKind::Merge)).await;
             assert!(stale.unwrap_err().contains("revísalos otra vez"));
-            client.call(deliver(&commit, Delivery::PullRequest)).await.unwrap();
-            assert_eq!(client.turn(id).await.0.commit.as_ref(), Some(&commit));
-            client.call(deliver(&commit, Delivery::Merge)).await.unwrap();
-            let (session, _) = client.turn(id).await;
-            assert_eq!((session.commit, session.diff.files), (None, 0));
+            client.call(deliver(&commit, DeliveryKind::PullRequest)).await.unwrap();
+            let after = client.worktree(id).await;
+            assert_eq!(after.commit(), Some(commit.as_str()));
+            assert_eq!(after.delivery().unwrap().by.as_deref(), Some("Ana"));
+            client.call(deliver(&commit, DeliveryKind::Merge)).await.unwrap();
+            let after = client.worktree(id).await;
+            assert_eq!((after.commit(), after.deliveries.len()), (None, 2));
             assert_eq!(*daemon.fake.merges.borrow(), [("base".into(), commit)]);
 
             client.call(say(id, "ahora la división")).await.unwrap();
             client.turn(id).await;
             let said = daemon.fake.said.borrow().clone();
             assert_eq!((said.len(), &said[0].0), (2, &said[1].0));
-            client.call(Command::ReadSessionDiff { session: id }).await.unwrap();
+            client.call(Command::ReadWorktreeDiff { worktree: tree.id }).await.unwrap();
             assert_eq!(daemon.fake.diffs.borrow().last().unwrap().0, "fusionado");
+        })
+        .await;
+}
 
-            client.call(Command::CloseSession { session: id }).await.unwrap();
+#[tokio::test]
+async fn sessions_go_but_their_changes_stay_until_asked() {
+    LocalSet::new()
+        .run_until(async {
+            let mut daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let id = client.open(&daemon, "hola").await;
+            client.turn(id).await;
+            let tree = client.worktree(id).await;
+            let archive = |archived| Command::ArchiveSession { session: id, archived };
+            client.call(archive(true)).await.unwrap();
+            while daemon.fake.talking.get() > 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+            let (session, entries) = client.turn(id).await;
+            assert!(session.archived && entries.len() > 2);
+            assert_eq!(client.worktree(id).await.commit(), tree.commit());
+            daemon.restart().await;
+            let mut client = daemon.client().await;
+            assert!(client.turn(id).await.0.archived);
+            client.call(say(id, "sigue")).await.unwrap();
+            assert!(!client.turn(id).await.0.archived, "escribir la retoma");
+
+            client.call(Command::DeleteSession { session: id }).await.unwrap();
             assert!(client.sessions().await.is_empty());
             assert_eq!(daemon.fake.talking.get(), 0);
-            assert_eq!(*daemon.fake.removed.borrow(), ["stardust/sesion-1"]);
+            assert!(tree.path.exists() && daemon.fake.removed.borrow().is_empty());
+            let retire = Command::RetireWorktree { worktree: tree.id };
+            client.call(retire).await.unwrap();
+            assert!(!tree.path.exists());
+            assert_eq!(*daemon.fake.retired.borrow(), ["stardust/wt-1"]);
+            let left = client.worktrees().await;
+            assert_eq!(left[0].status, WorktreeStatus::Retired);
+
+            let place = Place::Worktree { worktree: tree.id };
+            let other = client.open_in(place, "retoma esto").await;
+            client.turn(other).await;
+            assert!(tree.path.exists());
+            let from = daemon.fake.worktrees.borrow().last().unwrap().3.clone();
+            assert_eq!(Some(from.as_str()), left[0].commit(), "desde su rama");
+
+            client.call(Command::DiscardWorktree { worktree: tree.id }).await.unwrap();
+            assert_eq!(*daemon.fake.removed.borrow(), ["stardust/wt-1"]);
+            let clean = client.worktree(other).await;
+            assert_eq!((clean.status, clean.commit()), (WorktreeStatus::Pending, None));
+            client.call(Command::DeleteSession { session: other }).await.unwrap();
+            client.until_worktrees("se olvida", |w| w.is_empty()).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn several_sessions_share_a_worktree() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let first = client.open(&daemon, "cuelga").await;
+            client.until_worktrees("la carpeta", |w| w[0].ready).await;
+            let tree = client.worktree(first).await;
+            let second = client.open_in(Place::Worktree { worktree: tree.id }, "hola").await;
+            client.turn(second).await;
+            assert_eq!(client.worktree(second).await.id, tree.id);
+            assert_eq!(daemon.fake.commits.get(), 0, "se guarda cuando acabe el último");
+            let error = client.call(Command::RetireWorktree { worktree: tree.id }).await;
+            assert!(error.unwrap_err().contains("espera a que terminen"));
+            let deliver = Command::Deliver {
+                worktree: tree.id,
+                commit: "c1".into(),
+                kind: DeliveryKind::Merge,
+            };
+            assert!(client.call(deliver).await.unwrap_err().contains("espera a que terminen"));
+
+            client.call(Command::Interrupt { session: first }).await.unwrap();
+            assert_eq!(client.turn(first).await.0.status, SessionStatus::Stopped);
+            let shared = client.worktree(first).await;
+            assert_eq!((shared.status, shared.commit()), (WorktreeStatus::Free, Some("c1")));
+            client.call(Command::DeleteSession { session: first }).await.unwrap();
+            assert!(tree.path.exists());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn unsaved_changes_and_lost_folders_are_survived() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            daemon.fake.commit_fails.set(true);
+            let id = client.open(&daemon, "hola").await;
+            let (_, entries) = client.turn(id).await;
+            assert!(problem(&entries).contains("no cabe"));
+            let tree = client.worktree(id).await;
+            assert!(tree.unsaved);
+            let retire = || Command::RetireWorktree { worktree: tree.id };
+            assert!(client.call(retire()).await.unwrap_err().contains("no cabe"));
+            assert!(tree.path.exists());
+            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            assert!(tree.path.exists(), "borrar la conversación no pierde nada");
+            daemon.fake.commit_fails.set(false);
+
+            let id = client.open_in(Place::Worktree { worktree: tree.id }, "sigue").await;
+            client.turn(id).await;
+            assert!(!client.worktree(id).await.unsaved);
+            fs::remove_dir_all(&tree.path).unwrap();
+            for _ in 0..200 {
+                if client.call(say(id, "y más")).await.is_ok() {
+                    break;
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+            client.turn(id).await;
+            assert!(tree.path.exists());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn pull_requests_are_followed_on_github() {
+    LocalSet::new()
+        .run_until(async {
+            let mut daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let id = client.open(&daemon, "hola").await;
+            client.turn(id).await;
+            let tree = client.worktree(id).await;
+            let commit = tree.commit().unwrap().to_owned();
+            let kind = DeliveryKind::PullRequest;
+            client.call(Command::Deliver { worktree: tree.id, commit, kind }).await.unwrap();
+            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            assert!(client.worktrees().await[0].delivery().is_some(), "aún puede cerrarse");
+            daemon.fake.unchanged.set(true);
+            daemon.fake.pull_state.set(Some(DeliveryState::Merged));
+            daemon.restart().await;
+            let mut client = daemon.client().await;
+            client.until_worktrees("fusionado, ya no hace falta", |w| w.is_empty()).await;
+            assert_eq!(*daemon.fake.removed.borrow(), ["stardust/wt-1"]);
         })
         .await;
 }
@@ -1558,7 +1765,9 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             client.call(say(id, "muere")).await.unwrap();
             let (session, entries) = client.turn(id).await;
             assert_eq!(problem(&entries), "se ha caído");
-            assert!(session.commit.is_some(), "guarda lo que dejó a medias");
+            assert_eq!(session.status, SessionStatus::Failed);
+            let tree = client.worktree(id).await;
+            assert!(tree.commit().is_some(), "guarda lo que dejó a medias");
 
             client.call(say(id, "cuelga")).await.unwrap();
             while daemon.fake.said.borrow().len() < 3 {
@@ -1575,13 +1784,18 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             assert_eq!(daemon.fake.talking.get(), 0);
             let mut client = daemon.client().await;
             let (session, entries) = client.turn(id).await;
+            let talk = client.conversation(id).await;
+            let ends: Vec<_> = talk.turns.iter().map(|t| t.ended.unwrap()).collect();
+            let stopped = (SessionStatus::Stopped, 0.5);
+            assert_eq!((ends[0].status, ends[0].cost_usd), stopped);
+            assert_eq!((ends.len(), ends[2].status), (3, SessionStatus::Failed));
             assert_eq!(session.cost_usd, 0.5);
             assert!(!problem(&entries).is_empty());
             client.call(say(id, "sigue")).await.unwrap();
             assert_eq!(client.turn(id).await.0.cost_usd, 1.);
             assert_eq!(daemon.fake.resumed.borrow().last().unwrap().0, Some(first.0));
 
-            client.call(Command::CloseSession { session: id }).await.unwrap();
+            client.call(Command::DeleteSession { session: id }).await.unwrap();
             daemon.restart().await;
             let mut client = daemon.client().await;
             assert!(client.sessions().await.is_empty());
@@ -1633,30 +1847,49 @@ async fn a_project_groups_sessions_and_outlives_them() {
             let Ok(Reply::ProjectCreated { project }) = created else { panic!("{created:?}") };
             let error = client.call(create("Otro", &repo)).await.unwrap_err();
             assert!(error.contains("«Pagos»"), "{error}");
-            let rename = Command::RenameProject { project, name: "Cobros".into() };
+            let defaults = ProjectDefaults {
+                setup: "pnpm install".into(),
+                check: "pnpm check".into(),
+                engine: Some(Engine::new(Tool::Codex, None)),
+            };
+            let bad = ProjectDefaults { check: "a\u{202e}b".into(), ..defaults.clone() };
+            let name = "Cobros".into();
+            assert!(
+                client.call(Command::UpdateProject { project, name, defaults: bad }).await.is_err()
+            );
+            let rename = Command::UpdateProject {
+                project,
+                name: "Cobros".into(),
+                defaults: defaults.clone(),
+            };
             client.call(rename).await.unwrap();
 
             let inside = client.open_in(Place::Project { project }, "hola").await;
             let alone = client.open(&daemon, "hola").await;
-            assert_eq!(client.turn(inside).await.0.project, Some(project));
-            assert_eq!(client.turn(alone).await.0.project, None);
+            client.turn(inside).await;
+            client.turn(alone).await;
+            for id in [inside, alone] {
+                assert!(client.projects().await[0].owns(&client.worktree(id).await.repo));
+            }
 
             daemon.restart().await;
             let mut client = daemon.client().await;
-            let Ok(Reply::State { projects, .. }) = client.call(Command::Subscribe).await else {
-                panic!()
-            };
+            let projects = client.projects().await;
+            assert_eq!(projects[0].defaults, defaults);
             assert_eq!((projects.len(), projects[0].name.as_str()), (1, "Cobros"));
-            assert_eq!(client.turn(inside).await.0.project, Some(project));
 
             client.call(Command::RemoveProject { project }).await.unwrap();
             assert!(repo.exists());
-            assert_eq!(client.turn(inside).await.0.project, None);
-            let gone = Command::RenameProject { project, name: "x".into() };
+            assert_eq!(client.sessions().await.len(), 2);
+            let gone = Command::UpdateProject {
+                project,
+                name: "x".into(),
+                defaults: ProjectDefaults::default(),
+            };
             assert!(client.call(gone).await.is_err());
             daemon.restart().await;
             let mut client = daemon.client().await;
-            assert_eq!(client.turn(inside).await.0.project, None);
+            assert_eq!(client.sessions().await.len(), 2);
             let again = client.call(create("Pagos", &repo)).await;
             let Ok(Reply::ProjectCreated { project: next }) = again else { panic!("{again:?}") };
             assert_ne!(next, project, "no repite el número");
@@ -1739,7 +1972,7 @@ async fn a_session_can_start_from_another_branch() {
     LocalSet::new()
         .run_until(async {
             let daemon = Daemon::new(Fake::default()).await;
-            let old = daemon.dir.path().join("data/worktrees/sesion-1");
+            let old = daemon.dir.path().join("data/worktrees/wt-1");
             fs::create_dir_all(&old).unwrap();
             let mut client = daemon.client().await;
             let place = Place::Folder { repo: daemon.dir.path().join("repo") };
@@ -1752,15 +1985,16 @@ async fn a_session_can_start_from_another_branch() {
                 engine: Engine::default(),
                 text: "hola".into(),
             };
-            let error = client.call(open("stardust/sesion-1")).await.unwrap_err();
+            let error = client.call(open("stardust/wt-1")).await.unwrap_err();
             assert!(error.contains("rama de trabajo"), "{error}");
             let Ok(Reply::SessionOpened { session }) = client.call(open("otra")).await else {
                 panic!()
             };
-            let (session, _) = client.turn(session).await;
-            assert_eq!((session.id, session.base_branch.as_str()), (SessionId(2), "otra"));
-            assert_eq!(session.branch, "stardust/sesion-2");
-            assert!(session.worktree.exists() && old.exists(), "no pisa la anterior");
+            client.turn(session).await;
+            let tree = client.worktree(session).await;
+            assert_eq!((tree.id, tree.base_branch.as_str()), (WorktreeId(2), "otra"));
+            assert_eq!(tree.branch, "stardust/wt-2");
+            assert!(tree.path.exists() && old.exists(), "no pisa la anterior");
         })
         .await;
 }
@@ -1812,9 +2046,7 @@ async fn a_huge_answer_disconnects_nobody() {
                     ServerMessage::Conversation { updates, .. } => {
                         updates.into_iter().for_each(|u| seen.apply(u));
                     }
-                    ServerMessage::Session { session }
-                        if session.status == SessionStatus::Waiting && session.commit.is_some() =>
-                    {
+                    ServerMessage::Session { session } if session.status == SessionStatus::Done => {
                         break;
                     }
                     _ => {}

@@ -14,7 +14,7 @@
 | 4 | Persistencia mediante `~/.claude` (hooks, ajustes) | Configuración privada por intento; la del usuario nunca es escribible |
 | 5 | Git ejecuta código del agente fuera del sandbox (hooks, `.git` manipulado, `fsmonitor`) | `.git` en solo lectura para el agente; el daemon usa `--git-dir`/`--work-tree` explícitos, sin hooks ni fsmonitor. Las operaciones que leen el worktree corren en un sandbox sin red ni `$HOME`, y se rechazan repositorios anidados, gitlinks nuevos, tuberías y dispositivos |
 | 6 | Se aprueba algo distinto de lo revisado | La aprobación incluye el commit visto y se entrega exactamente ese. Cada diff indica el commit comparado, y avisa de binarios, enlaces, submódulos y permisos |
-| 7 | Se pierden cambios del usuario al fusionar | Solo sobre un checkout limpio; si no, error y el gate sigue abierto. La base del workflow debe seguir en la rama, para no devolver commits retirados |
+| 7 | Se pierden cambios del usuario al fusionar | Solo sobre un checkout limpio; si no, error y el gate sigue abierto. La base del job debe seguir en la rama, para no devolver commits retirados |
 | 8 | Un proceso agota RAM, procesos o disco | cgroups con límite de memoria y procesos, tiempo máximo, tope de log y de eventos; también para git, con bloqueo por repositorio |
 | 9 | Quedan procesos huérfanos | Espacio de PID propio que muere con el intento |
 | 10 | Otro usuario usa el socket | Directorio 0700, socket 0600 y comprobación del UID del cliente |
@@ -32,7 +32,7 @@ Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
 ## Riesgos aceptados en el prototipo
 
 - Los agentes salen a Internet por IPv4, porque las herramientas la necesitan y las órdenes descargan dependencias. Pueden enviar fuera el contenido de su worktree y la sesión de la herramienta que los ejecuta.
-- Cada sesión guarda su conversación en `sesiones/<N>`, dentro de los datos de Stardust, para poder reanudarla. El agente puede leer y escribir esa carpeta, pero no las de otras sesiones. Se borra al cerrar la sesión.
+- Cada sesión guarda su conversación en `sesiones/<N>`, dentro de los datos de Stardust, para poder reanudarla. El agente puede leer y escribir esa carpeta, pero no las de otras sesiones. Se borra al borrar la conversación.
 - **Cuentas.** Varios proveedores prohíben que otro programa lea, copie o guarde sus tokens de sesión, así que Stardust no lo hace. `stardust login` ejecuta el programa oficial sin modificar, que inicia la sesión y la guarda y renueva él mismo en `cuentas/<herramienta>`, dentro de los datos de Stardust. Esa carpeta se monta en el sandbox. A cambio:
   - El agente tiene a su alcance la sesión completa, también lo que sirve para renovarla. Si la filtrara, valdría hasta cerrarla con `stardust logout`. No afecta a la sesión que la persona usa fuera de Stardust.
   - Los agentes de una misma herramienta comparten esa carpeta para turnarse al renovar la sesión. Se tapa lo conocido que podría influir en otro agente: ajustes, instrucciones, hooks, plugins, órdenes y conversaciones. Otros ficheros de estado de la herramienta sí se comparten, y una versión nueva puede añadir más.
@@ -40,6 +40,7 @@ Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
 - OpenCode solo se usa con claves de API: las sesiones de otros servicios que tenga guardadas no se tocan.
 - La historia intermedia de un job queda en las ramas locales de sus nodos hasta que se eliminan.
 - Leen todo el historial de git: un secreto confirmado alguna vez, o guardado en un stash, es recuperable.
+- Varias sesiones pueden usar un mismo worktree a la vez si la persona lo pide. Sus agentes ven y pueden pisar los cambios de los demás: el aislamiento es entre worktrees, no entre los agentes de uno.
 - Las fases de un job comparten worktree para no reinstalar dependencias. Un agente puede alterar archivos ignorados por git, como `node_modules`, y falsear un gate sin que se vea en el diff. **Un gate en verde es una ayuda, no una garantía**: para eso está el CI del pull request.
 - El texto de una issue o del propio repositorio puede dar instrucciones a los agentes: el sandbox limita el daño, no lo evita dentro del worktree.
 - No hay cuota de disco: un agente puede llenarlo desde su worktree.

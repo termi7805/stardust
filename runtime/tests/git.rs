@@ -108,6 +108,27 @@ async fn prepares_commits_and_recreates() {
 }
 
 #[tokio::test]
+async fn a_retired_worktree_is_resumed_from_its_branch() {
+    let f = Fixture::new();
+    let repo = f.open().await;
+    let path = f.path("wt/nodo");
+    let wt = repo.prepare(&path, "sd/n", &[f.head()]).await.unwrap();
+    fs::write(path.join("a.txt"), "nuevo\n").unwrap();
+    let tip = repo.commit(&wt, "x").await.unwrap().commit;
+    repo.retire(&path, "sd/n").await.unwrap();
+    repo.retire(&path, "sd/n").await.unwrap();
+    assert!(!path.exists());
+    assert_eq!(git(&f.root, &["rev-parse", "sd/n"]), tip);
+    assert!(!git(&f.root, &["worktree", "list"]).contains("nodo"));
+    let again = repo.prepare(&path, "sd/n", std::slice::from_ref(&tip)).await.unwrap();
+    assert_eq!(
+        (again.base, fs::read_to_string(path.join("a.txt")).unwrap()),
+        (tip, "nuevo\n".into())
+    );
+    assert_eq!(repo.person().await.as_deref(), Some("Ana"));
+}
+
+#[tokio::test]
 async fn merges_parents_or_fails_cleanly() {
     let f = Fixture::new();
     let base = f.head();

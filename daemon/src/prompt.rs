@@ -4,7 +4,7 @@ use std::{
     hash::{BuildHasher, Hasher, RandomState},
 };
 
-use stardust_core::{Node, NodeId, NodeKind, Role, Workflow};
+use stardust_core::{Job, Node, NodeId, NodeKind, Role};
 
 use crate::text::{clip, clip_start, visible};
 
@@ -18,7 +18,7 @@ pub fn is_read_only(node: &Node) -> bool {
         && matches!(node.spec.role, Role::Planner | Role::Verifier)
 }
 
-pub fn ancestors<'a>(wf: &'a Workflow, id: &NodeId) -> Vec<&'a Node> {
+pub fn ancestors<'a>(wf: &'a Job, id: &NodeId) -> Vec<&'a Node> {
     let mut found: Vec<&Node> = vec![];
     let mut seen = HashSet::from([id.clone()]);
     let mut level = vec![id.clone()];
@@ -48,7 +48,7 @@ fn warn(out: &mut String, mark: &str) {
     );
 }
 
-pub fn build(wf: &Workflow, node: &Node, prompt: &str, asked: &[Vec<String>]) -> String {
+pub fn build(wf: &Job, node: &Node, prompt: &str, asked: &[Vec<String>]) -> String {
     let mark = new_mark();
     let mut out = visible(&prompt.replace("\r\n", "\n"));
     if !node.directives.is_empty() {
@@ -75,7 +75,7 @@ pub fn build(wf: &Workflow, node: &Node, prompt: &str, asked: &[Vec<String>]) ->
     out + &context
 }
 
-fn context(wf: &Workflow, node: &Node, mark: &str, used: usize) -> String {
+fn context(wf: &Job, node: &Node, mark: &str, used: usize) -> String {
     let direct: HashSet<_> = wf.upstream(&node.spec.id).map(|n| &n.spec.id).collect();
     let relevant: Vec<_> = ancestors(wf, &node.spec.id)
         .into_iter()
@@ -102,7 +102,7 @@ fn context(wf: &Workflow, node: &Node, mark: &str, used: usize) -> String {
     format!("\n## Resultados de las fases anteriores\n{}", blocks.concat())
 }
 
-pub fn fix(wf: &Workflow, node: &Node, run: &str) -> FixPrompt {
+pub fn fix(wf: &Job, node: &Node, run: &str) -> FixPrompt {
     let mark = new_mark();
     let mut head = format!(
         "La comprobación de esta rama falla. Encuentra la causa y corrígela en el código con el \
@@ -136,7 +136,7 @@ impl FixPrompt {
     }
 }
 
-fn task<'a>(wf: &'a Workflow, node: &Node) -> Option<&'a str> {
+fn task<'a>(wf: &'a Job, node: &Node) -> Option<&'a str> {
     ancestors(wf, &node.spec.id).into_iter().find_map(|n| match &n.spec.kind {
         NodeKind::Agent { prompt, .. } => {
             Some(prompt.split_once("\n\nTarea:\n").map_or(prompt.as_str(), |(_, task)| task))
@@ -147,7 +147,7 @@ fn task<'a>(wf: &'a Workflow, node: &Node) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::{Delivery, DiffStat, Engines, Job, WorkflowId};
+    use stardust_core::{DeliveryKind, DiffStat, Engines, JobId, JobSpec, Workflow};
 
     use super::*;
 
@@ -155,19 +155,16 @@ mod tests {
         s.try_into().unwrap()
     }
 
-    fn job(last: &str, summary: impl Fn(&str) -> String) -> Workflow {
-        let spec = Job {
+    fn job(last: &str, summary: impl Fn(&str) -> String) -> Job {
+        let spec = JobSpec {
             name: "Demo".into(),
             repo: "/r".into(),
             base_branch: "main".into(),
             task: "LA TAREA".into(),
-            setup: "pnpm install".into(),
-            check: "pnpm check".into(),
-            engines: Engines::recommended(),
-            delivery: Delivery::Merge,
-        }
-        .spec();
-        let mut wf = Workflow::new(WorkflowId(1), spec, 0).unwrap();
+            delivery: DeliveryKind::Merge,
+            workflow: Workflow::standard("pnpm install", "pnpm check", &Engines::recommended()),
+        };
+        let mut wf = Job::new(JobId(1), spec, 0).unwrap();
         for node in wf.nodes.iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>() {
             let attempt = wf.start(&node, 0).unwrap();
             let text = summary(node.as_str());

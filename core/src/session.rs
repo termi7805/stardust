@@ -1,8 +1,8 @@
-use std::{collections::VecDeque, fmt, path::PathBuf};
+use std::{collections::VecDeque, fmt, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DiffStat, Engine, ProjectId};
+use crate::{Engine, WorktreeId};
 
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
@@ -21,31 +21,79 @@ impl fmt::Display for SessionId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
-    Waiting,
     Working,
-    Delivering,
+    Done,
+    Stopped,
+    Failed,
+    Limit,
+}
+
+impl SessionStatus {
+    pub fn waiting(self) -> bool {
+        self != Self::Working
+    }
+
+    pub fn after(error: Option<&str>) -> Self {
+        const LIMIT: [&str; 6] = [
+            "usage limit",
+            "hit your limit",
+            "límite de uso",
+            "out of credits",
+            "quota",
+            "resource_exhausted",
+        ];
+        let Some(error) = error else { return Self::Done };
+        let error = error.to_lowercase();
+        if LIMIT.iter().any(|sign| error.contains(sign)) { Self::Limit } else { Self::Failed }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,
     pub title: String,
-    #[serde(default)]
-    pub project: Option<ProjectId>,
-    pub repo: PathBuf,
-    pub base_branch: String,
-    #[serde(default)]
-    pub branch: String,
-    #[serde(default)]
-    pub worktree: PathBuf,
+    pub worktree: WorktreeId,
     pub engine: Engine,
     pub status: SessionStatus,
+    #[serde(default)]
+    pub archived: bool,
     pub model: Option<String>,
     pub cost_usd: f64,
-    pub diff: DiffStat,
-    pub commit: Option<String>,
-    pub delivered: Option<String>,
     pub created_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StillWorking;
+
+impl fmt::Display for StillWorking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("el agente aún está trabajando")
+    }
+}
+
+impl std::error::Error for StillWorking {}
+
+impl Session {
+    pub fn idle(&self) -> Result<(), StillWorking> {
+        if self.status.waiting() { Ok(()) } else { Err(StillWorking) }
+    }
+
+    pub fn start(&mut self) -> Result<(), StillWorking> {
+        self.idle()?;
+        (self.status, self.archived) = (SessionStatus::Working, false);
+        Ok(())
+    }
+
+    pub fn finish(&mut self, status: SessionStatus) {
+        debug_assert!(status.waiting());
+        self.status = status;
+    }
+
+    pub fn archive(&mut self, archived: bool) -> Result<(), StillWorking> {
+        self.idle()?;
+        self.archived = archived;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,14 +122,32 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
+    TurnStarted { text: String, at: u64 },
+    TurnEnded { status: SessionStatus, cost_usd: f64, at: u64 },
     Add { entry: Entry },
     Text { text: String },
     StepEnded { id: String, failed: bool },
     StepsStopped,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Turn {
+    pub first: u64,
+    pub started_at: u64,
+    pub ended: Option<TurnEnd>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TurnEnd {
+    pub at: u64,
+    pub status: SessionStatus,
+    pub cost_usd: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Conversation {
+    #[serde(default)]
+    pub turns: VecDeque<Turn>,
     pub entries: VecDeque<Entry>,
     pub forgotten: u64,
 }
@@ -89,6 +155,17 @@ pub struct Conversation {
 impl Conversation {
     pub fn apply(&mut self, update: Update) {
         match update {
+            Update::TurnStarted { text, at } => {
+                let first = self.forgotten + self.entries.len() as u64;
+                self.turns.push_back(Turn { first, started_at: at, ended: None });
+                self.entries.push_back(Entry::Person { text });
+            }
+            Update::TurnEnded { status, cost_usd, at } => {
+                if let Some(turn) = self.turns.back_mut().filter(|t| t.ended.is_none()) {
+                    turn.ended = Some(TurnEnd { at, status, cost_usd });
+                }
+                return;
+            }
             Update::Add { entry: Entry::Agent { text } } => self.speak(&text, true),
             Update::Add { entry } => self.entries.push_back(entry),
             Update::Text { text } => {
@@ -151,6 +228,20 @@ impl Conversation {
         }
     }
 
+    pub fn entries_of(&self, turn: usize) -> Range<usize> {
+        let at = |turn: &Turn| turn.first.saturating_sub(self.forgotten) as usize;
+        let start = self.turns.get(turn).map_or(self.entries.len(), at);
+        start..self.turns.get(turn + 1).map_or(self.entries.len(), at)
+    }
+
+    pub fn turn_ending_at(&self, entry: usize) -> Option<&Turn> {
+        let next = self.turns.iter().enumerate().position(|(i, _)| {
+            let range = self.entries_of(i);
+            !range.is_empty() && range.end == entry + 1
+        })?;
+        self.turns.get(next).filter(|t| t.ended.is_some())
+    }
+
     fn trim(&mut self) {
         let mut bytes: usize = self.entries.iter().map(Entry::len).sum();
         while bytes > MAX_BYTES
@@ -159,6 +250,9 @@ impl Conversation {
         {
             bytes -= old.len();
             self.forgotten += 1;
+        }
+        while self.turns.get(1).is_some_and(|next| next.first <= self.forgotten) {
+            self.turns.pop_front();
         }
     }
 
@@ -206,6 +300,35 @@ mod tests {
     }
 
     #[test]
+    fn a_session_waits_for_a_reason_and_can_be_archived() {
+        use SessionStatus::*;
+        let mut s = Session {
+            id: SessionId(1),
+            title: "x".into(),
+            worktree: WorktreeId(1),
+            engine: Engine::default(),
+            status: Done,
+            archived: false,
+            model: None,
+            cost_usd: 0.,
+            created_at: 0,
+        };
+        s.start().unwrap();
+        assert_eq!((s.start(), s.archive(true)), (Err(StillWorking), Err(StillWorking)));
+        for (error, status) in [
+            (None, Done),
+            (Some("se ha caído"), Failed),
+            (Some("You've hit your limit · resets 3pm"), Limit),
+        ] {
+            assert_eq!(SessionStatus::after(error), status);
+        }
+        s.finish(Limit);
+        s.archive(true).unwrap();
+        s.start().unwrap();
+        assert!(!s.archived, "escribir la retoma");
+    }
+
+    #[test]
     fn text_continues_until_something_else_happens() {
         let mut c = Conversation::default();
         for update in
@@ -225,6 +348,27 @@ mod tests {
         assert_eq!((failed(1), failed(3)), (Some(false), Some(true)));
         assert_eq!(c.transcript(1000), "Agente: hola\n\n[Bash: ls]\nAgente: ya\n\n[Bash: ls]\n");
         assert_eq!(c.transcript(20), "[Bash: ls]\n");
+    }
+
+    #[test]
+    fn turns_know_what_was_said_in_them_and_what_they_cost() {
+        let mut c = Conversation::default();
+        c.apply(text("de antes"));
+        for (n, at) in [("uno", 10), ("dos", 20)] {
+            c.apply(Update::TurnStarted { text: n.into(), at });
+            c.apply(text("vale"));
+            let status = SessionStatus::Done;
+            c.apply(Update::TurnEnded { status, cost_usd: 0.5, at: at + 5 });
+        }
+        c.apply(Update::TurnEnded { status: SessionStatus::Failed, cost_usd: 9., at: 99 });
+        assert_eq!((c.entries_of(0), c.entries_of(1)), (1..3, 3..5));
+        let ended = c.turn_ending_at(2).unwrap().ended.unwrap();
+        assert_eq!((ended.at, ended.cost_usd), (15, 0.5));
+        assert!(c.turn_ending_at(1).is_none() && c.turn_ending_at(0).is_none());
+        assert_eq!(c.turns[1].ended.unwrap().status, SessionStatus::Done);
+
+        c.apply(text(&"ñ línea\n".repeat(200_000)));
+        assert_eq!((c.turns.len(), c.entries_of(0)), (1, 0..c.entries.len()));
     }
 
     #[test]

@@ -110,9 +110,8 @@ impl Render for EventBus {
                     .filter_map(|ix| Some((ix, events.get(ix)?)))
                     .map(|(ix, event)| {
                         let (kind, color) = event_style(event.kind);
-                        let job = event.workflow.and_then(|id| model.workflow(id));
-                        let job = job.map(|w| w.spec.name.clone());
-                        let key = event.workflow.zip(event.node.clone());
+                        let about = model.subject(&event.about);
+                        let key = event.about.job().zip(event.about.node().cloned());
                         let phase = key.as_ref().and_then(|key| model.node(key));
                         let phase = phase.map(|n| n.spec.name.clone());
                         let model = this.model.clone();
@@ -127,7 +126,7 @@ impl Render for EventBus {
                             .whitespace_nowrap()
                             .text_color(COLOR_TEXT_MUTED)
                             .child(cell(64.).child(text::clock(event.at)))
-                            .child(cell(180.).text_color(COLOR_TEXT_PRIMARY).children(job))
+                            .child(cell(180.).text_color(COLOR_TEXT_PRIMARY).children(about))
                             .child(
                                 cell(92.)
                                     .font_family(sans())

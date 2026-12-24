@@ -2,6 +2,8 @@ use std::{collections::HashSet, fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::{DeliveryKind, Workflow};
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct NodeId(String);
@@ -120,14 +122,6 @@ impl Engine {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Delivery {
-    #[default]
-    Merge,
-    PullRequest,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeSpec {
     pub id: NodeId,
@@ -145,14 +139,15 @@ pub struct EdgeSpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkflowSpec {
+pub struct JobSpec {
     pub name: String,
     pub repo: PathBuf,
     pub base_branch: String,
     #[serde(default)]
-    pub delivery: Delivery,
-    pub nodes: Vec<NodeSpec>,
-    pub edges: Vec<EdgeSpec>,
+    pub task: String,
+    #[serde(default)]
+    pub delivery: DeliveryKind,
+    pub workflow: Workflow,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,9 +210,9 @@ fn valid_branch(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
 }
 
-impl WorkflowSpec {
+impl JobSpec {
     pub fn validate(&self) -> Result<(), SpecError> {
-        if !valid_name(&self.name) || self.nodes.iter().any(|n| !valid_name(&n.name)) {
+        if !valid_name(&self.name) {
             return Err(SpecError::BadName);
         }
         if !valid_branch(&self.base_branch) {
@@ -225,6 +220,15 @@ impl WorkflowSpec {
         }
         if !self.repo.is_absolute() {
             return Err(SpecError::RelativeRepo);
+        }
+        self.workflow.validate()
+    }
+}
+
+impl Workflow {
+    pub fn validate(&self) -> Result<(), SpecError> {
+        if !valid_name(&self.name) || self.nodes.iter().any(|n| !valid_name(&n.name)) {
+            return Err(SpecError::BadName);
         }
         if !(1..=64).contains(&self.nodes.len()) {
             return Err(SpecError::NodeCount(self.nodes.len()));
@@ -287,7 +291,7 @@ impl WorkflowSpec {
 mod tests {
     use super::*;
 
-    fn spec() -> WorkflowSpec {
+    fn spec() -> JobSpec {
         crate::test_spec()
     }
 
@@ -308,10 +312,10 @@ mod tests {
     fn rejects_dangerous_branches() {
         for bad in ["", "--upload-pack=x", "a..b", "HEAD~1", "a b", "x.lock", "@{u}", "/a", "a//b"]
         {
-            let spec = WorkflowSpec { base_branch: bad.into(), ..spec() };
+            let spec = JobSpec { base_branch: bad.into(), ..spec() };
             assert!(matches!(spec.validate(), Err(SpecError::BadBranch(_))), "{bad:?}");
         }
-        let spec = WorkflowSpec { base_branch: "feat/oauth_device-2.0".into(), ..spec() };
+        let spec = JobSpec { base_branch: "feat/oauth_device-2.0".into(), ..spec() };
         assert_eq!(spec.validate(), Ok(()));
     }
 
@@ -321,7 +325,7 @@ mod tests {
         let edge = |a: &str, b: &str| EdgeSpec { from: id(a), to: id(b), label: String::new() };
         let with = |e| {
             let mut s = spec();
-            s.edges.push(e);
+            s.workflow.edges.push(e);
             s.validate()
         };
         assert_eq!(with(edge("gate", "plan")), Err(SpecError::Cycle));
@@ -337,7 +341,7 @@ mod tests {
     fn models_cannot_become_options() {
         for (model, ok) in [("opus", true), ("anthropic/claude-x#high", true), ("--yolo", false)] {
             let mut spec = spec();
-            let NodeKind::Agent { engine, .. } = &mut spec.nodes[0].kind else { panic!() };
+            let NodeKind::Agent { engine, .. } = &mut spec.workflow.nodes[0].kind else { panic!() };
             *engine = Engine::new(Backend::Opencode, Some(model));
             assert_eq!(spec.validate().is_ok(), ok, "{model}");
         }

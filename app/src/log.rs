@@ -120,12 +120,12 @@ impl LogStore {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::WorkflowId;
+    use stardust_core::JobId;
 
     use super::*;
 
     fn source(attempt: u32) -> (NodeKey, u32) {
-        ((WorkflowId(1), "work".try_into().unwrap()), attempt)
+        ((JobId(1), "work".try_into().unwrap()), attempt)
     }
 
     fn lines(start: u64, count: u32) -> Vec<String> {

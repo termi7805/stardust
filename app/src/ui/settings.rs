@@ -46,7 +46,7 @@ fn lines(all: Vec<Div>) -> Div {
 
 impl SettingsView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::WORKFLOWS;
+        let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::JOBS;
         watch(&model, mask, cx);
         Self { model, confirming: false }
     }

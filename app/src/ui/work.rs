@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
 };
-use stardust_core::{Attention, AttentionKind, Node, NodeStatus, Session, SessionStatus, Workflow};
+use stardust_core::{Attention, AttentionKind, Job, Node, NodeStatus, Session};
 
 use super::{
     NewSession, act,
@@ -27,7 +27,7 @@ pub struct Work {
 
 impl Work {
     pub fn new(model: Entity<Model>, answers: Answers, cx: &mut Context<Self>) -> Self {
-        let mask = Changes::WORKFLOWS | Changes::STATUS | Changes::SYSTEM | Changes::CLOCK;
+        let mask = Changes::JOBS | Changes::STATUS | Changes::SYSTEM | Changes::CLOCK;
         watch(&model, mask, cx);
         Self { model, answers }
     }
@@ -37,7 +37,7 @@ impl Work {
         id: &'static str,
         label: &'static str,
         look: Look,
-        (wf, node): (&Workflow, &Node),
+        (wf, node): (&Job, &Node),
         tab: Tab,
     ) -> Stateful<Div> {
         let (model, key) = (self.model.clone(), (wf.id, node.spec.id.clone()));
@@ -45,7 +45,7 @@ impl Work {
             .on_click(move |_, _, cx| act(&model, cx, |m| m.open_node(key.clone(), tab)))
     }
 
-    fn needs(&self, wf: &Workflow, attention: &Attention, first: bool, cx: &mut App) -> Div {
+    fn needs(&self, wf: &Job, attention: &Attention, first: bool, cx: &mut App) -> Div {
         let (label, color) = attention_look(wf, attention);
         let key = (wf.id, attention.node.clone());
         let Ok(node) = wf.node(&attention.node) else { return div() };
@@ -156,7 +156,7 @@ impl Work {
             .children(form)
     }
 
-    fn running(&self, wf: &Workflow) -> Stateful<Div> {
+    fn running(&self, wf: &Job) -> Stateful<Div> {
         let now = current(wf);
         let done = wf.nodes.iter().filter(|n| n.status == NodeStatus::Verified).count();
         let doing = match now.status {
@@ -170,7 +170,7 @@ impl Work {
             .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
             .cursor_pointer()
             .hover(|s| s.bg(COLOR_SURFACE_ELEVATED))
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_workflow(id)))
+            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_job(id)))
             .child(
                 div()
                     .flex()
@@ -202,7 +202,7 @@ impl Work {
             )
     }
 
-    fn done(&self, wf: &Workflow, cx: &App) -> Stateful<Div> {
+    fn done(&self, wf: &Job, cx: &App) -> Stateful<Div> {
         let (model, id) = (self.model.clone(), wf.id);
         div()
             .id(("done", id.0))
@@ -218,7 +218,7 @@ impl Work {
             .border_color(gpui::transparent_black())
             .cursor_pointer()
             .hover(|s| s.bg(veil(0.05)))
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_workflow(id)))
+            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_job(id)))
             .child(glyph("check", 16., COLOR_SEMANTIC_VERIFIED))
             .child(title(wf).text_size(TEXT).font_weight(FontWeight::NORMAL))
             .child(muted().flex_none().child(target(wf)))
@@ -235,22 +235,21 @@ impl Work {
         let block = |name, color, status: fn(&Session) -> bool| {
             let found: Vec<_> = model.sessions.iter().rev().filter(|s| status(s)).collect();
             (!found.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2p5()
-                    .child(section(name, found.len(), color))
-                    .child(div().children(found.into_iter().map(|s| session_row(&self.model, s))))
+                div().flex().flex_col().gap_2p5().child(section(name, found.len(), color)).child(
+                    div().children(found.into_iter().map(|s| session_row(&self.model, model, s))),
+                )
             })
         };
-        let waiting = |s: &Session| s.status == SessionStatus::Waiting;
-        let working = |s: &Session| s.status != SessionStatus::Waiting;
+        let waiting = |s: &Session| s.status.waiting() && !s.archived;
+        let working = |s: &Session| !s.status.waiting();
+        let archived = |s: &Session| s.archived;
         div()
             .flex()
             .flex_col()
             .gap_8()
             .children(block("Te toca", COLOR_SEMANTIC_CHECKPOINT, waiting))
             .children(block("En marcha", COLOR_SEMANTIC_RUNNING, working))
+            .children(block("Archivadas", COLOR_SYNTAX_COMMENT, archived))
     }
 
     fn calm(&self, cx: &App) -> Div {
@@ -356,7 +355,7 @@ fn numbers() -> Div {
     muted().flex_none().flex().gap_3().font_family(mono()).text_size(SMALL)
 }
 
-fn title(wf: &Workflow) -> Div {
+fn title(wf: &Job) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -366,7 +365,7 @@ fn title(wf: &Workflow) -> Div {
         .child(wf.spec.name.clone())
 }
 
-pub fn delivered(wf: &Workflow, full: bool) -> Option<AnyElement> {
+pub fn delivered(wf: &Job, full: bool) -> Option<AnyElement> {
     let result = wf.delivered.clone()?;
     let branch = &wf.spec.base_branch;
     if github_url(&result) {
@@ -411,7 +410,7 @@ impl Render for Work {
                 .overflow_y_scroll()
                 .child(content.mx_auto().w_full().max_w(px(1000.)).px_6().py_6())
         };
-        if model.workflows.is_empty() {
+        if model.jobs.is_empty() {
             let ready = model.online() && model.system.is_some();
             let content = match ready {
                 true if model.sessions.is_empty() => self.first_time(),

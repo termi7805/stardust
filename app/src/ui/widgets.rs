@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, Bounds, Div, ElementId, FontWeight, PathBuilder, Pixels, Point, Rgba, SharedString,
     Stateful, Window, div, img, point, prelude::*, px, svg,
 };
-use stardust_core::{Backend, Role, Session, SessionStatus};
+use stardust_core::{Backend, DiffStat, Role, Session, SessionStatus, Worktree, WorktreeStatus};
 
 use crate::theme::*;
 
@@ -253,10 +253,47 @@ pub fn cable(
 
 pub fn session_look(session: &Session) -> (&'static str, Rgba) {
     match session.status {
-        SessionStatus::Waiting => ("Te toca", COLOR_SEMANTIC_VERIFIED),
+        _ if session.archived => ("Archivada", COLOR_SYNTAX_COMMENT),
         SessionStatus::Working => ("Trabajando", COLOR_SEMANTIC_RUNNING),
-        SessionStatus::Delivering => ("Entregando", COLOR_SEMANTIC_RUNNING),
+        SessionStatus::Done => ("Te toca", COLOR_SEMANTIC_VERIFIED),
+        SessionStatus::Stopped => ("Parada", COLOR_TEXT_MUTED),
+        SessionStatus::Failed => ("Ha fallado", COLOR_SEMANTIC_FAULT),
+        SessionStatus::Limit => ("Sin uso disponible", COLOR_SEMANTIC_CHECKPOINT),
     }
+}
+
+pub fn worktree_look(worktree: &Worktree) -> (&'static str, Rgba) {
+    match worktree.status {
+        WorktreeStatus::Pending => ("Sin crear", COLOR_SYNTAX_COMMENT),
+        WorktreeStatus::Free if worktree.unsaved => ("Sin guardar", COLOR_SEMANTIC_CHECKPOINT),
+        WorktreeStatus::Free => ("Libre", COLOR_SEMANTIC_VERIFIED),
+        WorktreeStatus::Busy => ("En uso", COLOR_SEMANTIC_RUNNING),
+        WorktreeStatus::Saving => ("Guardando", COLOR_SEMANTIC_RUNNING),
+        WorktreeStatus::Delivering => ("Entregando", COLOR_SEMANTIC_RUNNING),
+        WorktreeStatus::Retiring => ("Retirando", COLOR_SEMANTIC_RUNNING),
+        WorktreeStatus::Retired => ("Retirado", COLOR_SYNTAX_COMMENT),
+    }
+}
+
+pub fn files(diff: DiffStat) -> Option<String> {
+    match diff.files {
+        0 => None,
+        1 => Some("1 archivo".into()),
+        n => Some(format!("{n} archivos")),
+    }
+}
+
+pub fn warning(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .p_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(RADIUS_NODE_CARD))
+        .bg(fade(COLOR_SEMANTIC_FAULT, 0.1))
+        .child(sign("alert", COLOR_SEMANTIC_FAULT))
+        .child(div().flex_1().min_w_0().child(text.into()))
 }
 
 pub fn short_path(path: &Path) -> String {

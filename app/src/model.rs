@@ -8,9 +8,9 @@ use std::{
 };
 
 use stardust_core::{
-    Attention, Backend, Conversation, Delivery, Engine, Entry, Event, FixLoop, Node, NodeId,
-    NodeKind, NodeStatus, Place, Project, ProjectId, Session, SessionId, SessionStatus, Update,
-    Workflow, WorkflowId, WorkflowStatus,
+    Attention, Backend, Conversation, DeliveryKind, Engine, Entry, Event, FixLoop, Job, JobId,
+    JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project, ProjectDefaults, ProjectId,
+    Session, SessionId, SessionStatus, Subject, Update, Worktree, WorktreeId,
     protocol::{BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, ServerMessage, System},
 };
 
@@ -30,13 +30,13 @@ const NAME_CHARS: usize = 200;
 const LINE_CHARS: usize = 400;
 const BLOCK_CHARS: usize = 8000;
 
-pub type NodeKey = (WorkflowId, NodeId);
+pub type NodeKey = (JobId, NodeId);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes(u16);
 
 impl Changes {
-    pub const WORKFLOWS: Self = Self(1);
+    pub const JOBS: Self = Self(1);
     pub const EVENTS: Self = Self(1 << 1);
     pub const SYSTEM: Self = Self(1 << 2);
     pub const STATUS: Self = Self(1 << 3);
@@ -97,9 +97,9 @@ pub enum Tab {
 }
 
 pub struct Groups<'a> {
-    pub needs: Vec<(&'a Workflow, Attention)>,
-    pub running: Vec<&'a Workflow>,
-    pub done: Vec<&'a Workflow>,
+    pub needs: Vec<(&'a Job, Attention)>,
+    pub running: Vec<&'a Job>,
+    pub done: Vec<&'a Job>,
 }
 
 pub enum DiffState {
@@ -155,7 +155,7 @@ enum Pending {
     Diff { node: NodeKey, commit: String },
     Log { source: (NodeKey, u32), start: u64 },
     Answer { node: NodeKey },
-    Discard { workflow: WorkflowId },
+    Discard { job: JobId },
     Quiet,
     CreateProject,
     CloneProject,
@@ -195,11 +195,13 @@ pub struct Model {
     pending: HashMap<u64, Pending>,
     changes: Changes,
     pub status: Status,
-    pub workflows: Vec<Workflow>,
+    pub jobs: Vec<Job>,
     pub events: VecDeque<Event>,
     pub system: Option<System>,
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
+    pub worktrees: Vec<Worktree>,
+    pub place: Option<WorktreeId>,
     pub backends: Option<Vec<BackendInfo>>,
     pub models: HashMap<Backend, Offer>,
     pub branches: Option<Branches>,
@@ -211,7 +213,7 @@ pub struct Model {
     unsure: Vec<Unsure>,
     pub arrived: Vec<(SessionId, String)>,
     pub view: View,
-    pub active: Option<WorkflowId>,
+    pub active: Option<JobId>,
     pub selected: Option<NodeKey>,
     follow: bool,
     pub diff: Option<Diff>,
@@ -219,8 +221,8 @@ pub struct Model {
     pub log: LogStore,
     answering: Vec<NodeKey>,
     pub notice: Option<Notice>,
-    pub confirming: Option<WorkflowId>,
-    discarding: Vec<WorkflowId>,
+    pub confirming: Option<JobId>,
+    discarding: Vec<JobId>,
 }
 
 impl Model {
@@ -231,11 +233,13 @@ impl Model {
             pending: HashMap::new(),
             changes: Changes::default(),
             status: Status::Connecting,
-            workflows: vec![],
+            jobs: vec![],
             events: VecDeque::new(),
             system: None,
             projects: vec![],
             sessions: vec![],
+            worktrees: vec![],
+            place: None,
             open: None,
             starting: Create::Idle,
             creating: Create::Idle,
@@ -264,22 +268,22 @@ impl Model {
         std::mem::take(&mut self.changes)
     }
 
-    pub fn workflow(&self, id: WorkflowId) -> Option<&Workflow> {
-        self.workflows.iter().find(|w| w.id == id)
+    pub fn job(&self, id: JobId) -> Option<&Job> {
+        self.jobs.iter().find(|w| w.id == id)
     }
 
     pub fn node(&self, key: &NodeKey) -> Option<&Node> {
-        self.workflow(key.0)?.node(&key.1).ok()
+        self.job(key.0)?.node(&key.1).ok()
     }
 
-    pub fn active_workflow(&self) -> Option<&Workflow> {
-        self.workflow(self.active?)
+    pub fn active_job(&self) -> Option<&Job> {
+        self.job(self.active?)
     }
 
-    pub fn selection(&self) -> Option<(&Workflow, &Node)> {
+    pub fn selection(&self) -> Option<(&Job, &Node)> {
         let (id, node) = self.selected.as_ref()?;
-        let workflow = self.workflow(*id)?;
-        Some((workflow, workflow.node(node).ok()?))
+        let job = self.job(*id)?;
+        Some((job, job.node(node).ok()?))
     }
 
     pub fn session(&self, id: SessionId) -> Option<&Session> {
@@ -290,8 +294,49 @@ impl Model {
         self.projects.iter().find(|p| p.id == id)
     }
 
+    pub fn worktree(&self, id: WorktreeId) -> Option<&Worktree> {
+        self.worktrees.iter().find(|w| w.id == id)
+    }
+
+    pub fn project_of(&self, repo: &Path) -> Option<ProjectId> {
+        self.projects.iter().find(|p| p.owns(repo)).map(|p| p.id)
+    }
+
+    fn sessions_in(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Session> {
+        self.sessions.iter().rev().filter(move |s| {
+            let worktree = self.worktree(s.worktree);
+            worktree.and_then(|w| self.project_of(&w.repo)) == project
+        })
+    }
+
     pub fn sessions_of(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Session> {
-        self.sessions.iter().rev().filter(move |s| s.project == project)
+        self.sessions_in(project).filter(|s| !s.archived)
+    }
+
+    pub fn archived_of(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Session> {
+        self.sessions_in(project).filter(|s| s.archived)
+    }
+
+    pub fn worktrees_of(&self, repo: &Path) -> impl Iterator<Item = &Worktree> {
+        self.worktrees.iter().rev().filter(move |w| w.repo == repo)
+    }
+
+    pub fn subject(&self, subject: &Subject) -> Option<String> {
+        match subject {
+            Subject::System => None,
+            Subject::Session { session } => {
+                let title = self.session(*session).map(|s| s.title.clone());
+                Some(title.unwrap_or_else(|| session.to_string()))
+            }
+            Subject::Worktree { worktree } => {
+                let branch = self.worktree(*worktree).map(|w| w.branch.clone());
+                Some(branch.unwrap_or_else(|| worktree.to_string()))
+            }
+            Subject::Job { job, .. } => {
+                let name = self.job(*job).map(|j| j.spec.name.clone());
+                Some(name.unwrap_or_else(|| job.to_string()))
+            }
+        }
     }
 
     pub fn open_one(&self) -> Option<(&Session, &Open)> {
@@ -304,7 +349,7 @@ impl Model {
     }
 
     pub fn anything_running(&self) -> bool {
-        self.workflows.iter().flat_map(|w| &w.nodes).any(|n| n.status == NodeStatus::Running)
+        self.jobs.iter().flat_map(|w| &w.nodes).any(|n| n.status == NodeStatus::Running)
     }
 
     pub fn agents_working(&self) -> usize {
@@ -319,14 +364,14 @@ impl Model {
 
     pub fn groups(&self) -> Groups<'_> {
         let mut groups = Groups { needs: vec![], running: vec![], done: vec![] };
-        for wf in &self.workflows {
+        for wf in &self.jobs {
             match wf.attention() {
                 Some(attention) => groups.needs.push((wf, attention)),
-                None if wf.status() == WorkflowStatus::Completed => groups.done.push(wf),
+                None if wf.status() == JobStatus::Completed => groups.done.push(wf),
                 None => groups.running.push(wf),
             }
         }
-        let stopped = |w: &Workflow, a: &Attention| w.node(&a.node).is_ok_and(stopped);
+        let stopped = |w: &Job, a: &Attention| w.node(&a.node).is_ok_and(stopped);
         groups.needs.sort_by_key(|(w, a)| (a.kind, stopped(w, a), a.since));
         groups.done.sort_by_key(|w| Reverse(ended_at(w)));
         groups
@@ -336,7 +381,7 @@ impl Model {
         self.answering.contains(key)
     }
 
-    pub fn discarding(&self, id: WorkflowId) -> bool {
+    pub fn discarding(&self, id: JobId) -> bool {
         self.discarding.contains(&id)
     }
 
@@ -394,7 +439,7 @@ impl Model {
         match message {
             ServerMessage::Hello { .. } => {}
             ServerMessage::Reply { id: SUBSCRIBE_ID, result } => match result {
-                Ok(Reply::State { workflows, events, system, sessions, projects }) => {
+                Ok(Reply::State { jobs, events, system, sessions, projects, worktrees }) => {
                     self.projects = projects.into_iter().map(clean_project).collect();
                     self.changes |= Changes::PROJECTS;
                     if let View::Project(id) = self.view
@@ -402,15 +447,17 @@ impl Model {
                     {
                         self.show(View::Home);
                     }
+                    self.worktrees = worktrees.into_iter().map(clean_worktree).collect();
+                    self.worktrees.sort_by_key(|w| w.id);
                     self.sessions = sessions.into_iter().map(clean_session).collect();
                     self.changes |= Changes::SESSIONS;
                     self.reopen();
-                    self.workflows = workflows.into_iter().map(sanitized).collect();
-                    self.workflows.sort_by_key(|w| w.id);
+                    self.jobs = jobs.into_iter().map(sanitized).collect();
+                    self.jobs.sort_by_key(|w| w.id);
                     self.events.clear();
                     events.into_iter().for_each(|e| self.push_event(e));
                     self.system = Some(system);
-                    self.changes |= Changes::WORKFLOWS | Changes::EVENTS;
+                    self.changes |= Changes::JOBS | Changes::EVENTS;
                     self.changes |= Changes::SYSTEM | Changes::MEMORY;
                     self.reconcile();
                 }
@@ -422,13 +469,13 @@ impl Model {
                     self.reply(pending, result.map_err(|e| clean(&e, LINE_CHARS)));
                 }
             }
-            ServerMessage::Workflow { workflow } => {
-                self.put_workflow(sanitized(workflow));
+            ServerMessage::Job { job } => {
+                self.put_job(sanitized(job));
                 self.reconcile();
             }
-            ServerMessage::Discarded { workflow } => {
-                self.workflows.retain(|w| w.id != workflow);
-                self.changes |= Changes::WORKFLOWS;
+            ServerMessage::Discarded { job } => {
+                self.jobs.retain(|w| w.id != job);
+                self.changes |= Changes::JOBS;
                 self.reconcile();
             }
             ServerMessage::Project { project } => {
@@ -455,13 +502,27 @@ impl Model {
                 self.changes |= Changes::SESSIONS;
                 self.read_session_diff();
             }
-            ServerMessage::SessionClosed { session } => {
-                let project = self.session(session).and_then(|s| s.project);
+            ServerMessage::SessionDeleted { session } => {
+                let worktree = self.session(session).and_then(|s| self.worktree(s.worktree));
+                let project = worktree.and_then(|w| self.project_of(&w.repo));
                 self.sessions.retain(|s| s.id != session);
                 self.changes |= Changes::SESSIONS;
                 if self.view == View::Session(session) {
                     self.show(project.map_or(View::NewSession, View::Project));
                 }
+            }
+            ServerMessage::Worktree { worktree } => {
+                let worktree = clean_worktree(worktree);
+                match self.worktrees.binary_search_by_key(&worktree.id, |w| w.id) {
+                    Ok(ix) => self.worktrees[ix] = worktree,
+                    Err(ix) => self.worktrees.insert(ix, worktree),
+                }
+                self.changes |= Changes::SESSIONS;
+                self.read_session_diff();
+            }
+            ServerMessage::WorktreeRemoved { worktree } => {
+                self.worktrees.retain(|w| w.id != worktree);
+                self.changes |= Changes::SESSIONS;
             }
             ServerMessage::Conversation { session, updates } => {
                 let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
@@ -490,10 +551,10 @@ impl Model {
         }
     }
 
-    fn put_workflow(&mut self, new: Workflow) {
-        match self.workflows.binary_search_by_key(&new.id, |w| w.id) {
+    fn put_job(&mut self, new: Job) {
+        match self.jobs.binary_search_by_key(&new.id, |w| w.id) {
             Ok(ix) => {
-                let old = &mut self.workflows[ix];
+                let old = &mut self.jobs[ix];
                 for (old, new) in old.nodes.iter_mut().zip(&new.nodes) {
                     old.log_lines = new.log_lines;
                 }
@@ -502,9 +563,9 @@ impl Model {
                 }
                 *old = new;
             }
-            Err(ix) => self.workflows.insert(ix, new),
+            Err(ix) => self.jobs.insert(ix, new),
         }
-        self.changes |= Changes::WORKFLOWS;
+        self.changes |= Changes::JOBS;
     }
 
     fn push_event(&mut self, mut event: Event) {
@@ -518,7 +579,7 @@ impl Model {
     fn reconcile(&mut self) {
         if let Some(diff) = &mut self.diff {
             let node = self
-                .workflows
+                .jobs
                 .iter()
                 .find(|w| w.id == diff.node.0)
                 .and_then(|w| w.node(&diff.node.1).ok());
@@ -541,14 +602,14 @@ impl Model {
         self.answering = answering;
 
         let mut discarding = std::mem::take(&mut self.discarding);
-        discarding.retain(|id| self.workflow(*id).is_some());
+        discarding.retain(|id| self.job(*id).is_some());
         self.discarding = discarding;
-        let asked = self.confirming.and_then(|id| self.workflow(id));
+        let asked = self.confirming.and_then(|id| self.job(id));
         if asked.is_none_or(|w| w.delivered.is_some()) {
             self.confirming = None;
         }
 
-        if self.active.is_some_and(|id| self.workflow(id).is_none()) {
+        if self.active.is_some_and(|id| self.job(id).is_none()) {
             self.active = None;
             if matches!(self.view, View::Job(_) | View::Graph) {
                 self.show(View::Work);
@@ -557,7 +618,7 @@ impl Model {
         let follow = self.follow && self.view != View::Job(Tab::Changes);
         let valid = |key: &NodeKey| Some(key.0) == self.active && self.node(key).is_some();
         if follow || !self.selected.as_ref().is_some_and(valid) {
-            let current = self.active_workflow().map(|w| (w.id, current(w).spec.id.clone()));
+            let current = self.active_job().map(|w| (w.id, current(w).spec.id.clone()));
             if self.selected != current {
                 self.selected = current;
                 self.changes |= Changes::VIEW;
@@ -620,15 +681,15 @@ impl Model {
                 Ok(_) => self.inform("Respuesta enviada: la fase vuelve a la cola".into()),
                 Err(e) => {
                     self.answering.retain(|key| *key != node);
-                    self.changes |= Changes::WORKFLOWS;
+                    self.changes |= Changes::JOBS;
                     self.fail(format!("No se ha enviado la respuesta: {e}"));
                 }
             },
-            Pending::Discard { workflow } => match result {
+            Pending::Discard { job } => match result {
                 Ok(_) => self.inform("Job descartado".into()),
                 Err(e) => {
-                    self.discarding.retain(|id| *id != workflow);
-                    self.changes |= Changes::WORKFLOWS;
+                    self.discarding.retain(|id| *id != job);
+                    self.changes |= Changes::JOBS;
                     self.fail(format!("No se ha descartado: {e}"));
                 }
             },
@@ -792,7 +853,7 @@ impl Model {
         if view == View::Job(Tab::Changes) {
             return self.open_diff();
         }
-        if matches!(view, View::Job(_) | View::Graph) && self.active_workflow().is_none() {
+        if matches!(view, View::Job(_) | View::Graph) && self.active_job().is_none() {
             return;
         }
         self.diff = None;
@@ -826,7 +887,8 @@ impl Model {
 
     fn read_session_diff(&mut self) {
         let Some((session, open)) = self.open_one() else { return };
-        let (id, commit) = (session.id, session.commit.clone());
+        let (id, worktree) = (session.id, session.worktree);
+        let commit = self.worktree(worktree).and_then(|w| w.commit().map(str::to_owned));
         let shown = open.diff.as_ref().map(|(commit, ..)| commit);
         if shown == commit.as_ref() || open.reading.is_some() {
             return;
@@ -837,7 +899,7 @@ impl Model {
             return;
         };
         let pending = Pending::SessionDiff { session: id, commit: commit.clone() };
-        if self.request(Command::ReadSessionDiff { session: id }, pending).is_ok() {
+        if self.request(Command::ReadWorktreeDiff { worktree }, pending).is_ok() {
             self.open.as_mut().expect("está abierta").reading = Some(commit);
         }
     }
@@ -892,10 +954,8 @@ impl Model {
         self.changes |= Changes::PROJECTS;
     }
 
-    pub fn rename_project(&mut self, project: ProjectId, name: String) {
-        if let Err(e) = self.request(Command::RenameProject { project, name }, Pending::Quiet) {
-            self.fail(e);
-        }
+    pub fn update_project(&mut self, project: ProjectId, name: String, defaults: ProjectDefaults) {
+        self.action(Command::UpdateProject { project, name, defaults }, "Proyecto guardado");
     }
 
     pub fn remove_project(&mut self, project: ProjectId) {
@@ -942,26 +1002,45 @@ impl Model {
         }
     }
 
-    pub fn deliver_session(&mut self, delivery: Delivery) {
+    pub fn deliver(&mut self, kind: DeliveryKind) {
         let Some((session, open)) = self.open_one() else { return };
         let Some((commit, _, false)) = &open.diff else { return };
-        if session.commit.as_ref() != Some(commit) || session.status != SessionStatus::Waiting {
+        let Some(worktree) = self.worktree(session.worktree) else { return };
+        if worktree.clone().deliver(commit).is_err() {
             return;
         }
-        let command = Command::Deliver { session: session.id, commit: commit.clone(), delivery };
-        let done = match delivery {
-            Delivery::Merge => "Cambios fusionados",
-            Delivery::PullRequest => "Pull request abierto",
+        let command = Command::Deliver { worktree: worktree.id, commit: commit.clone(), kind };
+        let done = match kind {
+            DeliveryKind::Merge => "Cambios fusionados",
+            DeliveryKind::PullRequest => "Pull request abierto",
         };
         self.action(command, done);
     }
 
-    pub fn close_session(&mut self, session: SessionId) {
-        self.action(Command::CloseSession { session }, "Sesión cerrada");
+    pub fn archive_session(&mut self, session: SessionId, archived: bool) {
+        let done = if archived { "Sesión archivada" } else { "Sesión recuperada" };
+        self.action(Command::ArchiveSession { session, archived }, done);
     }
 
-    pub fn open_workflow(&mut self, id: WorkflowId) {
-        let Some(node) = self.workflow(id).map(|w| current(w).spec.id.clone()) else { return };
+    pub fn delete_session(&mut self, session: SessionId) {
+        self.action(Command::DeleteSession { session }, "Conversación borrada");
+    }
+
+    pub fn retire_worktree(&mut self, worktree: WorktreeId) {
+        let keeps = self.worktree(worktree).is_some_and(Worktree::keeps_work);
+        let done = match keeps {
+            true => "Worktree retirado. Sus cambios siguen en la rama",
+            false => "Worktree retirado",
+        };
+        self.action(Command::RetireWorktree { worktree }, done);
+    }
+
+    pub fn discard_worktree(&mut self, worktree: WorktreeId) {
+        self.action(Command::DiscardWorktree { worktree }, "Cambios descartados");
+    }
+
+    pub fn open_job(&mut self, id: JobId) {
+        let Some(node) = self.job(id).map(|w| current(w).spec.id.clone()) else { return };
         self.active = Some(id);
         self.show(View::Job(Tab::Summary));
         self.select((id, node));
@@ -972,7 +1051,7 @@ impl Model {
         if self.node(&key).is_none() {
             return;
         }
-        self.open_workflow(key.0);
+        self.open_job(key.0);
         self.select(key);
         self.show(View::Job(tab));
     }
@@ -1029,7 +1108,7 @@ impl Model {
         if current {
             return;
         }
-        let command = Command::ReadDiff { workflow: key.0, node: key.1.clone() };
+        let command = Command::ReadDiff { job: key.0, node: key.1.clone() };
         let pending = Pending::Diff { node: key.clone(), commit: commit.clone() };
         let state = match self.request(command, pending) {
             Ok(()) => DiffState::Loading,
@@ -1046,11 +1125,11 @@ impl Model {
     }
 
     pub fn approval(&self) -> Approval {
-        let Some((workflow, node)) = self.selection() else { return Approval::None };
+        let Some((job, node)) = self.selection() else { return Approval::None };
         if node.spec.kind != NodeKind::Gate || node.status != NodeStatus::Checkpoint {
             return Approval::None;
         }
-        let key = (workflow.id, node.spec.id.clone());
+        let key = (job.id, node.spec.id.clone());
         if self.approving.iter().any(|(sent, _)| *sent == key) {
             return Approval::Sent;
         }
@@ -1075,7 +1154,7 @@ impl Model {
     pub fn approve(&mut self) {
         let Approval::Ready { node, commit } = self.approval() else { return };
         let command =
-            Command::Approve { workflow: node.0, node: node.1.clone(), commit: commit.clone() };
+            Command::Approve { job: node.0, node: node.1.clone(), commit: commit.clone() };
         match self.request(command, Pending::Approve { node: node.clone() }) {
             Ok(()) => self.approving.push((node, commit)),
             Err(e) => self.fail(e),
@@ -1083,68 +1162,68 @@ impl Model {
         self.changes |= Changes::DIFF;
     }
 
-    pub fn reject(&mut self, (workflow, node): NodeKey, reason: String) {
+    pub fn reject(&mut self, (job, node): NodeKey, reason: String) {
         let done = "Trabajo rechazado";
-        self.action(Command::Reject { workflow, node, reason }, done);
+        self.action(Command::Reject { job, node, reason }, done);
     }
 
-    pub fn retry(&mut self, (workflow, node): NodeKey) {
+    pub fn retry(&mut self, (job, node): NodeKey) {
         let done = "La fase vuelve a la cola";
-        self.action(Command::Retry { workflow, node }, done);
+        self.action(Command::Retry { job, node }, done);
     }
 
-    pub fn cancel(&mut self, workflow: WorkflowId) {
-        self.action(Command::Cancel { workflow }, "Job detenido");
+    pub fn cancel(&mut self, job: JobId) {
+        self.action(Command::Cancel { job }, "Job detenido");
     }
 
-    pub fn resume(&mut self, workflow: WorkflowId) {
-        let Some(wf) = self.workflow(workflow) else { return };
+    pub fn resume(&mut self, job: JobId) {
+        let Some(wf) = self.job(job) else { return };
         let nodes = wf.nodes.iter().filter(|n| stopped(n)).map(|n| n.spec.id.clone());
         for node in nodes.collect::<Vec<_>>() {
-            self.retry((workflow, node));
+            self.retry((job, node));
         }
     }
 
-    pub fn confirm_discard(&mut self, workflow: WorkflowId) {
-        self.confirming = Some(workflow);
+    pub fn confirm_discard(&mut self, job: JobId) {
+        self.confirming = Some(job);
         if self.notice.as_ref().is_some_and(|n| !n.error) {
             self.dismiss_notice();
         }
-        self.changes |= Changes::WORKFLOWS;
+        self.changes |= Changes::JOBS;
     }
 
     pub fn keep(&mut self) {
         self.confirming = None;
-        self.changes |= Changes::WORKFLOWS;
+        self.changes |= Changes::JOBS;
     }
 
-    pub fn discard(&mut self, workflow: WorkflowId) {
-        if self.discarding(workflow) {
+    pub fn discard(&mut self, job: JobId) {
+        if self.discarding(job) {
             return;
         }
-        match self.request(Command::Discard { workflow }, Pending::Discard { workflow }) {
-            Ok(()) => self.discarding.push(workflow),
+        match self.request(Command::Discard { job }, Pending::Discard { job }) {
+            Ok(()) => self.discarding.push(job),
             Err(e) => self.fail(e),
         }
         self.keep();
     }
 
-    pub fn directive(&mut self, (workflow, node): NodeKey, text: String) {
+    pub fn directive(&mut self, (job, node): NodeKey, text: String) {
         let done = "Instrucción guardada para el siguiente intento";
-        self.action(Command::Directive { workflow, node, text }, done);
+        self.action(Command::Directive { job, node, text }, done);
     }
 
     pub fn answer(&mut self, key: NodeKey, text: String) {
         if self.answering(&key) {
             return;
         }
-        let (workflow, node) = key.clone();
-        let command = Command::Answer { workflow, node, text };
+        let (job, node) = key.clone();
+        let command = Command::Answer { job, node, text };
         match self.request(command, Pending::Answer { node: key.clone() }) {
             Ok(()) => self.answering.push(key),
             Err(e) => self.fail(e),
         }
-        self.changes |= Changes::WORKFLOWS;
+        self.changes |= Changes::JOBS;
     }
 
     pub fn restart_service(&mut self) {
@@ -1175,8 +1254,8 @@ impl Model {
         }
         let Some(source) = self.log.source().cloned() else { return };
         for (start, count) in self.log.want(visible) {
-            let ((workflow, node), _) = source.clone();
-            let command = Command::ReadLog { workflow, node, start, count };
+            let ((job, node), _) = source.clone();
+            let command = Command::ReadLog { job, node, start, count };
             let pending = Pending::Log { source: source.clone(), start };
             if let Err(e) = self.request(command, pending) {
                 self.log.receive(&source, start, Err(e));
@@ -1189,11 +1268,10 @@ impl Model {
     }
 }
 
-pub fn current(workflow: &Workflow) -> &Node {
-    let nodes = &workflow.nodes;
+pub fn current(job: &Job) -> &Node {
+    let nodes = &job.nodes;
     let first = |s| nodes.iter().find(|n| n.status == s);
-    workflow
-        .attention()
+    job.attention()
         .and_then(|a| nodes.iter().find(|n| n.spec.id == a.node))
         .or_else(|| first(NodeStatus::Running))
         .or_else(|| first(NodeStatus::Queued))
@@ -1211,8 +1289,8 @@ pub fn stopped(node: &Node) -> bool {
         && matches!(node.error.as_deref(), Some("detenido por ti" | "cancelado"))
 }
 
-pub fn ended_at(workflow: &Workflow) -> u64 {
-    workflow.nodes.iter().filter_map(|n| n.ended_at).max().unwrap_or(workflow.created_at)
+pub fn ended_at(job: &Job) -> u64 {
+    job.nodes.iter().filter_map(|n| n.ended_at).max().unwrap_or(job.created_at)
 }
 
 pub fn github_url(url: &str) -> bool {
@@ -1227,11 +1305,19 @@ fn clean_project(mut project: Project) -> Project {
 
 fn clean_session(mut session: Session) -> Session {
     session.title = clean(&session.title, NAME_CHARS);
-    session.base_branch = clean(&session.base_branch, NAME_CHARS);
-    for text in [&mut session.model, &mut session.delivered].into_iter().flatten() {
-        *text = clean(text, LINE_CHARS);
-    }
+    session.model.iter_mut().for_each(|m| *m = clean(m, LINE_CHARS));
     session
+}
+
+fn clean_worktree(mut worktree: Worktree) -> Worktree {
+    for branch in [&mut worktree.branch, &mut worktree.base_branch] {
+        *branch = clean(branch, NAME_CHARS);
+    }
+    for delivery in &mut worktree.deliveries {
+        delivery.result = clean(&delivery.result, LINE_CHARS);
+        delivery.by.iter_mut().for_each(|by| *by = clean(by, NAME_CHARS));
+    }
+    worktree
 }
 
 fn clean_update(update: Update) -> Update {
@@ -1241,6 +1327,7 @@ fn clean_update(update: Update) -> Update {
             Update::Add { entry }
         }
         Update::Text { text } => Update::Text { text: reveal(&text) },
+        Update::TurnStarted { text, at } => Update::TurnStarted { text: reveal(&text), at },
         other => other,
     }
 }
@@ -1258,17 +1345,17 @@ fn clean_entry(entry: &mut Entry) {
     }
 }
 
-fn sanitized(mut workflow: Workflow) -> Workflow {
+fn sanitized(mut job: Job) -> Job {
     let line = |s: &mut String, max| *s = clean(s, max);
     let block = |s: &mut String| *s = clean_block(s, BLOCK_CHARS);
-    line(&mut workflow.spec.name, NAME_CHARS);
-    line(&mut workflow.spec.base_branch, NAME_CHARS);
-    workflow.spec.repo = clean(&workflow.spec.repo.to_string_lossy(), LINE_CHARS).into();
-    workflow.delivered.iter_mut().for_each(|d| line(d, LINE_CHARS));
-    for edge in &mut workflow.spec.edges {
+    line(&mut job.spec.name, NAME_CHARS);
+    line(&mut job.spec.base_branch, NAME_CHARS);
+    job.spec.repo = clean(&job.spec.repo.to_string_lossy(), LINE_CHARS).into();
+    job.delivered.iter_mut().for_each(|d| line(d, LINE_CHARS));
+    for edge in &mut job.spec.edges {
         line(&mut edge.label, 40);
     }
-    for node in &mut workflow.nodes {
+    for node in &mut job.nodes {
         line(&mut node.spec.name, NAME_CHARS);
         match &mut node.spec.kind {
             NodeKind::Agent { prompt, engine: Engine { model, .. }, .. } => {
@@ -1293,7 +1380,7 @@ fn sanitized(mut workflow: Workflow) -> Workflow {
         node.directives.iter_mut().for_each(block);
         node.commit.take_if(|c| c.len() > 64 || !c.bytes().all(|b| b.is_ascii_hexdigit()));
     }
-    workflow
+    job
 }
 
 #[cfg(test)]
@@ -1301,7 +1388,7 @@ mod tests {
     use std::sync::mpsc::Receiver;
 
     use stardust_core::{
-        AttentionKind, Delivery, DiffStat, Engines, EventKind, Job, protocol::Request,
+        AttentionKind, DiffStat, Engines, EventKind, JobSpec, Origin, Workflow, protocol::Request,
     };
 
     use super::*;
@@ -1310,24 +1397,22 @@ mod tests {
         System { running: true, running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
 
     fn gate() -> NodeKey {
-        (WorkflowId(1), "aprobacion".try_into().unwrap())
+        (JobId(1), "aprobacion".try_into().unwrap())
     }
 
-    fn job(repo: &str) -> Job {
-        Job {
+    fn job(repo: &str) -> JobSpec {
+        JobSpec {
             name: "Demo".into(),
             repo: repo.into(),
             base_branch: "main".into(),
             task: "x".into(),
-            setup: String::new(),
-            check: "true".into(),
-            engines: Engines::default(),
-            delivery: Delivery::Merge,
+            delivery: DeliveryKind::Merge,
+            workflow: Workflow::standard("", "true", &Engines::default()),
         }
     }
 
-    pub(super) fn at_gate(commit: &str) -> Workflow {
-        let mut wf = Workflow::new(WorkflowId(1), job("/r").spec(), 0).unwrap();
+    pub(super) fn at_gate(commit: &str) -> Job {
+        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
         for id in wf.nodes.iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>() {
             let attempt = wf.start(&id, 1).unwrap();
             wf.finish(&id, attempt, commit.into(), DiffStat::default(), String::new(), 2).unwrap();
@@ -1335,7 +1420,7 @@ mod tests {
         wf
     }
 
-    pub(super) fn model(workflow: Workflow) -> (Model, Receiver<Vec<u8>>) {
+    pub(super) fn model(job: Job) -> (Model, Receiver<Vec<u8>>) {
         let (link, rx) = Link::for_test();
         let mut model = Model::new(link);
         model.receive(Incoming::Status(Status::Online));
@@ -1343,14 +1428,15 @@ mod tests {
             &mut model,
             SUBSCRIBE_ID,
             Ok(Reply::State {
-                workflows: vec![workflow],
+                jobs: vec![job],
                 events: vec![],
                 system: SYSTEM,
                 sessions: vec![],
                 projects: vec![],
+                worktrees: vec![],
             }),
         );
-        model.open_workflow(WorkflowId(1));
+        model.open_job(JobId(1));
         (model, rx)
     }
 
@@ -1358,8 +1444,8 @@ mod tests {
         model.receive(Incoming::Message(ServerMessage::Reply { id, result }));
     }
 
-    fn update(model: &mut Model, workflow: Workflow) {
-        model.receive(Incoming::Message(ServerMessage::Workflow { workflow }));
+    fn update(model: &mut Model, job: Job) {
+        model.receive(Incoming::Message(ServerMessage::Job { job }));
     }
 
     pub(super) fn sent(rx: &Receiver<Vec<u8>>) -> Vec<Request> {
@@ -1500,7 +1586,7 @@ mod tests {
         wf.spec.name = "\u{1b}[31mDemo\u{202e}".into();
         wf.nodes[0].summary = format!("a\u{7}\n{}", "x".repeat(99_999));
         let (mut model, _rx) = model(wf);
-        let wf = &model.workflows[0];
+        let wf = &model.jobs[0];
         assert_eq!(wf.spec.name, "Demo‹U+202E›");
         assert!(wf.nodes[0].summary.starts_with("a‹U+0007›\nx"));
         assert!(wf.nodes[0].summary.chars().count() < BLOCK_CHARS + 50);
@@ -1516,8 +1602,7 @@ mod tests {
             let event = Event {
                 seq,
                 at: 0,
-                workflow: None,
-                node: None,
+                about: Subject::System,
                 kind: EventKind::System,
                 message: "x".into(),
             };
@@ -1526,8 +1611,8 @@ mod tests {
         assert_eq!((model.events.len(), model.events[0].seq), (MAX_EVENTS, 10));
     }
 
-    fn failed(error: &str) -> Workflow {
-        let mut wf = Workflow::new(WorkflowId(1), job("/r").spec(), 0).unwrap();
+    fn failed(error: &str) -> Job {
+        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
         let id = wf.nodes[0].spec.id.clone();
         let attempt = wf.start(&id, 1).unwrap();
         wf.fail(&id, attempt, error.into(), 2).unwrap();
@@ -1536,7 +1621,7 @@ mod tests {
 
     #[test]
     fn a_discard_is_confirmed_sent_once_and_leaves_the_job() {
-        let id = WorkflowId(1);
+        let id = JobId(1);
         let (mut model, rx) = model(failed("código 1"));
         model.confirm_discard(id);
         assert!(sent(&rx).is_empty(), "preguntar no descarta");
@@ -1547,25 +1632,25 @@ mod tests {
         model.discard(id);
         model.discard(id);
         let [request] = &sent(&rx)[..] else { panic!("debe salir un solo descarte") };
-        assert!(matches!(request.command, Command::Discard { workflow } if workflow == id));
+        assert!(matches!(request.command, Command::Discard { job } if job == id));
         assert_eq!(model.confirming, None);
 
         reply(&mut model, request.id, Err("ocupado".into()));
-        assert!(model.workflow(id).is_some() && !model.discarding(id));
+        assert!(model.job(id).is_some() && !model.discarding(id));
         model.discard(id);
         assert_eq!(sent(&rx).len(), 1);
 
-        model.receive(Incoming::Message(ServerMessage::Discarded { workflow: id }));
-        assert!(model.workflows.is_empty() && !model.discarding(id));
+        model.receive(Incoming::Message(ServerMessage::Discarded { job: id }));
+        assert!(model.jobs.is_empty() && !model.discarding(id));
         assert_eq!((model.view, model.active, &model.selected), (View::Work, None, &None));
     }
 
     #[test]
     fn discarding_another_job_does_not_move_the_view() {
         let (mut model, _rx) = model(at_gate("aaa1"));
-        let other = Workflow::new(WorkflowId(2), job("/r").spec(), 0).unwrap();
+        let other = Job::new(JobId(2), job("/r"), 0).unwrap();
         update(&mut model, other);
-        model.receive(Incoming::Message(ServerMessage::Discarded { workflow: WorkflowId(2) }));
+        model.receive(Incoming::Message(ServerMessage::Discarded { job: JobId(2) }));
         assert_eq!((model.view, &model.selected), (View::Job(Tab::Summary), &Some(gate())));
     }
 
@@ -1580,13 +1665,13 @@ mod tests {
         assert!(rejected(node) && !stopped(node), "un rechazo es un rechazo, diga lo que diga");
 
         let (mut model, rx) = model(failed("detenido por ti"));
-        model.resume(WorkflowId(1));
+        model.resume(JobId(1));
         let [request] = &sent(&rx)[..] else { panic!("se repite solo la fase detenida") };
         assert!(matches!(request.command, Command::Retry { .. }));
     }
 
-    fn asking() -> Workflow {
-        let mut wf = Workflow::new(WorkflowId(1), job("/r").spec(), 0).unwrap();
+    fn asking() -> Job {
+        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
         let id = wf.nodes[0].spec.id.clone();
         let attempt = wf.start(&id, 1).unwrap();
         wf.ask(&id, attempt, vec!["¿A o\u{202e} B?".into()], 2).unwrap();
@@ -1615,13 +1700,13 @@ mod tests {
 
     #[test]
     fn groups_put_first_what_needs_a_person() {
-        let with_id = |mut wf: Workflow, id| {
-            wf.id = WorkflowId(id);
+        let with_id = |mut wf: Job, id| {
+            wf.id = JobId(id);
             wf
         };
         let mut done = at_gate("aaa1");
         done.approve(&gate().1, 3).unwrap();
-        let fresh = Workflow::new(WorkflowId(4), job("/r").spec(), 0).unwrap();
+        let fresh = Job::new(JobId(4), job("/r"), 0).unwrap();
         let (mut model, _rx) = model(at_gate("aaa1"));
         for wf in [with_id(done, 2), with_id(asking(), 3), fresh] {
             update(&mut model, wf);
@@ -1634,7 +1719,7 @@ mod tests {
 
     #[test]
     fn selection_follows_the_current_phase_until_someone_chooses() {
-        let mut wf = Workflow::new(WorkflowId(1), job("/r").spec(), 0).unwrap();
+        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
         let ids: Vec<_> = wf.nodes.iter().map(|n| n.spec.id.clone()).collect();
         let (mut model, _rx) = model(wf.clone());
         let mut advance = |model: &mut Model, id: &NodeId| {
@@ -1645,7 +1730,7 @@ mod tests {
             model.selected.clone().unwrap().1
         };
         assert_eq!(advance(&mut model, &ids[0]), ids[1]);
-        model.select((WorkflowId(1), ids[0].clone()));
+        model.select((JobId(1), ids[0].clone()));
         assert_eq!(advance(&mut model, &ids[1]), ids[0]);
     }
 
@@ -1665,34 +1750,46 @@ mod tests {
     fn a_job_the_daemon_forgets_returns_home() {
         let (mut model, _rx) = model(at_gate("aaa1"));
         let state = Reply::State {
-            workflows: vec![],
+            jobs: vec![],
             events: vec![],
             system: SYSTEM,
             sessions: vec![],
             projects: vec![],
+            worktrees: vec![],
         };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));
         assert_eq!((model.view, &model.selected), (View::Work, &None));
     }
 
-    fn session(commit: Option<&str>) -> Session {
+    fn session() -> Session {
         Session {
             id: SessionId(3),
             title: "Resta".into(),
-            project: None,
-            repo: "/r".into(),
-            base_branch: "main".into(),
-            branch: "stardust/sesion-3".into(),
-            worktree: "/w".into(),
+            worktree: WorktreeId(8),
             engine: Engine::default(),
-            status: SessionStatus::Waiting,
+            status: SessionStatus::Done,
+            archived: false,
             model: None,
             cost_usd: 0.,
-            diff: Default::default(),
-            commit: commit.map(Into::into),
-            delivered: None,
             created_at: 0,
         }
+    }
+
+    fn worktree(id: u32, repo: &str, commit: Option<&str>) -> Worktree {
+        let origin = Origin {
+            repo: repo.into(),
+            path: "/w".into(),
+            branch: "stardust/wt-8".into(),
+            base_branch: "main".into(),
+            base: "c0".into(),
+        };
+        let mut worktree = Worktree::new(WorktreeId(id), origin, 0);
+        worktree.enter(SessionId(3)).unwrap();
+        worktree.created();
+        worktree.leave(SessionId(3));
+        let diff = DiffStat { files: commit.is_some() as u32, ..DiffStat::default() };
+        worktree.saved(Some((commit.unwrap_or("c0").into(), diff)));
+        worktree
     }
 
     #[test]
@@ -1703,7 +1800,7 @@ mod tests {
             let requests = rx.try_iter().map(|l| serde_json::from_slice(&l).unwrap());
             requests.collect::<Vec<Request>>()
         };
-        send(&mut model, ServerMessage::Session { session: session(None) });
+        send(&mut model, ServerMessage::Session { session: session() });
         model.open_session(SessionId(3));
         let asked = sent();
         assert!(matches!(asked.last().unwrap().command, Command::ReadConversation { .. }));
@@ -1719,10 +1816,10 @@ mod tests {
         let talk = model.open.as_ref().unwrap().conversation.as_ref().unwrap();
         assert_eq!(talk.entries, [Entry::Agent { text: "ho‹U+202E›la".into() }]);
 
-        send(&mut model, ServerMessage::Session { session: session(Some("c1")) });
+        send(&mut model, ServerMessage::Worktree { worktree: worktree(8, "/r", Some("c1")) });
         let asked = sent();
-        assert!(matches!(asked[0].command, Command::ReadSessionDiff { .. }));
-        model.deliver_session(Delivery::Merge);
+        assert!(matches!(asked[0].command, Command::ReadWorktreeDiff { .. }));
+        model.deliver(DeliveryKind::Merge);
         assert!(sent().is_empty(), "aún no se han visto los cambios");
         let diff = |commit: &str| Reply::Diff {
             commit: commit.into(),
@@ -1730,15 +1827,15 @@ mod tests {
             truncated: false,
         };
         reply(&mut model, asked[0].id, Ok(diff("c1")));
-        send(&mut model, ServerMessage::Session { session: session(Some("c2")) });
+        send(&mut model, ServerMessage::Worktree { worktree: worktree(8, "/r", Some("c2")) });
         let asked = sent();
-        model.deliver_session(Delivery::Merge);
+        model.deliver(DeliveryKind::Merge);
         assert!(sent().is_empty(), "lo visto ya no es lo que hay");
         reply(&mut model, asked[0].id, Ok(diff("c2")));
-        model.deliver_session(Delivery::Merge);
+        model.deliver(DeliveryKind::Merge);
         assert!(matches!(&sent()[0].command, Command::Deliver { commit, .. } if commit == "c2"));
 
-        send(&mut model, ServerMessage::SessionClosed { session: SessionId(3) });
+        send(&mut model, ServerMessage::SessionDeleted { session: SessionId(3) });
         assert_eq!(model.view, View::NewSession);
     }
 
@@ -1747,8 +1844,13 @@ mod tests {
         let (mut model, rx) = model(at_gate("aaa1"));
         let send = |model: &mut Model, m| model.receive(Incoming::Message(m));
         let id = ProjectId(7);
-        let project =
-            Project { id, name: "Pa\u{202e}gos".into(), repo: "/r".into(), created_at: 0 };
+        let project = Project {
+            id,
+            name: "Pa\u{202e}gos".into(),
+            repo: "/r".into(),
+            created_at: 0,
+            defaults: Default::default(),
+        };
         rx.try_iter().for_each(drop);
         model.show(View::NewProject);
         model.create_project("Pagos".into(), "/r".into());
@@ -1758,16 +1860,20 @@ mod tests {
         assert_eq!((model.view, &model.creating), (View::Project(id), &Create::Created));
         assert_eq!(model.project(id).unwrap().name, "Pa‹U+202E›gos");
 
-        let inside = Session { project: Some(id), ..session(None) };
-        let alone = Session { id: SessionId(4), ..session(None) };
-        for session in [inside, alone] {
+        for worktree in [worktree(8, "/r", None), worktree(9, "/otro", None)] {
+            send(&mut model, ServerMessage::Worktree { worktree });
+        }
+        let alone = Session { id: SessionId(4), worktree: WorktreeId(9), ..session() };
+        let old = Session { id: SessionId(5), archived: true, ..session() };
+        for session in [session(), alone, old] {
             send(&mut model, ServerMessage::Session { session });
         }
+        assert_eq!(model.archived_of(Some(id)).map(|s| s.id.0).collect::<Vec<_>>(), [5]);
         let ids = |project| model.sessions_of(project).map(|s| s.id.0).collect::<Vec<_>>();
         assert_eq!((ids(Some(id)), ids(None)), (vec![3], vec![4]));
         model.open_session(SessionId(3));
-        send(&mut model, ServerMessage::SessionClosed { session: SessionId(3) });
-        assert_eq!(model.view, View::Project(id), "al cerrarla se vuelve a su proyecto");
+        send(&mut model, ServerMessage::SessionDeleted { session: SessionId(3) });
+        assert_eq!(model.view, View::Project(id), "al borrarla se vuelve a su proyecto");
         send(&mut model, ServerMessage::ProjectRemoved { project: id });
         assert_eq!(model.view, View::Home);
     }
@@ -1776,13 +1882,13 @@ mod tests {
     fn a_message_cut_by_the_connection_is_kept_until_it_is_known_to_have_arrived() {
         for arrives in [false, true] {
             let (mut model, _rx) = model(at_gate("aaa1"));
-            model.receive(Incoming::Message(ServerMessage::Session { session: session(None) }));
+            model.receive(Incoming::Message(ServerMessage::Session { session: session() }));
             let id = SessionId(3);
             let person = |text: &str| Entry::Person { text: text.into() };
             let read = |model: &mut Model, entries: Vec<Entry>| {
                 let ask = |p: &Pending| matches!(p, Pending::Conversation { .. });
                 let asked = model.pending.iter().find(|(_, p)| ask(p)).unwrap();
-                let conversation = Conversation { entries: entries.into(), forgotten: 0 };
+                let conversation = Conversation { entries: entries.into(), ..Default::default() };
                 let result = Ok(Reply::Conversation { conversation });
                 let reply = ServerMessage::Reply { id: *asked.0, result };
                 model.receive(Incoming::Message(reply));

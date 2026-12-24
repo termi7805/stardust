@@ -783,6 +783,22 @@ impl Repo {
     }
 
     pub async fn remove(&self, path: &Path, branch: &str) -> Result<()> {
+        let (path, tip) = self.remove_folder(path, branch).await?;
+        if tip.is_some() {
+            self.set_branch(&path, branch, None, tip.as_deref()).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn retire(&self, path: &Path, branch: &str) -> Result<()> {
+        self.remove_folder(path, branch).await.map(|_| ())
+    }
+
+    pub async fn person(&self) -> Option<String> {
+        self.git(&["config", "user.name"]).await.ok().filter(|name| !name.is_empty())
+    }
+
+    async fn remove_folder(&self, path: &Path, branch: &str) -> Result<(PathBuf, Option<String>)> {
         check_name(branch)?;
         ensure!(branch != self.base_branch, "la rama de un nodo no puede ser la rama base");
         let path = normalize(path)?;
@@ -812,10 +828,7 @@ impl Repo {
             cmd.args(["worktree", "remove", "--force", "--force"]).arg(&path);
             output(&mut cmd).await?.ok("eliminar el worktree")?;
         }
-        if tip.is_some() {
-            self.set_branch(&path, branch, None, tip.as_deref()).await?;
-        }
-        Ok(())
+        Ok((path, tip))
     }
 
     async fn checkout_of(&self, branch: &str) -> Result<Option<(PathBuf, PathBuf)>> {

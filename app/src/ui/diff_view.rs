@@ -4,7 +4,7 @@ use gpui::{
     Context, Div, Entity, FontWeight, ScrollStrategy, UniformListScrollHandle, Window, div, font,
     prelude::*, px, uniform_list,
 };
-use stardust_core::{Delivery, NodeKind};
+use stardust_core::{DeliveryKind, NodeKind};
 
 use super::{act, input::TextInput, phases::*, shell::center_width, watch, widgets::*};
 use crate::{
@@ -26,7 +26,7 @@ pub struct DiffView {
 
 impl DiffView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        let mask = Changes::DIFF | Changes::VIEW | Changes::STATUS | Changes::WORKFLOWS;
+        let mask = Changes::DIFF | Changes::VIEW | Changes::STATUS | Changes::JOBS;
         watch(&model, mask, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
             if changes.intersects(Changes::VIEW) {
@@ -74,10 +74,10 @@ impl DiffView {
         let repo = wf.spec.repo.display();
         let commit = node.commit.as_deref().map_or("—", short_commit);
         let effect = match delivery {
-            Some(Delivery::Merge) => {
+            Some(DeliveryKind::Merge) => {
                 format!("Se fusionará en la rama «{branch}» de {repo}.")
             }
-            Some(Delivery::PullRequest) => format!(
+            Some(DeliveryKind::PullRequest) => format!(
                 "Se subirá una rama a GitHub y se abrirá un PR en borrador contra «{branch}»."
             ),
             None => "El job continuará con la fase siguiente; todavía no se entrega nada.".into(),
@@ -93,10 +93,10 @@ impl DiffView {
         let ready = matches!(approval, Approval::Ready { .. });
         let label = match (&approval, delivery) {
             (Approval::Sent, _) => "Aprobando…".to_owned(),
-            (_, Some(Delivery::Merge)) => {
+            (_, Some(DeliveryKind::Merge)) => {
                 format!("Aprobar y fusionar en {}", ellipsis(branch, 28))
             }
-            (_, Some(Delivery::PullRequest)) => "Aprobar y abrir PR en borrador".to_owned(),
+            (_, Some(DeliveryKind::PullRequest)) => "Aprobar y abrir PR en borrador".to_owned(),
             (_, None) => "Aprobar y continuar".to_owned(),
         };
         let key = (wf.id, node.spec.id.clone());

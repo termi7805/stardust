@@ -48,7 +48,7 @@ impl AnswerForm {
         questions: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        watch(&model, Changes::WORKFLOWS | Changes::STATUS, cx);
+        watch(&model, Changes::JOBS | Changes::STATUS, cx);
         let field = |q| (q, cx.new(|cx| TextInput::new("Tu respuesta…", 2, cx)));
         Self { model, node, fields: questions.into_iter().map(field).collect(), incomplete: false }
     }

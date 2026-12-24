@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use serde_json::{Value, json};
+use stardust_core::DeliveryState;
 use tokio::{process::Command, time::timeout};
 
 use crate::{git, text};
@@ -44,6 +45,22 @@ pub async fn read_issue_with(gh: &Path, repo: &Path, number: u64) -> Result<Issu
         title: text::one_line(field("title"), MAX_TITLE),
         body: text::truncate(text::reveal(&field("body").replace("\r\n", "\n")), MAX_BODY),
         url,
+    })
+}
+
+pub async fn pull_request_state(repo: &Path, url: &str) -> Result<DeliveryState> {
+    pull_request_state_with(Path::new("gh"), repo, url).await
+}
+
+pub async fn pull_request_state_with(gh: &Path, repo: &Path, url: &str) -> Result<DeliveryState> {
+    let number = url.rsplit_once("/pull/").and_then(|(_, n)| n.parse::<u64>().ok());
+    let path = format!("pulls/{}", number.context("no es la dirección de un pull request")?);
+    let pull = Origin::of(gh, repo).await?.api("GET", &path, None).await?;
+    Ok(match (pull["merged"].as_bool(), pull["state"].as_str()) {
+        (Some(true), _) => DeliveryState::Merged,
+        (_, Some("open")) => DeliveryState::Open,
+        (_, Some("closed")) => DeliveryState::Closed,
+        _ => bail!("respuesta inesperada de GitHub"),
     })
 }
 

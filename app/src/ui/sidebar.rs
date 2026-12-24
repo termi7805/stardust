@@ -1,5 +1,5 @@
 use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
-use stardust_core::{Project, Session, Workflow};
+use stardust_core::{Job, Project, Session};
 
 use super::{NewProject, NewSession, ShowHome, ShowSettings, ShowWork, act, watch, widgets::*};
 use crate::{
@@ -43,11 +43,7 @@ fn place(
 
 impl Sidebar {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(
-            &model,
-            Changes::WORKFLOWS | Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW,
-            cx,
-        );
+        watch(&model, Changes::JOBS | Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW, cx);
         Self { model }
     }
 
@@ -86,10 +82,10 @@ impl Sidebar {
             .children(sessions.map(|s| s.ml(px(18.))))
     }
 
-    fn job(&self, wf: &Workflow, color: Rgba, active: bool) -> Stateful<Div> {
+    fn job(&self, wf: &Job, color: Rgba, active: bool) -> Stateful<Div> {
         let (model, id) = (self.model.clone(), wf.id);
         row(("job", id.0), active)
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_workflow(id)))
+            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_job(id)))
             .child(dot(color))
             .child(
                 div()
@@ -120,13 +116,13 @@ impl Render for Sidebar {
             .child(section("Proyectos"))
             .child(add);
         let open = matches!(model.view, View::Job(_) | View::Graph);
-        let active = |wf: &Workflow| open && model.active == Some(wf.id);
+        let active = |wf: &Job| open && model.active == Some(wf.id);
         let groups = model.groups();
-        let needs = groups.needs.iter().map(|(w, _)| (*w, workflow_color(w))).collect();
-        let running = groups.running.iter().map(|w| (*w, workflow_color(w))).collect();
+        let needs = groups.needs.iter().map(|(w, _)| (*w, job_color(w))).collect();
+        let running = groups.running.iter().map(|w| (*w, job_color(w))).collect();
         let done = groups.done.iter().take(MAX_DONE);
         let done = done.map(|w| (*w, COLOR_SEMANTIC_VERIFIED)).collect();
-        let sections: [(&str, Vec<(&Workflow, Rgba)>); 3] =
+        let sections: [(&str, Vec<(&Job, Rgba)>); 3] =
             [("Te necesita", needs), ("En marcha", running), ("Terminados", done)];
         let sections = sections.into_iter().filter(|(_, jobs)| !jobs.is_empty());
         div()

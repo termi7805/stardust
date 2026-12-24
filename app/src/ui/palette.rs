@@ -4,7 +4,7 @@ use gpui::{
     Action, Context, Entity, EventEmitter, Focusable, ScrollStrategy, UniformListScrollHandle,
     Window, div, prelude::*, px, uniform_list,
 };
-use stardust_core::{ProjectId, SessionId, WorkflowId};
+use stardust_core::{JobId, ProjectId, SessionId};
 
 use super::{
     Confirm, NewProject, NewSession, SelectDown, SelectUp, ShowGraph, ShowHome, ShowSettings,
@@ -27,7 +27,7 @@ enum Target {
     ToggleRunning,
     Project(ProjectId),
     Session(SessionId),
-    Workflow(WorkflowId),
+    Job(JobId),
     Node(NodeKey),
 }
 
@@ -89,7 +89,7 @@ impl Palette {
             Target::ToggleRunning => act(&self.model, cx, Model::toggle_running),
             Target::Project(id) => act(&self.model, cx, |m| m.show(View::Project(*id))),
             Target::Session(id) => act(&self.model, cx, |m| m.open_session(*id)),
-            Target::Workflow(id) => act(&self.model, cx, |m| m.open_workflow(*id)),
+            Target::Job(id) => act(&self.model, cx, |m| m.open_job(*id)),
             Target::Node(key) => act(&self.model, cx, |m| m.open_node(key.clone(), Tab::Summary)),
         }
         cx.emit(Picked(action));
@@ -140,14 +140,14 @@ fn items(model: &Model) -> Vec<Item> {
         color: session_look(s).1,
         target: Target::Session(s.id),
     }));
-    items.extend(model.workflows.iter().map(|w| Item {
+    items.extend(model.jobs.iter().map(|w| Item {
         label: w.spec.name.clone(),
         hint: "Job",
         icon: None,
-        color: workflow_color(w),
-        target: Target::Workflow(w.id),
+        color: job_color(w),
+        target: Target::Job(w.id),
     }));
-    items.extend(model.workflows.iter().flat_map(|w| {
+    items.extend(model.jobs.iter().flat_map(|w| {
         w.nodes.iter().map(|n| Item {
             label: format!("{} › {}", w.spec.name, n.spec.name),
             hint: node_label(n),

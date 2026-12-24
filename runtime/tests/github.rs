@@ -5,7 +5,9 @@ use std::{
     process::Command,
 };
 
-use stardust_runtime::github::{PullRequest, open_pull_request_with, read_issue_with};
+use stardust_runtime::github::{
+    PullRequest, open_pull_request_with, pull_request_state_with, read_issue_with,
+};
 use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -209,4 +211,23 @@ async fn reads_issues_as_untrusted_text() {
     assert!(read(3).await.is_err());
     fs::remove_file(&f.gh).unwrap();
     assert!(format!("{:#}", read(3).await.unwrap_err()).contains("gh auth login"));
+}
+
+#[tokio::test]
+async fn follows_pull_requests() {
+    use stardust_core::DeliveryState::*;
+    let f = Fixture::new();
+    let url = "https://github.com/ana/x/pull/7";
+    let read = async |url| pull_request_state_with(&f.gh, &f.root, url).await;
+    for (answer, state) in [
+        (r#"{"state":"open","merged":false}"#, Open),
+        (r#"{"state":"closed","merged":true}"#, Merged),
+        (r#"{"state":"closed","merged":false}"#, Closed),
+    ] {
+        f.gh(answer, "");
+        assert_eq!(read(url).await.unwrap(), state);
+    }
+    assert!(f.read("llamadas").contains("--method GET repos/ana/x/pulls/7"));
+    f.gh("{}", "");
+    assert!(read(url).await.is_err() && read("https://github.com/ana/x").await.is_err());
 }

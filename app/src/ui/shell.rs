@@ -123,11 +123,13 @@ impl Root {
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
         let from = self.model.read(cx).view;
+        let place = act(&self.model, cx, |m| m.place.take());
         act(&self.model, cx, |m| {
             m.read_backends();
             m.show(View::NewSession)
         });
         self.start.update(cx, |start, cx| match from {
+            _ if place.is_some() => start.choose_worktree(place, window, cx),
             View::Project(id) => start.choose_project(id, window, cx),
             _ => start.enter(window, cx),
         });

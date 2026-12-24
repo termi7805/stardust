@@ -5,6 +5,7 @@ mod dag;
 mod diff_view;
 mod discard;
 mod dock;
+mod folder_picker;
 mod home;
 mod input;
 mod job;

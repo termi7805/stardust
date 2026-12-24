@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use stardust_core::{
-    DiffStat, GithubRepo,
+    DeliveryState, DiffStat, GithubRepo,
     protocol::{BackendInfo, Branch, CloneStage, ModelInfo},
 };
 use stardust_runtime::{
@@ -82,7 +82,10 @@ pub trait Backend: 'static {
         message: &str,
     ) -> Result<String>;
     async fn open_pull_request(&self, target: &Target, request: PullRequest<'_>) -> Result<String>;
+    async fn pull_request_state(&self, target: &Target, url: &str) -> Result<DeliveryState>;
+    async fn person(&self, target: &Target) -> Option<String>;
     async fn remove(&self, target: &Target, path: &Path, branch: &str) -> Result<()>;
+    async fn retire(&self, target: &Target, path: &Path, branch: &str) -> Result<()>;
     async fn read_log(&self, path: &Path, start: u64, count: u32) -> Result<Vec<String>>;
     async fn backends(&self) -> Vec<BackendInfo>;
     async fn models(&self, backend: stardust_core::Backend) -> Result<Vec<ModelInfo>>;
@@ -229,6 +232,20 @@ impl Backend for RealBackend {
 
     async fn open_pull_request(&self, target: &Target, request: PullRequest<'_>) -> Result<String> {
         github::open_pull_request(&target.repo, request).await
+    }
+
+    async fn pull_request_state(&self, target: &Target, url: &str) -> Result<DeliveryState> {
+        github::pull_request_state(&target.repo, url).await
+    }
+
+    async fn person(&self, target: &Target) -> Option<String> {
+        open(target).await.ok()?.person().await
+    }
+
+    async fn retire(&self, target: &Target, path: &Path, branch: &str) -> Result<()> {
+        let lock = self.lock(target);
+        let _guard = lock.lock().await;
+        open(target).await?.retire(path, branch).await
     }
 
     async fn remove(&self, target: &Target, path: &Path, branch: &str) -> Result<()> {

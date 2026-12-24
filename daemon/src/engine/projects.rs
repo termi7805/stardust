@@ -1,4 +1,4 @@
-use stardust_core::{Place, Project, ProjectId};
+use stardust_core::{Place, Project, ProjectDefaults, ProjectId};
 use stardust_runtime::git::OWN;
 
 use super::*;
@@ -46,7 +46,7 @@ impl<B: Backend> Engine<B> {
     }
 
     pub(super) fn ensure_new_project(&self, repo: &Path) -> Result<()> {
-        if let Some(same) = self.projects.values().find(|p| p.repo == repo) {
+        if let Some(same) = self.projects.values().find(|p| p.owns(repo)) {
             bail!("esa carpeta ya es del proyecto «{}»", same.name);
         }
         if self.projects.len() >= MAX_PROJECTS {
@@ -55,10 +55,19 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    pub(super) fn rename_project(&mut self, id: ProjectId, name: &str) -> Result<()> {
+    pub(super) fn update_project(
+        &mut self,
+        id: ProjectId,
+        name: &str,
+        defaults: ProjectDefaults,
+    ) -> Result<()> {
         let mut project = self.project(id)?.clone();
         project.name = project_name(name)?;
-        self.store.rename_project(id, &project.name)?;
+        if !defaults.valid() {
+            bail!("la preparación, la comprobación o el modelo no son válidos");
+        }
+        project.defaults = defaults;
+        self.store.update_project(&project)?;
         self.projects.insert(id, project.clone());
         self.broadcast(|| ServerMessage::Project { project });
         Ok(())
@@ -68,7 +77,6 @@ impl<B: Backend> Engine<B> {
         self.project(id)?;
         self.store.remove_project(id)?;
         self.projects.remove(&id);
-        self.release_sessions();
         self.broadcast(|| ServerMessage::ProjectRemoved { project: id });
         Ok(())
     }
@@ -79,7 +87,7 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn read_branches(&self, respond: Responder, place: Place) {
         let repo = match self.repo_of(place) {
-            Ok((_, repo)) => repo,
+            Ok(repo) => repo,
             Err(e) => return respond.send(Err(format!("{e:#}"))),
         };
         let backend = self.backend.clone();
@@ -94,10 +102,14 @@ impl<B: Backend> Engine<B> {
         });
     }
 
-    pub(super) fn repo_of(&self, place: Place) -> Result<(Option<ProjectId>, PathBuf)> {
+    pub(super) fn repo_of(&self, place: Place) -> Result<PathBuf> {
         Ok(match place {
-            Place::Project { project } => (Some(project), self.project(project)?.repo.clone()),
-            Place::Folder { repo } => (None, repo),
+            Place::Project { project } => self.project(project)?.repo.clone(),
+            Place::Folder { repo } => repo,
+            Place::Worktree { worktree } => {
+                let found = self.worktrees.get(worktree);
+                found.with_context(|| format!("no existe el worktree {worktree}"))?.repo.clone()
+            }
         })
     }
 }

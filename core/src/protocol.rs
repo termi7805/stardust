@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Access, Backend, Conversation, Delivery, Engine, Event, NodeId, Place, Project, ProjectId,
-    Session, SessionId, Update, Workflow, WorkflowId, WorkflowSpec,
+    Access, Backend, Conversation, DeliveryKind, Engine, Event, Job, JobId, JobSpec, NodeId, Place,
+    Project, ProjectDefaults, ProjectId, Session, SessionId, Update, Worktree, WorktreeId,
 };
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -25,33 +25,36 @@ pub struct Request {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
     Subscribe,
-    Create { spec: WorkflowSpec },
-    Approve { workflow: WorkflowId, node: NodeId, commit: String },
-    Reject { workflow: WorkflowId, node: NodeId, reason: String },
-    Retry { workflow: WorkflowId, node: NodeId },
-    Cancel { workflow: WorkflowId },
-    Discard { workflow: WorkflowId },
+    Create { spec: JobSpec },
+    Approve { job: JobId, node: NodeId, commit: String },
+    Reject { job: JobId, node: NodeId, reason: String },
+    Retry { job: JobId, node: NodeId },
+    Cancel { job: JobId },
+    Discard { job: JobId },
     SetRunning { running: bool },
-    Directive { workflow: WorkflowId, node: NodeId, text: String },
-    Answer { workflow: WorkflowId, node: NodeId, text: String },
+    Directive { job: JobId, node: NodeId, text: String },
+    Answer { job: JobId, node: NodeId, text: String },
     Backends,
     Models { backend: Backend },
     ReadIssue { repo: PathBuf, number: u64 },
-    ReadLog { workflow: WorkflowId, node: NodeId, start: u64, count: u32 },
-    ReadDiff { workflow: WorkflowId, node: NodeId },
+    ReadLog { job: JobId, node: NodeId, start: u64, count: u32 },
+    ReadDiff { job: JobId, node: NodeId },
     CreateProject { name: String, repo: PathBuf },
     CloneProject { name: String, source: String, dest: PathBuf },
     CancelClone { dest: PathBuf },
-    RenameProject { project: ProjectId, name: String },
+    UpdateProject { project: ProjectId, name: String, defaults: ProjectDefaults },
     RemoveProject { project: ProjectId },
     Branches { place: Place },
     OpenSession { place: Place, base: Option<String>, engine: Engine, text: String },
     ReadConversation { session: SessionId },
     Say { session: SessionId, text: String },
     Interrupt { session: SessionId },
-    ReadSessionDiff { session: SessionId },
-    Deliver { session: SessionId, commit: String, delivery: Delivery },
-    CloseSession { session: SessionId },
+    ArchiveSession { session: SessionId, archived: bool },
+    DeleteSession { session: SessionId },
+    ReadWorktreeDiff { worktree: WorktreeId },
+    Deliver { worktree: WorktreeId, commit: String, kind: DeliveryKind },
+    RetireWorktree { worktree: WorktreeId },
+    DiscardWorktree { worktree: WorktreeId },
     Shutdown,
 }
 
@@ -60,14 +63,15 @@ pub enum Command {
 pub enum Reply {
     Done,
     Created {
-        workflow: WorkflowId,
+        job: JobId,
     },
     State {
-        workflows: Vec<Workflow>,
+        jobs: Vec<Job>,
         events: Vec<Event>,
         system: System,
         sessions: Vec<Session>,
         projects: Vec<Project>,
+        worktrees: Vec<Worktree>,
     },
     ProjectCreated {
         project: ProjectId,
@@ -150,13 +154,15 @@ pub struct System {
 pub enum ServerMessage {
     Hello { version: u32 },
     Reply { id: u64, result: Result<Reply, String> },
-    Workflow { workflow: Workflow },
-    Discarded { workflow: WorkflowId },
+    Job { job: Job },
+    Discarded { job: JobId },
     Project { project: Project },
     ProjectRemoved { project: ProjectId },
     Cloning { dest: PathBuf, stage: CloneStage, percent: u8 },
     Session { session: Session },
-    SessionClosed { session: SessionId },
+    SessionDeleted { session: SessionId },
+    Worktree { worktree: Worktree },
+    WorktreeRemoved { worktree: WorktreeId },
     Conversation { session: SessionId, updates: Vec<Update> },
     Event { event: Event },
     System { system: System },
@@ -168,22 +174,19 @@ mod tests {
 
     #[test]
     fn request_format_is_stable() {
-        let json =
-            r#"{"id":7,"command":{"type":"approve","workflow":1,"node":"gate","commit":"abc"}}"#;
+        let json = r#"{"id":7,"command":{"type":"approve","job":1,"node":"gate","commit":"abc"}}"#;
         let req: Request = serde_json::from_str(json).unwrap();
         assert_eq!(serde_json::to_string(&req).unwrap(), json);
     }
 
     #[test]
-    fn workflow_round_trips() {
+    fn job_round_trips() {
         let spec = crate::test_spec();
-        let workflow = Workflow::new(WorkflowId(1), spec, 0).unwrap();
-        let json = serde_json::to_string(&ServerMessage::Workflow { workflow: workflow.clone() });
-        let ServerMessage::Workflow { workflow: back } =
-            serde_json::from_str(&json.unwrap()).unwrap()
-        else {
+        let job = Job::new(JobId(1), spec, 0).unwrap();
+        let json = serde_json::to_string(&ServerMessage::Job { job: job.clone() });
+        let ServerMessage::Job { job: back } = serde_json::from_str(&json.unwrap()).unwrap() else {
             panic!()
         };
-        assert_eq!(back, workflow);
+        assert_eq!(back, job);
     }
 }

@@ -4,7 +4,7 @@ use gpui::{
     Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
     Rgba, ScrollHandle, Stateful, Window, canvas, div, point, prelude::*, px,
 };
-use stardust_core::{EdgeSpec, Node, NodeId, NodeStatus, Workflow};
+use stardust_core::{EdgeSpec, Job, Node, NodeId, NodeStatus};
 
 use super::{act, phases::*, shell::center_width, watch, widgets::*};
 use crate::{
@@ -35,7 +35,7 @@ fn cable_look(from: &Node, to: &Node) -> (f32, Rgba) {
 
 impl Dag {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::WORKFLOWS | Changes::VIEW | Changes::STATUS | Changes::CLOCK, cx);
+        watch(&model, Changes::JOBS | Changes::VIEW | Changes::STATUS | Changes::CLOCK, cx);
         Self { model, moved: HashMap::new(), drag: None, zoom: None, scroll: ScrollHandle::new() }
     }
 
@@ -55,7 +55,7 @@ impl Dag {
         cx.notify();
     }
 
-    fn positions(&self, wf: &Workflow, layout: &Layout) -> Vec<Point<Pixels>> {
+    fn positions(&self, wf: &Job, layout: &Layout) -> Vec<Point<Pixels>> {
         wf.nodes
             .iter()
             .zip(&layout.nodes)
@@ -68,7 +68,7 @@ impl Dag {
 
     fn node(
         &self,
-        wf: &Workflow,
+        wf: &Job,
         node: &Node,
         (at, z): (Point<Pixels>, f32),
         selected: bool,
@@ -195,7 +195,7 @@ impl Render for Dag {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.clone();
         let model = model.read(cx);
-        let Some(wf) = model.active_workflow().cloned() else {
+        let Some(wf) = model.active_job().cloned() else {
             return placeholder("Elige un job para ver su grafo.").into_any_element();
         };
         let selected = model.selected.clone();

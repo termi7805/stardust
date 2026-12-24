@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use stardust_core::{
-    Backend as Tool, Capacity, Delivery, Event, EventKind, Node, NodeId, NodeKind, NodeStatus,
-    Project, ProjectId, StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
+    Backend as Tool, Capacity, DeliveryKind, Event, EventKind, Job, JobId, JobSpec, JobStatus,
+    Node, NodeId, NodeKind, NodeStatus, Project, ProjectId, StepStatus, Subject, ToolStep,
     is_deceptive,
     protocol::{
         BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply, ServerMessage,
@@ -43,10 +43,13 @@ use crate::{
 pub use clones::CloneMsg;
 pub use sessions::SessionMsg;
 use sessions::Sessions;
+pub use worktrees::WorktreeMsg;
+use worktrees::Worktrees;
 
 mod clones;
 mod projects;
 mod sessions;
+mod worktrees;
 
 const NOTIFY_DELAY: Duration = Duration::from_millis(100);
 const SOFT_SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -63,8 +66,8 @@ const MAX_SPEC_BYTES: usize = 256 * 1024;
 const MAX_PROMPT_BYTES: usize = 32 * 1024;
 const MAX_TEXT_BYTES: usize = 4 * 1024;
 const MAX_DIRECTIVES: usize = 12;
-const MAX_WORKFLOW_DIRECTIVES: usize = 64;
-const MAX_ACTIVE_WORKFLOWS: usize = 100;
+const MAX_JOB_DIRECTIVES: usize = 64;
+const MAX_ACTIVE_JOBS: usize = 100;
 const MAX_LOADED_COMPLETED: usize = 100;
 const MAX_SUMMARY_BYTES: usize = 16 * 1024;
 const MAX_STEPS: usize = 200;
@@ -78,12 +81,12 @@ const MAX_RAW_BYTES: usize = MAX_LINE_BYTES / 7;
 const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
 const MAX_STATE_BYTES: usize = MAX_LINE_BYTES * 3 / 4;
 
-pub type Key = (WorkflowId, NodeId);
+pub type Key = (JobId, NodeId);
 
 pub enum Msg {
     Request { respond: Responder, command: Command },
-    Checked { respond: Responder, spec: WorkflowSpec, result: Result<PathBuf> },
-    Pinned { workflow: WorkflowId, result: Result<String> },
+    Checked { respond: Responder, spec: JobSpec, result: Result<PathBuf> },
+    Pinned { job: JobId, result: Result<String> },
     Progress { key: Key, attempt: u32, batch: Batch },
     Finished { key: Key, attempt: u32, result: Result<Finish> },
     Delivered { key: Key, respond: Responder, result: Result<String> },
@@ -92,10 +95,11 @@ pub enum Msg {
     ProjectChecked { respond: Responder, name: String, result: Result<PathBuf> },
     Clone(CloneMsg),
     Session(SessionMsg),
-    Wiped { workflow: WorkflowId, left: Vec<String> },
+    Worktree(WorktreeMsg),
+    Wiped { job: JobId, left: Vec<String> },
 }
 
-struct Job {
+struct Run {
     attempt: u32,
     cancel: CancellationToken,
     path: PathBuf,
@@ -104,7 +108,7 @@ struct Job {
 
 struct Shipment {
     target: Target,
-    delivery: Delivery,
+    kind: DeliveryKind,
     base: String,
     commit: String,
     branch: String,
@@ -118,29 +122,30 @@ pub struct Engine<B> {
     store: Store,
     tx: mpsc::Sender<Msg>,
 
-    records: BTreeMap<WorkflowId, Record>,
+    records: BTreeMap<JobId, Record>,
     projects: BTreeMap<ProjectId, Project>,
     clones: clones::Clones,
     sessions: Sessions,
-    next_workflow: u32,
+    worktrees: Worktrees,
+    next_job: u32,
     next_event: u64,
     recent: VecDeque<Event>,
     running: bool,
     stopping: bool,
 
-    jobs: HashMap<Key, Job>,
-    delivering: HashSet<WorkflowId>,
-    pinning: HashSet<WorkflowId>,
-    discarding: HashMap<WorkflowId, Vec<Responder>>,
+    runs: HashMap<Key, Run>,
+    delivering: HashSet<JobId>,
+    pinning: HashSet<JobId>,
+    discarding: HashMap<JobId, Vec<Responder>>,
     backends: Option<(Instant, Vec<BackendInfo>)>,
     backends_waiting: Vec<Responder>,
     models: HashMap<Tool, (Instant, Vec<ModelInfo>)>,
     models_waiting: HashMap<Tool, Vec<Responder>>,
 
     subscribers: Vec<Outbox>,
-    changed: HashSet<WorkflowId>,
-    unsaved: HashSet<WorkflowId>,
-    unsaved_discards: Vec<WorkflowId>,
+    changed: HashSet<JobId>,
+    unsaved: HashSet<JobId>,
+    unsaved_discards: Vec<JobId>,
     unsaved_events: Vec<Event>,
     urgent: bool,
     waiting_memory: bool,
@@ -160,20 +165,22 @@ impl<B: Backend> Engine<B> {
         let Saved {
             records,
             sessions,
+            worktrees,
             projects,
             events,
             running,
-            next_workflow,
+            next_job,
             next_session,
+            next_worktree,
             next_event,
             warnings,
         } = saved;
-        let mut records: BTreeMap<_, _> = records.into_iter().map(|r| (r.workflow.id, r)).collect();
+        let mut records: BTreeMap<_, _> = records.into_iter().map(|r| (r.job.id, r)).collect();
 
         let completed: Vec<_> = records
             .values()
-            .filter(|r| r.workflow.status() == WorkflowStatus::Completed && !r.discarding)
-            .map(|r| r.workflow.id)
+            .filter(|r| r.job.status() == JobStatus::Completed && !r.discarding)
+            .map(|r| r.job.id)
             .collect();
         for id in completed.iter().rev().skip(MAX_LOADED_COMPLETED) {
             records.remove(id);
@@ -188,12 +195,13 @@ impl<B: Backend> Engine<B> {
             projects: projects.into_iter().map(|p| (p.id, p)).collect(),
             clones: HashMap::new(),
             sessions: Sessions::new(sessions, next_session),
-            next_workflow,
+            worktrees: Worktrees::new(worktrees, next_worktree),
+            next_job,
             next_event,
             recent: events.into(),
             running,
             stopping: false,
-            jobs: HashMap::new(),
+            runs: HashMap::new(),
             delivering: HashSet::new(),
             pinning: HashSet::new(),
             discarding: HashMap::new(),
@@ -212,11 +220,9 @@ impl<B: Backend> Engine<B> {
             save_at: None,
             tick_at: None,
         };
-        engine.release_sessions();
-        engine.place_sessions();
         for warning in warnings {
             eprintln!("stardustd: {warning}");
-            engine.event(None, None, EventKind::Fault, &warning);
+            engine.event(Subject::System, EventKind::Fault, &warning);
         }
         let ids: Vec<_> = engine.records.keys().copied().collect();
         for id in ids {
@@ -227,7 +233,10 @@ impl<B: Backend> Engine<B> {
             } else {
                 engine.clean_up(id);
             }
+            engine.job_worktree(id);
         }
+        engine.worktrees.keep_jobs(|job| engine.records.contains_key(&job));
+        engine.tidy_all();
         engine
     }
 
@@ -247,8 +256,8 @@ impl<B: Backend> Engine<B> {
     }
 
     async fn shut_down(mut self, mut rx: mpsc::Receiver<Msg>) {
-        for job in self.jobs.values() {
-            job.cancel.cancel();
+        for run in self.runs.values() {
+            run.cancel.cancel();
         }
         for clone in self.clones.values() {
             clone.cancel();
@@ -260,11 +269,12 @@ impl<B: Backend> Engine<B> {
         }
         self.settle();
         let limit = Instant::now() + SHUTDOWN_LIMIT;
-        while !(self.jobs.is_empty()
+        while !(self.runs.is_empty()
             && self.delivering.is_empty()
             && self.discarding.is_empty()
             && self.clones.is_empty()
-            && !self.sessions.busy())
+            && !self.sessions.busy()
+            && !self.worktrees.busy())
         {
             match timeout_at(limit, rx.recv()).await {
                 Ok(Some(msg)) => self.handle(msg),
@@ -295,6 +305,7 @@ impl<B: Backend> Engine<B> {
         if due(self.tick_at) {
             self.tick_at = None;
             self.subscribers.retain(Outbox::is_open);
+            self.follow_deliveries();
             self.urgent |= self.waiting_memory;
             self.notify_at.get_or_insert(now);
         }
@@ -314,9 +325,9 @@ impl<B: Backend> Engine<B> {
                     spec.repo = repo;
                     self.create(spec).map_err(|e| format!("{e:#}"))
                 });
-                respond.send(created.map(|workflow| Reply::Created { workflow }));
+                respond.send(created.map(|job| Reply::Created { job }));
             }
-            Msg::Pinned { workflow, result } => self.pinned(workflow, result),
+            Msg::Pinned { job, result } => self.pinned(job, result),
             Msg::Progress { key, attempt, batch } => self.progress(&key, attempt, batch),
             Msg::Finished { key, attempt, result } => self.finished(key, attempt, result),
             Msg::Delivered { key, respond, result } => self.delivered(key, respond, result),
@@ -341,7 +352,8 @@ impl<B: Backend> Engine<B> {
             }
             Msg::Clone(msg) => self.clone_msg(msg),
             Msg::Session(msg) => self.session_msg(msg),
-            Msg::Wiped { workflow, left } => self.discarded(workflow, &left),
+            Msg::Worktree(msg) => self.worktree_msg(msg),
+            Msg::Wiped { job, left } => self.discarded(job, &left),
         }
     }
 
@@ -356,18 +368,19 @@ impl<B: Backend> Engine<B> {
                     && !self.subscribers.iter().any(|s| s.same(outbox))
                 {
                     self.subscribers.push(outbox.clone());
+                    self.follow_deliveries();
                 }
                 return respond.send(Ok(state));
             }
             Command::Create { spec } => return self.check(respond, spec),
-            Command::Approve { workflow, node, commit } => {
-                return self.approve(respond, workflow, node, &commit);
+            Command::Approve { job, node, commit } => {
+                return self.approve(respond, job, node, &commit);
             }
-            Command::ReadLog { workflow, node, start, count } => {
-                return self.read_log(respond, workflow, node, start, count);
+            Command::ReadLog { job, node, start, count } => {
+                return self.read_log(respond, job, node, start, count);
             }
-            Command::ReadDiff { workflow, node } => return self.read_diff(respond, workflow, node),
-            Command::Discard { workflow } => return self.discard(respond, workflow),
+            Command::ReadDiff { job, node } => return self.read_diff(respond, job, node),
+            Command::Discard { job } => return self.discard(respond, job),
             Command::Backends => return self.list_backends(respond),
             Command::Models { backend } => return self.list_models(respond, backend),
             Command::ReadIssue { repo, number } => return self.read_issue(respond, repo, number),
@@ -381,30 +394,41 @@ impl<B: Backend> Engine<B> {
             Command::OpenSession { place, base, engine, text } => {
                 return self.open_session(respond, (place, base), engine, text);
             }
-            Command::ReadSessionDiff { session } => return self.session_diff(respond, session),
-            Command::Deliver { session, commit, delivery } => {
-                return self.deliver_session(respond, session, &commit, delivery);
+            Command::ReadWorktreeDiff { worktree } => return self.worktree_diff(respond, worktree),
+            Command::Deliver { worktree, commit, kind } => {
+                return self.deliver_worktree(respond, worktree, &commit, kind);
             }
-            Command::CloseSession { session } => return self.close_session(respond, session),
+            Command::RetireWorktree { worktree } => {
+                return self.retire_worktree(respond, worktree, false);
+            }
+            Command::DiscardWorktree { worktree } => {
+                return self.retire_worktree(respond, worktree, true);
+            }
+            Command::DeleteSession { session } => return self.delete_session(respond, session),
+            Command::ArchiveSession { session, archived } => {
+                self.archive_session(session, archived)
+            }
             Command::ReadConversation { session } => {
                 let reply = self.conversation(session).map_err(|e| format!("{e:#}"));
                 return respond.send(reply);
             }
             Command::CancelClone { dest } => self.cancel_clone(&dest),
-            Command::RenameProject { project, name } => self.rename_project(project, &name),
+            Command::UpdateProject { project, name, defaults } => {
+                self.update_project(project, &name, defaults)
+            }
             Command::RemoveProject { project } => self.remove_project(project),
             Command::Say { session, text } => self.say(session, text),
             Command::Interrupt { session } => self.interrupt(session),
-            Command::Answer { workflow, node, text } => self.answer(workflow, node, text),
-            Command::Reject { workflow, node, reason } => self.reject(workflow, node, reason),
-            Command::Retry { workflow, node } => self.retry(workflow, node),
-            Command::Cancel { workflow } => self.cancel(workflow),
-            Command::Directive { workflow, node, text } => self.directive(workflow, node, text),
+            Command::Answer { job, node, text } => self.answer(job, node, text),
+            Command::Reject { job, node, reason } => self.reject(job, node, reason),
+            Command::Retry { job, node } => self.retry(job, node),
+            Command::Cancel { job } => self.cancel(job),
+            Command::Directive { job, node, text } => self.directive(job, node, text),
             Command::SetRunning { running } => {
                 if self.running != running {
                     self.running = running;
                     let text = if running { "ejecución reanudada" } else { "ejecución en pausa" };
-                    self.event(None, None, EventKind::System, text);
+                    self.event(Subject::System, EventKind::System, text);
                     self.urgent = true;
                 }
                 Ok(())
@@ -417,7 +441,7 @@ impl<B: Backend> Engine<B> {
         respond.send(done.map(|()| Reply::Done).map_err(|e| format!("{e:#}")));
     }
 
-    fn check(&self, respond: Responder, spec: WorkflowSpec) {
+    fn check(&self, respond: Responder, spec: JobSpec) {
         if let Err(e) = check_limits(&spec) {
             return respond.send(Err(format!("{e:#}")));
         }
@@ -495,20 +519,20 @@ impl<B: Backend> Engine<B> {
         });
     }
 
-    fn create(&mut self, spec: WorkflowSpec) -> Result<WorkflowId> {
-        let active = |r: &&Record| r.workflow.status() != WorkflowStatus::Completed;
-        if self.records.values().filter(active).count() >= MAX_ACTIVE_WORKFLOWS {
-            bail!("hay demasiados workflows sin terminar");
+    fn create(&mut self, spec: JobSpec) -> Result<JobId> {
+        let active = |r: &&Record| r.job.status() != JobStatus::Completed;
+        if self.records.values().filter(active).count() >= MAX_ACTIVE_JOBS {
+            bail!("hay demasiados jobs sin terminar");
         }
-        while self.worktrees(WorkflowId(self.next_workflow)).exists() {
-            self.next_workflow += 1;
+        while self.worktrees(JobId(self.next_job)).exists() {
+            self.next_job += 1;
         }
-        let id = WorkflowId(self.next_workflow);
-        let workflow = Workflow::new(id, spec, now_ms())?;
-        self.next_workflow += 1;
-        let name = workflow.spec.name.clone();
+        let id = JobId(self.next_job);
+        let job = Job::new(id, spec, now_ms())?;
+        self.next_job += 1;
+        let name = job.spec.name.clone();
         let record = Record {
-            workflow,
+            job,
             base: None,
             node_bases: BTreeMap::new(),
             logs: BTreeMap::new(),
@@ -516,12 +540,12 @@ impl<B: Backend> Engine<B> {
             discarding: false,
         };
         self.records.insert(id, record);
-        self.event(Some(id), None, EventKind::Spawn, &format!("workflow creado: {name}"));
+        self.event(id, EventKind::Spawn, &format!("job creado: {name}"));
         self.touch(id);
         Ok(id)
     }
 
-    fn approve(&mut self, respond: Responder, id: WorkflowId, node: NodeId, seen: &str) {
+    fn approve(&mut self, respond: Responder, id: JobId, node: NodeId, seen: &str) {
         match self.try_approve(id, &node, seen) {
             Err(e) => respond.send(Err(format!("{e:#}"))),
             Ok(None) => respond.send(Ok(Reply::Done)),
@@ -537,15 +561,10 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    fn try_approve(
-        &mut self,
-        id: WorkflowId,
-        node: &NodeId,
-        seen: &str,
-    ) -> Result<Option<Shipment>> {
+    fn try_approve(&mut self, id: JobId, node: &NodeId, seen: &str) -> Result<Option<Shipment>> {
         self.ensure_free(id)?;
         let record = self.record(id)?;
-        let wf = &mut record.workflow;
+        let wf = &mut record.job;
         let gate = wf.node(node)?;
         if gate.status != NodeStatus::Checkpoint {
             bail!("{node} no está esperando aprobación");
@@ -555,15 +574,15 @@ impl<B: Backend> Engine<B> {
         }
         if wf.delivers_on_approve(node) {
             let (title, body) = match wf.spec.delivery {
-                Delivery::Merge => {
+                DeliveryKind::Merge => {
                     (format!("Merge {id}: {}", visible_line(&wf.spec.name)), String::new())
                 }
-                Delivery::PullRequest => (delivery::title(wf), delivery::body(wf, node)),
+                DeliveryKind::PullRequest => (delivery::title(wf), delivery::body(wf, node)),
             };
             return Ok(Some(Shipment {
                 target: target(wf),
-                delivery: wf.spec.delivery,
-                base: record.base.clone().context("el workflow no tiene commit de partida")?,
+                kind: wf.spec.delivery,
+                base: record.base.clone().context("el job no tiene commit de partida")?,
                 commit: seen.to_owned(),
                 branch: delivery::branch(id, &wf.spec.name),
                 title,
@@ -571,7 +590,7 @@ impl<B: Backend> Engine<B> {
             }));
         }
         wf.approve(node, now_ms())?;
-        self.event(Some(id), Some(node), EventKind::Gate, "aprobado");
+        self.event((id, node), EventKind::Gate, "aprobado");
         self.touch(id);
         Ok(None)
     }
@@ -579,49 +598,49 @@ impl<B: Backend> Engine<B> {
     fn delivered(&mut self, (id, node): Key, respond: Responder, result: Result<String>) {
         self.delivering.remove(&id);
         let result = result.and_then(|what| {
-            let wf = &mut self.record(id)?.workflow;
+            let wf = &mut self.record(id)?.job;
             wf.approve(&node, now_ms())?;
             let what = clip(&visible_line(&what), 500);
             wf.delivered = Some(what.clone());
             Ok(match wf.spec.delivery {
-                Delivery::Merge => format!("fusionado en {}: {what}", wf.spec.base_branch),
-                Delivery::PullRequest => format!("pull request abierto: {what}"),
+                DeliveryKind::Merge => format!("fusionado en {}: {what}", wf.spec.base_branch),
+                DeliveryKind::PullRequest => format!("pull request abierto: {what}"),
             })
         });
         match result {
             Ok(text) => {
-                self.event(Some(id), Some(&node), EventKind::Merged, &text);
+                self.event((id, &node), EventKind::Merged, &text);
                 self.touch(id);
                 self.clean_up(id);
                 respond.send(Ok(Reply::Done));
             }
             Err(e) => {
                 let text = clip(&format!("no se pudo entregar: {e:#}"), MAX_TEXT_BYTES);
-                self.event(Some(id), Some(&node), EventKind::Fault, &text);
+                self.event((id, &node), EventKind::Fault, &text);
                 self.touch(id);
                 respond.send(Err(text));
             }
         }
     }
 
-    fn reject(&mut self, id: WorkflowId, node: NodeId, reason: String) -> Result<()> {
+    fn reject(&mut self, id: JobId, node: NodeId, reason: String) -> Result<()> {
         check_text(&reason)?;
         self.ensure_free(id)?;
-        self.record(id)?.workflow.reject(&node, reason.clone(), now_ms())?;
-        self.event(Some(id), Some(&node), EventKind::Gate, &format!("rechazado: {reason}"));
+        self.record(id)?.job.reject(&node, reason.clone(), now_ms())?;
+        self.event((id, &node), EventKind::Gate, &format!("rechazado: {reason}"));
         self.touch(id);
         Ok(())
     }
 
-    fn retry(&mut self, id: WorkflowId, node: NodeId) -> Result<()> {
+    fn retry(&mut self, id: JobId, node: NodeId) -> Result<()> {
         self.requeue(id, &node)?;
-        self.event(Some(id), Some(&node), EventKind::Retry, "de nuevo en cola");
+        self.event((id, &node), EventKind::Retry, "de nuevo en cola");
         Ok(())
     }
 
-    fn answer(&mut self, id: WorkflowId, node: NodeId, text: String) -> Result<()> {
+    fn answer(&mut self, id: JobId, node: NodeId, text: String) -> Result<()> {
         check_text(&text)?;
-        let n = self.record(id)?.workflow.node(&node)?;
+        let n = self.record(id)?.job.node(&node)?;
         if n.status != NodeStatus::Failed || n.questions.is_empty() {
             bail!("{node} no tiene preguntas pendientes");
         }
@@ -631,26 +650,26 @@ impl<B: Backend> Engine<B> {
         let asked = record.asked.entry(node.clone()).or_default();
         asked.push(questions);
         keep_last(asked, MAX_DIRECTIVES);
-        let directives = &mut record.workflow.node_mut(&node)?.directives;
+        let directives = &mut record.job.node_mut(&node)?.directives;
         directives.push(format!("Respuesta a tus preguntas: {text}"));
         keep_last(directives, MAX_DIRECTIVES);
-        self.event(Some(id), Some(&node), EventKind::Directive, &format!("respuesta: {text}"));
+        self.event((id, &node), EventKind::Directive, &format!("respuesta: {text}"));
         Ok(())
     }
 
-    fn requeue(&mut self, id: WorkflowId, node: &NodeId) -> Result<()> {
+    fn requeue(&mut self, id: JobId, node: &NodeId) -> Result<()> {
         self.ensure_free(id)?;
         let record = self.record(id)?;
         let rejections: Vec<_> = record
-            .workflow
+            .job
             .nodes
             .iter()
             .filter(|n| n.spec.kind == NodeKind::Gate && n.status == NodeStatus::Failed)
             .filter(|n| n.commit.is_some())
             .filter_map(|n| Some((n.spec.id.clone(), n.error.clone()?)))
             .collect();
-        let affected = record.workflow.retry(node)?;
-        let target = record.workflow.node_mut(node)?;
+        let affected = record.job.retry(node)?;
+        let target = record.job.node_mut(node)?;
         if matches!(target.spec.kind, NodeKind::Agent { .. }) {
             for (_, reason) in rejections.into_iter().filter(|(gate, _)| affected.contains(gate)) {
                 target.directives.push(format!("La revisión anterior se rechazó: {reason}"));
@@ -664,16 +683,16 @@ impl<B: Backend> Engine<B> {
         let untouched = |n: &stardust_core::Node| {
             matches!(n.status, NodeStatus::Queued | NodeStatus::Failed) && n.commit.is_none()
         };
-        if record.workflow.nodes.iter().all(untouched) {
+        if record.job.nodes.iter().all(untouched) {
             record.base = None;
         }
         self.touch(id);
         Ok(())
     }
 
-    fn cancel(&mut self, id: WorkflowId) -> Result<()> {
+    fn cancel(&mut self, id: JobId) -> Result<()> {
         self.ensure_free(id)?;
-        let wf = &mut self.record(id)?.workflow;
+        let wf = &mut self.record(id)?.job;
         let ready: Vec<_> =
             wf.nodes.iter().map(|n| n.spec.id.clone()).filter(|n| wf.is_ready(n)).collect();
         for node in &ready {
@@ -685,8 +704,8 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    fn stop_nodes(&mut self, id: WorkflowId) -> Result<bool> {
-        let wf = &self.record(id)?.workflow;
+    fn stop_nodes(&mut self, id: JobId) -> Result<bool> {
+        let wf = &self.record(id)?.job;
         let running: Vec<_> = wf
             .nodes
             .iter()
@@ -694,17 +713,17 @@ impl<B: Backend> Engine<B> {
             .map(|n| (n.spec.id.clone(), n.attempt))
             .collect();
         for (node, attempt) in &running {
-            self.record(id)?.workflow.fail(node, *attempt, STOPPED.into(), now_ms())?;
-            self.event(Some(id), Some(node), EventKind::Cancelled, STOPPED);
-            if let Some(job) = self.jobs.get(&(id, node.clone())) {
-                job.cancel.cancel();
+            self.record(id)?.job.fail(node, *attempt, STOPPED.into(), now_ms())?;
+            self.event((id, node), EventKind::Cancelled, STOPPED);
+            if let Some(run) = self.runs.get(&(id, node.clone())) {
+                run.cancel.cancel();
             }
         }
         self.touch(id);
         Ok(!running.is_empty())
     }
 
-    fn discard(&mut self, respond: Responder, id: WorkflowId) {
+    fn discard(&mut self, respond: Responder, id: JobId) {
         if let Some(waiting) = self.discarding.get_mut(&id) {
             return waiting.push(respond);
         }
@@ -713,17 +732,17 @@ impl<B: Backend> Engine<B> {
         }
         self.records.get_mut(&id).expect("stop_nodes lo ha encontrado").discarding = true;
         self.discarding.insert(id, vec![respond]);
-        if !self.has_jobs(id) {
+        if !self.has_runs(id) {
             self.wipe(id);
         }
     }
 
-    fn has_jobs(&self, id: WorkflowId) -> bool {
-        self.jobs.keys().any(|(wf, _)| *wf == id)
+    fn has_runs(&self, id: JobId) -> bool {
+        self.runs.keys().any(|(wf, _)| *wf == id)
     }
 
-    fn wipe(&self, id: WorkflowId) {
-        let wf = &self.records[&id].workflow;
+    fn wipe(&self, id: JobId) {
+        let wf = &self.records[&id].job;
         let started = wf.nodes.iter().filter(|n| n.attempt > 0).map(|n| &n.spec.id).collect();
         let owned = self.owned(wf, started);
         let (root, logs) = (self.worktrees(id), self.logs());
@@ -737,35 +756,36 @@ impl<B: Backend> Engine<B> {
                 Ok(left)
             };
             let left = guard(work).await.unwrap_or_else(|e| vec![format!("{e:#}")]);
-            let _ = tx.send(Msg::Wiped { workflow: id, left }).await;
+            let _ = tx.send(Msg::Wiped { job: id, left }).await;
         });
     }
 
-    fn discarded(&mut self, id: WorkflowId, left: &[String]) {
+    fn discarded(&mut self, id: JobId, left: &[String]) {
         let Some(record) = self.records.remove(&id) else { return };
         self.changed.remove(&id);
         self.unsaved.remove(&id);
         self.unsaved_discards.push(id);
-        let name = clip(&visible_line(&record.workflow.spec.name), 100);
+        let name = clip(&visible_line(&record.job.spec.name), 100);
         if left.is_empty() {
-            self.event(None, None, EventKind::System, &format!("{id} descartado: {name}"));
+            self.event(Subject::System, EventKind::System, &format!("{id} descartado: {name}"));
         } else {
             let text = format!("{id} descartado, pero queda sin borrar: {}", left.join("; "));
             eprintln!("stardustd: {text}");
-            self.event(None, None, EventKind::Fault, &text);
+            self.event(Subject::System, EventKind::Fault, &text);
         }
-        self.broadcast(|| ServerMessage::Discarded { workflow: id });
+        self.forget_job_worktree(id);
+        self.broadcast(|| ServerMessage::Discarded { job: id });
         for respond in self.discarding.remove(&id).unwrap_or_default() {
             respond.send(Ok(Reply::Done));
         }
         self.urgent = true;
     }
 
-    fn directive(&mut self, id: WorkflowId, node: NodeId, text: String) -> Result<()> {
+    fn directive(&mut self, id: JobId, node: NodeId, text: String) -> Result<()> {
         check_text(&text)?;
-        let wf = &mut self.record(id)?.workflow;
-        if wf.nodes.iter().map(|n| n.directives.len()).sum::<usize>() >= MAX_WORKFLOW_DIRECTIVES {
-            bail!("el workflow ya tiene demasiadas instrucciones");
+        let wf = &mut self.record(id)?.job;
+        if wf.nodes.iter().map(|n| n.directives.len()).sum::<usize>() >= MAX_JOB_DIRECTIVES {
+            bail!("el job ya tiene demasiadas instrucciones");
         }
         let target = wf.node_mut(&node)?;
         if !matches!(target.spec.kind, NodeKind::Agent { .. }) {
@@ -775,21 +795,14 @@ impl<B: Backend> Engine<B> {
             bail!("{node} ya tiene {MAX_DIRECTIVES} instrucciones");
         }
         target.directives.push(text.clone());
-        self.event(Some(id), Some(&node), EventKind::Directive, &text);
+        self.event((id, &node), EventKind::Directive, &text);
         self.touch(id);
         Ok(())
     }
 
-    fn read_log(
-        &mut self,
-        respond: Responder,
-        id: WorkflowId,
-        node: NodeId,
-        start: u64,
-        count: u32,
-    ) {
+    fn read_log(&mut self, respond: Responder, id: JobId, node: NodeId, start: u64, count: u32) {
         let found = self.record(id).and_then(|r| {
-            let n = r.workflow.node(&node)?;
+            let n = r.job.node(&node)?;
             let segments = r.logs.get(&node).cloned();
             Ok((n.attempt, n.log_lines, segments))
         });
@@ -812,9 +825,9 @@ impl<B: Backend> Engine<B> {
         });
     }
 
-    fn read_diff(&mut self, respond: Responder, id: WorkflowId, node: NodeId) {
+    fn read_diff(&mut self, respond: Responder, id: JobId, node: NodeId) {
         let range = self.record(id).and_then(|r| {
-            let n = r.workflow.node(&node)?;
+            let n = r.job.node(&node)?;
             let base = if n.spec.kind == NodeKind::Gate {
                 r.base.clone()
             } else {
@@ -822,7 +835,7 @@ impl<B: Backend> Engine<B> {
             };
             let (base, commit) =
                 base.zip(n.commit.clone()).context("el nodo aún no tiene resultado")?;
-            Ok((target(&r.workflow), base, commit))
+            Ok((target(&r.job), base, commit))
         });
         let (target, base, commit) = match range {
             Ok(range) => range,
@@ -857,7 +870,7 @@ impl<B: Backend> Engine<B> {
         }
         let mut active = self.running_agents().count();
         let dying =
-            self.jobs.iter().filter(|(key, job)| !self.is_current(key, job.attempt)).count();
+            self.runs.iter().filter(|(key, run)| !self.is_current(key, run.attempt)).count();
         let max_running = self.config.max_running.saturating_sub(dying);
         let per_node_mb = self.config.per_node_mb;
         let capacity = Capacity {
@@ -866,10 +879,10 @@ impl<B: Backend> Engine<B> {
             reserve_mb: self.config.reserve_mb,
             per_node_mb,
         };
-        let candidates = self.records.values().filter(|r| !r.discarding).map(|r| &r.workflow);
+        let candidates = self.records.values().filter(|r| !r.discarding).map(|r| &r.job);
         for key in ready_nodes(candidates, capacity) {
-            let path = self.worktree(&self.records[&key.0].workflow, &key.1);
-            if self.jobs.contains_key(&key) || self.jobs.values().any(|job| job.path == path) {
+            let path = self.node_worktree(&self.records[&key.0].job, &key.1);
+            if self.runs.contains_key(&key) || self.runs.values().any(|run| run.path == path) {
                 continue;
             }
             if self.records[&key.0].base.is_none() {
@@ -879,7 +892,7 @@ impl<B: Backend> Engine<B> {
             active += usize::from(self.launch(key, path));
         }
         let waiting = |r: &Record| {
-            let wf = &r.workflow;
+            let wf = &r.job;
             wf.nodes.iter().any(|n| n.spec.kind != NodeKind::Gate && wf.is_ready(&n.spec.id))
         };
         self.waiting_memory =
@@ -887,7 +900,7 @@ impl<B: Backend> Engine<B> {
     }
 
     fn running_agents(&self) -> impl Iterator<Item = &Node> {
-        let nodes = self.records.values().flat_map(|r| &r.workflow.nodes);
+        let nodes = self.records.values().flat_map(|r| &r.job.nodes);
         nodes.filter(|n| n.status == NodeStatus::Running && n.spec.kind != NodeKind::Gate)
     }
 
@@ -903,27 +916,27 @@ impl<B: Backend> Engine<B> {
     fn is_current(&self, (id, node): &Key, attempt: u32) -> bool {
         self.records
             .get(id)
-            .and_then(|r| r.workflow.node(node).ok())
+            .and_then(|r| r.job.node(node).ok())
             .is_some_and(|n| n.attempt == attempt && n.status == NodeStatus::Running)
     }
 
-    fn pin(&mut self, id: WorkflowId) {
+    fn pin(&mut self, id: JobId) {
         if !self.pinning.insert(id) {
             return;
         }
-        let target = target(&self.records[&id].workflow);
+        let target = target(&self.records[&id].job);
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let head = async move { backend.head(&target).await };
             let result = guard(limited(READ_LIMIT, "leer la rama base", head)).await;
-            let _ = tx.send(Msg::Pinned { workflow: id, result }).await;
+            let _ = tx.send(Msg::Pinned { job: id, result }).await;
         });
     }
 
-    fn pinned(&mut self, id: WorkflowId, result: Result<String>) {
+    fn pinned(&mut self, id: JobId, result: Result<String>) {
         self.pinning.remove(&id);
         let Some(record) = self.records.get_mut(&id).filter(|r| !r.discarding) else { return };
-        let wf = &mut record.workflow;
+        let wf = &mut record.job;
         match result {
             Ok(head) => record.base = Some(head),
             Err(e) => {
@@ -936,7 +949,7 @@ impl<B: Backend> Engine<B> {
                         let _ = wf.fail(&node, attempt, error.clone(), now);
                     }
                 }
-                self.event(Some(id), None, EventKind::Fault, &error);
+                self.event(id, EventKind::Fault, &error);
             }
         }
         self.touch(id);
@@ -945,8 +958,8 @@ impl<B: Backend> Engine<B> {
     fn launch(&mut self, key: Key, path: PathBuf) -> bool {
         let (id, node) = &key;
         let (logs, own_path) = (self.logs(), self.worktrees(*id).join(node.as_str()));
-        let record = self.records.get_mut(id).expect("ready_nodes solo da workflows existentes");
-        let wf = &mut record.workflow;
+        let record = self.records.get_mut(id).expect("ready_nodes solo da jobs existentes");
+        let wf = &mut record.job;
         let Ok(attempt) = wf.start(node, now_ms()) else { return false };
         record.logs.insert(node.clone(), vec![]);
         let n = wf.node(node).expect("acaba de iniciarse");
@@ -996,12 +1009,12 @@ impl<B: Backend> Engine<B> {
             git_limit: self.config.git_limit,
             path: path.clone(),
         };
-        self.event(Some(*id), Some(node), EventKind::Started, &format!("{what} ({attempt})"));
+        self.event((*id, node), EventKind::Started, &format!("{what} ({attempt})"));
         self.touch(*id);
 
         let cancel = CancellationToken::new();
-        let job = Job { attempt, cancel: cancel.clone(), path, tool_events: 0 };
-        self.jobs.insert(key.clone(), job);
+        let run = Run { attempt, cancel: cancel.clone(), path, tool_events: 0 };
+        self.runs.insert(key.clone(), run);
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let work = execute(backend, task, attempt, key.clone(), tx.clone(), cancel);
@@ -1014,7 +1027,7 @@ impl<B: Backend> Engine<B> {
     fn progress(&mut self, key: &Key, attempt: u32, batch: Batch) {
         let now = now_ms();
         let Some(record) = self.records.get_mut(&key.0) else { return };
-        let Ok(node) = record.workflow.running_mut(&key.1, attempt) else { return };
+        let Ok(node) = record.job.running_mut(&key.1, attempt) else { return };
         let segments = record.logs.entry(key.1.clone()).or_default();
         segments.extend(batch.segment);
         if let Some((lines, last)) = batch.log_lines.zip(segments.last_mut()) {
@@ -1053,22 +1066,22 @@ impl<B: Backend> Engine<B> {
             messages.push("demasiadas llamadas seguidas: algunas no se muestran".into());
         }
         for message in messages {
-            let Some(job) = self.jobs.get_mut(key) else { break };
-            job.tool_events += 1;
-            let message = match job.tool_events.cmp(&MAX_TOOL_EVENTS) {
+            let Some(run) = self.runs.get_mut(key) else { break };
+            run.tool_events += 1;
+            let message = match run.tool_events.cmp(&MAX_TOOL_EVENTS) {
                 Ordering::Less => &message,
                 Ordering::Equal => "demasiadas llamadas: las siguientes solo salen en el nodo",
                 Ordering::Greater => break,
             };
-            self.event(Some(key.0), Some(&key.1), EventKind::Tool, message);
+            self.event((key.0, &key.1), EventKind::Tool, message);
         }
         self.touch_softly(key.0);
     }
 
     fn finished(&mut self, key: Key, attempt: u32, result: Result<Finish>) {
-        self.jobs.remove(&key);
+        self.runs.remove(&key);
         self.urgent = true;
-        if self.discarding.contains_key(&key.0) && !self.has_jobs(key.0) {
+        if self.discarding.contains_key(&key.0) && !self.has_runs(key.0) {
             self.wipe(key.0);
         }
         if !self.is_current(&key, attempt) {
@@ -1077,7 +1090,7 @@ impl<B: Backend> Engine<B> {
         let (id, node) = key;
         let now = now_ms();
         let Ok(record) = self.record(id) else { return };
-        let wf = &mut record.workflow;
+        let wf = &mut record.job;
         let result = match result {
             Ok(Finish::Asks(questions)) => {
                 let questions: Vec<_> = questions
@@ -1114,29 +1127,29 @@ impl<B: Backend> Engine<B> {
         let (kind, text) = result.unwrap_or_else(|e| {
             let error = clip(&format!("{e:#}"), MAX_TEXT_BYTES);
             if let Ok(record) = self.record(id) {
-                let _ = record.workflow.fail(&node, attempt, error.clone(), now);
+                let _ = record.job.fail(&node, attempt, error.clone(), now);
             }
             (EventKind::Fault, error)
         });
-        self.event(Some(id), Some(&node), kind, &text);
+        self.event((id, &node), kind, &text);
         self.touch(id);
     }
 
-    fn fail_running(&mut self, id: WorkflowId) {
+    fn fail_running(&mut self, id: JobId) {
         let Ok(record) = self.record(id) else { return };
-        let lost = record.workflow.recover(now_ms());
+        let lost = record.job.recover(now_ms());
         for node in &lost {
-            self.event(Some(id), Some(node), EventKind::Fault, "interrumpido por el daemon");
+            self.event((id, node), EventKind::Fault, "interrumpido por el daemon");
         }
         if !lost.is_empty() {
             self.touch(id);
         }
     }
 
-    fn clean_up(&self, id: WorkflowId) {
-        let wf = &self.records[&id].workflow;
+    fn clean_up(&self, id: JobId) {
+        let wf = &self.records[&id].job;
         let root = self.worktrees(id);
-        if wf.status() != WorkflowStatus::Completed || !root.exists() {
+        if wf.status() != JobStatus::Completed || !root.exists() {
             return;
         }
         let gates: Vec<_> =
@@ -1161,7 +1174,7 @@ impl<B: Backend> Engine<B> {
         });
     }
 
-    fn owned(&self, wf: &Workflow, mut nodes: Vec<&NodeId>) -> Vec<(PathBuf, String)> {
+    fn owned(&self, wf: &Job, mut nodes: Vec<&NodeId>) -> Vec<(PathBuf, String)> {
         nodes.sort_unstable();
         nodes.dedup();
         nodes.sort_by_key(|n| chain_head(wf, n) != *n);
@@ -1169,11 +1182,11 @@ impl<B: Backend> Engine<B> {
         nodes.into_iter().map(|n| (root.join(n.as_str()), branch(wf.id, n))).collect()
     }
 
-    fn record(&mut self, id: WorkflowId) -> Result<&mut Record> {
+    fn record(&mut self, id: JobId) -> Result<&mut Record> {
         self.records.get_mut(&id).ok_or_else(|| anyhow!("no existe {id}"))
     }
 
-    fn ensure_free(&self, id: WorkflowId) -> Result<()> {
+    fn ensure_free(&self, id: JobId) -> Result<()> {
         if self.discarding.contains_key(&id) {
             bail!("{id} se está descartando");
         }
@@ -1183,11 +1196,11 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    fn worktrees(&self, id: WorkflowId) -> PathBuf {
+    fn worktrees(&self, id: JobId) -> PathBuf {
         self.config.data_dir.join("worktrees").join(format!("wf-{}", id.0))
     }
 
-    fn worktree(&self, wf: &Workflow, node: &NodeId) -> PathBuf {
+    fn node_worktree(&self, wf: &Job, node: &NodeId) -> PathBuf {
         self.worktrees(wf.id).join(chain_head(wf, node).as_str())
     }
 
@@ -1195,24 +1208,24 @@ impl<B: Backend> Engine<B> {
         self.config.data_dir.join("logs")
     }
 
-    fn touch(&mut self, id: WorkflowId) {
+    fn touch(&mut self, id: JobId) {
         self.touch_softly(id);
+        self.job_worktree(id);
         self.urgent = true;
     }
 
-    fn touch_softly(&mut self, id: WorkflowId) {
+    fn touch_softly(&mut self, id: JobId) {
         self.changed.insert(id);
         self.unsaved.insert(id);
         self.save_at.get_or_insert_with(|| Instant::now() + SOFT_SAVE_DELAY);
         self.notify_at.get_or_insert_with(|| Instant::now() + NOTIFY_DELAY);
     }
 
-    fn event(&mut self, wf: Option<WorkflowId>, node: Option<&NodeId>, kind: EventKind, msg: &str) {
+    fn event(&mut self, about: impl Into<Subject>, kind: EventKind, msg: &str) {
         let event = Event {
             seq: self.next_event,
             at: now_ms(),
-            workflow: wf,
-            node: node.cloned(),
+            about: about.into(),
             kind,
             message: clip(&visible_line(&clip(msg, 500)), 1000),
         };
@@ -1242,8 +1255,8 @@ impl<B: Backend> Engine<B> {
         }
         changed.sort_unstable();
         for id in changed {
-            let workflow = fit(&self.records[&id].workflow).0;
-            self.broadcast(|| ServerMessage::Workflow { workflow });
+            let job = fit(&self.records[&id].job).0;
+            self.broadcast(|| ServerMessage::Job { job });
         }
         let system = self.system();
         self.broadcast(|| ServerMessage::System { system });
@@ -1271,15 +1284,22 @@ impl<B: Backend> Engine<B> {
     }
 
     fn save_sessions(&mut self) {
-        let sessions = &mut self.sessions;
-        if sessions.unsaved.is_empty() && sessions.removed.is_empty() {
+        let (sessions, worktrees) = (&mut self.sessions, &mut self.worktrees);
+        if sessions.unsaved.is_empty()
+            && sessions.removed.is_empty()
+            && worktrees.unsaved.is_empty()
+            && worktrees.removed.is_empty()
+        {
             return;
         }
         let records = sessions.unsaved.iter().filter_map(|id| sessions.record(*id));
-        match self.store.save_sessions(records, &sessions.removed) {
+        let places = worktrees.unsaved.iter().filter_map(|id| worktrees.get(*id));
+        match self.store.save_sessions((records, &sessions.removed), (places, &worktrees.removed)) {
             Ok(()) => {
                 sessions.unsaved.clear();
                 sessions.removed.clear();
+                worktrees.unsaved.clear();
+                worktrees.removed.clear();
             }
             Err(e) => {
                 eprintln!("stardustd: no se pudieron guardar las sesiones: {e:#}");
@@ -1293,7 +1313,7 @@ impl<B: Backend> Engine<B> {
         let running_nodes = self
             .records
             .values()
-            .flat_map(|r| &r.workflow.nodes)
+            .flat_map(|r| &r.job.nodes)
             .filter(|n| n.status == NodeStatus::Running && n.spec.kind != NodeKind::Gate)
             .count();
         System {
@@ -1307,23 +1327,25 @@ impl<B: Backend> Engine<B> {
 
     fn state(&self) -> Reply {
         let events: Vec<_> = self.recent.iter().cloned().collect();
-        let mut order: Vec<_> = self.records.values().map(|r| &r.workflow).collect();
-        order.sort_by_key(|w| (w.status() == WorkflowStatus::Completed, Reverse(w.id)));
+        let mut order: Vec<_> = self.records.values().map(|r| &r.job).collect();
+        order.sort_by_key(|w| (w.status() == JobStatus::Completed, Reverse(w.id)));
         let sessions = self.sessions.list();
+        let worktrees = self.worktrees.list();
         let projects: Vec<_> = self.projects.values().cloned().collect();
-        let fixed = json_len(&events) + json_len(&sessions) + json_len(&projects);
+        let fixed =
+            json_len(&events) + json_len(&sessions) + json_len(&worktrees) + json_len(&projects);
         let mut left = MAX_STATE_BYTES.saturating_sub(fixed);
-        let mut workflows = vec![];
+        let mut jobs = vec![];
         for wf in order {
             let (wf, len) = fit(wf);
             if len > left {
                 break;
             }
             left -= len;
-            workflows.push(wf);
+            jobs.push(wf);
         }
-        workflows.sort_by_key(|w| w.id);
-        Reply::State { workflows, events, system: self.system(), sessions, projects }
+        jobs.sort_by_key(|w| w.id);
+        Reply::State { jobs, events, system: self.system(), sessions, projects, worktrees }
     }
 }
 
@@ -1368,12 +1390,12 @@ fn remove_files(root: &Path, logs: &Path, prefix: &str) -> Vec<String> {
 }
 
 async fn ship<B: Backend>(backend: &B, s: Shipment, git_limit: Duration) -> Result<String> {
-    match s.delivery {
-        Delivery::Merge => {
+    match s.kind {
+        DeliveryKind::Merge => {
             let merge = backend.merge(&s.target, &s.base, &s.commit, &s.title);
             limited(git_limit, "fusionar", merge).await
         }
-        Delivery::PullRequest => {
+        DeliveryKind::PullRequest => {
             let request = PullRequest {
                 commit: &s.commit,
                 branch: &s.branch,
@@ -1422,7 +1444,7 @@ async fn read_segments<B: Backend>(
     Ok(lines)
 }
 
-fn chain_head<'a>(wf: &'a Workflow, node: &'a NodeId) -> &'a NodeId {
+fn chain_head<'a>(wf: &'a Job, node: &'a NodeId) -> &'a NodeId {
     let mut head = node;
     loop {
         let mut incoming = wf.spec.edges.iter().filter(|e| e.to == *head);
@@ -1434,7 +1456,7 @@ fn chain_head<'a>(wf: &'a Workflow, node: &'a NodeId) -> &'a NodeId {
     }
 }
 
-fn run_name(id: WorkflowId, node: &NodeId, attempt: u32) -> String {
+fn run_name(id: JobId, node: &NodeId, attempt: u32) -> String {
     format!("wf{}-{node}-{attempt}", id.0)
 }
 
@@ -1446,11 +1468,11 @@ async fn guard<T: 'static>(work: impl Future<Output = Result<T>> + 'static) -> R
     spawn_local(work).await.unwrap_or_else(|e| Err(anyhow!("fallo interno: {e}")))
 }
 
-fn target(wf: &Workflow) -> Target {
+fn target(wf: &Job) -> Target {
     Target { repo: wf.spec.repo.clone(), base: wf.spec.base_branch.clone() }
 }
 
-fn branch(id: WorkflowId, node: &NodeId) -> String {
+fn branch(id: JobId, node: &NodeId) -> String {
     format!("stardust/wf-{}/{node}", id.0)
 }
 
@@ -1465,9 +1487,9 @@ fn check_text(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_limits(spec: &WorkflowSpec) -> Result<()> {
+fn check_limits(spec: &JobSpec) -> Result<()> {
     spec.validate()?;
-    for node in &spec.nodes {
+    for node in &spec.workflow.nodes {
         let text = match &node.kind {
             NodeKind::Agent { prompt, .. } => prompt,
             NodeKind::Command { run, .. } => {
@@ -1483,7 +1505,7 @@ fn check_limits(spec: &WorkflowSpec) -> Result<()> {
         }
     }
     if json_len(spec) > MAX_SPEC_BYTES {
-        bail!("el workflow supera {MAX_SPEC_BYTES} bytes");
+        bail!("el job supera {MAX_SPEC_BYTES} bytes");
     }
     Ok(())
 }
@@ -1492,7 +1514,7 @@ fn json_len(value: &impl serde::Serialize) -> usize {
     serde_json::to_string(value).map_or(usize::MAX, |s| s.len())
 }
 
-fn fit(wf: &Workflow) -> (Workflow, usize) {
+fn fit(wf: &Job) -> (Job, usize) {
     let mut copy = wf.clone();
     let mut len = json_len(&copy);
     if len > MAX_STATE_BYTES / 2 {

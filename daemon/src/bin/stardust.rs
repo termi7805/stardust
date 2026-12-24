@@ -6,8 +6,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use stardust_core::{
-    AttentionKind, Backend, Delivery, Engine, Engines, Event, EventKind, GithubRepo, Job, Node,
-    NodeId, NodeKind, NodeStatus, Workflow, WorkflowId, WorkflowStatus,
+    AttentionKind, Backend, DeliveryKind, Engine, Engines, Event, EventKind, GithubRepo, Job,
+    JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project, Subject, Workflow,
     protocol::{self, CloneStage, Command, Reply, Request, ServerMessage},
 };
 use stardust_runtime::{Tools, accounts};
@@ -26,22 +26,22 @@ use tokio::{
 const USAGE: &str = "\
 Uso: stardust <orden>
 
-  list                               lo que te necesita, y todos los workflows
-  run --repo R --base B --name N (--task T | --issue N) --check CMD
+  list                               lo que te necesita, y todos los jobs
+  run --repo R --base B --name N (--task T | --issue N) [--check CMD]
       [--setup CMD] [--engine claude|codex|opencode|agy] [--model M] [--pr]
                                      lanza un job: contexto → implementar → gate →
                                      revisión → ajustes → gate final → aprobación
                                      (con --issue, --name es opcional; con --pr, al
                                      aprobar se abre un pull request en borrador)
-  new <spec.json>                    crea un workflow a medida
-  answer WF NODO TEXTO               responde a las preguntas de un agente
-  approve WF NODO [--yes]            revisa y aprueba (si es la salida, entrega)
-  reject WF NODO MOTIVO
-  retry WF NODO
-  cancel WF                          detiene lo que esté en marcha; se puede reintentar
-  discard WF [--yes]                 olvida el workflow y borra su trabajo sin entregar
-  log WF NODO
-  diff WF NODO
+  new <spec.json>                    crea un job a medida
+  answer JOB NODO TEXTO               responde a las preguntas de un agente
+  approve JOB NODO [--yes]            revisa y aprueba (si es la salida, entrega)
+  reject JOB NODO MOTIVO
+  retry JOB NODO
+  cancel JOB                          detiene lo que esté en marcha; se puede reintentar
+  discard JOB [--yes]                olvida el job y borra su trabajo sin entregar
+  log JOB NODO
+  diff JOB NODO
   clone REPO [CARPETA] [--name N]    clona de GitHub (dueño/repo o su dirección) y crea
                                      el proyecto; por defecto, en ./repo
   backends                           herramientas de agente disponibles
@@ -74,15 +74,15 @@ async fn run(args: &[&str]) -> Result<()> {
         [] | ["help" | "-h" | "--help"] => return print(USAGE),
         ["list"] => return list().await,
         ["events"] => return events().await,
-        ["log", wf, node] => return log(workflow(wf)?, node_id(node)?).await,
-        ["diff", wf, node] => return diff(workflow(wf)?, node_id(node)?).await,
-        ["approve", wf, node] => return approve(workflow(wf)?, node_id(node)?, false).await,
+        ["log", wf, node] => return log(job(wf)?, node_id(node)?).await,
+        ["diff", wf, node] => return diff(job(wf)?, node_id(node)?).await,
+        ["approve", wf, node] => return approve(job(wf)?, node_id(node)?, false).await,
         ["approve", wf, node, "--yes"] | ["approve", "--yes", wf, node] => {
-            return approve(workflow(wf)?, node_id(node)?, true).await;
+            return approve(job(wf)?, node_id(node)?, true).await;
         }
-        ["discard", wf] => return discard(workflow(wf)?, false).await,
+        ["discard", wf] => return discard(job(wf)?, false).await,
         ["discard", wf, "--yes"] | ["discard", "--yes", wf] => {
-            return discard(workflow(wf)?, true).await;
+            return discard(job(wf)?, true).await;
         }
         ["new", file] => {
             let json = std::fs::read(file).with_context(|| format!("no se puede leer {file}"))?;
@@ -97,15 +97,13 @@ async fn run(args: &[&str]) -> Result<()> {
             return if status.success() { Ok(()) } else { bail!("no se ha cerrado la sesión") };
         }
         ["answer", wf, node, text] => {
-            Command::Answer { workflow: workflow(wf)?, node: node_id(node)?, text: (*text).into() }
+            Command::Answer { job: job(wf)?, node: node_id(node)?, text: (*text).into() }
         }
-        ["reject", wf, node, reason] => Command::Reject {
-            workflow: workflow(wf)?,
-            node: node_id(node)?,
-            reason: (*reason).into(),
-        },
-        ["retry", wf, node] => Command::Retry { workflow: workflow(wf)?, node: node_id(node)? },
-        ["cancel", wf] => Command::Cancel { workflow: workflow(wf)? },
+        ["reject", wf, node, reason] => {
+            Command::Reject { job: job(wf)?, node: node_id(node)?, reason: (*reason).into() }
+        }
+        ["retry", wf, node] => Command::Retry { job: job(wf)?, node: node_id(node)? },
+        ["cancel", wf] => Command::Cancel { job: job(wf)? },
         ["pause"] => Command::SetRunning { running: false },
         ["resume"] => Command::SetRunning { running: true },
         ["shutdown"] => {
@@ -115,14 +113,14 @@ async fn run(args: &[&str]) -> Result<()> {
         _ => bail!("orden no válida\n\n{USAGE}"),
     };
     match Client::connect().await?.request(command).await? {
-        Reply::Created { workflow } => print(&format!("{workflow}\n")),
+        Reply::Created { job } => print(&format!("{job}\n")),
         _ => print("hecho\n"),
     }
 }
 
-fn workflow(s: &str) -> Result<WorkflowId> {
-    let digits = s.strip_prefix("WF-").unwrap_or(s);
-    Ok(WorkflowId(digits.parse().with_context(|| format!("workflow no válido: {s}"))?))
+fn job(s: &str) -> Result<JobId> {
+    let digits = ["J-", "WF-"].iter().find_map(|p| s.strip_prefix(p)).unwrap_or(s);
+    Ok(JobId(digits.parse().with_context(|| format!("job no válido: {s}"))?))
 }
 
 fn account(tool: &str) -> Result<Backend> {
@@ -182,10 +180,10 @@ struct Flags<'a> {
     name: Option<&'a str>,
     task: Option<&'a str>,
     issue: Option<u64>,
-    check: &'a str,
-    setup: &'a str,
-    engines: Engines,
-    delivery: Delivery,
+    check: Option<&'a str>,
+    setup: Option<&'a str>,
+    engine: Option<Engine>,
+    delivery: DeliveryKind,
 }
 
 impl<'a> Flags<'a> {
@@ -195,11 +193,11 @@ impl<'a> Flags<'a> {
             "--model",
         ];
         let mut values = [None; NAMES.len()];
-        let mut delivery = Delivery::Merge;
+        let mut delivery = DeliveryKind::Merge;
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             if *arg == "--pr" {
-                delivery = Delivery::PullRequest;
+                delivery = DeliveryKind::PullRequest;
                 continue;
             }
             let i = NAMES.iter().position(|n| n == arg);
@@ -211,11 +209,9 @@ impl<'a> Flags<'a> {
         let issue = issue.context("--issue debe ser un número")?;
         ensure!(task.is_some() != issue.is_some(), "indica --task o --issue, uno de los dos");
         ensure!(name.is_some() || issue.is_some(), "falta --name");
-        let engines = match (engine, model) {
-            (None, None) => Engines::recommended(),
-            (engine, model) => {
-                Engines::all(Engine::new(engine.map_or(Ok(Backend::Claude), backend)?, model))
-            }
+        let engine = match (engine, model) {
+            (None, None) => None,
+            (tool, model) => Some(Engine::new(tool.map_or(Ok(Backend::Claude), backend)?, model)),
         };
         let repo = PathBuf::from(repo.context("falta --repo")?);
         Ok(Self {
@@ -224,9 +220,9 @@ impl<'a> Flags<'a> {
             name,
             task,
             issue,
-            check: check.context("falta --check")?,
-            setup: setup.unwrap_or_default(),
-            engines,
+            check,
+            setup,
+            engine,
             delivery,
         })
     }
@@ -259,18 +255,22 @@ async fn run_job(flags: Flags<'_>) -> Result<()> {
         name.get_or_insert_with(|| issue_name(number, &title));
         task = Some(issue_task(&title, &url, &body));
     }
-    let job = Job {
+    let known = client.projects().await?.into_iter().find(|p| p.owns(&flags.repo));
+    let defaults = known.map(|p| p.defaults).unwrap_or_default();
+    let check = flags.check.unwrap_or(&defaults.check);
+    ensure!(!check.trim().is_empty(), "falta --check, y el proyecto no tiene comprobación");
+    let engine = flags.engine.or(defaults.engine);
+    let engines = engine.map_or_else(Engines::recommended, Engines::all);
+    let spec = JobSpec {
         name: name.context("falta --name")?,
         repo: flags.repo,
         base_branch: flags.base.into(),
         task: task.context("falta la tarea")?,
-        setup: flags.setup.into(),
-        check: flags.check.into(),
-        engines: flags.engines,
         delivery: flags.delivery,
+        workflow: Workflow::standard(flags.setup.unwrap_or(&defaults.setup), check, &engines),
     };
-    match client.request(Command::Create { spec: job.spec() }).await? {
-        Reply::Created { workflow } => print(&format!("{workflow}\n")),
+    match client.request(Command::Create { spec }).await? {
+        Reply::Created { job } => print(&format!("{job}\n")),
         _ => bail!("respuesta inesperada"),
     }
 }
@@ -424,15 +424,22 @@ impl Client {
         }
     }
 
-    async fn state(&mut self) -> Result<(Vec<Workflow>, Vec<Event>, protocol::System)> {
+    async fn state(&mut self) -> Result<(Vec<Job>, Vec<Event>, protocol::System)> {
         match self.request(Command::Subscribe).await? {
-            Reply::State { workflows, events, system, .. } => Ok((workflows, events, system)),
+            Reply::State { jobs, events, system, .. } => Ok((jobs, events, system)),
             _ => bail!("respuesta inesperada"),
         }
     }
 
-    async fn diff(&mut self, workflow: WorkflowId, node: NodeId) -> Result<(String, String, bool)> {
-        match self.request(Command::ReadDiff { workflow, node }).await? {
+    async fn projects(&mut self) -> Result<Vec<Project>> {
+        match self.request(Command::Subscribe).await? {
+            Reply::State { projects, .. } => Ok(projects),
+            _ => bail!("respuesta inesperada"),
+        }
+    }
+
+    async fn diff(&mut self, job: JobId, node: NodeId) -> Result<(String, String, bool)> {
+        match self.request(Command::ReadDiff { job, node }).await? {
             Reply::Diff { commit, text, truncated } => Ok((commit, text, truncated)),
             _ => bail!("respuesta inesperada"),
         }
@@ -440,7 +447,7 @@ impl Client {
 }
 
 async fn list() -> Result<()> {
-    let (workflows, _, system) = Client::connect().await?.state().await?;
+    let (jobs, _, system) = Client::connect().await?.state().await?;
     let mut out = format!(
         "{} · {}/{} nodos · {} de {} MB libres\n",
         if system.running { "en marcha" } else { "en pausa" },
@@ -449,9 +456,9 @@ async fn list() -> Result<()> {
         system.available_mb,
         system.total_mb,
     );
-    out += &attention(&workflows);
-    for wf in &workflows {
-        out += &format!("\n{} {}  {}\n", wf.id, workflow_label(wf), visible_line(&wf.spec.name));
+    out += &attention(&jobs);
+    for wf in &jobs {
+        out += &format!("\n{} {}  {}\n", wf.id, job_label(wf), visible_line(&wf.spec.name));
         if let Some(what) = &wf.delivered {
             out += &format!("  entregado: {}\n", visible_line(what));
         }
@@ -462,9 +469,8 @@ async fn list() -> Result<()> {
     print(&out)
 }
 
-fn attention(workflows: &[Workflow]) -> String {
-    let mut waiting: Vec<_> =
-        workflows.iter().filter_map(|wf| Some((wf, wf.attention()?))).collect();
+fn attention(jobs: &[Job]) -> String {
+    let mut waiting: Vec<_> = jobs.iter().filter_map(|wf| Some((wf, wf.attention()?))).collect();
     waiting.sort_by_key(|(_, a)| (a.kind, a.since));
     let mut out = String::new();
     if !waiting.is_empty() {
@@ -495,13 +501,13 @@ fn attention(workflows: &[Workflow]) -> String {
     out
 }
 
-fn workflow_label(wf: &Workflow) -> &'static str {
+fn job_label(wf: &Job) -> &'static str {
     match wf.status() {
-        WorkflowStatus::Queued => "Pendiente",
-        WorkflowStatus::Running => "En marcha",
-        WorkflowStatus::Checkpoint => "Por revisar",
-        WorkflowStatus::Completed => "Terminado",
-        WorkflowStatus::Fault => {
+        JobStatus::Queued => "Pendiente",
+        JobStatus::Running => "En marcha",
+        JobStatus::Checkpoint => "Por revisar",
+        JobStatus::Completed => "Terminado",
+        JobStatus::Fault => {
             let asks = wf.attention().is_some_and(|a| a.kind == AttentionKind::Decide);
             if asks { "Pregunta" } else { "Fallido" }
         }
@@ -551,10 +557,15 @@ fn describe(n: &Node) -> String {
 }
 
 fn show_event(e: &Event) -> String {
-    let wf = e.workflow.map_or(String::new(), |w| w.to_string());
-    let node = e.node.as_ref().map_or("", NodeId::as_str);
+    let about = match &e.about {
+        Subject::System => String::new(),
+        Subject::Session { session } => session.to_string(),
+        Subject::Worktree { worktree } => worktree.to_string(),
+        Subject::Job { job, .. } => job.to_string(),
+    };
+    let node = e.about.node().map_or("", NodeId::as_str);
     format!(
-        "{:>6} {wf:<6} {node:<14} {}: {}\n",
+        "{:>6} {about:<6} {node:<14} {}: {}\n",
         e.seq,
         event_label(e.kind),
         visible_line(&e.message)
@@ -572,12 +583,12 @@ async fn events() -> Result<()> {
     }
 }
 
-async fn log(workflow: WorkflowId, node: NodeId) -> Result<()> {
+async fn log(job: JobId, node: NodeId) -> Result<()> {
     let mut client = Client::connect().await?;
     let mut start = 0;
     loop {
         let count = protocol::MAX_LOG_LINES;
-        let command = Command::ReadLog { workflow, node: node.clone(), start, count };
+        let command = Command::ReadLog { job, node: node.clone(), start, count };
         let Reply::Log { lines, .. } = client.request(command).await? else {
             bail!("respuesta inesperada")
         };
@@ -589,8 +600,8 @@ async fn log(workflow: WorkflowId, node: NodeId) -> Result<()> {
     }
 }
 
-async fn diff(workflow: WorkflowId, node: NodeId) -> Result<()> {
-    let (_, text, truncated) = Client::connect().await?.diff(workflow, node).await?;
+async fn diff(job: JobId, node: NodeId) -> Result<()> {
+    let (_, text, truncated) = Client::connect().await?.diff(job, node).await?;
     print(&visible(&text))?;
     if truncated {
         eprintln!("\nstardust: el diff es demasiado grande y se ha cortado");
@@ -598,10 +609,10 @@ async fn diff(workflow: WorkflowId, node: NodeId) -> Result<()> {
     Ok(())
 }
 
-async fn approve(id: WorkflowId, node: NodeId, yes: bool) -> Result<()> {
+async fn approve(id: JobId, node: NodeId, yes: bool) -> Result<()> {
     let mut client = Client::connect().await?;
-    let (workflows, ..) = client.state().await?;
-    let wf = workflows.iter().find(|w| w.id == id).with_context(|| format!("no existe {id}"))?;
+    let (jobs, ..) = client.state().await?;
+    let wf = jobs.iter().find(|w| w.id == id).with_context(|| format!("no existe {id}"))?;
     let gate = wf.node(&node)?;
     ensure!(gate.status == NodeStatus::Checkpoint, "{node} no está esperando aprobación");
     let commit = gate.commit.clone().context("el gate no tiene commit")?;
@@ -630,8 +641,8 @@ async fn approve(id: WorkflowId, node: NodeId, yes: bool) -> Result<()> {
     if wf.delivers_on_approve(&node) {
         let base = visible_line(&wf.spec.base_branch);
         out += &match wf.spec.delivery {
-            Delivery::Merge => format!("Aprobar fusiona en {base}, en este equipo.\n"),
-            Delivery::PullRequest => format!(
+            DeliveryKind::Merge => format!("Aprobar fusiona en {base}, en este equipo.\n"),
+            DeliveryKind::PullRequest => format!(
                 "Aprobar sube la rama a GitHub y abre un pull request en borrador contra {base}, \
                  con los resúmenes de los agentes.\n"
             ),
@@ -639,7 +650,7 @@ async fn approve(id: WorkflowId, node: NodeId, yes: bool) -> Result<()> {
     }
     print(&out)?;
     ensure!(yes || confirm("¿Aprobar?")?, "no se ha aprobado");
-    client.request(Command::Approve { workflow: id, node, commit }).await?;
+    client.request(Command::Approve { job: id, node, commit }).await?;
     print("aprobado\n")
 }
 
@@ -650,17 +661,17 @@ fn confirm(question: &str) -> Result<bool> {
     Ok(matches!(answer.trim(), "s" | "S" | "si" | "sí"))
 }
 
-async fn discard(id: WorkflowId, yes: bool) -> Result<()> {
+async fn discard(id: JobId, yes: bool) -> Result<()> {
     let mut client = Client::connect().await?;
-    let (workflows, ..) = client.state().await?;
-    let wf = workflows.iter().find(|w| w.id == id).with_context(|| format!("no existe {id}"))?;
+    let (jobs, ..) = client.state().await?;
+    let wf = jobs.iter().find(|w| w.id == id).with_context(|| format!("no existe {id}"))?;
     print(&discard_summary(wf))?;
     ensure!(yes || confirm("¿Descartar?")?, "no se ha descartado");
-    client.request(Command::Discard { workflow: id }).await?;
+    client.request(Command::Discard { job: id }).await?;
     print("descartado\n")
 }
 
-fn discard_summary(wf: &Workflow) -> String {
+fn discard_summary(wf: &Job) -> String {
     let id = wf.id;
     let mut out = format!("{id} {}\n", visible_line(&wf.spec.name));
     let running: Vec<_> = wf
@@ -725,16 +736,16 @@ mod tests {
 
     #[test]
     fn arguments() {
-        assert_eq!(workflow("WF-07").unwrap(), WorkflowId(7));
-        assert_eq!(workflow("7").unwrap(), WorkflowId(7));
-        assert!(workflow("x").is_err() && node_id("../x").is_err());
+        assert_eq!(job("J-07").unwrap(), JobId(7));
+        assert_eq!(job("7").unwrap(), JobId(7));
+        assert!(job("x").is_err() && node_id("../x").is_err());
         let base = ["--repo", "/", "--base", "main", "--check", "true"];
         let parse = |extra: &[&'static str]| Flags::parse(&[&base[..], extra].concat());
         let job = parse(&["--name", "N", "--task", "T"]).unwrap();
-        assert_eq!((job.engines, job.delivery), (Engines::recommended(), Delivery::Merge));
+        assert_eq!((job.engine, job.delivery), (None, DeliveryKind::Merge));
         let job = parse(&["--issue", "#7", "--pr", "--engine", "agy", "--model", "m"]).unwrap();
-        assert_eq!((job.issue, job.delivery), (Some(7), Delivery::PullRequest));
-        assert_eq!(job.engines, Engines::all(Engine::new(Backend::Antigravity, Some("m"))));
+        assert_eq!((job.issue, job.delivery), (Some(7), DeliveryKind::PullRequest));
+        assert_eq!(job.engine, Some(Engine::new(Backend::Antigravity, Some("m"))));
         for bad in [
             &["--name", "N"][..],
             &["--task", "T"],
@@ -785,22 +796,24 @@ mod tests {
         assert_eq!((found.len(), found[5].as_str()), (6, ""));
     }
 
+    fn spec(name: &str, repo: PathBuf, task: String) -> JobSpec {
+        JobSpec {
+            name: name.into(),
+            repo,
+            base_branch: "main".into(),
+            task,
+            delivery: DeliveryKind::Merge,
+            workflow: Workflow::standard("", "true", &Engines::recommended()),
+        }
+    }
+
     #[test]
     fn what_needs_a_person_comes_first() {
         let job = |id, name: &str| {
             let flags = ["--repo", "/", "--base", "m", "--check", "t", "--issue", "1"];
             let f = Flags::parse(&flags).unwrap();
-            let job = Job {
-                name: name.into(),
-                repo: f.repo,
-                base_branch: "main".into(),
-                task: issue_task("T", "u", "a\r\nb\u{200b}"),
-                setup: String::new(),
-                check: "true".into(),
-                engines: f.engines,
-                delivery: f.delivery,
-            };
-            Workflow::new(WorkflowId(id), job.spec(), 0).unwrap()
+            let task = issue_task("T", "u", "a\r\nb\u{200b}");
+            Job::new(JobId(id), spec(name, f.repo, task), 0).unwrap()
         };
         let node = node_id("contexto").unwrap();
         let (idle, mut broken, mut asking) = (job(1, "Uno"), job(2, "Dos"), job(3, "Tres"));
@@ -810,28 +823,18 @@ mod tests {
         asking.ask(&node, attempt, vec!["¿A\x1b o B?".into()], 4).unwrap();
         let text = attention(&[idle, broken, asking]);
         let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s}: {text}"));
-        assert!(at("WF-03 decidir") < at("WF-02 reparar") && at("stardust answer WF-03") > 0);
-        assert!(!text.contains("WF-01") && !text.contains('\x1b') && !text.contains("más"));
+        assert!(at("J-03 decidir") < at("J-02 reparar") && at("stardust answer J-03") > 0);
+        assert!(!text.contains("J-01") && !text.contains('\x1b') && !text.contains("más"));
         assert_eq!(attention(&[]), "");
     }
 
     #[test]
     fn discarding_says_what_is_lost() {
-        let spec = Job {
-            name: "Uno".into(),
-            repo: "/".into(),
-            base_branch: "main".into(),
-            task: "t".into(),
-            setup: String::new(),
-            check: "true".into(),
-            engines: Engines::recommended(),
-            delivery: Delivery::Merge,
-        };
-        let mut wf = Workflow::new(WorkflowId(3), spec.spec(), 0).unwrap();
+        let mut wf = Job::new(JobId(3), spec("Uno", "/".into(), "t".into()), 0).unwrap();
         assert!(!discard_summary(&wf).contains("se pierde"), "aún no hay trabajo");
         let node = node_id("contexto").unwrap();
         wf.start(&node, 1).unwrap();
-        assert_eq!((workflow_label(&wf), node_label(&wf.nodes[0])), ("En marcha", "En marcha"));
+        assert_eq!((job_label(&wf), node_label(&wf.nodes[0])), ("En marcha", "En marcha"));
         wf.node_mut(&node).unwrap().commit = Some("c".into());
         let text = discard_summary(&wf);
         for part in ["en marcha: contexto", "stardust/wf-3/*", "no se ha entregado"] {
@@ -847,8 +850,7 @@ mod tests {
         let event = Event {
             seq: 1,
             at: 0,
-            workflow: None,
-            node: None,
+            about: Subject::System,
             kind: stardust_core::EventKind::Tool,
             message: "a\x1b]0;x\x07\n     2 falso".into(),
         };

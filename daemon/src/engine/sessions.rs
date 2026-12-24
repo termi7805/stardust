@@ -1,69 +1,41 @@
 use stardust_core::{
-    Conversation, DiffStat, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus,
-    Update, split_text,
+    Conversation, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus, Update,
+    WorktreeEntry, WorktreeId, split_text,
 };
 use stardust_runtime::{
-    git::{OWN, Worktree},
+    git::Worktree as Checkout,
     session::{Input, SessionEvent, SessionRequest},
 };
 
-use std::os::unix::fs::MetadataExt;
-
-use super::{projects::open_repo, *};
+use super::{projects::open_repo, worktrees::worktree_target, *};
 use crate::{store::SessionRecord, text::visible};
 
 const MAX_SESSIONS: usize = 100;
+const MAX_ARCHIVED: usize = 300;
 const MAX_TRANSCRIPT_BYTES: usize = 48 * 1024;
 const FLUSH: Duration = Duration::from_millis(50);
 const MAX_BATCH_TEXT: usize = 128 * 1024;
-const COMMIT_MESSAGE: &str = "Sesión de Stardust";
 
 pub enum SessionMsg {
     Opened {
         respond: Responder,
-        project: Option<ProjectId>,
         engine: Tool,
         text: String,
         result: Result<(PathBuf, String, String)>,
-    },
-    Prepared {
-        session: SessionId,
     },
     Events {
         session: SessionId,
         run: u32,
         events: Vec<SessionEvent>,
     },
-    Saved {
-        session: SessionId,
-        result: Result<(String, DiffStat)>,
-    },
     Ended {
         session: SessionId,
         run: u32,
         result: Result<()>,
     },
-    Delivered {
+    Deleted {
         session: SessionId,
-        respond: Responder,
-        delivery: Delivery,
-        result: Result<Shipped>,
     },
-    Removed {
-        session: SessionId,
-        result: Result<()>,
-    },
-}
-
-pub struct Shipped {
-    what: String,
-    worktree: AfterDelivery,
-}
-
-enum AfterDelivery {
-    Same,
-    Moved,
-    Replaced { ready: bool },
 }
 
 struct Live {
@@ -77,9 +49,11 @@ struct Chat {
     record: SessionRecord,
     live: Option<Live>,
     stopping: bool,
-    saving: bool,
+    ending: Option<SessionStatus>,
     past_cost_usd: f64,
+    turn_from_usd: f64,
     closing: Option<Vec<Responder>>,
+    deleting: bool,
 }
 
 #[derive(Default)]
@@ -96,11 +70,14 @@ impl Sessions {
         let mut sessions = Self { next, ..Self::default() };
         for mut record in records {
             let id = record.session.id;
-            if record.session.status != SessionStatus::Waiting {
-                record.session.status = SessionStatus::Waiting;
+            if !record.session.status.waiting() {
+                record.session.finish(SessionStatus::Failed);
                 record.conversation.apply(Update::StepsStopped);
                 let text = "Stardust se cerró a mitad. Escribe para seguir donde estaba.".into();
                 record.conversation.apply(Update::Add { entry: Entry::Problem { text } });
+                let status = SessionStatus::Failed;
+                let ended = Update::TurnEnded { status, cost_usd: 0., at: now_ms() };
+                record.conversation.apply(ended);
                 sessions.unsaved.insert(id);
             }
             record.conversation.refit();
@@ -109,9 +86,11 @@ impl Sessions {
                 record,
                 live: None,
                 stopping: false,
-                saving: false,
+                ending: None,
                 past_cost_usd,
+                turn_from_usd: past_cost_usd,
                 closing: None,
+                deleting: false,
             };
             sessions.chats.insert(id, chat);
         }
@@ -126,6 +105,16 @@ impl Sessions {
         self.chats.get(&id).map(|c| &c.record)
     }
 
+    pub fn any_in(&self, worktree: WorktreeId) -> bool {
+        self.chats.values().any(|c| c.record.session.worktree == worktree)
+    }
+
+    pub fn title_in(&self, worktree: WorktreeId) -> Option<String> {
+        let sessions = self.chats.values().map(|c| &c.record.session);
+        let here = sessions.filter(|s| s.worktree == worktree);
+        here.max_by_key(|s| !s.archived).map(|s| s.title.clone())
+    }
+
     pub fn cancel_all(&self) {
         self.chats.values().filter_map(|c| c.live.as_ref()).for_each(|l| l.cancel.cancel());
     }
@@ -136,11 +125,9 @@ impl Sessions {
     }
 
     pub fn busy(&self) -> bool {
-        self.chats.values().any(|c| {
-            c.live.is_some()
-                || c.closing.is_some()
-                || c.record.session.status != SessionStatus::Waiting
-        })
+        self.chats
+            .values()
+            .any(|c| c.live.is_some() || c.closing.is_some() || !c.record.session.status.waiting())
     }
 }
 
@@ -148,14 +135,6 @@ impl Chat {
     fn session(&mut self) -> &mut Session {
         &mut self.record.session
     }
-}
-
-fn session_target(session: &Session) -> Target {
-    Target { repo: session.repo.clone(), base: session.base_branch.clone() }
-}
-
-fn session_branch(id: SessionId) -> String {
-    format!("{OWN}sesion-{}", id.0)
 }
 
 fn batches(updates: Vec<Update>) -> Vec<Vec<Update>> {
@@ -202,36 +181,58 @@ fn check_message(text: &str) -> Result<()> {
 
 impl<B: Backend> Engine<B> {
     pub(super) fn open_session(
-        &self,
+        &mut self,
         respond: Responder,
         (place, base): (Place, Option<String>),
         engine: Tool,
         text: String,
     ) {
-        let room = || self.not_paused().and_then(|()| self.room_for_agent());
-        let allowed = check_message(&text).and_then(|()| room()).and_then(|()| {
-            if self.sessions.chats.len() >= MAX_SESSIONS {
-                bail!("hay demasiadas sesiones abiertas: cierra alguna");
+        let allowed = self.can_open(&engine, &text).and_then(|()| match place {
+            Place::Worktree { worktree } => {
+                self.find_folder(worktree);
+                self.worktree(worktree)?.can_enter()?;
+                Ok((None, Some(worktree)))
             }
-            if !engine.valid() {
-                bail!("modelo no válido");
-            }
-            if !stardust_runtime::session::supports(engine.backend) {
-                bail!("las sesiones con {} aún no están disponibles", engine.backend.label());
-            }
-            self.repo_of(place)
+            place => Ok((Some(self.repo_of(place)?), None)),
         });
-        let (project, repo) = match allowed {
-            Ok(place) => place,
+        let repo = match allowed {
+            Ok((Some(repo), _)) => repo,
+            Ok((None, worktree)) => {
+                let worktree = worktree.expect("sin repositorio hay worktree");
+                let session = self.add_session(worktree, engine, text);
+                return respond.send(Ok(Reply::SessionOpened { session }));
+            }
             Err(e) => return respond.send(Err(format!("{e:#}"))),
         };
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let work = async move { open_repo(&*backend, &repo, base).await };
             let result = guard(limited(READ_LIMIT, "abrir el repositorio", work)).await;
-            let msg = SessionMsg::Opened { respond, project, engine, text, result };
+            let msg = SessionMsg::Opened { respond, engine, text, result };
             let _ = tx.send(Msg::Session(msg)).await;
         });
+    }
+
+    fn can_open(&self, engine: &Tool, text: &str) -> Result<()> {
+        check_message(text)?;
+        self.not_paused()?;
+        self.room_for_agent()?;
+        self.room_for_session()?;
+        if !engine.valid() {
+            bail!("modelo no válido");
+        }
+        if !stardust_runtime::session::supports(engine.backend) {
+            bail!("las sesiones con {} aún no están disponibles", engine.backend.label());
+        }
+        Ok(())
+    }
+
+    fn room_for_session(&self) -> Result<()> {
+        let active = self.sessions.chats.values().filter(|c| !c.record.session.archived);
+        if active.count() >= MAX_SESSIONS {
+            bail!("hay demasiadas sesiones abiertas: archiva alguna");
+        }
+        Ok(())
     }
 
     fn not_paused(&self) -> Result<()> {
@@ -263,40 +264,23 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn session_msg(&mut self, msg: SessionMsg) {
         match msg {
-            SessionMsg::Opened { respond, project, engine, text, result } => {
+            SessionMsg::Opened { respond, engine, text, result } => {
                 let opened = result.and_then(|from| {
-                    self.not_paused()?;
-                    self.room_for_agent()?;
-                    Ok(self.opened(from, project, engine, text))
+                    self.can_open(&engine, &text)?;
+                    let worktree = self.add_worktree(from);
+                    Ok(self.add_session(worktree, engine, text))
                 });
                 let reply = opened.map(|session| Reply::SessionOpened { session });
                 respond.send(reply.map_err(|e| format!("{e:#}")));
             }
-            SessionMsg::Prepared { session } => {
-                if let Some(chat) = self.sessions.chats.get_mut(&session) {
-                    chat.record.prepared = true;
-                    self.sessions.unsaved.insert(session);
-                    self.urgent = true;
-                }
-            }
             SessionMsg::Events { session, run, events } => self.heard(session, run, events),
-            SessionMsg::Saved { session, result } => self.saved(session, result),
             SessionMsg::Ended { session, run, result } => self.agent_ended(session, run, result),
-            SessionMsg::Delivered { session, respond, delivery, result } => {
-                self.session_delivered(session, respond, delivery, result);
-            }
-            SessionMsg::Removed { session, result } => self.session_removed(session, result),
+            SessionMsg::Deleted { session } => self.session_deleted(session),
         }
     }
 
-    fn opened(
-        &mut self,
-        (repo, base_branch, base): (PathBuf, String, String),
-        project: Option<ProjectId>,
-        engine: Tool,
-        text: String,
-    ) -> SessionId {
-        while self.session_worktree(SessionId(self.sessions.next)).exists() {
+    fn add_session(&mut self, worktree: WorktreeId, engine: Tool, text: String) -> SessionId {
+        while self.session_state(SessionId(self.sessions.next)).exists() {
             self.sessions.next += 1;
         }
         let id = SessionId(self.sessions.next);
@@ -304,38 +288,27 @@ impl<B: Backend> Engine<B> {
         let session = Session {
             id,
             title: title(&text),
-            project: project.filter(|p| self.projects.contains_key(p)),
-            repo,
-            base_branch,
-            branch: session_branch(id),
-            worktree: self.session_worktree(id),
+            worktree,
             engine,
-            status: SessionStatus::Waiting,
+            status: SessionStatus::Failed,
+            archived: false,
             model: None,
             cost_usd: 0.,
-            diff: DiffStat::default(),
-            commit: None,
-            delivered: None,
             created_at: now_ms(),
         };
-        let conversation = Conversation::default();
-        let record = SessionRecord {
-            session,
-            conversation,
-            tip: base.clone(),
-            base,
-            prepared: false,
-            resume: None,
-        };
+        let record = SessionRecord { session, conversation: Conversation::default(), resume: None };
         let chat = Chat {
             record,
             live: None,
             stopping: false,
-            saving: false,
+            ending: None,
             past_cost_usd: 0.,
+            turn_from_usd: 0.,
             closing: None,
+            deleting: false,
         };
         self.sessions.chats.insert(id, chat);
+        self.event(id, EventKind::Spawn, &format!("sesión abierta: {}", title(&text)));
         if let Err(e) = self.say(id, text) {
             let text = clip(&visible(&format!("{e:#}")), MAX_TEXT_BYTES);
             self.told(id, vec![Update::Add { entry: Entry::Problem { text } }]);
@@ -347,36 +320,47 @@ impl<B: Backend> Engine<B> {
     pub(super) fn say(&mut self, id: SessionId, text: String) -> Result<()> {
         check_message(&text)?;
         self.not_paused()?;
-        let chat = self.chat(id)?;
-        match chat.record.session.status {
-            SessionStatus::Waiting => {}
-            SessionStatus::Working => bail!("el agente aún está trabajando"),
-            SessionStatus::Delivering => bail!("se están entregando los cambios"),
+        let session = &self.chat(id)?.record.session;
+        session.idle()?;
+        let (worktree, archived) = (session.worktree, session.archived);
+        if archived {
+            self.room_for_session()?;
         }
-        let sent = chat
-            .live
-            .as_ref()
-            .is_some_and(|live| live.input.try_send(Input::Message(text.clone())).is_ok());
+        self.find_folder(worktree);
+        let place = self.worktree(worktree)?;
+        place.can_enter()?;
+        let ready = place.ready;
+        let live = self.chat(id)?.live.as_ref();
+        let running = live.is_some();
+        let message = Input::Message(text.clone());
+        let sent = ready && live.is_some_and(|live| live.input.try_send(message).is_ok());
+        if running && !sent {
+            bail!("el agente se está cerrando: inténtalo de nuevo en un momento");
+        }
         if !sent {
-            if self.chat(id)?.live.is_some() {
-                bail!("el agente se está cerrando: inténtalo de nuevo en un momento");
-            }
             self.room_for_agent()?;
-            self.start_agent(id, &text);
+        }
+        let entry = self.worktree(worktree)?.enter(id)?;
+        self.worktree_changed(worktree);
+        if !sent {
+            self.start_agent(id, &text, entry);
         }
         let chat = self.chat(id)?;
-        chat.session().status = SessionStatus::Working;
+        chat.session().start()?;
         chat.stopping = false;
-        self.told(id, vec![Update::Add { entry: Entry::Person { text: visible(&text) } }]);
+        chat.turn_from_usd = chat.record.session.cost_usd;
+        self.told(id, vec![Update::TurnStarted { text: visible(&text), at: now_ms() }]);
         self.session_changed(id);
         Ok(())
     }
 
-    fn start_agent(&mut self, id: SessionId, text: &str) {
+    fn start_agent(&mut self, id: SessionId, text: &str, entry: WorktreeEntry) {
         self.sessions.next_run += 1;
         let run = self.sessions.next_run;
         let limits = self.config.limits;
-        let (path, state) = (self.session_worktree(id), self.session_state(id));
+        let state = self.session_state(id);
+        let worktree = self.sessions.chats[&id].record.session.worktree;
+        let worktree = self.worktrees.get(worktree).expect("acaba de entrar en él").clone();
         let chat = self.sessions.chats.get_mut(&id).expect("quien llama la ha encontrado");
         let history = chat.record.conversation.transcript(MAX_TRANSCRIPT_BYTES);
         let (input, inputs) = mpsc::channel(8);
@@ -387,8 +371,8 @@ impl<B: Backend> Engine<B> {
         let request = SessionRequest {
             name: format!("sesion{}-{run}-{}", id.0, now_ms()),
             engine: chat.record.session.engine.clone(),
-            repo: chat.record.session.repo.clone(),
-            worktree: path.clone(),
+            repo: worktree.repo.clone(),
+            worktree: worktree.path.clone(),
             state,
             resume: chat.record.resume.clone(),
             history,
@@ -397,9 +381,13 @@ impl<B: Backend> Engine<B> {
         let agent = Agent {
             session: id,
             run,
-            target: session_target(&chat.record.session),
-            worktree: Worktree { path, branch: session_branch(id), base: chat.record.base.clone() },
-            prepared: chat.record.prepared,
+            target: worktree_target(&worktree),
+            worktree: worktree.id,
+            create: (entry == WorktreeEntry::Create).then_some(Checkout {
+                path: worktree.path,
+                branch: worktree.branch,
+                base: worktree.tip,
+            }),
             git_limit: self.config.git_limit,
             tx: self.tx.clone(),
         };
@@ -412,17 +400,13 @@ impl<B: Backend> Engine<B> {
         });
     }
 
-    fn session_worktree(&self, id: SessionId) -> PathBuf {
-        self.config.data_dir.join("worktrees").join(format!("sesion-{}", id.0))
-    }
-
     fn session_state(&self, id: SessionId) -> PathBuf {
         self.config.data_dir.join("sesiones").join(id.0.to_string())
     }
 
     pub(super) fn interrupt(&mut self, id: SessionId) -> Result<()> {
         let chat = self.chat(id)?;
-        if chat.record.session.status != SessionStatus::Working {
+        if chat.record.session.status.waiting() {
             bail!("el agente no está trabajando");
         }
         let live = chat.live.as_ref().context("el agente aún está arrancando")?;
@@ -497,62 +481,75 @@ impl<B: Backend> Engine<B> {
 
     fn end_turn(&mut self, id: SessionId, error: Option<String>) {
         let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
-        if chat.record.session.status != SessionStatus::Working || chat.saving {
+        if chat.record.session.status.waiting() || chat.ending.is_some() {
             return;
         }
-        chat.saving = true;
+        let stopped = std::mem::take(&mut chat.stopping);
+        let status = match &error {
+            _ if stopped => SessionStatus::Stopped,
+            error => SessionStatus::after(error.as_deref()),
+        };
         let entry = match error {
-            _ if std::mem::take(&mut chat.stopping) => {
-                Some(Entry::Note { text: "Has parado aquí.".into() })
-            }
+            _ if stopped => Some(Entry::Note { text: "Has parado aquí.".into() }),
             Some(e) => Some(Entry::Problem { text: clip(&visible(&e), MAX_TEXT_BYTES) }),
             None => None,
         };
-        let SessionRecord { session, base, tip, prepared, .. } = &chat.record;
-        let (target, base, tip, prepared) =
-            (session_target(session), base.clone(), tip.clone(), *prepared);
+        chat.ending = Some(status);
+        let worktree = chat.record.session.worktree;
         let mut updates = vec![Update::StepsStopped];
         updates.extend(entry.map(|entry| Update::Add { entry }));
         self.told(id, updates);
-
-        let path = self.session_worktree(id);
-        let (backend, tx, limit) = (self.backend.clone(), self.tx.clone(), self.config.git_limit);
-        spawn_local(async move {
-            let work = async move {
-                if !prepared {
-                    return Ok((tip, DiffStat::default()));
-                }
-                let worktree = Worktree { path, branch: session_branch(id), base: tip };
-                let saved = backend.commit(&target, &worktree, COMMIT_MESSAGE).await?;
-                let diff = backend.diff_stat(&target, &base, &saved.commit).await?;
-                Ok((saved.commit, diff))
-            };
-            let result = guard(limited(limit, "guardar los cambios", work)).await;
-            let _ = tx.send(Msg::Session(SessionMsg::Saved { session: id, result })).await;
-        });
+        if !self.leave_worktree(worktree, id) {
+            self.finish_turn(id);
+        }
     }
 
-    fn saved(&mut self, id: SessionId, result: Result<(String, DiffStat)>) {
+    fn finish_turn(&mut self, id: SessionId) {
         let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
-        chat.saving = false;
-        let session = &mut chat.record.session;
-        session.status = SessionStatus::Waiting;
-        match result {
-            Ok((tip, diff)) => {
-                session.commit = (diff.files > 0).then(|| tip.clone());
-                session.diff = diff;
-                chat.record.tip = tip;
+        let Some(status) = chat.ending.take() else { return };
+        chat.session().finish(status);
+        let cost_usd = (chat.record.session.cost_usd - chat.turn_from_usd).max(0.);
+        self.told(id, vec![Update::TurnEnded { status, cost_usd, at: now_ms() }]);
+        match status {
+            SessionStatus::Failed => self.event(id, EventKind::Fault, "el turno ha fallado"),
+            SessionStatus::Limit => {
+                self.event(id, EventKind::Fault, "se ha agotado el uso de la cuenta");
             }
-            Err(e) => {
-                let text = format!("No se han podido guardar los cambios de este turno: {e:#}");
-                let text = clip(&visible(&text), MAX_TEXT_BYTES);
-                self.told(id, vec![Update::Add { entry: Entry::Problem { text } }]);
-            }
+            _ => {}
         }
         self.session_changed(id);
         if self.sessions.chats[&id].closing.is_some() {
             self.close_now(id);
         }
+    }
+
+    fn sessions_in(&self, worktree: WorktreeId) -> Vec<SessionId> {
+        let here = |c: &&Chat| c.record.session.worktree == worktree;
+        self.sessions.chats.values().filter(here).map(|c| c.record.session.id).collect()
+    }
+
+    pub(super) fn finish_turns_in(&mut self, worktree: WorktreeId, problem: Option<String>) {
+        for id in self.sessions_in(worktree) {
+            if self.sessions.chats[&id].ending.is_none() {
+                continue;
+            }
+            if let Some(text) = problem.clone() {
+                self.told(id, vec![Update::Add { entry: Entry::Problem { text } }]);
+            }
+            self.finish_turn(id);
+        }
+    }
+
+    pub(super) fn tell_sessions_in(&mut self, worktree: WorktreeId, update: &Update) {
+        for id in self.sessions_in(worktree) {
+            self.told(id, vec![update.clone()]);
+        }
+    }
+
+    pub(super) fn cancel_agents_in(&self, worktree: WorktreeId) -> bool {
+        let here = self.sessions.chats.values().filter(|c| c.record.session.worktree == worktree);
+        let live = here.filter_map(|c| c.live.as_ref());
+        live.map(|l| l.cancel.cancel()).count() > 0
     }
 
     fn agent_ended(&mut self, id: SessionId, run: u32, result: Result<()>) {
@@ -561,14 +558,18 @@ impl<B: Backend> Engine<B> {
         }
         let chat = self.sessions.chats.get_mut(&id).expect("está viva");
         chat.live = None;
-        if chat.closing.is_some() {
-            return self.close_now(id);
-        }
+        let (closing, worktree) = (chat.closing.is_some(), chat.record.session.worktree);
         let error = match result {
             Ok(()) => "El agente se ha cerrado a mitad.".to_owned(),
             Err(e) => format!("{e:#}"),
         };
         self.end_turn(id, Some(error));
+        if closing {
+            self.close_now(id);
+        }
+        if self.worktrees.is_retiring(worktree) {
+            self.retire_now(worktree);
+        }
     }
 
     fn told(&mut self, id: SessionId, updates: Vec<Update>) {
@@ -597,149 +598,31 @@ impl<B: Backend> Engine<B> {
         self.urgent = true;
     }
 
-    pub(super) fn place_sessions(&mut self) {
-        for id in self.sessions.chats.keys().copied().collect::<Vec<_>>() {
-            let worktree = self.session_worktree(id);
-            let session = self.sessions.chats.get_mut(&id).expect("existe").session();
-            (session.branch, session.worktree) = (session_branch(id), worktree);
-        }
-    }
-
-    pub(super) fn release_sessions(&mut self) {
-        let orphan = |c: &&mut Chat| {
-            c.record.session.project.is_some_and(|p| !self.projects.contains_key(&p))
-        };
-        let mut released = vec![];
-        for chat in self.sessions.chats.values_mut().filter(orphan) {
-            chat.session().project = None;
-            released.push(chat.record.session.id);
-        }
-        released.into_iter().for_each(|id| self.session_changed(id));
-    }
-
     pub(super) fn conversation(&mut self, id: SessionId) -> Result<Reply> {
         let conversation = self.chat(id)?.record.conversation.clone();
         Ok(Reply::Conversation { conversation })
     }
 
-    pub(super) fn session_diff(&mut self, respond: Responder, id: SessionId) {
-        let range = self.chat(id).and_then(|c| {
-            let commit = c.record.session.commit.clone().context("la sesión no tiene cambios")?;
-            Ok((session_target(&c.record.session), c.record.base.clone(), commit))
-        });
-        match range {
-            Ok((target, base, commit)) => self.send_diff(respond, target, base, commit),
-            Err(e) => respond.send(Err(format!("{e:#}"))),
+    pub(super) fn archive_session(&mut self, id: SessionId, archived: bool) -> Result<()> {
+        let kept = self.sessions.chats.values().filter(|c| c.record.session.archived).count();
+        if archived && kept >= MAX_ARCHIVED {
+            bail!("hay demasiadas sesiones archivadas: borra alguna");
         }
-    }
-
-    pub(super) fn deliver_session(
-        &mut self,
-        respond: Responder,
-        id: SessionId,
-        seen: &str,
-        delivery: Delivery,
-    ) {
-        let shipment = self.chat(id).and_then(|c| {
-            let Session { status, commit, title, .. } = &c.record.session;
-            if *status != SessionStatus::Waiting {
-                bail!("espera a que termine el agente");
-            }
-            let commit = commit.clone().context("la sesión no tiene cambios")?;
-            if commit != seen {
-                bail!("los cambios ya no son los que has visto: revísalos otra vez");
-            }
-            let branch = format!("{}-{}", session_branch(id), commit.get(..8).unwrap_or(&commit));
-            Ok(Shipment {
-                target: session_target(&c.record.session),
-                delivery,
-                base: c.record.base.clone(),
-                commit,
-                branch,
-                title: title.clone(),
-                body: "Preparado por un agente en una sesión de Stardust y revisado por una \
-                       persona.\n"
-                    .into(),
-            })
-        });
-        let shipment = match shipment {
-            Ok(shipment) => shipment,
-            Err(e) => return respond.send(Err(format!("{e:#}"))),
-        };
-        self.sessions.chats.get_mut(&id).expect("existe").session().status =
-            SessionStatus::Delivering;
-        self.session_changed(id);
-        let (backend, tx) = (self.backend.clone(), self.tx.clone());
-        let (limit, path) = (self.config.git_limit, self.session_worktree(id));
-        spawn_local(async move {
-            let work = async move {
-                let target = shipment.target.clone();
-                let what = ship(&*backend, shipment, limit).await?;
-                if delivery == Delivery::PullRequest {
-                    return Ok(Shipped { what, worktree: AfterDelivery::Same });
-                }
-                let place = |path: &Path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
-                let before = place(&path);
-                let branch = session_branch(id);
-                let moved = backend.reuse(&target, &path, &branch, &what);
-                let moved = limited(limit, "poner al día el worktree", moved).await;
-                if let Err(e) = &moved {
-                    eprintln!("stardustd: {id}: {e:#}");
-                }
-                let worktree = match moved {
-                    Ok(_) if before.is_some() && before == place(&path) => AfterDelivery::Moved,
-                    moved => AfterDelivery::Replaced { ready: moved.is_ok() },
-                };
-                Ok(Shipped { what, worktree })
-            };
-            let result = guard(work).await;
-            let msg = SessionMsg::Delivered { session: id, respond, delivery, result };
-            let _ = tx.send(Msg::Session(msg)).await;
-        });
-    }
-
-    fn session_delivered(
-        &mut self,
-        id: SessionId,
-        respond: Responder,
-        delivery: Delivery,
-        result: Result<Shipped>,
-    ) {
-        let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
-        let session = chat.session();
-        session.status = SessionStatus::Waiting;
-        let reply = match result {
-            Ok(Shipped { what, worktree }) => {
-                let what = clip(&visible_line(&what), 500);
-                let text = match delivery {
-                    Delivery::Merge => format!("Cambios fusionados en {}.", session.base_branch),
-                    Delivery::PullRequest => format!("Pull request abierto: {what}"),
-                };
-                session.delivered = Some(what.clone());
-                if !matches!(worktree, AfterDelivery::Same) {
-                    session.commit = None;
-                    session.diff = DiffStat::default();
-                    (chat.record.base, chat.record.tip) = (what.clone(), what);
-                }
-                if let AfterDelivery::Replaced { ready } = worktree {
-                    chat.record.prepared = ready;
-                    if let Some(live) = &chat.live {
-                        live.cancel.cancel();
-                    }
-                }
-                self.told(id, vec![Update::Add { entry: Entry::Note { text } }]);
-                Ok(Reply::Done)
-            }
-            Err(e) => Err(clip(&format!("no se pudo entregar: {e:#}"), MAX_TEXT_BYTES)),
-        };
-        self.session_changed(id);
-        respond.send(reply);
-        if self.sessions.chats[&id].closing.is_some() {
-            self.close_now(id);
+        if !archived {
+            self.room_for_session()?;
         }
+        let chat = self.chat(id)?;
+        chat.session().archive(archived)?;
+        if archived && let Some(live) = &chat.live {
+            live.cancel.cancel();
+        }
+        self.session_changed(id);
+        let text = if archived { "sesión archivada" } else { "sesión recuperada" };
+        self.event(id, EventKind::System, text);
+        Ok(())
     }
 
-    pub(super) fn close_session(&mut self, respond: Responder, id: SessionId) {
+    pub(super) fn delete_session(&mut self, respond: Responder, id: SessionId) {
         let Some(chat) = self.sessions.chats.get_mut(&id) else {
             return respond.send(Err(format!("no existe la sesión {id}")));
         };
@@ -747,55 +630,44 @@ impl<B: Backend> Engine<B> {
             return waiting.push(respond);
         }
         chat.closing = Some(vec![respond]);
-        if chat.record.session.status != SessionStatus::Delivering {
-            self.close_now(id);
-        }
+        self.close_now(id);
     }
 
     fn close_now(&mut self, id: SessionId) {
-        let chat = &self.sessions.chats[&id];
+        let Some(chat) = self.sessions.chats.get(&id) else { return };
         match &chat.live {
             Some(live) => live.cancel.cancel(),
-            None if chat.saving => {}
+            None if chat.ending.is_some() || chat.deleting => {}
             None => self.remove_session(id),
         }
     }
 
-    fn remove_session(&self, id: SessionId) {
-        let target = session_target(&self.sessions.chats[&id].record.session);
-        let (path, state) = (self.session_worktree(id), self.session_state(id));
-        let (backend, tx, limit) = (self.backend.clone(), self.tx.clone(), self.config.git_limit);
+    fn remove_session(&mut self, id: SessionId) {
+        self.sessions.chats.get_mut(&id).expect("existe").deleting = true;
+        let (state, tx) = (self.session_state(id), self.tx.clone());
         spawn_local(async move {
-            let work = async move {
-                match fs::remove_dir_all(&state) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        eprintln!("stardustd: {id}: no se borra {}: {e}", state.display());
-                    }
-                    _ => {}
-                }
-                let branch = session_branch(id);
-                let remove = backend.remove(&target, &path, &branch);
-                limited(limit, "borrar el worktree", remove).await
-            };
-            let result = guard(work).await;
-            let _ = tx.send(Msg::Session(SessionMsg::Removed { session: id, result })).await;
+            let folder = state.clone();
+            let removed = spawn_blocking(move || fs::remove_dir_all(folder)).await;
+            if let Ok(Err(e)) = removed
+                && e.kind() != ErrorKind::NotFound
+            {
+                eprintln!("stardustd: {id}: no se borra {}: {e}", state.display());
+            }
+            let _ = tx.send(Msg::Session(SessionMsg::Deleted { session: id })).await;
         });
     }
 
-    fn session_removed(&mut self, id: SessionId, result: Result<()>) {
+    fn session_deleted(&mut self, id: SessionId) {
         let Some(chat) = self.sessions.chats.remove(&id) else { return };
         self.sessions.unsaved.remove(&id);
         self.sessions.removed.push(id);
-        if let Err(e) = result {
-            let path = self.session_worktree(id);
-            let text = format!("{id} cerrada, pero queda sin borrar {}: {e:#}", path.display());
-            eprintln!("stardustd: {text}");
-            self.event(None, None, EventKind::Fault, &text);
-        }
-        self.broadcast(|| ServerMessage::SessionClosed { session: id });
+        self.broadcast(|| ServerMessage::SessionDeleted { session: id });
+        let name = &chat.record.session.title;
+        self.event(id, EventKind::System, &format!("conversación borrada: {name}"));
         for respond in chat.closing.unwrap_or_default() {
             respond.send(Ok(Reply::Done));
         }
+        self.tidy(chat.record.session.worktree);
         self.urgent = true;
     }
 }
@@ -804,8 +676,8 @@ struct Agent {
     session: SessionId,
     run: u32,
     target: Target,
-    worktree: Worktree,
-    prepared: bool,
+    worktree: WorktreeId,
+    create: Option<Checkout>,
     git_limit: Duration,
     tx: mpsc::Sender<Msg>,
 }
@@ -822,12 +694,12 @@ impl Agent {
         inputs: mpsc::Receiver<Input>,
         cancel: CancellationToken,
     ) -> Result<()> {
-        if !self.prepared {
-            let Worktree { path, branch, base } = &self.worktree;
+        if let Some(Checkout { path, branch, base }) = &self.create {
             let base = std::slice::from_ref(base);
             let prepare = backend.prepare(&self.target, path, branch, base);
             limited(self.git_limit, "preparar el worktree", prepare).await?;
-            self.tell(SessionMsg::Prepared { session: self.session }).await;
+            let created = WorktreeMsg::Created { worktree: self.worktree };
+            let _ = self.tx.send(Msg::Worktree(created)).await;
         }
         let (events, mut heard) = mpsc::channel(256);
         let agent = backend.converse(request, inputs, events, cancel);

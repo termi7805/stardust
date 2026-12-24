@@ -1,10 +1,10 @@
 use gpui::{AnyElement, App, Div, Entity, div, prelude::*};
-use stardust_core::{NodeStatus, Workflow};
+use stardust_core::{Job, NodeStatus};
 
 use super::{act, widgets::*};
 use crate::{model::Model, theme::*};
 
-pub fn discard_button(model: &Entity<Model>, wf: &Workflow, cx: &App) -> AnyElement {
+pub fn discard_button(model: &Entity<Model>, wf: &Job, cx: &App) -> AnyElement {
     let (id, delivered) = (wf.id, wf.delivered.is_some());
     let m = model.read(cx);
     let sent = m.discarding(id);
@@ -25,7 +25,7 @@ pub fn discard_button(model: &Entity<Model>, wf: &Workflow, cx: &App) -> AnyElem
         .into_any_element()
 }
 
-pub fn discard_confirmation(model: &Entity<Model>, wf: &Workflow, cx: &App) -> Option<Div> {
+pub fn discard_confirmation(model: &Entity<Model>, wf: &Job, cx: &App) -> Option<Div> {
     let m = model.read(cx);
     if m.confirming != Some(wf.id) {
         return None;

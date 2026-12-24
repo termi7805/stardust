@@ -1,10 +1,10 @@
 use gpui::{Div, FontWeight, Stateful, div, prelude::*, px};
-use stardust_core::{Delivery, Engine, Node, NodeKind, NodeStatus, Workflow};
+use stardust_core::{DeliveryKind, Engine, Job, Node, NodeKind, NodeStatus};
 
 use super::widgets::*;
 use crate::{model::stopped, text, theme::*};
 
-pub fn strip(wf: &Workflow) -> Div {
+pub fn strip(wf: &Job) -> Div {
     div().flex().gap_1().children(
         wf.nodes.iter().map(|n| div().h(px(4.)).flex_1().rounded_full().bg(node_color(n))),
     )
@@ -77,7 +77,7 @@ pub fn engine_label(engine: &Engine) -> String {
     }
 }
 
-pub fn engines(wf: &Workflow) -> String {
+pub fn engines(wf: &Job) -> String {
     let mut found: Vec<(&str, Vec<&str>)> = vec![];
     for node in &wf.nodes {
         let engine = match &node.spec.kind {
@@ -103,24 +103,24 @@ pub fn engines(wf: &Workflow) -> String {
     found.iter().map(label).collect::<Vec<_>>().join(" + ")
 }
 
-pub fn target(wf: &Workflow) -> String {
+pub fn target(wf: &Job) -> String {
     let repo = wf.spec.repo.file_name().map_or("/".into(), |n| n.to_string_lossy());
     format!("{repo} → {}", wf.spec.base_branch)
 }
 
-pub fn delivery(wf: &Workflow) -> String {
+pub fn delivery(wf: &Job) -> String {
     let branch = &wf.spec.base_branch;
     match wf.spec.delivery {
-        Delivery::Merge => format!("se fusionará en {branch}"),
-        Delivery::PullRequest => format!("se abrirá un PR en borrador contra {branch}"),
+        DeliveryKind::Merge => format!("se fusionará en {branch}"),
+        DeliveryKind::PullRequest => format!("se abrirá un PR en borrador contra {branch}"),
     }
 }
 
-pub fn cost(wf: &Workflow) -> String {
+pub fn cost(wf: &Job) -> String {
     format!("${:.2}", wf.cost_usd())
 }
 
-pub fn elapsed(wf: &Workflow) -> String {
+pub fn elapsed(wf: &Job) -> String {
     let Some(start) = wf.nodes.iter().filter_map(|n| n.started_at).min() else {
         return "—".into();
     };

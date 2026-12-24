@@ -14,22 +14,23 @@ use std::{
 };
 
 use stardust_core::{
-    Backend, Delivery, DiffStat, EdgeSpec, Engine, Engines, Event, EventKind, Job, NodeId,
-    NodeKind, NodeSpec, NodeStatus, Role, StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec,
+    Backend, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines, Event, EventKind, Job, JobId,
+    JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus, Role, StepStatus, ToolStep, Workflow,
+    WorkflowOrigin,
     protocol::{
         BackendInfo, Command, ModelInfo, Reply, Request, ServerMessage, System, VERSION,
         socket_path,
     },
 };
 
-const RUNNING: WorkflowId = WorkflowId(4);
-const REVIEW: WorkflowId = WorkflowId(1);
+const RUNNING: JobId = JobId(4);
+const REVIEW: JobId = JobId(1);
 
 const COMMIT_A: &str = "4f1c9a7be2d05836ac91";
 const COMMIT_B: &str = "b80e3d61f7a24c95de02";
 
 struct State {
-    workflows: Vec<Workflow>,
+    jobs: Vec<Job>,
     events: Vec<Event>,
     system: System,
     clients: Vec<UnixStream>,
@@ -49,7 +50,7 @@ fn main() -> io::Result<()> {
 
     let mut sample = State::sample();
     if env::args().any(|a| a == "--vacio") {
-        (sample.workflows, sample.events) = (vec![], vec![]);
+        (sample.jobs, sample.events) = (vec![], vec![]);
         sample.system.running_nodes = 0;
     }
     let state = Arc::new(Mutex::new(sample));
@@ -106,8 +107,8 @@ fn live(state: &Mutex<State>) {
     for i in 1..=u64::MAX {
         thread::sleep(Duration::from_millis(300));
         let mut state = state.lock().unwrap();
-        let Some(ix) = state.workflows.iter().position(|w| w.id == RUNNING) else { continue };
-        let node = state.workflows[ix].node_mut(&id("implementar")).unwrap();
+        let Some(ix) = state.jobs.iter().position(|w| w.id == RUNNING) else { continue };
+        let node = state.jobs[ix].node_mut(&id("implementar")).unwrap();
         if node.status != NodeStatus::Running {
             continue;
         }
@@ -126,91 +127,94 @@ fn live(state: &Mutex<State>) {
         }
         state.system.available_mb = 2900 + i % 7 * 40;
         let system = state.system;
-        state.broadcast_workflow(ix);
+        state.broadcast_job(ix);
         state.broadcast(&ServerMessage::System { system });
     }
 }
 
 impl State {
     fn run(&mut self, command: Command) -> Result<Reply, String> {
-        let position = |wfs: &[Workflow], id: WorkflowId| {
+        let position = |wfs: &[Job], id: JobId| {
             wfs.iter().position(|w| w.id == id).ok_or(format!("no existe {id}"))
         };
         let mut changed = None;
         match command {
             Command::Subscribe => {
                 return Ok(Reply::State {
-                    workflows: self.workflows.clone(),
+                    jobs: self.jobs.clone(),
                     events: self.events.clone(),
                     system: self.system,
                     sessions: vec![],
                     projects: vec![],
+                    worktrees: vec![],
                 });
             }
             Command::Create { spec } => {
                 if !spec.repo.join(".git").exists() {
                     return Err(format!("{} no es un repositorio git", spec.repo.display()));
                 }
-                let id = WorkflowId(self.workflows.last().map_or(1, |w| w.id.0 + 1));
-                let workflow = Workflow::new(id, spec, now()).map_err(|e| e.to_string())?;
-                self.workflows.push(workflow);
+                let id = JobId(self.jobs.last().map_or(1, |w| w.id.0 + 1));
+                let job = Job::new(id, spec, now()).map_err(|e| e.to_string())?;
+                self.jobs.push(job);
                 self.event(id.0, "contexto", EventKind::Spawn, "job creado");
-                self.broadcast_workflow(self.workflows.len() - 1);
-                return Ok(Reply::Created { workflow: id });
+                self.broadcast_job(self.jobs.len() - 1);
+                return Ok(Reply::Created { job: id });
             }
-            Command::Approve { workflow, node, commit } => {
-                let ix = position(&self.workflows, workflow)?;
-                let current = &self.workflows[ix].node(&node).map_err(|e| e.to_string())?.commit;
+            Command::Approve { job, node, commit } => {
+                let ix = position(&self.jobs, job)?;
+                let current = &self.jobs[ix].node(&node).map_err(|e| e.to_string())?.commit;
                 if current.as_deref() != Some(&commit) {
                     return Err("el gate ya tiene otro commit".into());
                 }
-                self.workflows[ix].approve(&node, now()).map_err(|e| e.to_string())?;
-                self.workflows[ix].delivered = Some(match self.workflows[ix].spec.delivery {
-                    Delivery::Merge => commit,
-                    Delivery::PullRequest => "https://github.com/dev/payments-api/pull/9".into(),
+                self.jobs[ix].approve(&node, now()).map_err(|e| e.to_string())?;
+                self.jobs[ix].delivered = Some(match self.jobs[ix].spec.delivery {
+                    DeliveryKind::Merge => commit,
+                    DeliveryKind::PullRequest => {
+                        "https://github.com/dev/payments-api/pull/9".into()
+                    }
                 });
-                self.event(workflow.0, node.as_str(), EventKind::Merged, "trabajo entregado");
+                self.event(job.0, node.as_str(), EventKind::Merged, "trabajo entregado");
                 changed = Some(ix);
             }
-            Command::Reject { workflow, node, reason } => {
-                let ix = position(&self.workflows, workflow)?;
-                self.workflows[ix].reject(&node, reason, now()).map_err(|e| e.to_string())?;
+            Command::Reject { job, node, reason } => {
+                let ix = position(&self.jobs, job)?;
+                self.jobs[ix].reject(&node, reason, now()).map_err(|e| e.to_string())?;
                 changed = Some(ix);
             }
-            Command::Retry { workflow, node } => {
-                let ix = position(&self.workflows, workflow)?;
-                self.workflows[ix].retry(&node).map_err(|e| e.to_string())?;
-                self.event(workflow.0, node.as_str(), EventKind::Retry, "vuelve a la cola");
+            Command::Retry { job, node } => {
+                let ix = position(&self.jobs, job)?;
+                self.jobs[ix].retry(&node).map_err(|e| e.to_string())?;
+                self.event(job.0, node.as_str(), EventKind::Retry, "vuelve a la cola");
                 changed = Some(ix);
             }
-            Command::Cancel { workflow } => {
-                let ix = position(&self.workflows, workflow)?;
-                let wf = &mut self.workflows[ix];
+            Command::Cancel { job } => {
+                let ix = position(&self.jobs, job)?;
+                let wf = &mut self.jobs[ix];
                 for node in wf.recover(now()) {
                     wf.node_mut(&node).unwrap().error = Some("detenido por ti".into());
                 }
-                self.event(workflow.0, "implementar", EventKind::Cancelled, "detenido por ti");
+                self.event(job.0, "implementar", EventKind::Cancelled, "detenido por ti");
                 changed = Some(ix);
             }
-            Command::Discard { workflow } => {
-                let ix = position(&self.workflows, workflow)?;
-                self.workflows.remove(ix);
-                self.broadcast(&ServerMessage::Discarded { workflow });
+            Command::Discard { job } => {
+                let ix = position(&self.jobs, job)?;
+                self.jobs.remove(ix);
+                self.broadcast(&ServerMessage::Discarded { job });
             }
             Command::SetRunning { running } => {
                 self.system.running = running;
                 let system = self.system;
                 self.broadcast(&ServerMessage::System { system });
             }
-            Command::Directive { workflow, node, text } => {
-                let ix = position(&self.workflows, workflow)?;
-                let target = self.workflows[ix].node_mut(&node).map_err(|e| e.to_string())?;
+            Command::Directive { job, node, text } => {
+                let ix = position(&self.jobs, job)?;
+                let target = self.jobs[ix].node_mut(&node).map_err(|e| e.to_string())?;
                 target.directives.push(text);
                 changed = Some(ix);
             }
-            Command::Answer { workflow, node, text } => {
-                let ix = position(&self.workflows, workflow)?;
-                let wf = &mut self.workflows[ix];
+            Command::Answer { job, node, text } => {
+                let ix = position(&self.jobs, job)?;
+                let wf = &mut self.jobs[ix];
                 wf.retry(&node).map_err(|e| e.to_string())?;
                 wf.node_mut(&node).map_err(|e| e.to_string())?.directives.push(text);
                 changed = Some(ix);
@@ -254,9 +258,9 @@ impl State {
                     url: format!("https://github.com/dev/payments-api/issues/{number}"),
                 });
             }
-            Command::ReadLog { workflow, node, start, count } => {
-                let ix = position(&self.workflows, workflow)?;
-                let total = self.workflows[ix].node(&node).map_err(|e| e.to_string())?.log_lines;
+            Command::ReadLog { job, node, start, count } => {
+                let ix = position(&self.jobs, job)?;
+                let total = self.jobs[ix].node(&node).map_err(|e| e.to_string())?.log_lines;
                 let end = (start + count as u64).min(total);
                 return Ok(Reply::Log {
                     start,
@@ -264,9 +268,9 @@ impl State {
                     lines: (start..end).map(log_line).collect(),
                 });
             }
-            Command::ReadDiff { workflow, node } => {
-                let ix = position(&self.workflows, workflow)?;
-                let shown = self.workflows[ix].node(&node).map_err(|e| e.to_string())?;
+            Command::ReadDiff { job, node } => {
+                let ix = position(&self.jobs, job)?;
+                let shown = self.jobs[ix].node(&node).map_err(|e| e.to_string())?;
                 let commit = shown.commit.clone().unwrap_or_default();
                 let text = if node.as_str() == "firma" { big_diff() } else { DIFF.into() };
                 return Ok(Reply::Diff { commit, text, truncated: self.truncated });
@@ -275,21 +279,24 @@ impl State {
             | Command::CreateProject { .. }
             | Command::CloneProject { .. }
             | Command::CancelClone { .. }
-            | Command::RenameProject { .. }
+            | Command::UpdateProject { .. }
             | Command::RemoveProject { .. }
             | Command::OpenSession { .. }
             | Command::ReadConversation { .. }
             | Command::Say { .. }
             | Command::Interrupt { .. }
-            | Command::ReadSessionDiff { .. }
+            | Command::ReadWorktreeDiff { .. }
             | Command::Deliver { .. }
-            | Command::CloseSession { .. } => {
+            | Command::ArchiveSession { .. }
+            | Command::DeleteSession { .. }
+            | Command::RetireWorktree { .. }
+            | Command::DiscardWorktree { .. } => {
                 return Err("el daemon de mentira no tiene proyectos ni sesiones".into());
             }
             Command::Shutdown => std::process::exit(0),
         }
         if let Some(ix) = changed {
-            self.broadcast_workflow(ix);
+            self.broadcast_job(ix);
         }
         Ok(Reply::Done)
     }
@@ -297,12 +304,12 @@ impl State {
     fn console(&mut self, line: &str) {
         match line {
             "commit" => {
-                let Some(ix) = self.workflows.iter().position(|w| w.id == REVIEW) else { return };
-                let gate = self.workflows[ix].node_mut(&id("firma")).unwrap();
+                let Some(ix) = self.jobs.iter().position(|w| w.id == REVIEW) else { return };
+                let gate = self.jobs[ix].node_mut(&id("firma")).unwrap();
                 let other =
                     if gate.commit.as_deref() == Some(COMMIT_A) { COMMIT_B } else { COMMIT_A };
                 gate.commit = Some(other.into());
-                self.broadcast_workflow(ix);
+                self.broadcast_job(ix);
             }
             "recorta" => self.truncated = !self.truncated,
             "cae" => {
@@ -314,12 +321,11 @@ impl State {
         }
     }
 
-    fn event(&mut self, workflow: u32, node: &str, kind: EventKind, message: &str) {
+    fn event(&mut self, job: u32, node: &str, kind: EventKind, message: &str) {
         let event = Event {
             seq: self.events.len() as u64,
             at: now(),
-            workflow: Some(WorkflowId(workflow)),
-            node: Some(id(node)),
+            about: (JobId(job), &id(node)).into(),
             kind,
             message: message.into(),
         };
@@ -327,9 +333,9 @@ impl State {
         self.broadcast(&ServerMessage::Event { event });
     }
 
-    fn broadcast_workflow(&mut self, ix: usize) {
-        let workflow = self.workflows[ix].clone();
-        self.broadcast(&ServerMessage::Workflow { workflow });
+    fn broadcast_job(&mut self, ix: usize) {
+        let job = self.jobs[ix].clone();
+        self.broadcast(&ServerMessage::Job { job });
     }
 
     fn broadcast(&mut self, message: &ServerMessage) {
@@ -338,7 +344,7 @@ impl State {
 
     fn sample() -> Self {
         let mut state = Self {
-            workflows: vec![],
+            jobs: vec![],
             events: vec![],
             system: System {
                 running: true,
@@ -351,7 +357,7 @@ impl State {
             truncated: false,
         };
 
-        let mut oauth = workflow(
+        let mut oauth = custom_job(
             1,
             "Vincular dispositivos con OAuth",
             &[
@@ -385,9 +391,10 @@ impl State {
         pass(&mut oauth, "datos", 7_400, 5_100, (1, 28, 0), "Migración 014 añadida.");
         pass(&mut oauth, "gate", 14_200, 0, (0, 0, 0), "19 de 19 pruebas correctas.");
         pass(&mut oauth, "firma", 160, 0, (9, 214, 19), "Los cambios se integran sin conflictos.");
-        state.workflows.push(oauth);
+        state.jobs.push(oauth);
 
-        let mut stripe = job(2, "Webhooks de Stripe duplicados", "payments-api", Delivery::Merge);
+        let mut stripe =
+            job(2, "Webhooks de Stripe duplicados", "payments-api", DeliveryKind::Merge);
         stripe.spec.name.push_str("\u{1b}[31m\u{202e}");
         pass(&mut stripe, "contexto", 5_200, 4_100, (0, 0, 0), "Carrera reproducida en 12 ms.");
         pass(&mut stripe, "preflight", 5_200, 0, (0, 0, 0), "");
@@ -397,9 +404,10 @@ impl State {
         let error = "la orden terminó con código 1 tras 3 correcciones: ERR_DEADLOCK_TIMEOUT\n\
                      7 de 8 pruebas correctas\n  ✕ 50 entregas a la vez se procesan una sola vez";
         stripe.fail(&id("gate"), attempt, error.into(), now() - 540_000).unwrap();
-        state.workflows.push(stripe);
+        state.jobs.push(stripe);
 
-        let mut export = job(3, "Exportar facturas a CSV", "payments-api", Delivery::PullRequest);
+        let mut export =
+            job(3, "Exportar facturas a CSV", "payments-api", DeliveryKind::PullRequest);
         let attempt = export.start(&id("contexto"), now() - 200_000).unwrap();
         let questions = vec![
             "¿El CSV debe incluir las facturas anuladas? Hoy la pantalla las oculta, pero el \
@@ -408,10 +416,10 @@ impl State {
             "¿Separador de coma o de punto y coma? Excel en español espera punto y coma.".into(),
         ];
         export.ask(&id("contexto"), attempt, questions, now() - 125_000).unwrap();
-        state.workflows.push(export);
+        state.jobs.push(export);
 
         let mut limiter =
-            job(4, "Límite de peticiones por cliente", "gateway", Delivery::PullRequest);
+            job(4, "Límite de peticiones por cliente", "gateway", DeliveryKind::PullRequest);
         pass(
             &mut limiter,
             "contexto",
@@ -429,14 +437,14 @@ impl State {
         node.steps.push(step("Grep", "token_bucket", now() - 38_000, Some(2_300)));
         node.steps.push(step("Edit", "docs/rfc-09.md\u{1b}[2J\u{8}", now() - 30_000, None));
         node.directives.push("Compara con «leaky bucket» antes de decidir.".into());
-        state.workflows.push(limiter);
+        state.jobs.push(limiter);
 
-        state.workflows.push(job(5, "Modo oscuro en los correos", "mailer", Delivery::Merge));
+        state.jobs.push(job(5, "Modo oscuro en los correos", "mailer", DeliveryKind::Merge));
 
         let pr = "https://github.com/dev/design-system/pull/128";
         for (number, name, delivery, result) in [
-            (6, "Publicar los tokens de diseño en cada fusión", Delivery::PullRequest, pr),
-            (7, "Corregir la zona horaria de los informes", Delivery::Merge, COMMIT_B),
+            (6, "Publicar los tokens de diseño en cada fusión", DeliveryKind::PullRequest, pr),
+            (7, "Corregir la zona horaria de los informes", DeliveryKind::Merge, COMMIT_B),
         ] {
             let mut wf = job(number, name, "design-system", delivery);
             for node in wf.nodes.iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>() {
@@ -445,7 +453,7 @@ impl State {
             }
             wf.approve(&id("aprobacion"), now() - number as u64 * 1_500_000).unwrap();
             wf.delivered = Some(result.into());
-            state.workflows.push(wf);
+            state.jobs.push(wf);
         }
 
         for (wf, node, kind, message) in [
@@ -462,26 +470,24 @@ impl State {
     }
 }
 
-fn job(number: u32, name: &str, repo: &str, delivery: Delivery) -> Workflow {
-    let job = Job {
+fn job(number: u32, name: &str, repo: &str, delivery: DeliveryKind) -> Job {
+    let spec = JobSpec {
         name: name.into(),
         repo: format!("/home/dev/{repo}").into(),
         base_branch: "main".into(),
         task: "…".into(),
-        setup: "pnpm install".into(),
-        check: "pnpm check".into(),
-        engines: Engines::recommended(),
         delivery,
+        workflow: Workflow::standard("pnpm install", "pnpm check", &Engines::recommended()),
     };
-    Workflow::new(WorkflowId(number), job.spec(), now() - 300_000).unwrap()
+    Job::new(JobId(number), spec, now() - 300_000).unwrap()
 }
 
-fn workflow(
+fn custom_job(
     number: u32,
     name: &str,
     nodes: &[(&str, &str, Role)],
     edges: &[(&str, &str, &str)],
-) -> Workflow {
+) -> Job {
     let nodes = nodes
         .iter()
         .map(|&(node, name, role)| NodeSpec {
@@ -503,19 +509,24 @@ fn workflow(
         .iter()
         .map(|&(a, b, label)| EdgeSpec { from: id(a), to: id(b), label: label.into() })
         .collect();
-    let spec = WorkflowSpec {
+    let spec = JobSpec {
         name: name.into(),
         repo: "/home/dev/payments-api".into(),
         base_branch: "main".into(),
-        delivery: Delivery::Merge,
-        nodes,
-        edges,
+        task: "…".into(),
+        delivery: DeliveryKind::Merge,
+        workflow: Workflow {
+            name: "A medida".into(),
+            origin: WorkflowOrigin::Custom,
+            nodes,
+            edges,
+        },
     };
-    Workflow::new(WorkflowId(number), spec, now() - 300_000).unwrap()
+    Job::new(JobId(number), spec, now() - 300_000).unwrap()
 }
 
 fn pass(
-    wf: &mut Workflow,
+    wf: &mut Job,
     node: &str,
     ms: u64,
     tokens: u64,
