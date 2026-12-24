@@ -28,12 +28,12 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
 pub fn providers(source: &Path) -> Result<Map<String, Value>> {
     let all = match from_database(&source.with_file_name("opencode.db")) {
         Some(all) => all,
-        None => read_session(source, "ejecuta `opencode auth login`")?
+        None => read_session(source, "falta iniciar sesión en OpenCode: `opencode auth login`")?
             .as_object()
             .cloned()
             .context("la sesión de OpenCode no es válida")?,
     };
-    ensure!(!all.is_empty(), "no hay sesión de OpenCode: ejecuta `opencode auth login`");
+    ensure!(!all.is_empty(), "falta iniciar sesión en OpenCode: `opencode auth login`");
     Ok(all)
 }
 

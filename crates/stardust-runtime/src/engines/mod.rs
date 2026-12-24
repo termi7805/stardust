@@ -92,11 +92,10 @@ pub(crate) fn with_place(prompt: &str) -> String {
     format!("{PLACE}\n\n{prompt}")
 }
 
-/// Lee un fichero de sesión en JSON. Los errores nunca citan su contenido.
+/// Lee un fichero de sesión en JSON; `missing` dice cómo conseguirlo. Los errores nunca citan su
+/// contenido. Las órdenes que debe ejecutar la persona van entre acentos graves: la app las separa.
 fn read_session(path: &Path, missing: &str) -> Result<Value> {
-    let raw = std::fs::read(path)
-        .ok()
-        .with_context(|| format!("no hay sesión en {}: {missing}", path.display()))?;
+    let raw = std::fs::read(path).ok().with_context(|| missing.to_owned())?;
     serde_json::from_slice(&raw)
         .ok()
         .with_context(|| format!("la sesión guardada en {} está dañada", path.display()))

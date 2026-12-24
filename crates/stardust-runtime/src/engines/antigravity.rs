@@ -36,18 +36,19 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
 fn credentials(source: &Path) -> Result<Vec<u8>> {
     let all = read_session(
         source,
-        "Antigravity la guarda en el llavero del sistema, que el sandbox no ve. Cierra la sesión y \
-         vuelve a entrar con `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy login` para guardarla en \
-         un archivo",
+        "Antigravity guarda la sesión en el llavero del sistema, donde Stardust no puede leerla. \
+         Ciérrala en Antigravity y vuelve a entrar con esta orden: \
+         `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy login`",
     )?;
     let token = &all["token"];
-    let access =
-        token["access_token"].as_str().context("no hay sesión de Antigravity: `agy login`")?;
+    let access = token["access_token"].as_str().context(
+        "falta iniciar sesión en Antigravity: `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy login`",
+    )?;
     let expiry = token["expiry"].as_str().and_then(|at| at.parse::<Timestamp>().ok());
     ensure!(
         expiry.is_none_or(|at| at.as_second() > Timestamp::now().as_second() + 60),
-        "la sesión de Antigravity ha caducado (dura una hora): abre `agy` con \
-         AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true para renovarla y reintenta"
+        "la sesión de Antigravity ha caducado, porque solo dura una hora. Para renovarla, ábrelo \
+         así: `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy`"
     );
     let reduced = json!({
         "token": {

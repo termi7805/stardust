@@ -57,7 +57,8 @@ const READ_LIMIT: Duration = Duration::from_secs(30);
 /// Más que lo que espera el runtime, que así puede limpiar.
 const MODELS_LIMIT: Duration = Duration::from_secs(60);
 const GITHUB_LIMIT: Duration = Duration::from_secs(180);
-const BACKENDS_CACHE: Duration = Duration::from_secs(60);
+/// Solo se miran archivos: basta para juntar preguntas seguidas.
+const BACKENDS_CACHE: Duration = Duration::from_secs(2);
 /// Pedir los modelos arranca la herramienta, y cambian muy de vez en cuando.
 const MODELS_CACHE: Duration = Duration::from_secs(60 * 60);
 

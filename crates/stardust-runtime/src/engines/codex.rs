@@ -41,19 +41,20 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
 fn credentials(source: &Path) -> Result<(Vec<u8>, bool)> {
     let all = read_session(
         source,
-        "ejecuta `codex login`; si Codex la guarda en el llavero del sistema, el sandbox no la ve \
-         (`cli_auth_credentials_store = \"file\"` en su configuración lo cambia)",
+        "falta iniciar sesión en Codex: `codex login`. Si ya la tenías, está en el llavero del \
+         sistema: añade esto a ~/.codex/config.toml y vuelve a entrar: \
+         `cli_auth_credentials_store = \"file\"`",
     )?;
     if let Some(key) = all["OPENAI_API_KEY"].as_str() {
         return Ok((json!({ "OPENAI_API_KEY": key }).to_string().into_bytes(), true));
     }
     let mut tokens = all["tokens"].clone();
     let access =
-        tokens["access_token"].as_str().context("no hay sesión de Codex: `codex login`")?;
+        tokens["access_token"].as_str().context("falta iniciar sesión en Codex: `codex login`")?;
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs();
     ensure!(
         expiry(access).is_none_or(|at| at > now + 60),
-        "la sesión de Codex ha caducado: abre `codex` en una terminal para renovarla y reintenta"
+        "la sesión de Codex ha caducado. Para renovarla, ábrelo en una terminal: `codex`"
     );
     tokens["refresh_token"] = "".into();
     // Con una fecha antigua intentaría renovarla.

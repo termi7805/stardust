@@ -6,8 +6,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, Focusable, FontWeight, SharedString, Stateful,
-    Window, anchored, deferred, div, prelude::*, px, svg,
+    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, svg,
 };
 use stardust_core::{Backend, Engine, protocol::ModelInfo};
 
@@ -44,6 +44,10 @@ pub struct SessionStart {
     model_name: String,
     /// Nombre de otro modelo, mientras se escribe.
     typed: Entity<TextInput>,
+    /// Si se está escribiendo.
+    typing: bool,
+    /// Lo que se enfoca al abrir el menú de agentes.
+    menu_focus: FocusHandle,
     recent: Vec<String>,
     menu: Option<Menu>,
     /// Agente cuyos modelos enseña el menú.
@@ -80,7 +84,7 @@ impl SessionStart {
         let repo = recent.first().cloned().unwrap_or_default();
         let path = cx.new(|cx| TextInput::new("Otra carpeta: ~/proyectos/mi-repo", 1, cx));
         let input = cx.new(|cx| TextInput::new("¿Qué quieres hacer?", 10, cx).bare());
-        let typed = cx.new(|cx| TextInput::new("Otro modelo, por su nombre", 1, cx));
+        let typed = cx.new(|cx| TextInput::new("Nombre del modelo", 1, cx).bare());
         let model_name = engine.model.unwrap_or_default();
         let backend = engine.backend;
         Self {
@@ -90,6 +94,8 @@ impl SessionStart {
             backend,
             model_name,
             typed,
+            typing: false,
+            menu_focus: cx.focus_handle(),
             path,
             recent,
             menu: None,
@@ -111,12 +117,17 @@ impl SessionStart {
         (self.shown, self.error) = (self.backend, None);
         self.older = self.offered(self.backend, cx).iter().any(|m| m.older && self.chosen(m));
         if menu == Menu::Agent {
+            act(&self.model, cx, Model::read_backends);
             self.read_models(cx);
         }
         // Se escribe aparte de lo elegido, que solo cambia al confirmar.
         self.typed.update(cx, |input, cx| input.set_text("", cx));
-        let field = if menu == Menu::Repo { &self.path } else { &self.typed };
-        window.focus(&field.focus_handle(cx), cx);
+        self.typing = false;
+        let focus = match menu {
+            Menu::Repo => self.path.focus_handle(cx),
+            Menu::Agent => self.menu_focus.clone(),
+        };
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -209,11 +220,7 @@ impl SessionStart {
         let backends = self.model.read(cx).backends.as_ref()?;
         let problem = backends.iter().find(|b| b.backend == backend)?.session_problem.as_ref()?;
         let label = backend.label();
-        Some(if problem.starts_with(label) {
-            problem.clone()
-        } else {
-            format!("{label}: {problem}")
-        })
+        Some(if problem.contains(label) { problem.clone() } else { format!("{label}: {problem}") })
     }
 
     /// Los que se pueden elegir. Los de Claude Code se saben de antemano; los demás los dice su
@@ -231,6 +238,11 @@ impl SessionStart {
         } else if let Some(Offer::Ready(models)) = self.model.read(cx).models.get(&backend) {
             all.extend(models.iter().cloned());
         }
+        // El que se escribió a mano también se ve en la lista.
+        let known = all.iter().any(|m| m.name == self.model_name);
+        if backend == self.backend && !known {
+            all.insert(1, model(&(&self.model_name, &self.model_name), false));
+        }
         all
     }
 
@@ -244,6 +256,47 @@ impl SessionStart {
         if backend != Backend::Claude && self.problem(backend, cx).is_none() {
             act(&self.model, cx, |m| m.read_models(backend));
         }
+    }
+
+    /// Un problema por partes: el texto, y cada orden en su recuadro para copiarla.
+    fn explain(&self, problem: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let parts = problem.split('`').enumerate().map(|(ix, part)| {
+            if ix % 2 == 0 {
+                let part = part.trim_start_matches(['.', ',', ' ']).trim_end();
+                let mut chars = part.chars();
+                let first = chars.next()?.to_uppercase();
+                let text = format!("{first}{}", chars.as_str());
+                return Some(div().text_color(COLOR_TEXT_PRIMARY).child(text).into_any_element());
+            }
+            let command = part.to_owned();
+            let copy = icon_button("copy", "copy", "Copiar", Look::Ghost, true).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                    act(&this.model, cx, |m| m.inform("Orden copiada".into()));
+                }),
+            );
+            let row = div()
+                .id(("command", ix))
+                .pl_2p5()
+                .pr_1()
+                .py_1()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded(px(RADIUS_BADGE))
+                .bg(COLOR_SURFACE_VOID)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(mono())
+                        .text_size(SMALL)
+                        .child(part.to_owned()),
+                )
+                .child(copy);
+            Some(row.into_any_element())
+        });
+        parts.flatten().collect()
     }
 
     fn repositories(&self, cx: &mut Context<Self>) -> Div {
@@ -290,7 +343,7 @@ impl SessionStart {
                 .child(div().flex_1().child(backend.label()))
                 .when(!ready, |d| d.child(glyph("alert", 15., COLOR_SYNTAX_COMMENT)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    (this.shown, this.older) = (backend, false);
+                    (this.shown, this.older, this.typing) = (backend, false, false);
                     this.read_models(cx);
                     cx.notify();
                 }))
@@ -300,10 +353,28 @@ impl SessionStart {
                 .p_2p5()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .child(sign("alert", COLOR_SEMANTIC_CHECKPOINT).mb_2())
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Aún no está listo"))
-                .child(muted().text_size(TEXT).child(problem)),
+                .gap_2p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(sign("alert", COLOR_SEMANTIC_CHECKPOINT))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{} aún no está listo", self.shown.label())),
+                        ),
+                )
+                .children(self.explain(&problem, cx))
+                .child(div().flex().child(
+                    button("recheck", "Comprobar de nuevo", Look::Soft, true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            act(&this.model, cx, Model::read_backends);
+                            this.read_models(cx);
+                        }),
+                    ),
+                )),
             None => {
                 let models = self.offered(self.shown, cx);
                 let has_older = models.iter().any(|m| m.older);
@@ -341,13 +412,35 @@ impl SessionStart {
                     true => ("Mostrar menos", "chevron-up"),
                     false => ("Mostrar más", "chevron"),
                 };
-                let more = option("older", false, false)
-                    .child(div().flex_1().child(text))
-                    .child(glyph(icon, 14., COLOR_TEXT_MUTED))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                let small = |id, text| button(id, text, Look::Ghost, true).text_size(SMALL).px_2();
+                let more = small("older", text).child(glyph(icon, 12., COLOR_TEXT_MUTED)).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.older = !this.older;
                         cx.notify();
-                    }));
+                    }),
+                );
+                let other = small("other", "Otro…").on_click(cx.listener(|this, _, window, cx| {
+                    this.typing = true;
+                    window.focus(&this.typed.focus_handle(cx), cx);
+                    cx.notify();
+                }));
+                let foot = div().h(px(38.)).flex_none().flex().items_center();
+                let foot = match self.typing {
+                    true => foot
+                        .pl_2p5()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().child(self.typed.clone()))
+                        .child(
+                            icon_button("use", "check", "Usar este modelo", Look::Ghost, true)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.confirm(window, cx)),
+                                ),
+                        ),
+                    false => {
+                        foot.when(has_older, |d| d.child(more)).child(div().flex_1()).child(other)
+                    }
+                };
+                let foot = foot.mt_1().pt_1().border_t_1().border_color(COLOR_BORDER_SUBTLE);
                 let list = div().id("models").max_h(px(222.)).overflow_y_scroll();
                 div()
                     .flex()
@@ -355,12 +448,12 @@ impl SessionStart {
                     .gap_0p5()
                     .child(list.flex().flex_col().gap_0p5().children(rows))
                     .children(note)
-                    .when(has_older, |d| d.child(more))
-                    .child(div().pt_1p5().child(self.typed.clone()))
+                    .child(foot)
             }
         };
         let side = |d: Div| d.p_1p5().flex().flex_col().gap_0p5();
-        menu(480.)
+        menu(540.)
+            .track_focus(&self.menu_focus)
             .flex()
             .child(
                 side(div())

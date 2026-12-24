@@ -9,7 +9,7 @@ use super::{Launch, Parser, Progress, read_session, sum};
 use crate::text;
 
 const EXPIRED: &str =
-    "la sesión de Claude ha caducado: abre `claude` en una terminal para renovarla y reintenta";
+    "la sesión de Claude ha caducado. Para renovarla, ábrelo en una terminal: `claude`";
 
 /// El sandbox es la barrera, así que Claude no pregunta. Sin MCP: ni los del repositorio ni los
 /// conectores de la cuenta, que darían acceso a datos del usuario ajenos a la tarea.
@@ -44,11 +44,14 @@ pub fn launch(session: &Path, home: &Path, model: Option<&str>, prompt: &str) ->
 /// Quita los tokens de MCP, ajenos a la tarea, y el de renovación: si el sandbox lo gastara, no
 /// podría guardar el nuevo y cerraría la sesión del usuario.
 fn credentials(source: &Path) -> Result<Vec<u8>> {
-    let mut all = read_session(source, "abre `claude` para iniciarla")?;
+    let mut all = read_session(
+        source,
+        "falta iniciar sesión en Claude Code. Ábrelo en una terminal: `claude`",
+    )?;
     let mut oauth = all["claudeAiOauth"].take();
     ensure!(
         oauth["accessToken"].is_string(),
-        "no hay sesión de suscripción de Claude: abre `claude` para iniciarla"
+        "falta iniciar sesión en Claude Code con tu suscripción. Ábrelo en una terminal: `claude`"
     );
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis() as u64;
     ensure!(oauth["expiresAt"].as_u64().is_none_or(|at| at > now + 60_000), EXPIRED);

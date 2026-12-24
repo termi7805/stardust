@@ -786,7 +786,8 @@ async fn availability_explains_what_is_missing() {
     assert!(problem(Backend::Antigravity).unwrap().contains("no está instalado"));
     let now = available_with(&f.tools).await;
     let agy = now.iter().find(|i| i.backend == Backend::Antigravity).unwrap();
-    assert!(agy.problem.as_ref().unwrap().contains("llavero"));
+    let problem = agy.problem.as_ref().unwrap();
+    assert!(problem.ends_with("`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy login`"), "{problem}");
 
     // Una cuenta de OpenCode sin clave vale para jobs, pero no para sesiones.
     let opencode = &f.tools.opencode;
