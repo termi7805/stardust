@@ -53,7 +53,6 @@ actions!(
     [
         OpenPalette,
         NewSession,
-        ShowHome,
         ShowWork,
         ShowGraph,
         ToggleEvents,
@@ -70,7 +69,6 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-k", OpenPalette, None),
         KeyBinding::new("ctrl-n", NewSession, None),
-        KeyBinding::new("ctrl-h", ShowHome, None),
         KeyBinding::new("ctrl-t", ShowWork, None),
         KeyBinding::new("ctrl-g", ShowGraph, None),
         KeyBinding::new("ctrl-j", ToggleEvents, None),

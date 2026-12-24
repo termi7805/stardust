@@ -1,4 +1,4 @@
-//! Portada. No lee el modelo: aquí no aparece nada del trabajo en curso.
+//! Bienvenida, solo al abrir la app. No lee el modelo: aquí no aparece nada del trabajo en curso.
 
 use gpui::{
     Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative, svg,

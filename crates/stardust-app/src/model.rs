@@ -881,13 +881,12 @@ impl Model {
         self.show(View::Job(tab));
     }
 
-    /// Un paso atrás: del grafo al job, del job a Trabajo y del resto a Inicio.
+    /// Un paso atrás: del grafo al job y del job a Trabajo. La bienvenida no vuelve a salir.
     pub fn back(&mut self) {
         match self.view {
-            View::Home => {}
+            View::Home | View::Work | View::Session(_) | View::NewSession => {}
             View::Graph => self.show(View::Job(Tab::Summary)),
             View::Job(_) => self.show(View::Work),
-            View::Work | View::Session(_) | View::NewSession => self.show(View::Home),
         }
     }
 
@@ -1556,7 +1555,7 @@ mod tests {
             model.back();
             views.push(model.view);
         }
-        assert_eq!(views, [View::Job(Tab::Summary), View::Work, View::Home, View::Home]);
+        assert_eq!(views, [View::Job(Tab::Summary), View::Work, View::Work, View::Work]);
     }
 
     #[test]

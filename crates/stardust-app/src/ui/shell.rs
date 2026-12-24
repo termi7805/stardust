@@ -9,8 +9,8 @@ use gpui::{
 use stardust_core::SessionStatus;
 
 use super::{
-    Dismiss, FocusNext, FocusPrevious, NewSession, OpenPalette, ShowGraph, ShowHome, ShowWork,
-    ToggleEvents, act,
+    Dismiss, FocusNext, FocusPrevious, NewSession, OpenPalette, ShowGraph, ShowWork, ToggleEvents,
+    act,
     answer::Answers,
     dock::Dock,
     home::Home,
@@ -249,7 +249,6 @@ impl Render for Root {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
             .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.show(View::Work, cx)))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
             .on_action(cx.listener(|this, _: &ToggleEvents, _, cx| {

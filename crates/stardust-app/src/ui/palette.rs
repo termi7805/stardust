@@ -9,7 +9,7 @@ use gpui::{
 use stardust_core::{SessionId, WorkflowId};
 
 use super::{
-    Confirm, NewSession, SelectDown, SelectUp, ShowGraph, ShowHome, ShowWork, ToggleEvents, act,
+    Confirm, NewSession, SelectDown, SelectUp, ShowGraph, ShowWork, ToggleEvents, act,
     input::{Changed, TextInput},
     widgets::*,
 };
@@ -109,7 +109,6 @@ fn items(model: &Model) -> Vec<Item> {
     let running = model.system.is_some_and(|s| s.running);
     let mut items = vec![
         action("plus", "Nueva sesión", "Ctrl N", Box::new(NewSession)),
-        action("home", "Ir a Inicio", "Ctrl H", Box::new(ShowHome)),
         action("work", "Ir a Trabajo", "Ctrl T", Box::new(ShowWork)),
         action("activity", "Mostrar u ocultar los eventos", "Ctrl J", Box::new(ToggleEvents)),
     ];
