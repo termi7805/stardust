@@ -91,6 +91,10 @@ impl Render for LogView {
             .pt(px(4.))
             .font_family(mono())
             .text_color(COLOR_TEXT_MUTED)
+            .on_scroll(cx.listener(|this, _, _, _| {
+                // Un salto al final aún sin pintar desharía lo que se acaba de desplazar.
+                this.scroll.0.borrow_mut().deferred_scroll_to_item = None;
+            }))
             .child(
                 list.with_width_from_item(widest)
                     .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
