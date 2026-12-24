@@ -373,7 +373,7 @@ pub fn delivered(wf: &Workflow, full: bool) -> Option<AnyElement> {
         let text = format!("Fusionado en {branch} · {commit}");
         return Some(badge(text, COLOR_SEMANTIC_VERIFIED).text_size(SMALL).into_any_element());
     }
-    Some(muted().flex_none().font_family(mono()).child(commit).into_any_element())
+    Some(muted().flex_none().font_family(mono()).text_size(SMALL).child(commit).into_any_element())
 }
 
 fn section(name: &'static str, count: usize, color: Rgba) -> Div {

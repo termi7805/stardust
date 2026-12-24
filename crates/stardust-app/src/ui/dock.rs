@@ -129,7 +129,7 @@ impl Render for EventBus {
                             .whitespace_nowrap()
                             .text_color(COLOR_TEXT_MUTED)
                             .child(cell(64.).child(text::clock(event.at)))
-                            .child(cell(220.).text_color(COLOR_TEXT_PRIMARY).children(job))
+                            .child(cell(180.).text_color(COLOR_TEXT_PRIMARY).children(job))
                             .child(
                                 cell(92.)
                                     .font_family(sans())
