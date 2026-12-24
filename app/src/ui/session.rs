@@ -83,11 +83,23 @@ impl SessionView {
             self.closing = false;
             self.focus_input(window, cx);
         }
-        if let Some((_, text)) = model.update(cx, |m, _| m.unsent.take_if(|(s, _)| *s == id))
-            && self.input.read(cx).text().is_empty()
-        {
-            self.input.update(cx, |input, cx| input.set_text(text, cx));
+        let (unsent, arrived) = model.update(cx, |m, _| {
+            let mine = |all: &mut Vec<(SessionId, String)>| {
+                all.extract_if(.., |(s, _)| *s == id).map(|(_, text)| text).collect::<Vec<_>>()
+            };
+            (mine(&mut m.unsent), mine(&mut m.arrived))
+        });
+        if unsent.is_empty() && arrived.is_empty() {
+            return;
         }
+        let mut text = self.input.read(cx).text().to_owned();
+        if arrived.contains(&text) {
+            text.clear();
+        }
+        // Lo que se haya escrito mientras tanto va detrás.
+        let parts = unsent.into_iter().chain([text]).filter(|t| !t.is_empty());
+        let text = parts.collect::<Vec<_>>().join("\n\n");
+        self.input.update(cx, |input, cx| input.set_text(text, cx));
     }
 
     /// Tras pulsar un botón se sigue escribiendo sin volver a pinchar en el campo.

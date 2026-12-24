@@ -213,6 +213,8 @@ enum Pending {
     Say {
         session: SessionId,
         text: String,
+        /// Entradas que tenía la conversación al enviarlo.
+        after: u64,
     },
     SessionDiff {
         session: SessionId,
@@ -227,6 +229,13 @@ pub enum Offer {
     Reading,
     Ready(Vec<ModelInfo>),
     Failed(String),
+}
+
+struct Unsure {
+    session: SessionId,
+    text: String,
+    /// Cuántas entradas tenía la conversación: si llegó, está después.
+    after: u64,
 }
 
 /// Las ramas del sitio donde se abriría una sesión.
@@ -263,7 +272,11 @@ pub struct Model {
     /// Lo mismo con un proyecto.
     pub creating: Create,
     /// Mensaje que no llegó: vuelve a la caja de texto de su sesión.
-    pub unsent: Option<(SessionId, String)>,
+    pub unsent: Vec<(SessionId, String)>,
+    /// Enviados justo antes de un corte: sabremos si llegaron al releer la conversación.
+    unsure: Vec<Unsure>,
+    /// De esos, los que sí llegaron: si siguen en la caja, sobran.
+    pub arrived: Vec<(SessionId, String)>,
     pub view: View,
     pub active: Option<WorkflowId>,
     pub selected: Option<NodeKey>,
@@ -301,7 +314,9 @@ impl Model {
             backends: None,
             models: HashMap::new(),
             branches: None,
-            unsent: None,
+            unsent: vec![],
+            unsure: vec![],
+            arrived: vec![],
             view: View::Welcome,
             active: None,
             selected: None,
@@ -415,6 +430,16 @@ impl Model {
                     Pending::CreateProject => {
                         self.creating = Create::Failed("se perdió la conexión".into());
                         self.changes |= Changes::PROJECTS;
+                    }
+                    Pending::Say { session, text, after } => {
+                        self.unsent.push((session, text.clone()));
+                        self.unsure.push(Unsure { session, text, after });
+                        self.changes |= Changes::TALK;
+                        self.fail(
+                            "Se cortó la conexión al enviar. Conservo tu mensaje en la caja y, al \
+                             volver, compruebo si llegó."
+                                .into(),
+                        );
                     }
                     _ => continue,
                 }
@@ -748,6 +773,23 @@ impl Model {
                 match result {
                     Ok(Reply::Conversation { mut conversation }) => {
                         conversation.entries.iter_mut().for_each(clean_entry);
+                        let total = conversation.forgotten + conversation.entries.len() as u64;
+                        let said = |unsure: &Unsure| {
+                            let new = total.saturating_sub(unsure.after) as usize;
+                            let sent = reveal(&unsure.text);
+                            conversation
+                                .entries
+                                .iter()
+                                .rev()
+                                .take(new)
+                                .any(|e| matches!(e, Entry::Person { text } if *text == sent))
+                        };
+                        for unsure in self.unsure.extract_if(.., |u| u.session == session) {
+                            if said(&unsure) {
+                                self.unsent.retain(|u| *u != (session, unsure.text.clone()));
+                                self.arrived.push((session, unsure.text));
+                            }
+                        }
                         open.conversation = Some(conversation);
                         self.changes |= Changes::TALK;
                     }
@@ -755,9 +797,9 @@ impl Model {
                     Err(e) => self.fail(e),
                 }
             }
-            Pending::Say { session, text } => {
+            Pending::Say { session, text, .. } => {
                 if let Err(e) = result {
-                    self.unsent = Some((session, text));
+                    self.unsent.push((session, text));
                     self.changes |= Changes::TALK;
                     self.fail(format!("No se ha enviado: {e}"));
                 }
@@ -967,7 +1009,10 @@ impl Model {
     /// Si no se puede enviar, el texto se queda donde estaba.
     pub fn say(&mut self, session: SessionId, text: String) -> bool {
         let command = Command::Say { session, text: text.clone() };
-        let sent = self.request(command, Pending::Say { session, text });
+        let known = self.open.as_ref().filter(|o| o.id == session);
+        let after = known.and_then(|o| o.conversation.as_ref());
+        let after = after.map_or(0, |c| c.forgotten + c.entries.len() as u64);
+        let sent = self.request(command, Pending::Say { session, text, after });
         if let Err(e) = &sent {
             self.fail(format!("No se ha enviado: {e}"));
         }
@@ -1199,7 +1244,11 @@ impl Model {
     pub fn toggle_running(&mut self) {
         let Some(system) = self.system else { return };
         let running = !system.running;
-        let done = if running { "En marcha" } else { "En pausa: no empiezan fases nuevas" };
+        let done = if running {
+            "En marcha"
+        } else {
+            "En pausa: lo que está en marcha termina, pero no empieza nada nuevo"
+        };
         self.action(Command::SetRunning { running }, done);
     }
 
@@ -1818,6 +1867,37 @@ mod tests {
         assert_eq!(model.view, View::Project(id), "al cerrarla se vuelve a su proyecto");
         send(&mut model, ServerMessage::ProjectRemoved { project: id });
         assert_eq!(model.view, View::Home);
+    }
+
+    #[test]
+    fn a_message_cut_by_the_connection_is_kept_until_it_is_known_to_have_arrived() {
+        for arrives in [false, true] {
+            let (mut model, _rx) = model(at_gate("aaa1"));
+            model.receive(Incoming::Message(ServerMessage::Session { session: session(None) }));
+            let id = SessionId(3);
+            let person = |text: &str| Entry::Person { text: text.into() };
+            let read = |model: &mut Model, entries: Vec<Entry>| {
+                let ask = |p: &Pending| matches!(p, Pending::Conversation { .. });
+                let asked = model.pending.iter().find(|(_, p)| ask(p)).unwrap();
+                let conversation = Conversation { entries: entries.into(), forgotten: 0 };
+                let result = Ok(Reply::Conversation { conversation });
+                let reply = ServerMessage::Reply { id: *asked.0, result };
+                model.receive(Incoming::Message(reply));
+            };
+            model.open_session(id);
+            read(&mut model, vec![person("sigue")]);
+            assert!(model.say(id, "sigue".into()));
+            model.receive(Incoming::Status(Status::Offline("corte".into())));
+            assert_eq!(model.unsent, [(id, "sigue".into())]);
+            assert!(model.notice.as_ref().unwrap().error);
+
+            // El «sigue» de antes no cuenta como el que se acaba de enviar.
+            model.receive(Incoming::Status(Status::Online));
+            model.open_session(id);
+            let after = if arrives { vec![person("sigue"); 2] } else { vec![person("sigue")] };
+            read(&mut model, after);
+            assert_eq!((model.unsent.is_empty(), model.arrived.len()), (arrives, arrives as usize));
+        }
     }
 
     #[test]

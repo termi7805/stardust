@@ -129,15 +129,16 @@ pub struct Conversation {
 impl Conversation {
     pub fn apply(&mut self, update: Update) {
         match update {
+            Update::Add { entry: Entry::Agent { text } } => self.speak(&text, true),
             Update::Add { entry } => self.entries.push_back(entry),
-            Update::Text { text } => match self.entries.back_mut() {
-                Some(Entry::Agent { text: all }) if all.len() < MAX_ENTRY_BYTES => {
-                    all.push_str(&text);
-                }
+            Update::Text { text } => {
+                let speaking = matches!(self.entries.back(), Some(Entry::Agent { .. }));
                 // Los saltos entre párrafos no empiezan nada.
-                _ if text.trim().is_empty() => return,
-                _ => self.entries.push_back(Entry::Agent { text: text.trim_start().into() }),
-            },
+                if !speaking && text.trim().is_empty() {
+                    return;
+                }
+                self.speak(if speaking { &text } else { text.trim_start() }, !speaking);
+            }
             Update::StepEnded { id: ended, failed } => {
                 let step = self.entries.iter_mut().rev().find_map(|e| match e {
                     Entry::Step { id, failed, .. } if *id == ended && failed.is_none() => {
@@ -160,6 +161,37 @@ impl Conversation {
             }
         }
         self.trim();
+    }
+
+    /// Añade lo que dice el agente en entradas de `MAX_ENTRY_BYTES` como mucho.
+    fn speak(&mut self, mut text: &str, mut new: bool) {
+        loop {
+            let used = match self.entries.back() {
+                Some(Entry::Agent { text }) if !new => text.len(),
+                _ => {
+                    self.entries.push_back(Entry::Agent { text: String::new() });
+                    0
+                }
+            };
+            let (now, rest) = split_text(text, MAX_ENTRY_BYTES.saturating_sub(used));
+            if let Some(Entry::Agent { text }) = self.entries.back_mut() {
+                text.push_str(now);
+            }
+            if rest.is_empty() {
+                return;
+            }
+            (text, new) = (rest, true);
+        }
+    }
+
+    /// Una conversación guardada antes de que hubiera tope por entrada, ya dentro de él.
+    pub fn refit(&mut self) {
+        let long = |e: &Entry| e.len() > ENTRY_OVERHEAD + MAX_ENTRY_BYTES;
+        if self.entries.iter().any(long) {
+            for entry in std::mem::take(&mut self.entries) {
+                self.apply(Update::Add { entry });
+            }
+        }
     }
 
     fn trim(&mut self) {
@@ -195,6 +227,16 @@ impl Conversation {
     }
 }
 
+/// Los primeros `max` bytes, mejor hasta un salto de línea, y el resto.
+pub fn split_text(text: &str, max: usize) -> (&str, &str) {
+    if text.len() <= max {
+        return (text, "");
+    }
+    let end = text.floor_char_boundary(max);
+    let line = text[..end].rfind('\n').map(|at| at + 1).filter(|at| *at > end / 2);
+    text.split_at(line.unwrap_or(end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +270,28 @@ mod tests {
         assert_eq!((failed(1), failed(3)), (Some(false), Some(true)));
         assert_eq!(c.transcript(1000), "Agente: hola\n\n[Bash: ls]\nAgente: ya\n\n[Bash: ls]\n");
         assert_eq!(c.transcript(20), "[Bash: ls]\n");
+    }
+
+    #[test]
+    fn a_huge_text_is_split_and_the_end_is_kept() {
+        let huge = format!("{}fin", "ñ línea\n".repeat(200_000));
+        let mut c = Conversation::default();
+        c.apply(step("a"));
+        c.apply(text(&huge));
+        let said = |c: &Conversation| {
+            let all = c.entries.iter().filter_map(|e| match e {
+                Entry::Agent { text } if text.len() <= MAX_ENTRY_BYTES => Some(text.as_str()),
+                _ => None,
+            });
+            all.collect::<String>()
+        };
+        assert!(c.forgotten > 0 && said(&c).len() > MAX_BYTES * 3 / 4);
+        assert!(huge.ends_with(&said(&c)));
+
+        let mut old = Conversation::default();
+        old.entries.push_back(Entry::Agent { text: huge.clone() });
+        old.refit();
+        assert!(old.entries.len() > 2 && huge.ends_with(&said(&old)));
     }
 
     #[test]

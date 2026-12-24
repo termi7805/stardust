@@ -148,41 +148,11 @@ impl ProjectView {
             )
     }
 
-    fn session(&self, session: &Session) -> Stateful<Div> {
-        let (model, id) = (self.model.clone(), session.id);
-        let (state, color) = session_look(session);
-        let changes = match session.diff.files {
-            0 => None,
-            1 => Some("1 archivo cambiado".to_owned()),
-            n => Some(format!("{n} archivos cambiados")),
-        };
-        let quiet = session.status == SessionStatus::Waiting;
-        row(("project-session", id.0), false)
-            .h(px(44.))
-            .px_3()
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
-            .child(logo(session.engine.backend, 16.))
-            .child(div().flex_1().min_w_0().truncate().child(session.title.clone()))
-            .child(
-                muted()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(SMALL)
-                    .child(glyph("branch", 13., COLOR_TEXT_MUTED))
-                    .child(session.base_branch.clone()),
-            )
-            .children(changes.map(|c| muted().flex_none().text_size(SMALL).child(c)))
-            .when(!quiet, |d| d.child(badge(state, color).text_size(SMALL)))
-            .child(muted().flex_none().text_size(SMALL).child(text::ago(session.created_at)))
-    }
-
     fn page(&self, project: &Project, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
         let online = model.online();
         let sessions: Vec<_> =
-            model.sessions_of(Some(project.id)).map(|s| self.session(s)).collect();
+            model.sessions_of(Some(project.id)).map(|s| session_row(&self.model, s)).collect();
         let renaming = self.renaming.as_ref().filter(|(id, _)| *id == project.id);
         let name: AnyElement = match renaming {
             Some((_, input)) => div().w(px(320.)).child(input.clone()).into_any_element(),
@@ -274,4 +244,35 @@ impl Render for ProjectView {
             .overflow_y_scroll()
             .child(content)
     }
+}
+
+/// Una sesión en una lista: qué es, de dónde parte y cómo va.
+pub fn session_row(model: &Entity<Model>, session: &Session) -> Stateful<Div> {
+    let (model, id) = (model.clone(), session.id);
+    let (state, color) = session_look(session);
+    let changes = match session.diff.files {
+        0 => None,
+        1 => Some("1 archivo cambiado".to_owned()),
+        n => Some(format!("{n} archivos cambiados")),
+    };
+    let quiet = session.status == SessionStatus::Waiting;
+    row(("project-session", id.0), false)
+        .h(px(44.))
+        .px_3()
+        .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
+        .child(logo(session.engine.backend, 16.))
+        .child(div().flex_1().min_w_0().truncate().child(session.title.clone()))
+        .child(
+            muted()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(SMALL)
+                .child(glyph("branch", 13., COLOR_TEXT_MUTED))
+                .child(session.base_branch.clone()),
+        )
+        .children(changes.map(|c| muted().flex_none().text_size(SMALL).child(c)))
+        .when(!quiet, |d| d.child(badge(state, color).text_size(SMALL)))
+        .child(muted().flex_none().text_size(SMALL).child(text::ago(session.created_at)))
 }

@@ -3,13 +3,14 @@
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
 };
-use stardust_core::{Attention, AttentionKind, Node, NodeStatus, Workflow};
+use stardust_core::{Attention, AttentionKind, Node, NodeStatus, Session, SessionStatus, Workflow};
 
 use super::{
     NewSession, act,
     answer::Answers,
     discard::{discard_button, discard_confirmation},
     phases::*,
+    project::session_row,
     watch,
     widgets::*,
 };
@@ -235,6 +236,29 @@ impl Work {
             })
     }
 
+    /// Solo hay sesiones: primero las que esperan a la persona.
+    fn sessions(&self, model: &Model) -> Div {
+        let block = |name, color, status: fn(&Session) -> bool| {
+            let found: Vec<_> = model.sessions.iter().rev().filter(|s| status(s)).collect();
+            (!found.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(section(name, found.len(), color))
+                    .child(div().children(found.into_iter().map(|s| session_row(&self.model, s))))
+            })
+        };
+        let waiting = |s: &Session| s.status == SessionStatus::Waiting;
+        let working = |s: &Session| s.status != SessionStatus::Waiting;
+        div()
+            .flex()
+            .flex_col()
+            .gap_8()
+            .children(block("Te toca", COLOR_SEMANTIC_CHECKPOINT, waiting))
+            .children(block("En marcha", COLOR_SEMANTIC_RUNNING, working))
+    }
+
     /// Sin nada que hacer, que se sepa por qué.
     fn calm(&self, cx: &App) -> Div {
         let model = self.model.read(cx);
@@ -397,8 +421,12 @@ impl Render for Work {
         };
         if model.workflows.is_empty() {
             let ready = model.online() && model.system.is_some();
-            let content = if ready { self.first_time() } else { self.calm(cx) };
-            return page(div().child(content));
+            let content = match ready {
+                true if model.sessions.is_empty() => self.first_time(),
+                true => self.sessions(model),
+                false => self.calm(cx),
+            };
+            return page(content);
         }
         let groups = model.groups();
         let running: Vec<_> = groups.running.iter().map(|w| self.running(w)).collect();

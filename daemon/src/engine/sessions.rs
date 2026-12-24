@@ -4,7 +4,8 @@
 //! siguiente mensaje reanuda su conversación. Si no se puede, otro agente recibe lo hablado.
 
 use stardust_core::{
-    Conversation, DiffStat, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus, Update,
+    Conversation, DiffStat, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus,
+    Update, split_text,
 };
 use stardust_runtime::{
     git::{OWN, Worktree},
@@ -21,6 +22,8 @@ const MAX_SESSIONS: usize = 100;
 const MAX_TRANSCRIPT_BYTES: usize = 48 * 1024;
 /// Ritmo al que se reenvía lo que escribe el agente.
 const FLUSH: Duration = Duration::from_millis(50);
+/// Trozo de texto que va en un mensaje.
+const MAX_BATCH_TEXT: usize = 128 * 1024;
 const COMMIT_MESSAGE: &str = "Sesión de Stardust";
 
 pub enum SessionMsg {
@@ -80,6 +83,7 @@ enum AfterDelivery {
 /// Agente en marcha.
 struct Live {
     run: u32,
+    started_at: u64,
     input: mpsc::Sender<Input>,
     cancel: CancellationToken,
 }
@@ -118,6 +122,7 @@ impl Sessions {
                 record.conversation.apply(Update::Add { entry: Entry::Problem { text } });
                 sessions.unsaved.insert(id);
             }
+            record.conversation.refit();
             let past_cost_usd = record.session.cost_usd;
             let chat = Chat {
                 record,
@@ -144,6 +149,12 @@ impl Sessions {
         self.chats.values().filter_map(|c| c.live.as_ref()).for_each(|l| l.cancel.cancel());
     }
 
+    /// Agentes recién lanzados, cuya memoria aún no se nota en la del equipo.
+    pub fn warming(&self, now: u64) -> u64 {
+        let live = self.chats.values().filter_map(|c| c.live.as_ref());
+        live.filter(|l| l.started_at + WARMUP_MS > now).count() as u64
+    }
+
     /// Hay algo que no se debe dejar a medias al apagar.
     pub fn busy(&self) -> bool {
         self.chats.values().any(|c| {
@@ -166,6 +177,34 @@ fn session_target(session: &Session) -> Target {
 
 fn session_branch(id: SessionId) -> String {
     format!("{OWN}sesion-{}", id.0)
+}
+
+/// Reparte los cambios en mensajes que caben en el protocolo.
+fn batches(updates: Vec<Update>) -> Vec<Vec<Update>> {
+    let (mut all, mut bytes) = (vec![vec![]], 0);
+    let mut add = |update, len| {
+        if bytes + len > MAX_RAW_BYTES {
+            all.push(vec![]);
+            bytes = 0;
+        }
+        bytes += len;
+        all.last_mut().expect("nunca está vacío").push(update);
+    };
+    for update in updates {
+        match update {
+            Update::Text { text } => {
+                let mut rest = text.as_str();
+                while !rest.is_empty() {
+                    let (now, next) = split_text(rest, MAX_BATCH_TEXT);
+                    add(Update::Text { text: now.into() }, now.len());
+                    rest = next;
+                }
+            }
+            // Los demás ya llegan acotados.
+            update => add(update, MAX_TEXT_BYTES),
+        }
+    }
+    all
 }
 
 /// La primera línea del primer mensaje, corta.
@@ -193,7 +232,8 @@ impl<B: Backend> Engine<B> {
         engine: Tool,
         text: String,
     ) {
-        let allowed = check_message(&text).and_then(|()| self.room_for_agent()).and_then(|()| {
+        let room = || self.not_paused().and_then(|()| self.room_for_agent());
+        let allowed = check_message(&text).and_then(|()| room()).and_then(|()| {
             if self.sessions.chats.len() >= MAX_SESSIONS {
                 bail!("hay demasiadas sesiones abiertas: cierra alguna");
             }
@@ -218,9 +258,16 @@ impl<B: Backend> Engine<B> {
         });
     }
 
+    fn not_paused(&self) -> Result<()> {
+        if !self.running {
+            bail!("Stardust está en pausa: reanúdalo en la barra superior para enviar");
+        }
+        Ok(())
+    }
+
     fn room_for_agent(&self) -> Result<()> {
         let needed = self.config.reserve_mb + self.config.per_node_mb;
-        let free = self.backend.memory().available_mb;
+        let free = self.free_mb();
         if free < needed {
             bail!(
                 "no hay memoria para otro agente: quedan {free} MB libres y hacen falta {needed}. \
@@ -241,7 +288,12 @@ impl<B: Backend> Engine<B> {
     pub(super) fn session_msg(&mut self, msg: SessionMsg) {
         match msg {
             SessionMsg::Opened { respond, project, engine, text, result } => {
-                let opened = result.map(|from| self.opened(from, project, engine, text));
+                // Mientras se abría el repositorio pueden haberse lanzado otros o pausado.
+                let opened = result.and_then(|from| {
+                    self.not_paused()?;
+                    self.room_for_agent()?;
+                    Ok(self.opened(from, project, engine, text))
+                });
                 let reply = opened.map(|session| Reply::SessionOpened { session });
                 respond.send(reply.map_err(|e| format!("{e:#}")));
             }
@@ -321,6 +373,7 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn say(&mut self, id: SessionId, text: String) -> Result<()> {
         check_message(&text)?;
+        self.not_paused()?;
         let chat = self.chat(id)?;
         match chat.record.session.status {
             SessionStatus::Waiting => {}
@@ -357,7 +410,7 @@ impl<B: Backend> Engine<B> {
         let (input, inputs) = mpsc::channel(8);
         let _ = input.try_send(Input::Message(text.to_owned()));
         let cancel = CancellationToken::new();
-        chat.live = Some(Live { run, input, cancel: cancel.clone() });
+        chat.live = Some(Live { run, started_at: now_ms(), input, cancel: cancel.clone() });
         chat.past_cost_usd = chat.record.session.cost_usd;
         let request = SessionRequest {
             // Con la hora, para no chocar con lo que dejara un daemon anterior.
@@ -556,11 +609,20 @@ impl<B: Backend> Engine<B> {
         if updates.is_empty() {
             return;
         }
-        let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
-        for update in &updates {
-            chat.record.conversation.apply(update.clone());
+        if !self.sessions.chats.contains_key(&id) {
+            return;
         }
-        self.broadcast(|| ServerMessage::Conversation { session: id, updates });
+        for updates in batches(updates) {
+            let chat = self.sessions.chats.get_mut(&id).expect("existe");
+            // En los mismos trozos que los clientes, para que todos acaben con lo mismo.
+            for update in &updates {
+                chat.record.conversation.apply(update.clone());
+            }
+            self.broadcast(|| ServerMessage::Conversation { session: id, updates });
+        }
+        // Lo que dice puede no volver a repetirse: si el daemon muere, se pierde poco.
+        self.sessions.unsaved.insert(id);
+        self.save_at.get_or_insert_with(|| Instant::now() + SOFT_SAVE_DELAY);
     }
 
     fn session_changed(&mut self, id: SessionId) {

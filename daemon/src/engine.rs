@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use stardust_core::{
-    Backend as Tool, Capacity, Delivery, Event, EventKind, NodeId, NodeKind, NodeStatus, Project,
-    ProjectId, StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
+    Backend as Tool, Capacity, Delivery, Event, EventKind, Node, NodeId, NodeKind, NodeStatus,
+    Project, ProjectId, StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
     is_deceptive,
     protocol::{
         BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply, ServerMessage,
@@ -921,21 +921,14 @@ impl<B: Backend> Engine<B> {
         if !self.running || self.stopping {
             return;
         }
-        let now = now_ms();
-        let (mut warming, mut active) = (0, 0);
-        for n in self.records.values().flat_map(|r| &r.workflow.nodes) {
-            if n.status == NodeStatus::Running && n.spec.kind != NodeKind::Gate {
-                active += 1;
-                warming += u64::from(n.started_at.is_some_and(|at| at + WARMUP_MS > now));
-            }
-        }
+        let mut active = self.running_agents().count();
         let dying =
             self.jobs.iter().filter(|(key, job)| !self.is_current(key, job.attempt)).count();
         let max_running = self.config.max_running.saturating_sub(dying);
         let per_node_mb = self.config.per_node_mb;
         let capacity = Capacity {
             max_running,
-            available_mb: self.backend.memory().available_mb.saturating_sub(warming * per_node_mb),
+            available_mb: self.free_mb(),
             reserve_mb: self.config.reserve_mb,
             per_node_mb,
         };
@@ -958,6 +951,22 @@ impl<B: Backend> Engine<B> {
         };
         self.waiting_memory =
             active < max_running && self.records.values().filter(|r| !r.discarding).any(waiting);
+    }
+
+    fn running_agents(&self) -> impl Iterator<Item = &Node> {
+        let nodes = self.records.values().flat_map(|r| &r.workflow.nodes);
+        nodes.filter(|n| n.status == NodeStatus::Running && n.spec.kind != NodeKind::Gate)
+    }
+
+    /// Memoria disponible, descontada la que aún tienen que ocupar los agentes recién lanzados,
+    /// sean de una sesión o de un workflow.
+    fn free_mb(&self) -> u64 {
+        let now = now_ms();
+        let recent = |n: &&Node| n.started_at.is_some_and(|at| at + WARMUP_MS > now);
+        let warming =
+            self.running_agents().filter(recent).count() as u64 + self.sessions.warming(now);
+        let free = self.backend.memory().available_mb;
+        free.saturating_sub(warming * self.config.per_node_mb)
     }
 
     fn is_current(&self, (id, node): &Key, attempt: u32) -> bool {

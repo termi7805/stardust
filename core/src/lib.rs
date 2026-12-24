@@ -11,7 +11,7 @@ mod workflow;
 
 pub use project::{Place, Project, ProjectId};
 pub use schedule::{Capacity, ready_nodes};
-pub use session::{Conversation, Entry, Session, SessionId, SessionStatus, Update};
+pub use session::{Conversation, Entry, Session, SessionId, SessionStatus, Update, split_text};
 pub use spec::{
     Backend, Delivery, EdgeSpec, Engine, FixLoop, NodeId, NodeKind, NodeSpec, Role, SpecError,
     WorkflowSpec,

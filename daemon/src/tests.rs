@@ -13,9 +13,9 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
-    AttentionKind, Backend as Tool, Delivery, DiffStat, EdgeSpec, Engine, Engines, Entry,
-    EventKind, FixLoop, Job, Node, NodeKind, NodeSpec, NodeStatus, Place, Role, Session, SessionId,
-    SessionStatus, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
+    AttentionKind, Backend as Tool, Conversation, Delivery, DiffStat, EdgeSpec, Engine, Engines,
+    Entry, EventKind, FixLoop, Job, Node, NodeKind, NodeSpec, NodeStatus, Place, Role, Session,
+    SessionId, SessionStatus, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
     protocol::{self, BackendInfo, Branch, Command, ModelInfo, Reply, Request, ServerMessage},
 };
 use stardust_runtime::{
@@ -75,6 +75,8 @@ struct Fake {
     logs: RefCell<HashMap<PathBuf, Vec<String>>>,
     huge_log: Cell<bool>,
     no_memory: Cell<bool>,
+    /// La memoria libre, que no baja aunque se lancen agentes.
+    memory_mb: Cell<u64>,
     cleanups: Cell<u32>,
     backend_checks: Cell<u32>,
     model_reads: Cell<u32>,
@@ -254,6 +256,11 @@ impl Backend for Fake {
                 events.send(SessionEvent::Text("Va".into())).await?;
                 let (id, tool) = ("s1".to_owned(), "Bash".to_owned());
                 events.send(SessionEvent::Step { id, tool, detail: "ls".into() }).await?;
+                if text.ends_with("enorme") {
+                    for _ in 0..8 {
+                        events.send(SessionEvent::Text("ñ línea\n".repeat(90_000))).await?;
+                    }
+                }
                 if text.ends_with("muere") {
                     bail!("se ha caído");
                 }
@@ -359,7 +366,12 @@ impl Backend for Fake {
     }
 
     fn memory(&self) -> Memory {
-        Memory { available_mb: if self.no_memory.get() { 100 } else { 32_000 }, total_mb: 32_000 }
+        let available_mb = match self.memory_mb.get() {
+            _ if self.no_memory.get() => 100,
+            0 => 32_000,
+            mb => mb,
+        };
+        Memory { available_mb, total_mb: 32_000 }
     }
 }
 
@@ -1688,6 +1700,71 @@ async fn a_session_can_start_from_another_branch() {
             assert_eq!((session.id, session.base_branch.as_str()), (SessionId(2), "otra"));
             assert_eq!(session.branch, "stardust/sesion-2");
             assert!(session.worktree.exists() && old.exists(), "no pisa la anterior");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn sessions_share_memory_and_obey_the_pause() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            // Cabe uno: la reserva y lo de un agente y medio.
+            daemon.fake.memory_mb.set(1024 + 700 + 350);
+            let mut client = daemon.client().await;
+            let first = client.open(&daemon, "cuelga").await;
+            let open = || Command::OpenSession {
+                place: Place::Folder { repo: daemon.dir.path().join("repo") },
+                base: None,
+                engine: Engine::default(),
+                text: "hola".into(),
+            };
+            let error = client.call(open()).await.unwrap_err();
+            assert!(error.contains("no hay memoria"), "{error}");
+            daemon.fake.memory_mb.set(0);
+
+            client.call(Command::SetRunning { running: false }).await.unwrap();
+            let error = client.call(open()).await.unwrap_err();
+            assert!(error.contains("en pausa"), "{error}");
+            // Lo que estaba en marcha sigue, y se puede parar.
+            client.call(Command::Interrupt { session: first }).await.unwrap();
+            client.turn(first).await;
+            assert!(client.call(say(first, "sigue")).await.unwrap_err().contains("en pausa"));
+            client.call(Command::SetRunning { running: true }).await.unwrap();
+            client.call(say(first, "sigue")).await.unwrap();
+            client.turn(first).await;
+            assert_eq!(client.sessions().await.len(), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_huge_answer_disconnects_nobody() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            let mut watcher = daemon.client().await;
+            watcher.sessions().await;
+            let mut client = daemon.client().await;
+            let id = client.open(&daemon, "enorme").await;
+            // Quien mira aplica los cambios y acaba con lo mismo que el daemon.
+            let mut seen = Conversation::default();
+            loop {
+                match watcher.receive().await.expect("sigue conectado") {
+                    ServerMessage::Conversation { updates, .. } => {
+                        updates.into_iter().for_each(|u| seen.apply(u));
+                    }
+                    ServerMessage::Session { session }
+                        if session.status == SessionStatus::Waiting && session.commit.is_some() =>
+                    {
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let (_, entries) = client.turn(id).await;
+            assert!(seen.forgotten > 0 && entries.len() > 3);
+            assert_eq!(Vec::from(seen.entries), entries);
         })
         .await;
 }
