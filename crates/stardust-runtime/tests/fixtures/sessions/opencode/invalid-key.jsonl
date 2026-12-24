@@ -1,0 +1,2 @@
+{"type":"step_start","timestamp":1798128298265,"sessionID":"ses_d5733b7e0ffek166vyXuanWxDA","part":{"id":"prt_2a8cc6919001HYV54r9ZYVJHNc","sessionID":"ses_d5733b7e0ffek166vyXuanWxDA","messageID":"msg_2a8cc688f0014UsRE3xKMGqgF2","type":"step-start","snapshot":"1ef99d1183b5abc17ff061d9b383948bee3fb9bd"}}
+{"type":"error","timestamp":1798128298335,"sessionID":"ses_d5733b7e0ffek166vyXuanWxDA","error":{"type":"provider.auth","message":"Invalid API key.","status":401,"response":{"body":"{\"error\":{\"message\":\"Invalid API key.\",\"type\":\"auth_error\",\"code\":\"401\"}}"}}}
