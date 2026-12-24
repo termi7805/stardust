@@ -17,7 +17,7 @@ target/release/stardust-app                     # arranca el daemon si hace falt
 target/release/stardust backends                # agentes disponibles
 ```
 
-Requiere `git`, `bwrap`, systemd de usuario y Linux ≥ 6.12; `gh` con sesión para issues y pull requests. Antes de usarlo con un repositorio importante, lee los [riesgos aceptados](./docs/security.md#riesgos-aceptados-en-el-prototipo). Decisiones de arquitectura: [`docs/adr`](./docs/adr).
+Requiere `git`, `bwrap`, `pasta` (paquete `passt`), `iproute2`, `util-linux` y systemd de usuario; `gh` con sesión para issues y pull requests. Antes de usarlo con un repositorio importante, lee los [riesgos aceptados](./docs/security.md#riesgos-aceptados-en-el-prototipo). Decisiones de arquitectura: [`docs/adr`](./docs/adr).
 
 ## Visual Identity & Design Prototype
 

@@ -21,15 +21,16 @@
 | 11 | Un cliente agota la memoria del daemon | Líneas, colas y respuestas acotadas |
 | 12 | Inyección por ids, ramas o rutas | Validación en `stardust-core`; argumentos separados, nunca shell |
 | 13 | Texto engañoso en la UI (ANSI, controles, bidi) | Se neutraliza antes de mostrarlo |
-| 14 | Un agente controla el escritorio por el socket abstracto de X11 | Landlock impide conectar a sockets abstractos ajenos (Linux ≥ 6.12) |
-| 15 | Un pull request publica algo no aprobado o arrastra texto dañino | Nada sale antes de aprobar; rama nueva, sin `--force`, siempre en borrador; la base debe estar ya en GitHub; menciones, órdenes de cierre y HTML oculto desactivados |
+| 14 | Un agente controla el escritorio o servicios del equipo por la red local | Cada ejecución tiene su propio espacio de red (`pasta`): dentro no existen el localhost del equipo ni sus sockets abstractos, y se bloquean la red local y las VPN |
+| 15 | Un pull request publica algo no aprobado o arrastra texto dañino | Nada sale antes de aprobar; rama nueva, sin `--force`, siempre en borrador; un único commit con el árbol aprobado, sin la historia intermedia; la base debe estar ya en GitHub; menciones, órdenes de cierre y HTML oculto desactivados |
 
 Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
 
 ## Riesgos aceptados en el prototipo
 
-- Los agentes tienen red: las herramientas la necesitan y las órdenes suelen descargar dependencias. Un agente puede enviar fuera el contenido de su worktree y el token de acceso de la herramienta que lo ejecuta.
-- Alcanzan los servicios TCP de localhost, como bases de datos de desarrollo.
+- Los agentes salen a Internet por IPv4, porque las herramientas la necesitan y las órdenes descargan dependencias. Pueden enviar fuera el contenido de su worktree y el token de acceso de la herramienta que los ejecuta.
+- Con Codex u OpenCode configurados con clave de API, el agente recibe la clave completa, que no caduca sola. El log lo avisa. Conviene una clave propia para Stardust con límite de gasto, o la sesión de suscripción.
+- La historia intermedia de un job queda en las ramas locales de sus nodos hasta que se eliminan.
 - Leen todo el historial de git: un secreto confirmado alguna vez, o guardado en un stash, es recuperable.
 - Las fases de un job comparten worktree para no reinstalar dependencias. Un agente puede alterar archivos ignorados por git, como `node_modules`, y falsear un gate sin que se vea en el diff. **Un gate en verde es una ayuda, no una garantía**: para eso está el CI del pull request.
 - El texto de una issue o del propio repositorio puede dar instrucciones a los agentes: el sandbox limita el daño, no lo evita dentro del worktree.
