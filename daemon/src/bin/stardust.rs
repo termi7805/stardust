@@ -6,11 +6,12 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use stardust_core::{
-    AttentionKind, Backend, DeliveryKind, Engine, Engines, Event, EventKind, GithubRepo, Job,
-    JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project, Subject, Workflow,
+    AttentionKind, Backend, DeliveryKind, DiffStat, Engine, Engines, Event, EventKind, GithubRepo,
+    Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project, Subject, Workflow,
     protocol::{self, CloneStage, Command, Reply, Request, ServerMessage},
 };
 use stardust_runtime::{Tools, accounts};
+use stardust_texts::t;
 use stardustd::{
     own_uid, read_line,
     text::{visible, visible_line},
@@ -22,36 +23,6 @@ use tokio::{
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
 };
-
-const USAGE: &str = "\
-Uso: stardust <orden>
-
-  list                               lo que te necesita, y todos los jobs
-  run --repo R --base B --name N (--task T | --issue N) [--check CMD]
-      [--setup CMD] [--engine claude|codex|opencode|agy] [--model M] [--pr]
-                                     lanza un job: contexto → implementar → gate →
-                                     revisión → ajustes → gate final → aprobación
-                                     (con --issue, --name es opcional; con --pr, al
-                                     aprobar se abre un pull request en borrador)
-  new <spec.json>                    crea un job a medida
-  answer JOB NODO TEXTO               responde a las preguntas de un agente
-  approve JOB NODO [--yes]            revisa y aprueba (si es la salida, entrega)
-  reject JOB NODO MOTIVO
-  retry JOB NODO
-  cancel JOB                          detiene lo que esté en marcha; se puede reintentar
-  discard JOB [--yes]                olvida el job y borra su trabajo sin entregar
-  log JOB NODO
-  diff JOB NODO
-  clone REPO [CARPETA] [--name N]    clona de GitHub (dueño/repo o su dirección) y crea
-                                     el proyecto; por defecto, en ./repo
-  backends                           herramientas de agente disponibles
-  login claude|codex|agy [opciones]  inicia sesión con el programa oficial; las opciones son
-                                     las suyas (con --api-key, usa una clave de API)
-  logout claude|codex|agy            la borra
-  events                             últimos eventos y los que vayan llegando
-  pause | resume                     detiene o reanuda el lanzamiento de nodos
-  shutdown                           apaga el daemon
-";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -71,7 +42,7 @@ fn main() {
 
 async fn run(args: &[&str]) -> Result<()> {
     let command = match args {
-        [] | ["help" | "-h" | "--help"] => return print(USAGE),
+        [] | ["help" | "-h" | "--help"] => return print(t!(cli.usage)),
         ["list"] => return list().await,
         ["events"] => return events().await,
         ["log", wf, node] => return log(job(wf)?, node_id(node)?).await,
@@ -85,8 +56,8 @@ async fn run(args: &[&str]) -> Result<()> {
             return discard(job(wf)?, true).await;
         }
         ["new", file] => {
-            let json = std::fs::read(file).with_context(|| format!("no se puede leer {file}"))?;
-            Command::Create { spec: serde_json::from_slice(&json).context("spec no válido")? }
+            let json = std::fs::read(file).with_context(|| t!(cli.cannot_read, file = file))?;
+            Command::Create { spec: serde_json::from_slice(&json).context(t!(cli.bad_spec))? }
         }
         ["run", flags @ ..] => return run_job(Flags::parse(flags)?).await,
         ["clone", repo, rest @ ..] => return clone(clone_command(repo, rest)?).await,
@@ -94,7 +65,7 @@ async fn run(args: &[&str]) -> Result<()> {
         ["login", tool, extra @ ..] => return login(account(tool)?, extra),
         ["logout", tool] => {
             let status = accounts::logout(&Tools::detect()?, account(tool)?)?.status()?;
-            return if status.success() { Ok(()) } else { bail!("no se ha cerrado la sesión") };
+            return if status.success() { Ok(()) } else { bail!(t!(cli_login.logout_failed)) };
         }
         ["answer", wf, node, text] => {
             Command::Answer { job: job(wf)?, node: node_id(node)?, text: (*text).into() }
@@ -108,50 +79,45 @@ async fn run(args: &[&str]) -> Result<()> {
         ["resume"] => Command::SetRunning { running: true },
         ["shutdown"] => {
             Client::open().await?.0.request(Command::Shutdown).await?;
-            return print("hecho\n");
+            return print_line(t!(cli.done));
         }
-        _ => bail!("orden no válida\n\n{USAGE}"),
+        _ => bail!("{}\n\n{}", t!(cli.bad_command), t!(cli.usage)),
     };
     match Client::connect().await?.request(command).await? {
         Reply::Created { job } => print(&format!("{job}\n")),
-        _ => print("hecho\n"),
+        _ => print_line(t!(cli.done)),
     }
 }
 
 fn job(s: &str) -> Result<JobId> {
     let digits = ["J-", "WF-"].iter().find_map(|p| s.strip_prefix(p)).unwrap_or(s);
-    Ok(JobId(digits.parse().with_context(|| format!("job no válido: {s}"))?))
+    Ok(JobId(digits.parse().with_context(|| t!(cli.bad_job, job = s))?))
 }
 
 fn account(tool: &str) -> Result<Backend> {
     let found = Backend::ALL.into_iter().find(|b| accounts::name(*b) == tool);
-    found.with_context(|| format!("no conozco {tool}: usa claude, codex o agy"))
+    found.with_context(|| t!(cli_login.unknown_tool, tool = tool))
 }
 
 fn login(backend: Backend, extra: &[&str]) -> Result<()> {
     let tools = Tools::detect()?;
     if extra == ["--api-key"] {
-        let key = secret("Clave de API: ")?;
+        let key = secret(t!(cli_login.key_prompt))?;
         if backend != Backend::Codex {
             accounts::save_key(&tools, backend, &key)?;
-            return print("Guardada.\n");
+            return print_line(t!(cli_login.key_saved));
         }
         let mut login = accounts::login(&tools, backend, &["--with-api-key"])?;
         let mut child = login.stdin(Stdio::piped()).spawn()?;
-        child.stdin.take().context("sin entrada")?.write_all(key.trim().as_bytes())?;
-        ensure!(child.wait()?.success(), "Codex no ha aceptado la clave");
+        child.stdin.take().context(t!(cli_login.no_input))?.write_all(key.trim().as_bytes())?;
+        ensure!(child.wait()?.success(), t!(cli_login.key_rejected));
         return Ok(());
     }
     let mut official = accounts::login(&tools, backend, extra)?;
-    let name = backend.label();
-    print(&format!(
-        "Inicias sesión en {name} para los agentes de Stardust, aparte de la que ya uses. La \
-         guarda {name}: Stardust no la lee.\nLos agentes trabajan con ella: si no quieres que \
-         tengan acceso a tu cuenta, usa una clave de API con límite de gasto.\n\n"
-    ))?;
+    print(&format!("{}\n\n", t!(cli_login.notice, tool = backend.label())))?;
     let status = official.status()?;
-    ensure!(status.success(), "no se ha iniciado sesión");
-    print("\nListo: ya puedes volver a Stardust.\n")
+    ensure!(status.success(), t!(cli_login.failed));
+    print(&format!("\n{}\n", t!(cli_login.done)))
 }
 
 fn secret(prompt: &str) -> Result<String> {
@@ -201,22 +167,22 @@ impl<'a> Flags<'a> {
                 continue;
             }
             let i = NAMES.iter().position(|n| n == arg);
-            let i = i.with_context(|| format!("opción desconocida: {arg}"))?;
-            values[i] = Some(*args.next().with_context(|| format!("falta el valor de {arg}"))?);
+            let i = i.with_context(|| t!(cli_run.unknown_flag, flag = arg))?;
+            values[i] = Some(*args.next().with_context(|| t!(cli_run.no_value, flag = arg))?);
         }
         let [repo, base, name, task, issue, check, setup, engine, model] = values;
         let issue = issue.map(|n| n.trim_start_matches('#').parse()).transpose();
-        let issue = issue.context("--issue debe ser un número")?;
-        ensure!(task.is_some() != issue.is_some(), "indica --task o --issue, uno de los dos");
-        ensure!(name.is_some() || issue.is_some(), "falta --name");
+        let issue = issue.context(t!(cli_run.bad_issue))?;
+        ensure!(task.is_some() != issue.is_some(), t!(cli_run.task_or_issue));
+        ensure!(name.is_some() || issue.is_some(), t!(cli_run.missing, flag = "--name"));
         let engine = match (engine, model) {
             (None, None) => None,
             (tool, model) => Some(Engine::new(tool.map_or(Ok(Backend::Claude), backend)?, model)),
         };
-        let repo = PathBuf::from(repo.context("falta --repo")?);
+        let repo = PathBuf::from(repo.with_context(|| t!(cli_run.missing, flag = "--repo"))?);
         Ok(Self {
-            repo: repo.canonicalize().context("no se puede abrir --repo")?,
-            base: base.context("falta --base")?,
+            repo: repo.canonicalize().context(t!(cli_run.cannot_open_repo))?,
+            base: base.with_context(|| t!(cli_run.missing, flag = "--base"))?,
             name,
             task,
             issue,
@@ -234,7 +200,7 @@ fn backend(name: &str) -> Result<Backend> {
         "codex" => Backend::Codex,
         "opencode" => Backend::Opencode,
         "agy" | "antigravity" => Backend::Antigravity,
-        _ => bail!("herramienta desconocida: {name} (usa claude, codex, opencode o agy)"),
+        _ => bail!(t!(cli_run.unknown_tool, tool = name)),
     })
 }
 
@@ -244,7 +210,7 @@ async fn run_job(flags: Flags<'_>) -> Result<()> {
     if let Some(number) = flags.issue {
         let command = Command::ReadIssue { repo: flags.repo.clone(), number };
         let Reply::Issue { title, body, url } = client.request(command).await? else {
-            bail!("respuesta inesperada")
+            bail!(t!(cli.unexpected_reply))
         };
         print(&format!(
             "{}\n{}\n\n{}\n\n",
@@ -258,20 +224,20 @@ async fn run_job(flags: Flags<'_>) -> Result<()> {
     let known = client.projects().await?.into_iter().find(|p| p.owns(&flags.repo));
     let defaults = known.map(|p| p.defaults).unwrap_or_default();
     let check = flags.check.unwrap_or(&defaults.check);
-    ensure!(!check.trim().is_empty(), "falta --check, y el proyecto no tiene comprobación");
+    ensure!(!check.trim().is_empty(), t!(cli_run.no_check));
     let engine = flags.engine.or(defaults.engine);
     let engines = engine.map_or_else(Engines::recommended, Engines::all);
     let spec = JobSpec {
-        name: name.context("falta --name")?,
+        name: name.with_context(|| t!(cli_run.missing, flag = "--name"))?,
         repo: flags.repo,
         base_branch: flags.base.into(),
-        task: task.context("falta la tarea")?,
+        task: task.context(t!(cli_run.no_task))?,
         delivery: flags.delivery,
         workflow: Workflow::standard(flags.setup.unwrap_or(&defaults.setup), check, &engines),
     };
     match client.request(Command::Create { spec }).await? {
         Reply::Created { job } => print(&format!("{job}\n")),
-        _ => bail!("respuesta inesperada"),
+        _ => bail!(t!(cli.unexpected_reply)),
     }
 }
 
@@ -297,9 +263,9 @@ fn clone_command(source: &str, args: &[&str]) -> Result<Command> {
         ["--name", name] => (None, Some(*name)),
         [folder] => (Some(*folder), None),
         [folder, "--name", name] | ["--name", name, folder] => (Some(*folder), Some(*name)),
-        _ => bail!("uso: stardust clone REPO [CARPETA] [--name N]"),
+        _ => bail!(t!(cli_clone.usage)),
     };
-    ensure!(!folder.is_some_and(|f| f.starts_with('-')), "opción desconocida");
+    ensure!(!folder.is_some_and(|f| f.starts_with('-')), t!(cli_clone.unknown_flag));
     let repo = GithubRepo::parse(source).map_err(|e| anyhow!(e))?;
     let dest = std::path::absolute(folder.unwrap_or(&repo.name))?;
     let name = name.unwrap_or(&repo.name).to_owned();
@@ -307,7 +273,7 @@ fn clone_command(source: &str, args: &[&str]) -> Result<Command> {
 }
 
 async fn clone(command: Command) -> Result<()> {
-    let Command::CloneProject { dest, .. } = &command else { bail!("orden inesperada") };
+    let Command::CloneProject { dest, .. } = &command else { bail!(t!(cli.unexpected_command)) };
     let dest = dest.clone();
     let mut client = Client::connect().await?;
     client.state().await?;
@@ -325,7 +291,7 @@ async fn clone(command: Command) -> Result<()> {
         tokio::pin!(message);
         let message = loop {
             tokio::select! {
-                message = &mut message => break message?.context("stardustd cerró la conexión")?,
+                message = &mut message => break message?.context(t!(cli.disconnected))?,
                 _ = tokio::signal::ctrl_c(), if !cancelled => {
                     cancelled = true;
                     let cancel = Command::CancelClone { dest: dest.clone() };
@@ -336,9 +302,9 @@ async fn clone(command: Command) -> Result<()> {
         match serde_json::from_slice(&message)? {
             ServerMessage::Cloning { dest: other, stage, percent } if show && other == dest => {
                 let stage = match stage {
-                    CloneStage::Downloading => "descargando",
-                    CloneStage::Unpacking => "desempaquetando",
-                    CloneStage::Writing => "escribiendo archivos",
+                    CloneStage::Downloading => t!(cli_clone.downloading),
+                    CloneStage::Unpacking => t!(cli_clone.unpacking),
+                    CloneStage::Writing => t!(cli_clone.writing),
                 };
                 eprint!("\r\x1b[K{stage}… {percent} %");
             }
@@ -351,19 +317,20 @@ async fn clone(command: Command) -> Result<()> {
     }
     match result.map_err(|e| anyhow!(e))? {
         Reply::ProjectCreated { project } => {
-            print(&format!("{project} en {}\n", visible_line(&dest.display().to_string())))
+            let folder = visible_line(&dest.display().to_string());
+            print_line(&t!(cli_clone.done, project = project, folder = folder))
         }
-        _ => bail!("respuesta inesperada"),
+        _ => bail!(t!(cli.unexpected_reply)),
     }
 }
 
 async fn backends() -> Result<()> {
     let Reply::Backends { backends } = Client::connect().await?.request(Command::Backends).await?
     else {
-        bail!("respuesta inesperada")
+        bail!(t!(cli.unexpected_reply))
     };
     let line = |b: &protocol::BackendInfo| {
-        let state = b.problem.as_deref().map_or("lista".into(), visible_line);
+        let state = b.problem.as_deref().map_or(t!(cli.ready).into(), visible_line);
         format!("{:<12} {state}\n", b.backend.label())
     };
     print(&backends.iter().map(line).collect::<String>())
@@ -373,6 +340,10 @@ fn print(text: &str) -> Result<()> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())?;
     Ok(out.flush()?)
+}
+
+fn print_line(text: &str) -> Result<()> {
+    print(&format!("{text}\n"))
 }
 
 struct Client {
@@ -385,31 +356,28 @@ impl Client {
         let (client, version) = Self::open().await?;
         ensure!(
             version == protocol::VERSION,
-            "stardustd usa el protocolo {version} y este cliente el {}: apágalo con «stardust \
-             shutdown» y vuelve a abrirlo",
-            protocol::VERSION
+            t!(cli.other_protocol, theirs = version, ours = protocol::VERSION)
         );
         Ok(client)
     }
 
     async fn open() -> Result<(Self, u32)> {
-        let dir =
-            std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR no está definido")?;
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").context(t!(cli.no_runtime_dir))?;
         let path = protocol::socket_path(dir.as_ref());
         let stream = UnixStream::connect(&path)
             .await
-            .with_context(|| format!("no se puede conectar con stardustd en {}", path.display()))?;
-        ensure!(stream.peer_cred()?.uid() == own_uid()?, "el socket pertenece a otro usuario");
+            .with_context(|| t!(cli.cannot_connect, path = path.display()))?;
+        ensure!(stream.peer_cred()?.uid() == own_uid()?, t!(cli.foreign_socket));
         let (read, writer) = stream.into_split();
         let mut client = Self { reader: BufReader::new(read), writer };
         match client.receive().await? {
             ServerMessage::Hello { version } => Ok((client, version)),
-            _ => bail!("saludo inesperado de stardustd"),
+            _ => bail!(t!(cli.unexpected_greeting)),
         }
     }
 
     async fn receive(&mut self) -> Result<ServerMessage> {
-        let line = read_line(&mut self.reader).await?.context("stardustd cerró la conexión")?;
+        let line = read_line(&mut self.reader).await?.context(t!(cli.disconnected))?;
         Ok(serde_json::from_slice(&line)?)
     }
 
@@ -427,40 +395,42 @@ impl Client {
     async fn state(&mut self) -> Result<(Vec<Job>, Vec<Event>, protocol::System)> {
         match self.request(Command::Subscribe).await? {
             Reply::State { jobs, events, system, .. } => Ok((jobs, events, system)),
-            _ => bail!("respuesta inesperada"),
+            _ => bail!(t!(cli.unexpected_reply)),
         }
     }
 
     async fn projects(&mut self) -> Result<Vec<Project>> {
         match self.request(Command::Subscribe).await? {
             Reply::State { projects, .. } => Ok(projects),
-            _ => bail!("respuesta inesperada"),
+            _ => bail!(t!(cli.unexpected_reply)),
         }
     }
 
     async fn diff(&mut self, job: JobId, node: NodeId) -> Result<(String, String, bool)> {
         match self.request(Command::ReadDiff { job, node }).await? {
             Reply::Diff { commit, text, truncated } => Ok((commit, text, truncated)),
-            _ => bail!("respuesta inesperada"),
+            _ => bail!(t!(cli.unexpected_reply)),
         }
     }
 }
 
 async fn list() -> Result<()> {
     let (jobs, _, system) = Client::connect().await?.state().await?;
-    let mut out = format!(
-        "{} · {}/{} nodos · {} de {} MB libres\n",
-        if system.running { "en marcha" } else { "en pausa" },
-        system.running_nodes,
-        system.max_running,
-        system.available_mb,
-        system.total_mb,
+    let state = if system.running { t!(cli_list.running) } else { t!(cli_list.paused) };
+    let mut out = t!(
+        cli_list.summary,
+        state = state,
+        running = system.running_nodes,
+        max = system.max_running,
+        free = system.available_mb,
+        total = system.total_mb,
     );
+    out.push('\n');
     out += &attention(&jobs);
     for wf in &jobs {
         out += &format!("\n{} {}  {}\n", wf.id, job_label(wf), visible_line(&wf.spec.name));
         if let Some(what) = &wf.delivered {
-            out += &format!("  entregado: {}\n", visible_line(what));
+            out += &format!("  {}\n", t!(cli_list.delivered, what = visible_line(what)));
         }
         for n in &wf.nodes {
             out += &describe(n);
@@ -474,26 +444,28 @@ fn attention(jobs: &[Job]) -> String {
     waiting.sort_by_key(|(_, a)| (a.kind, a.since));
     let mut out = String::new();
     if !waiting.is_empty() {
-        out += "\nTe necesitan:\n";
+        out += &format!("\n{}\n", t!(cli_list.needs_you));
     }
     for (wf, a) in waiting {
         let (id, node) = (wf.id, &a.node);
         let name = visible_line(&wf.spec.name);
         match a.kind {
             AttentionKind::Decide => {
-                out += &format!("  {id} decidir   {name}\n");
+                out += &format!("  {id} {:<7}   {name}\n", t!(cli_list.decide));
                 for q in wf.node(node).iter().flat_map(|n| &n.questions) {
                     out += &format!("      · {}\n", visible_line(q));
                 }
                 out += &format!("      stardust answer {id} {node} \"…\"\n");
             }
             AttentionKind::Review => {
-                out += &format!("  {id} revisar   {name}\n      stardust approve {id} {node}\n");
+                out += &format!("  {id} {:<7}   {name}\n", t!(cli_list.review));
+                out += &format!("      stardust approve {id} {node}\n");
             }
             AttentionKind::Repair => {
                 let error = wf.node(node).ok().and_then(|n| n.error.as_deref()).unwrap_or("");
                 let error = visible_line(error.lines().next().unwrap_or(""));
-                out += &format!("  {id} reparar   {name}\n      {node}: {error}\n");
+                out += &format!("  {id} {:<7}   {name}\n", t!(cli_list.repair));
+                out += &format!("      {node}: {error}\n");
                 out += &format!("      stardust log {id} {node}; stardust retry {id} {node}\n");
             }
         }
@@ -503,52 +475,57 @@ fn attention(jobs: &[Job]) -> String {
 
 fn job_label(wf: &Job) -> &'static str {
     match wf.status() {
-        JobStatus::Queued => "Pendiente",
-        JobStatus::Running => "En marcha",
-        JobStatus::Checkpoint => "Por revisar",
-        JobStatus::Completed => "Terminado",
+        JobStatus::Queued => t!(job.queued),
+        JobStatus::Running => t!(job.running),
+        JobStatus::Checkpoint => t!(job.checkpoint),
+        JobStatus::Completed => t!(job.completed),
         JobStatus::Fault => {
             let asks = wf.attention().is_some_and(|a| a.kind == AttentionKind::Decide);
-            if asks { "Pregunta" } else { "Fallido" }
+            if asks { t!(job.asks) } else { t!(job.failed) }
         }
     }
 }
 
 fn node_label(n: &Node) -> &'static str {
     match n.status {
-        NodeStatus::Queued => "Pendiente",
-        NodeStatus::Running => "En marcha",
-        NodeStatus::Checkpoint => "Por revisar",
-        NodeStatus::Verified => "Hecha",
-        NodeStatus::Failed if !n.questions.is_empty() => "Pregunta",
-        NodeStatus::Failed if n.spec.kind == NodeKind::Gate && n.commit.is_some() => "Rechazada",
-        NodeStatus::Failed => "Fallida",
+        NodeStatus::Queued => t!(phase.queued),
+        NodeStatus::Running => t!(phase.running),
+        NodeStatus::Checkpoint => t!(phase.checkpoint),
+        NodeStatus::Verified => t!(phase.verified),
+        NodeStatus::Failed if !n.questions.is_empty() => t!(phase.asks),
+        NodeStatus::Failed if n.spec.kind == NodeKind::Gate && n.commit.is_some() => {
+            t!(phase.rejected)
+        }
+        NodeStatus::Failed => t!(phase.failed),
     }
 }
 
 fn event_label(kind: EventKind) -> &'static str {
     match kind {
-        EventKind::Spawn => "creado",
-        EventKind::Started => "inicio",
-        EventKind::Tool => "acción",
-        EventKind::Handoff => "relevo",
-        EventKind::Gate => "revisión",
-        EventKind::Merged => "entregado",
-        EventKind::Fault => "fallo",
-        EventKind::Retry => "reintento",
-        EventKind::Directive => "instrucción",
-        EventKind::Cancelled => "cancelado",
-        EventKind::System => "sistema",
+        EventKind::Spawn => t!(cli_event.spawn),
+        EventKind::Started => t!(cli_event.started),
+        EventKind::Tool => t!(cli_event.tool),
+        EventKind::Handoff => t!(cli_event.handoff),
+        EventKind::Gate => t!(cli_event.gate),
+        EventKind::Merged => t!(cli_event.merged),
+        EventKind::Fault => t!(cli_event.fault),
+        EventKind::Retry => t!(cli_event.retry),
+        EventKind::Directive => t!(cli_event.directive),
+        EventKind::Cancelled => t!(cli_event.cancelled),
+        EventKind::System => t!(cli_event.system),
     }
 }
 
 fn describe(n: &Node) -> String {
     let mut line = format!("  {:<14} {:<11}", n.spec.id.as_str(), node_label(n));
     if n.commit.is_some() {
-        line += &format!(" {} fich. +{} -{}", n.diff.files, n.diff.added, n.diff.removed);
+        let (files, added, removed) = (n.diff.files, n.diff.added, n.diff.removed);
+        line += " ";
+        line += &t!(cli_list.diff, files = files, added = added, removed = removed);
     }
     if n.tokens > 0 {
-        line += &format!(" · {} tokens, {:.2} $", n.tokens, n.cost_usd);
+        line += " · ";
+        line += &t!(cli_list.usage, tokens = n.tokens, cost = n.cost_usd);
     }
     if let Some(e) = &n.error {
         line += &format!(" · {}", visible_line(e));
@@ -590,7 +567,7 @@ async fn log(job: JobId, node: NodeId) -> Result<()> {
         let count = protocol::MAX_LOG_LINES;
         let command = Command::ReadLog { job, node: node.clone(), start, count };
         let Reply::Log { lines, .. } = client.request(command).await? else {
-            bail!("respuesta inesperada")
+            bail!(t!(cli.unexpected_reply))
         };
         if lines.is_empty() {
             return Ok(());
@@ -604,7 +581,7 @@ async fn diff(job: JobId, node: NodeId) -> Result<()> {
     let (_, text, truncated) = Client::connect().await?.diff(job, node).await?;
     print(&visible(&text))?;
     if truncated {
-        eprintln!("\nstardust: el diff es demasiado grande y se ha cortado");
+        eprintln!("\nstardust: {}", t!(cli.diff_cut));
     }
     Ok(())
 }
@@ -612,20 +589,19 @@ async fn diff(job: JobId, node: NodeId) -> Result<()> {
 async fn approve(id: JobId, node: NodeId, yes: bool) -> Result<()> {
     let mut client = Client::connect().await?;
     let (jobs, ..) = client.state().await?;
-    let wf = jobs.iter().find(|w| w.id == id).with_context(|| format!("no existe {id}"))?;
+    let wf = jobs.iter().find(|w| w.id == id).with_context(|| t!(cli.no_job, job = id))?;
     let gate = wf.node(&node)?;
-    ensure!(gate.status == NodeStatus::Checkpoint, "{node} no está esperando aprobación");
-    let commit = gate.commit.clone().context("el gate no tiene commit")?;
+    ensure!(gate.status == NodeStatus::Checkpoint, t!(cli_approve.not_waiting, node = node));
+    let commit = gate.commit.clone().context(t!(cli_approve.no_commit))?;
     let (compared, text, truncated) = client.diff(id, node.clone()).await?;
-    ensure!(compared == commit, "el gate ha cambiado mientras se leía; repite la orden");
+    ensure!(compared == commit, t!(cli_approve.changed));
 
+    let DiffStat { files: count, added, removed } = gate.diff;
     let mut out = format!(
-        "{id} {}\ncommit {}\n{} ficheros, +{} -{}\n",
+        "{id} {}\ncommit {}\n{}\n",
         visible_line(&wf.spec.name),
         visible_line(&commit),
-        gate.diff.files,
-        gate.diff.added,
-        gate.diff.removed
+        t!(cli_approve.diff, files = count, added = added, removed = removed)
     );
     for (file, warnings) in files(&text) {
         out += &format!("  {}\n", visible_line(file));
@@ -634,41 +610,39 @@ async fn approve(id: JobId, node: NodeId, yes: bool) -> Result<()> {
         }
     }
     if truncated {
-        out += "  ⚠ el diff es demasiado grande: faltan ficheros en esta lista y puede haber entre \
-                ellos binarios, enlaces o ejecutables; revísalos con git\n";
+        out += &format!("  ⚠ {}\n", t!(cli_approve.files_missing));
     }
-    out += &format!("Diff completo: stardust diff {id} {node}\n");
+    let command = format!("stardust diff {id} {node}");
+    out += &(t!(cli_approve.full_diff, command = command) + "\n");
     if wf.delivers_on_approve(&node) {
-        let base = visible_line(&wf.spec.base_branch);
+        let branch = visible_line(&wf.spec.base_branch);
         out += &match wf.spec.delivery {
-            DeliveryKind::Merge => format!("Aprobar fusiona en {base}, en este equipo.\n"),
-            DeliveryKind::PullRequest => format!(
-                "Aprobar sube la rama a GitHub y abre un pull request en borrador contra {base}, \
-                 con los resúmenes de los agentes.\n"
-            ),
+            DeliveryKind::Merge => t!(cli_approve.merges, branch = branch),
+            DeliveryKind::PullRequest => t!(cli_approve.opens_pull_request, branch = branch),
         };
+        out.push('\n');
     }
     print(&out)?;
-    ensure!(yes || confirm("¿Aprobar?")?, "no se ha aprobado");
+    ensure!(yes || confirm(t!(cli_approve.question))?, t!(cli_approve.declined));
     client.request(Command::Approve { job: id, node, commit }).await?;
-    print("aprobado\n")
+    print_line(t!(cli_approve.done))
 }
 
 fn confirm(question: &str) -> Result<bool> {
-    print(&format!("{question} [s/N] "))?;
+    print(&t!(cli.confirm, question = question))?;
     let mut answer = String::new();
     io::stdin().lock().read_line(&mut answer)?;
-    Ok(matches!(answer.trim(), "s" | "S" | "si" | "sí"))
+    Ok(t!(cli.yes).split(' ').any(|yes| yes == answer.trim()))
 }
 
 async fn discard(id: JobId, yes: bool) -> Result<()> {
     let mut client = Client::connect().await?;
     let (jobs, ..) = client.state().await?;
-    let wf = jobs.iter().find(|w| w.id == id).with_context(|| format!("no existe {id}"))?;
+    let wf = jobs.iter().find(|w| w.id == id).with_context(|| t!(cli.no_job, job = id))?;
     print(&discard_summary(wf))?;
-    ensure!(yes || confirm("¿Descartar?")?, "no se ha descartado");
+    ensure!(yes || confirm(t!(cli_discard.question))?, t!(cli_discard.declined));
     client.request(Command::Discard { job: id }).await?;
-    print("descartado\n")
+    print_line(t!(cli_discard.done))
 }
 
 fn discard_summary(wf: &Job) -> String {
@@ -681,17 +655,16 @@ fn discard_summary(wf: &Job) -> String {
         .map(|n| n.spec.id.as_str())
         .collect();
     if !running.is_empty() {
-        out += &format!("Se detiene lo que está en marcha: {}.\n", running.join(", "));
+        out += &(t!(cli_discard.stops, nodes = running.join(", ")) + "\n");
     }
-    out += &format!(
-        "Se borran para siempre sus worktrees, sus ramas locales stardust/wf-{}/*, sus logs y su \
-         ficha.\n",
-        id.0
-    );
+    let branches = format!("stardust/wf-{}/*", id.0);
+    out += &(t!(cli_discard.deletes, branches = branches) + "\n");
     match &wf.delivered {
-        Some(what) => out += &format!("Lo ya entregado no se toca: {}\n", visible_line(what)),
+        Some(what) => {
+            out += &(t!(cli_discard.keeps_delivered, what = visible_line(what)) + "\n");
+        }
         None if wf.nodes.iter().any(|n| n.commit.is_some()) => {
-            out += "Su trabajo no se ha entregado: se pierde.\n";
+            out += &format!("{}\n", t!(cli_discard.loses_work));
         }
         None => {}
     }
@@ -714,12 +687,12 @@ fn files(diff: &str) -> Vec<(&str, Vec<&'static str>)> {
             .any(|p| line.starts_with(p));
         let mode = if is_mode { line.rsplit(' ').next().unwrap_or("") } else { "" };
         let warning = match mode {
-            "120000" => "enlace simbólico: comprueba a dónde apunta",
-            "160000" => "submódulo: su contenido no aparece en el diff",
-            "100755" if line.starts_with("new file") => "fichero ejecutable nuevo",
-            _ if line.starts_with("new mode ") => "cambia los permisos o el tipo del fichero",
+            "120000" => t!(cli_approve.symlink),
+            "160000" => t!(cli_approve.submodule),
+            "100755" if line.starts_with("new file") => t!(cli_approve.new_executable),
+            _ if line.starts_with("new mode ") => t!(cli_approve.mode_change),
             _ if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") => {
-                "binario: su contenido no aparece en el diff"
+                t!(cli_approve.binary)
             }
             _ => continue,
         };
@@ -732,6 +705,8 @@ fn files(diff: &str) -> Vec<(&str, Vec<&'static str>)> {
 
 #[cfg(test)]
 mod tests {
+    use stardust_texts::{Lang, set_lang};
+
     use super::*;
 
     #[test]
@@ -779,6 +754,7 @@ mod tests {
 
     #[test]
     fn approval_warns_about_what_a_diff_does_not_show() {
+        set_lang(Lang::Es);
         let diff = "diff --git a/l b/l\nnew file mode 120000\nindex 000..111\n--- /dev/null\n\
                     +++ b/l\n@@ -0,0 +1 @@\n+/etc/passwd\n\
                     diff --git a/s b/s\nindex 111..222 160000\n@@ -1 +1 @@\n\
@@ -809,6 +785,7 @@ mod tests {
 
     #[test]
     fn what_needs_a_person_comes_first() {
+        set_lang(Lang::Es);
         let job = |id, name: &str| {
             let flags = ["--repo", "/", "--base", "m", "--check", "t", "--issue", "1"];
             let f = Flags::parse(&flags).unwrap();
@@ -830,6 +807,7 @@ mod tests {
 
     #[test]
     fn discarding_says_what_is_lost() {
+        set_lang(Lang::Es);
         let mut wf = Job::new(JobId(3), spec("Uno", "/".into(), "t".into()), 0).unwrap();
         assert!(!discard_summary(&wf).contains("se pierde"), "aún no hay trabajo");
         let node = node_id("contexto").unwrap();

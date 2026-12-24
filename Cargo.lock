@@ -4736,6 +4736,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "stardust-texts"
+version = "0.1.0"
+
+[[package]]
 name = "stardustd"
 version = "0.1.0"
 dependencies = [
@@ -4746,6 +4750,7 @@ dependencies = [
  "serde_json",
  "stardust-core",
  "stardust-runtime",
+ "stardust-texts",
  "tempfile",
  "tokio",
  "tokio-util",
