@@ -35,6 +35,8 @@ mod opencode;
 
 const MAX_JSON_LINE: usize = 1024 * 1024;
 const MAX_ERROR: usize = 2000;
+/// Lo más reciente de lo hablado que recibe quien toma el relevo.
+const MAX_HISTORY: usize = 48 * 1024;
 /// Aunque nadie la cierre. La conversación sigue con el siguiente mensaje.
 const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -115,9 +117,14 @@ trait Provider: Send {
     /// Si este error al reanudar significa que la conversación guardada ya no sirve.
     fn lost(&self, error: &str) -> bool;
 
-    /// Al reanudar, cuánto se espera su primera línea antes de darla por perdida.
+    /// Al reanudar, cuánto se espera a que dé señales antes de darla por perdida.
     fn start_limit(&self) -> Option<Duration> {
         None
+    }
+
+    /// Si lo que ha escrito hasta ahora vale como señal para `start_limit`.
+    fn moving(&self) -> bool {
+        true
     }
 
     /// Con más guardado que esto no se intenta reanudar.
@@ -175,7 +182,8 @@ pub async fn run_with(
         bail!("las sesiones con {} aún no están disponibles", request.engine.backend.label());
     }
     let provider = provider(request.engine.backend);
-    Talk { tools, request, provider, input, events, cancel, cost_usd: 0. }.run().await
+    let speaking = false;
+    Talk { tools, request, provider, input, events, cancel, cost_usd: 0., speaking }.run().await
 }
 
 /// Cómo acaba un proceso.
@@ -199,6 +207,8 @@ struct Talk<'a> {
     cancel: CancellationToken,
     /// Lo gastado por los procesos anteriores.
     cost_usd: f64,
+    /// Lo último de `request.history` es texto del agente, que puede seguir.
+    speaking: bool,
 }
 
 impl Talk<'_> {
@@ -229,6 +239,8 @@ impl Talk<'_> {
                      {history}</conversacion>\n\nMensaje nuevo:\n\n{text}"
                 )
             };
+            let before = self.request.history.clone();
+            self.asked(&text);
             let mut running = self.spawn(process, resume.as_deref()).await?;
             let end = self.attend(&mut running, &prompt, &mut resume).await;
             running.finish().await?;
@@ -236,6 +248,7 @@ impl Talk<'_> {
                 End::Closed => return Ok(()),
                 End::Lost => {
                     resume = None;
+                    self.request.history = before;
                     self.forget()?;
                     let _ = self.events.send(SessionEvent::Relayed).await;
                     again = Some(text);
@@ -255,6 +268,35 @@ impl Talk<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Apunta un mensaje de la persona, por si otro agente tiene que tomar el relevo.
+    fn asked(&mut self, text: &str) {
+        self.note(&format!("Persona: {text}\n\n"));
+    }
+
+    /// Apunta lo que hace el agente.
+    fn answered(&mut self, event: &SessionEvent) {
+        match event {
+            SessionEvent::Text(text) if self.speaking => self.request.history.push_str(text),
+            SessionEvent::Text(text) if !text.trim().is_empty() => {
+                self.note(&format!("Agente: {}", text.trim_start()));
+                self.speaking = true;
+            }
+            SessionEvent::Step { tool, detail, .. } => self.note(&format!("[{tool}: {detail}]\n")),
+            _ => {}
+        }
+    }
+
+    fn note(&mut self, part: &str) {
+        let history = &mut self.request.history;
+        if std::mem::take(&mut self.speaking) {
+            history.push_str("\n\n");
+        }
+        history.push_str(part);
+        if history.len() > MAX_HISTORY {
+            history.drain(..history.ceil_char_boundary(history.len() - MAX_HISTORY));
+        }
     }
 
     async fn next_message(&mut self) -> Option<String> {
@@ -372,6 +414,7 @@ impl Talk<'_> {
                         Some(Input::Message(text)) => {
                             if let Some(say) = &say {
                                 let _ = say.send(self.provider.message(&text));
+                                self.asked(&text);
                             }
                         }
                         Some(Input::Interrupt) => match (self.provider.interrupt(), &say) {
@@ -393,7 +436,6 @@ impl Talk<'_> {
             if n == 0 {
                 break;
             }
-            silent = false;
             lines.feed(&buffer[..n], &mut ready);
             for line in ready.drain(..) {
                 let Line::Text(line) = line else { continue };
@@ -424,11 +466,13 @@ impl Talk<'_> {
                         }
                         event => event,
                     };
+                    self.answered(&event);
                     if self.events.send(event).await.is_err() {
                         return Ok(End::Closed);
                     }
                 }
             }
+            silent = silent && !self.provider.moving();
         }
         let tail = match tail {
             Some(tail) => tail,
