@@ -1,5 +1,3 @@
-//! Bienvenida, solo al abrir la app. No lee el modelo: aquí no aparece nada del trabajo en curso.
-
 use gpui::{
     Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative, svg,
 };
@@ -11,9 +9,7 @@ const STARS: u32 = 70;
 
 pub struct Welcome;
 
-/// Cielo fijo: sin animación, la portada no gasta nada mientras está quieta.
 pub fn sky() -> impl Iterator<Item = Div> {
-    // Generador congruencial: siempre las mismas estrellas, repartidas sin patrón visible.
     let mut seed = 540_u32;
     let mut next = move || {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

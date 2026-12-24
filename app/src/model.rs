@@ -1,8 +1,3 @@
-//! Estado único de la app: lo que cuenta el daemon más lo que la persona está mirando.
-//!
-//! No depende de la ventana. Cada método apunta en `changes` qué partes han cambiado para que
-//! solo se repinten las vistas afectadas.
-
 use std::{
     cell::RefCell,
     cmp::Reverse,
@@ -37,7 +32,6 @@ const BLOCK_CHARS: usize = 8000;
 
 pub type NodeKey = (WorkflowId, NodeId);
 
-/// Partes del estado que han cambiado.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes(u16);
 
@@ -50,14 +44,11 @@ impl Changes {
     pub const DIFF: Self = Self(1 << 5);
     pub const LOG: Self = Self(1 << 6);
     pub const NOTICE: Self = Self(1 << 7);
-    /// Solo la memoria libre: llega cada pocos segundos y no la usa casi nadie.
     pub const MEMORY: Self = Self(1 << 10);
-    /// Ha pasado un segundo con algo en marcha: cambian las duraciones.
     pub const CLOCK: Self = Self(1 << 9);
 
     pub const SESSIONS: Self = Self(1 << 11);
     pub const PROJECTS: Self = Self(1 << 13);
-    /// Lo hablado en la sesión abierta.
     pub const TALK: Self = Self(1 << 12);
 
     pub fn intersects(self, other: Self) -> bool {
@@ -85,22 +76,15 @@ impl BitOrAssign for Changes {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    /// Bienvenida a pantalla completa, solo al abrir la app.
     Welcome,
-    /// Empezar algo: nada del trabajo en curso.
     Home,
-    /// Lo que espera a la persona, lo que está en marcha y lo terminado.
     Work,
-    /// Una fase del job abierto.
     Job(Tab),
-    /// Las fases del job abierto como grafo.
     Graph,
     Session(SessionId),
     NewSession,
-    /// La página de un proyecto, con sus sesiones.
     Project(ProjectId),
     NewProject,
-    /// Las cuentas de los agentes y el servicio.
     Settings,
 }
 
@@ -112,61 +96,43 @@ pub enum Tab {
     Changes,
 }
 
-/// Los workflows, según lo que piden a la persona.
 pub struct Groups<'a> {
     pub needs: Vec<(&'a Workflow, Attention)>,
     pub running: Vec<&'a Workflow>,
-    /// Primero lo último que terminó.
     pub done: Vec<&'a Workflow>,
 }
 
 pub enum DiffState {
     Loading,
-    Ready {
-        text: Rc<RefCell<DiffText>>,
-        truncated: bool,
-    },
+    Ready { text: Rc<RefCell<DiffText>>, truncated: bool },
     Failed(String),
-    /// El nodo ya tiene otro commit: lo que se vio no vale para decidir.
     Outdated,
 }
 
 pub struct Diff {
     pub node: NodeKey,
-    /// Commit que tenía el nodo al pedirlo; es el único que se puede aprobar con este diff.
     pub commit: String,
     pub state: DiffState,
-    /// La persona acepta decidir con un diff recortado.
     pub accept_truncated: bool,
 }
 
-/// Commit, sus cambios y si están recortados.
 pub type Shown = (String, Rc<RefCell<DiffText>>, bool);
 
-/// La sesión que se está viendo.
 pub struct Open {
     pub id: SessionId,
-    /// `None` mientras se lee.
     pub conversation: Option<Conversation>,
-    /// Los cambios que se enseñan y su commit: solo se entrega lo que se ha visto.
     pub diff: Option<Shown>,
-    /// Commit cuyo diff se ha pedido.
     reading: Option<String>,
 }
 
-/// Qué falta para poder aprobar el gate cuyo diff se está mostrando.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Approval {
-    /// No hay un gate pendiente en pantalla.
     None,
     NeedsDiff,
     NeedsAccept,
     Offline,
     Sent,
-    Ready {
-        node: NodeKey,
-        commit: String,
-    },
+    Ready { node: NodeKey, commit: String },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -185,54 +151,25 @@ pub struct Notice {
 }
 
 enum Pending {
-    Approve {
-        node: NodeKey,
-    },
-    Diff {
-        node: NodeKey,
-        commit: String,
-    },
-    Log {
-        source: (NodeKey, u32),
-        start: u64,
-    },
-    Answer {
-        node: NodeKey,
-    },
-    Discard {
-        workflow: WorkflowId,
-    },
-    /// Solo se cuenta si falla.
+    Approve { node: NodeKey },
+    Diff { node: NodeKey, commit: String },
+    Log { source: (NodeKey, u32), start: u64 },
+    Answer { node: NodeKey },
+    Discard { workflow: WorkflowId },
     Quiet,
     CreateProject,
     CloneProject,
     CancelClone,
-    Branches {
-        place: Place,
-    },
+    Branches { place: Place },
     OpenSession,
     Backends,
-    Models {
-        backend: Backend,
-    },
-    Conversation {
-        session: SessionId,
-    },
-    Say {
-        session: SessionId,
-        text: String,
-        /// Entradas que tenía la conversación al enviarlo.
-        after: u64,
-    },
-    SessionDiff {
-        session: SessionId,
-        commit: String,
-    },
-    /// Orden sin más seguimiento; el texto se muestra si se acepta.
+    Models { backend: Backend },
+    Conversation { session: SessionId },
+    Say { session: SessionId, text: String, after: u64 },
+    SessionDiff { session: SessionId, commit: String },
     Action(String),
 }
 
-/// Los modelos de un agente, que los dice su herramienta.
 pub enum Offer {
     Reading,
     Ready(Vec<ModelInfo>),
@@ -242,16 +179,13 @@ pub enum Offer {
 struct Unsure {
     session: SessionId,
     text: String,
-    /// Cuántas entradas tenía la conversación: si llegó, está después.
     after: u64,
 }
 
-/// Las ramas del sitio donde se abriría una sesión.
 pub struct Branches {
     pub place: Place,
     pub current: Option<String>,
     pub list: Vec<Branch>,
-    /// Se están leyendo, o por qué no se pudo.
     pub note: Option<String>,
 }
 
@@ -261,46 +195,31 @@ pub struct Model {
     pending: HashMap<u64, Pending>,
     changes: Changes,
     pub status: Status,
-    /// Ordenados por id.
     pub workflows: Vec<Workflow>,
     pub events: VecDeque<Event>,
     pub system: Option<System>,
-    /// Ordenados por id.
     pub projects: Vec<Project>,
-    /// Ordenadas por id.
     pub sessions: Vec<Session>,
-    /// Qué agentes se pueden usar. `None` mientras no se sepa.
     pub backends: Option<Vec<BackendInfo>>,
-    /// Los de cada agente por el que se ha preguntado.
     pub models: HashMap<Backend, Offer>,
     pub branches: Option<Branches>,
     pub open: Option<Open>,
-    /// Se está abriendo una sesión, o por qué no se pudo.
     pub starting: Create,
-    /// Lo mismo con un proyecto.
     pub creating: Create,
     pub cloning: Option<Cloning>,
-    /// Mensaje que no llegó: vuelve a la caja de texto de su sesión.
     pub unsent: Vec<(SessionId, String)>,
-    /// Enviados justo antes de un corte: sabremos si llegaron al releer la conversación.
     unsure: Vec<Unsure>,
-    /// De esos, los que sí llegaron: si siguen en la caja, sobran.
     pub arrived: Vec<(SessionId, String)>,
     pub view: View,
     pub active: Option<WorkflowId>,
     pub selected: Option<NodeKey>,
-    /// La selección sigue a la fase actual hasta que la persona elige otra.
     follow: bool,
     pub diff: Option<Diff>,
-    /// Aprobaciones enviadas y aún sin reflejar en el estado.
     approving: Vec<(NodeKey, String)>,
     pub log: LogStore,
-    /// Preguntas ya contestadas y aún sin reflejar en el estado.
     answering: Vec<NodeKey>,
     pub notice: Option<Notice>,
-    /// Job que se ha pedido descartar y falta confirmarlo.
     pub confirming: Option<WorkflowId>,
-    /// Descartes enviados y aún sin reflejar en el estado.
     discarding: Vec<WorkflowId>,
 }
 
@@ -345,8 +264,6 @@ impl Model {
         std::mem::take(&mut self.changes)
     }
 
-    // --- Consultas ---
-
     pub fn workflow(&self, id: WorkflowId) -> Option<&Workflow> {
         self.workflows.iter().find(|w| w.id == id)
     }
@@ -359,7 +276,6 @@ impl Model {
         self.workflow(self.active?)
     }
 
-    /// El nodo seleccionado y su workflow.
     pub fn selection(&self) -> Option<(&Workflow, &Node)> {
         let (id, node) = self.selected.as_ref()?;
         let workflow = self.workflow(*id)?;
@@ -374,12 +290,10 @@ impl Model {
         self.projects.iter().find(|p| p.id == id)
     }
 
-    /// Las de un proyecto, o las independientes; primero la última.
     pub fn sessions_of(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Session> {
         self.sessions.iter().rev().filter(move |s| s.project == project)
     }
 
-    /// La sesión que se está viendo.
     pub fn open_one(&self) -> Option<(&Session, &Open)> {
         let open = self.open.as_ref()?;
         Some((self.session(open.id)?, open))
@@ -398,7 +312,6 @@ impl Model {
         self.system.map_or(0, |s| s.running_nodes as usize) + talking
     }
 
-    /// Por qué no se puede conversar con un agente, si se sabe.
     pub fn problem(&self, backend: Backend) -> Option<&String> {
         let backends = self.backends.as_ref()?;
         backends.iter().find(|b| b.backend == backend)?.session_problem.as_ref()
@@ -413,7 +326,6 @@ impl Model {
                 None => groups.running.push(wf),
             }
         }
-        // Lo que detuvo la persona corre menos prisa que una avería.
         let stopped = |w: &Workflow, a: &Attention| w.node(&a.node).is_ok_and(stopped);
         groups.needs.sort_by_key(|(w, a)| (a.kind, stopped(w, a), a.since));
         groups.done.sort_by_key(|w| Reverse(ended_at(w)));
@@ -428,8 +340,6 @@ impl Model {
         self.discarding.contains(&id)
     }
 
-    // --- Mensajes del daemon ---
-
     pub fn receive(&mut self, incoming: Incoming) {
         match incoming {
             Incoming::Status(status) => self.set_status(status),
@@ -442,7 +352,6 @@ impl Model {
             return;
         }
         if self.online() {
-            // Las respuestas pendientes ya no llegarán. El estado completo vendrá al reconectar.
             for (_, pending) in std::mem::take(&mut self.pending) {
                 match pending {
                     Pending::OpenSession => {
@@ -556,7 +465,6 @@ impl Model {
             }
             ServerMessage::Conversation { session, updates } => {
                 let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
-                // Mientras se lee, la respuesta ya traerá esto.
                 let Some(conversation) = &mut open.conversation else { return };
                 for update in updates {
                     conversation.apply(clean_update(update));
@@ -575,7 +483,6 @@ impl Model {
                 if (System { available_mb: system.available_mb, ..old }) != system {
                     self.changes |= Changes::SYSTEM;
                 }
-                // La memoria libre baila sin parar: solo cuenta si cambia la cifra que se enseña.
                 if old.available_mb * 10 / 1024 != system.available_mb * 10 / 1024 {
                     self.changes |= Changes::MEMORY;
                 }
@@ -587,7 +494,6 @@ impl Model {
         match self.workflows.binary_search_by_key(&new.id, |w| w.id) {
             Ok(ix) => {
                 let old = &mut self.workflows[ix];
-                // Un log que crece llega muchas veces y no cambia nada fuera de su vista.
                 for (old, new) in old.nodes.iter_mut().zip(&new.nodes) {
                     old.log_lines = new.log_lines;
                 }
@@ -609,7 +515,6 @@ impl Model {
         self.events.push_back(event);
     }
 
-    /// Ajusta lo que depende de los workflows después de que cambien.
     fn reconcile(&mut self) {
         if let Some(diff) = &mut self.diff {
             let node = self
@@ -638,20 +543,17 @@ impl Model {
         let mut discarding = std::mem::take(&mut self.discarding);
         discarding.retain(|id| self.workflow(*id).is_some());
         self.discarding = discarding;
-        // Lo entregado mientras tanto ya no se pierde: la pregunta sobra.
         let asked = self.confirming.and_then(|id| self.workflow(id));
         if asked.is_none_or(|w| w.delivered.is_some()) {
             self.confirming = None;
         }
 
         if self.active.is_some_and(|id| self.workflow(id).is_none()) {
-            // Se ha descartado, o es de los terminados más antiguos, que ya no se envían.
             self.active = None;
             if matches!(self.view, View::Job(_) | View::Graph) {
                 self.show(View::Work);
             }
         }
-        // Con un diff delante, la selección no se mueve sola.
         let follow = self.follow && self.view != View::Job(Tab::Changes);
         let valid = |key: &NodeKey| Some(key.0) == self.active && self.node(key).is_some();
         if follow || !self.selected.as_ref().is_some_and(valid) {
@@ -678,7 +580,6 @@ impl Model {
     fn reply(&mut self, pending: Pending, result: Result<Reply, String>) {
         match pending {
             Pending::Approve { node } => match result {
-                // El botón sigue bloqueado hasta que llegue el workflow ya aprobado.
                 Ok(_) => self.inform("Aprobado".into()),
                 Err(e) => {
                     self.approving.retain(|(key, _)| *key != node);
@@ -724,7 +625,6 @@ impl Model {
                 }
             },
             Pending::Discard { workflow } => match result {
-                // El job desaparece al llegar `Discarded`.
                 Ok(_) => self.inform("Job descartado".into()),
                 Err(e) => {
                     self.discarding.retain(|id| *id != workflow);
@@ -762,7 +662,6 @@ impl Model {
                 };
                 match result {
                     Ok(Reply::Branches { current, branches }) => {
-                        // Sin limpiar: el nombre se devuelve tal cual, y git ya lo restringe.
                         (shown.current, shown.list, shown.note) = (current, branches, None);
                     }
                     Ok(_) => shown.note = Some("respuesta inesperada de stardustd".into()),
@@ -860,8 +759,6 @@ impl Model {
         }
     }
 
-    // --- Lo que hace la persona ---
-
     fn request(&mut self, command: Command, pending: Pending) -> Result<(), String> {
         let id = self.next_id;
         self.link.send(id, command)?;
@@ -898,7 +795,6 @@ impl Model {
         if matches!(view, View::Job(_) | View::Graph) && self.active_workflow().is_none() {
             return;
         }
-        // Un diff puede ocupar megas: no se guarda fuera de su vista.
         self.diff = None;
         self.confirming = None;
         self.open = None;
@@ -919,7 +815,6 @@ impl Model {
         self.read_session_diff();
     }
 
-    /// Tras reconectar, lo que se veía puede haber cambiado.
     fn reopen(&mut self) {
         if let View::Session(id) = self.view {
             match self.session(id) {
@@ -929,7 +824,6 @@ impl Model {
         }
     }
 
-    /// Pide los cambios de la sesión abierta si los que se enseñan ya no son los suyos.
     fn read_session_diff(&mut self) {
         let Some((session, open)) = self.open_one() else { return };
         let (id, commit) = (session.id, session.commit.clone());
@@ -948,7 +842,6 @@ impl Model {
         }
     }
 
-    /// Pregunta qué agentes están listos: puede cambiar entre una sesión y la siguiente.
     pub fn read_backends(&mut self) {
         if self.online()
             && let Err(e) = self.request(Command::Backends, Pending::Backends)
@@ -957,7 +850,6 @@ impl Model {
         }
     }
 
-    /// Pide los modelos de un agente. Mientras llegan, sigue valiendo la lista que hubiera.
     pub fn read_models(&mut self, backend: Backend) {
         let asked = |p: &Pending| matches!(p, Pending::Models { backend: b } if *b == backend);
         if !self.online() || self.pending.values().any(asked) {
@@ -972,7 +864,6 @@ impl Model {
         self.changes |= Changes::SESSIONS;
     }
 
-    /// Pide las ramas de un sitio. Mientras llegan, siguen valiendo las que hubiera de él.
     pub fn read_branches(&mut self, place: Place) {
         if !self.online() {
             return;
@@ -1033,7 +924,6 @@ impl Model {
         self.changes |= Changes::SESSIONS;
     }
 
-    /// Si no se puede enviar, el texto se queda donde estaba.
     pub fn say(&mut self, session: SessionId, text: String) -> bool {
         let command = Command::Say { session, text: text.clone() };
         let known = self.open.as_ref().filter(|o| o.id == session);
@@ -1052,7 +942,6 @@ impl Model {
         }
     }
 
-    /// Entrega los cambios que se están viendo, y solo esos.
     pub fn deliver_session(&mut self, delivery: Delivery) {
         let Some((session, open)) = self.open_one() else { return };
         let Some((commit, _, false)) = &open.diff else { return };
@@ -1073,24 +962,21 @@ impl Model {
 
     pub fn open_workflow(&mut self, id: WorkflowId) {
         let Some(node) = self.workflow(id).map(|w| current(w).spec.id.clone()) else { return };
-        // Antes que la selección, para no pedir el diff de una vista que se cierra.
         self.active = Some(id);
         self.show(View::Job(Tab::Summary));
         self.select((id, node));
         self.follow = true;
     }
 
-    /// Abre un job por una fase concreta.
     pub fn open_node(&mut self, key: NodeKey, tab: Tab) {
         if self.node(&key).is_none() {
-            return; // Descartado mientras se elegía.
+            return;
         }
         self.open_workflow(key.0);
         self.select(key);
         self.show(View::Job(tab));
     }
 
-    /// Un paso atrás: del grafo al job y del job a Trabajo. La bienvenida no vuelve a salir.
     pub fn back(&mut self) {
         match self.view {
             View::Welcome
@@ -1106,7 +992,6 @@ impl Model {
         }
     }
 
-    /// La persona está con esta fase: que no cambie sola.
     pub fn hold(&mut self) {
         self.follow = false;
     }
@@ -1125,7 +1010,6 @@ impl Model {
         }
     }
 
-    /// Muestra el diff del nodo seleccionado y lo pide si hace falta.
     pub fn open_diff(&mut self) {
         self.open = None;
         self.view = View::Job(Tab::Changes);
@@ -1188,7 +1072,6 @@ impl Model {
         }
     }
 
-    /// Aprueba el commit cuyo diff está en pantalla. Mientras se resuelve no se envía otra.
     pub fn approve(&mut self) {
         let Approval::Ready { node, commit } = self.approval() else { return };
         let command =
@@ -1214,7 +1097,6 @@ impl Model {
         self.action(Command::Cancel { workflow }, "Job detenido");
     }
 
-    /// Repite todas las fases que la persona detuvo: en un grafo pueden ser varias.
     pub fn resume(&mut self, workflow: WorkflowId) {
         let Some(wf) = self.workflow(workflow) else { return };
         let nodes = wf.nodes.iter().filter(|n| stopped(n)).map(|n| n.spec.id.clone());
@@ -1225,20 +1107,17 @@ impl Model {
 
     pub fn confirm_discard(&mut self, workflow: WorkflowId) {
         self.confirming = Some(workflow);
-        // En una ventana baja, el aviso anterior taparía la pregunta.
         if self.notice.as_ref().is_some_and(|n| !n.error) {
             self.dismiss_notice();
         }
         self.changes |= Changes::WORKFLOWS;
     }
 
-    /// No se descarta.
     pub fn keep(&mut self) {
         self.confirming = None;
         self.changes |= Changes::WORKFLOWS;
     }
 
-    /// Mientras se resuelve no se envía otra vez.
     pub fn discard(&mut self, workflow: WorkflowId) {
         if self.discarding(workflow) {
             return;
@@ -1255,7 +1134,6 @@ impl Model {
         self.action(Command::Directive { workflow, node, text }, done);
     }
 
-    /// Contesta a las preguntas de un agente. Mientras se resuelve no se envía otra vez.
     pub fn answer(&mut self, key: NodeKey, text: String) {
         if self.answering(&key) {
             return;
@@ -1269,7 +1147,6 @@ impl Model {
         self.changes |= Changes::WORKFLOWS;
     }
 
-    /// Apaga el servicio; al faltar, la conexión arranca el que acompaña a esta app.
     pub fn restart_service(&mut self) {
         match self.status {
             Status::Online => {
@@ -1292,7 +1169,6 @@ impl Model {
         self.action(Command::SetRunning { running }, done);
     }
 
-    /// Pide las líneas visibles que falten. La vista del log lo llama al pintar.
     pub fn read_log(&mut self, visible: Range<u64>) {
         if !self.online() {
             return;
@@ -1313,8 +1189,6 @@ impl Model {
     }
 }
 
-/// La fase que cuenta cómo va un job: la que espera a alguien, la que está en marcha, la
-/// siguiente o, si ha terminado, la última.
 pub fn current(workflow: &Workflow) -> &Node {
     let nodes = &workflow.nodes;
     let first = |s| nodes.iter().find(|n| n.status == s);
@@ -1326,13 +1200,10 @@ pub fn current(workflow: &Workflow) -> &Node {
         .unwrap_or(&nodes[nodes.len() - 1])
 }
 
-/// La persona rechazó el trabajo: el gate llegó a tener algo que revisar.
 pub fn rejected(node: &Node) -> bool {
     node.spec.kind == NodeKind::Gate && node.status == NodeStatus::Failed && node.commit.is_some()
 }
 
-/// La persona detuvo la fase: no es una avería. El protocolo solo lo distingue por el texto, así
-/// que se compara entero para no ocultar un fallo que lo contenga.
 pub fn stopped(node: &Node) -> bool {
     node.status == NodeStatus::Failed
         && node.questions.is_empty()
@@ -1344,7 +1215,6 @@ pub fn ended_at(workflow: &Workflow) -> u64 {
     workflow.nodes.iter().filter_map(|n| n.ended_at).max().unwrap_or(workflow.created_at)
 }
 
-/// Solo se abren enlaces de GitHub, y sin nada raro que pueda engañar al navegador.
 pub fn github_url(url: &str) -> bool {
     url.strip_prefix("https://github.com/")
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_graphic()))
@@ -1421,7 +1291,6 @@ fn sanitized(mut workflow: Workflow) -> Workflow {
         node.error.iter_mut().for_each(block);
         node.questions.iter_mut().for_each(block);
         node.directives.iter_mut().for_each(block);
-        // Se devuelve tal cual al aprobar, así que no se retoca: si no es un hash, no se usa.
         node.commit.take_if(|c| c.len() > 64 || !c.bytes().all(|b| b.is_ascii_hexdigit()));
     }
     workflow
@@ -1457,7 +1326,6 @@ mod tests {
         }
     }
 
-    /// Workflow con todo verificado y el gate esperando con `commit`.
     pub(super) fn at_gate(commit: &str) -> Workflow {
         let mut wf = Workflow::new(WorkflowId(1), job("/r").spec(), 0).unwrap();
         for id in wf.nodes.iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>() {
@@ -1498,7 +1366,6 @@ mod tests {
         rx.try_iter().map(|l| serde_json::from_slice(&l).unwrap()).collect()
     }
 
-    /// Abre el diff del gate y contesta a la petición.
     fn review(model: &mut Model, rx: &Receiver<Vec<u8>>, truncated: bool) {
         model.open_diff();
         let [request] = &sent(rx)[..] else { panic!("se esperaba una petición") };
@@ -1518,7 +1385,7 @@ mod tests {
         review(&mut model, &rx, false);
         assert_eq!(model.approval(), Approval::Ready { node: gate(), commit: "aaa1".into() });
         model.approve();
-        model.approve(); // Doble clic.
+        model.approve();
         let [request] = &sent(&rx)[..] else { panic!("debe salir una sola aprobación") };
         assert!(matches!(&request.command, Command::Approve { commit, .. } if commit == "aaa1"));
         assert_eq!(model.approval(), Approval::Sent);
@@ -1541,7 +1408,6 @@ mod tests {
         model.approve();
         assert!(sent(&rx).is_empty());
 
-        // Volver al commit anterior tampoco revive lo visto.
         update(&mut model, at_gate("aaa1"));
         assert_eq!(model.approval(), Approval::NeedsDiff);
         review(&mut model, &rx, false);
@@ -1679,12 +1545,11 @@ mod tests {
 
         model.confirm_discard(id);
         model.discard(id);
-        model.discard(id); // Doble clic.
+        model.discard(id);
         let [request] = &sent(&rx)[..] else { panic!("debe salir un solo descarte") };
         assert!(matches!(request.command, Command::Discard { workflow } if workflow == id));
         assert_eq!(model.confirming, None);
 
-        // Si falla, sigue ahí y se puede repetir.
         reply(&mut model, request.id, Err("ocupado".into()));
         assert!(model.workflow(id).is_some() && !model.discarding(id));
         model.discard(id);
@@ -1720,7 +1585,6 @@ mod tests {
         assert!(matches!(request.command, Command::Retry { .. }));
     }
 
-    /// Recién creado, con la primera fase preguntando.
     fn asking() -> Workflow {
         let mut wf = Workflow::new(WorkflowId(1), job("/r").spec(), 0).unwrap();
         let id = wf.nodes[0].spec.id.clone();
@@ -1847,7 +1711,6 @@ mod tests {
             session: SessionId(3),
             updates: vec![Update::Text { text: text.into() }],
         };
-        // Lo que llega antes que la respuesta ya viene en ella.
         send(&mut model, update("perdido"));
         let conversation = Conversation::default();
         let id = asked.last().unwrap().id;
@@ -1931,7 +1794,6 @@ mod tests {
             assert_eq!(model.unsent, [(id, "sigue".into())]);
             assert!(model.notice.as_ref().unwrap().error);
 
-            // El «sigue» de antes no cuenta como el que se acaba de enviar.
             model.receive(Incoming::Status(Status::Online));
             model.open_session(id);
             let after = if arrives { vec![person("sigue"); 2] } else { vec![person("sigue")] };

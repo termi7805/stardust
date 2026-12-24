@@ -1,5 +1,3 @@
-//! Vistas. Todas leen del [`Model`] y ninguna guarda copias de su estado.
-
 mod accounts;
 mod answer;
 mod clone_form;
@@ -31,7 +29,6 @@ pub use shell::Root;
 
 impl EventEmitter<Changes> for Model {}
 
-/// Cambia el modelo y avisa a las vistas de lo que haya cambiado.
 pub fn act<R>(model: &Entity<Model>, cx: &mut App, f: impl FnOnce(&mut Model) -> R) -> R {
     model.update(cx, |model, cx| {
         let result = f(model);
@@ -43,7 +40,6 @@ pub fn act<R>(model: &Entity<Model>, cx: &mut App, f: impl FnOnce(&mut Model) ->
     })
 }
 
-/// Repinta la vista cuando cambie alguna de las partes de `mask`.
 fn watch<V: 'static>(model: &Entity<Model>, mask: Changes, cx: &mut Context<V>) {
     cx.subscribe(model, move |_, _, changes, cx| {
         if changes.intersects(mask) {
@@ -89,11 +85,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectDown, Some("Palette")),
         KeyBinding::new("enter", Confirm, Some("Palette")),
         KeyBinding::new("ctrl-enter", Confirm, Some("Form")),
-        // Solo en el campo: en una fila, Intro la elige.
         KeyBinding::new("enter", Confirm, Some("Menu > TextInput")),
     ]);
     input::init(cx);
-    // Después de los del campo, para que Intro envíe en vez de saltar de línea.
     cx.bind_keys([
         KeyBinding::new("enter", session::Send, Some("Composer > TextArea")),
         KeyBinding::new("shift-enter", input::Newline, Some("Composer > TextArea")),

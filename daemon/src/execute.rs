@@ -1,6 +1,3 @@
-//! El trabajo de un nodo, de principio a fin, en una tarea aparte. Solo habla con el motor por
-//! mensajes acotados.
-
 use std::{collections::HashSet, future::Future, path::PathBuf, rc::Rc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -20,7 +17,6 @@ use crate::{
     text::{clip, clip_start, visible_line},
 };
 
-/// Los avisos de una ejecución se agrupan. Un agente que inunde de eventos solo gasta su ración.
 const RELAY_EVERY: Duration = Duration::from_millis(200);
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 const MAX_STEPS_PER_BATCH: usize = 20;
@@ -31,17 +27,13 @@ pub struct Task {
     pub target: Target,
     pub path: PathBuf,
     pub branch: String,
-    /// Hereda el worktree del predecesor en vez de crear uno.
     pub reuse: bool,
-    /// Worktree propio que usaban las versiones sin worktree por job.
     pub stale: Option<PathBuf>,
     pub parents: Vec<String>,
-    /// Base del workflow, para el resumen del diff de un gate.
     pub base: String,
     pub name: String,
     pub message: String,
     pub work: Work,
-    /// Prefijo único del intento, para unidades y ficheros de log.
     pub run_name: String,
     pub logs: PathBuf,
     pub limits: Limits,
@@ -49,19 +41,9 @@ pub struct Task {
 }
 
 pub enum Work {
-    /// Solo se integran los predecesores.
     Gate,
-    Agent {
-        prompt: String,
-        engine: stardust_core::Engine,
-        may_ask: bool,
-        /// Lo que cambie se descarta.
-        read_only: bool,
-    },
-    Command {
-        run: String,
-        fix: Option<(FixLoop, FixPrompt)>,
-    },
+    Agent { prompt: String, engine: stardust_core::Engine, may_ask: bool, read_only: bool },
+    Command { run: String, fix: Option<(FixLoop, FixPrompt)> },
 }
 
 pub enum Finish {
@@ -69,15 +51,12 @@ pub enum Finish {
     Asks(Vec<String>),
 }
 
-/// Novedades de un nodo desde el aviso anterior.
 #[derive(Debug, Default)]
 pub struct Batch {
     pub segment: Option<Segment>,
-    /// Solo `StepStarted` y `StepEnded`.
     pub steps: Vec<RunEvent>,
     pub usage: Option<(u64, f64)>,
     pub log_lines: Option<u64>,
-    /// Se han descartado llamadas por exceso.
     pub omitted: bool,
 }
 
@@ -129,7 +108,6 @@ pub async fn execute<B: Backend>(
         bail!("cancelado");
     }
     if read_only {
-        // Sin commit, el nodo siguiente parte del mismo punto y `reuse` limpia lo que quede.
         let base = worktree.base;
         return Ok(Finish::Done { commit: base.clone(), base, diff: DiffStat::default(), summary });
     }
@@ -138,7 +116,6 @@ pub async fn execute<B: Backend>(
     Ok(Finish::Done { base: worktree.base, commit: done.commit, diff: done.diff, summary })
 }
 
-/// Una operación de git que se puede cancelar y no puede durar para siempre.
 struct Git<'a> {
     action: &'static str,
     limit: Duration,
@@ -146,8 +123,6 @@ struct Git<'a> {
 }
 
 impl Git<'_> {
-    /// Al cancelar se le deja terminar un momento: cortarla a medias puede dejar procesos sueltos
-    /// si el daemon sale justo después.
     async fn run<T>(self, work: impl Future<Output = Result<T>>) -> Result<T> {
         let expired = async {
             self.cancel.cancelled().await;
@@ -178,7 +153,6 @@ struct Runner<'a, B> {
 }
 
 impl<B: Backend> Runner<'_, B> {
-    /// `suffix` distingue las ejecuciones de un mismo intento. Devuelve también su trozo de log.
     async fn run(
         &mut self,
         suffix: &str,
@@ -207,7 +181,6 @@ impl<B: Backend> Runner<'_, B> {
         Ok((outcome?, segment))
     }
 
-    /// Ejecuta la orden y, si falla por sí misma, deja que un agente corrija y repite.
     async fn command(&mut self, run: &str, fix: Option<&(FixLoop, FixPrompt)>) -> Result<String> {
         let fix = fix.filter(|(l, _)| l.max_attempts > 0);
         let max = fix.map_or(0, |(l, _)| l.max_attempts);
@@ -221,7 +194,6 @@ impl<B: Backend> Runner<'_, B> {
             }
             let suffix = if round == 1 { String::new() } else { format!("-r{round}") };
             let job = Job::Command { run: run.to_owned() };
-            // Un `Err` (sandbox, tiempo, memoria, cancelación) no lo arregla un agente.
             let (outcome, log) = self.run(&suffix, title, job).await?;
             let (code, tail) = match outcome {
                 Outcome::Done(tail) => {
@@ -259,7 +231,6 @@ impl<B: Backend> Runner<'_, B> {
         }
     }
 
-    /// Final de la salida: el del log, más largo, y el de la ejecución, por si el log se llenó.
     async fn output(&self, log: &Segment, tail: &str) -> String {
         let start = log.lines.saturating_sub(TAIL_LINES.into());
         let lines = self.backend.read_log(&log.path, start, TAIL_LINES).await.unwrap_or_default();
@@ -286,7 +257,6 @@ struct Reporter {
     key: Key,
     attempt: u32,
     tx: mpsc::Sender<Msg>,
-    /// Consumo de las ejecuciones ya terminadas de este intento.
     spent: (u64, f64),
     runs: u32,
 }
@@ -307,7 +277,6 @@ impl Reporter {
         self.send(Batch { steps: vec![step], ..Batch::default() }).await;
     }
 
-    /// Reenvía los eventos de una ejecución, agrupados y acotados. Devuelve las líneas de log.
     async fn relay(&mut self, mut events: mpsc::Receiver<RunEvent>) -> u64 {
         self.runs += 1;
         let mut batch = Batch::default();
@@ -327,7 +296,6 @@ impl Reporter {
             };
             let Some(event) = event else { break };
             flush_at.get_or_insert_with(|| Instant::now() + RELAY_EVERY);
-            // Los ids solo son únicos dentro de una ejecución.
             let scoped = |id: &str| format!("{}:{}", self.runs, clip(id, 100));
             match event {
                 RunEvent::StepStarted { id, tool, detail } => {
@@ -349,7 +317,6 @@ impl Reporter {
                     }
                 }
                 RunEvent::Usage { tokens, cost_usd } => {
-                    // JSON no admite NaN ni infinito: harían ilegible la instantánea.
                     let cost = if cost_usd.is_finite() { cost_usd } else { 0. };
                     total = (self.spent.0.saturating_add(tokens), self.spent.1 + cost);
                     batch.usage = Some(total);

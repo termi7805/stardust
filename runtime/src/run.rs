@@ -1,5 +1,3 @@
-//! Ejecución de un nodo en sandbox. Ver `docs/security.md`.
-
 use std::{
     collections::VecDeque,
     ffi::OsString,
@@ -30,9 +28,7 @@ use crate::{
     text::{self, Line, Lines},
 };
 
-/// Los eventos más largos se omiten: interpretarlos ocupa memoria y el único hilo del daemon.
 const MAX_JSON_LINE: usize = 1024 * 1024;
-/// Resumen para los sucesores.
 const MAX_SUMMARY: usize = 16 * 1024;
 const KEY_WARNING: &str = "⚠ el agente recibe una clave de API que no caduca. Si la filtrara, \
                            serviría hasta que la revoques: mejor una con límite de gasto";
@@ -45,25 +41,18 @@ pub enum Job {
     Command { run: String },
 }
 
-/// Cómo termina una ejecución que llegó hasta el final.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Resumen que recibirán los sucesores.
     Done(String),
-    /// El agente (`may_ask`) no puede seguir sin que una persona decida.
     Asks(Vec<String>),
-    /// La orden ([`Job::Command`]) terminó por sí misma con un código distinto de 0. Los demás
-    /// fallos (sandbox, tiempo, memoria, cancelación, agentes) son errores.
     Failed { code: i32, tail: String },
 }
 
 #[derive(Clone, Debug)]
 pub struct RunRequest {
-    /// Único por intento, `[a-z0-9-]`; da nombre a la unidad de systemd.
     pub name: String,
     pub job: Job,
     pub worktree: PathBuf,
-    /// Raíz del repositorio original. El agente no la ve: solo su historial de git.
     pub repo: PathBuf,
     pub log_path: PathBuf,
     pub limits: Limits,
@@ -79,26 +68,12 @@ pub struct Limits {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunEvent {
-    StepStarted {
-        id: String,
-        tool: String,
-        detail: String,
-    },
-    StepEnded {
-        id: String,
-        status: StepStatus,
-    },
-    /// Totales acumulados del intento.
-    Usage {
-        tokens: u64,
-        cost_usd: f64,
-    },
-    /// Total de líneas escritas en el log.
+    StepStarted { id: String, tool: String, detail: String },
+    StepEnded { id: String, status: StepStatus },
+    Usage { tokens: u64, cost_usd: f64 },
     LogLines(u64),
 }
 
-/// Ejecuta hasta el final y devuelve el resultado. Al cancelar, no devuelve
-/// el control hasta que no queda ningún proceso.
 pub async fn run(
     request: RunRequest,
     events: mpsc::Sender<RunEvent>,
@@ -107,7 +82,6 @@ pub async fn run(
     run_with(&Tools::detect()?, request, events, cancel).await
 }
 
-/// Como [`run`], con los programas indicados.
 pub async fn run_with(
     tools: &Tools,
     request: RunRequest,
@@ -117,7 +91,6 @@ pub async fn run_with(
     let mut log = Log::create(&request.log_path, request.limits.max_log_bytes).await?;
     let result = execute(tools, &request, &mut log, &events, &cancel).await;
     let problem = match &result {
-        // El resto del mensaje son líneas que ya están en el log.
         Err(error) => format!("{error:#}").lines().next().map(str::to_owned),
         Ok(Outcome::Failed { code, .. }) => Some(format!("la orden terminó con código {code}")),
         Ok(_) => None,
@@ -144,7 +117,6 @@ async fn execute(
     let quota = Quota { memory_mb, max_tasks, timeout_secs };
     let mut sandbox = Sandbox::new(tools, &request.name, quota)?;
     sandbox.developer()?;
-    // Una orden usa la misma tubería para stdout y stderr, y así conserva el orden.
     let (reader, writer) = std::io::pipe()?;
     let plain = pipe::Receiver::from_owned_fd(OwnedFd::from(reader))?;
     let (program, agent, stdin, stdout): (Vec<OsString>, _, _, Stdio) = match &request.job {
@@ -191,7 +163,6 @@ struct Agent {
     may_ask: bool,
 }
 
-/// Lee la salida hasta que termina el proceso. Siempre drena, aunque el log esté lleno.
 async fn drive(
     running: &mut Running,
     mut plain: pipe::Receiver,
@@ -208,7 +179,6 @@ async fn drive(
     let stdin = running.child.stdin.take();
     let send_input = async {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
-            // Si la herramienta cierra antes la entrada, el motivo estará en su salida.
             let _ = stdin.write_all(input.as_bytes()).await;
             let _ = stdin.shutdown().await;
         }
@@ -259,7 +229,6 @@ async fn drive(
                             let _ = events.send(event).await;
                         }
                     }
-                    // Como mucho un cuarto del hilo del daemon para cada agente.
                     if busy > Duration::from_millis(1) {
                         sleep(busy * 3).await;
                         busy = Duration::ZERO;
@@ -267,7 +236,6 @@ async fn drive(
                 }
                 _ = ticker.tick() => {
                     log.flush().await?;
-                    // Es un total: si el canal está lleno, vale el siguiente aviso.
                     if reported != log.lines && events.try_send(RunEvent::LogLines(log.lines)).is_ok() {
                         reported = log.lines;
                     }
@@ -297,26 +265,22 @@ async fn drive(
     }
 }
 
-/// 128 + SIGKILL.
 const KILLED: i32 = 137;
 
 pub(crate) fn describe_exit(code: Option<i32>) -> String {
     match code {
         Some(KILLED) => "a la fuerza (código 137): seguramente superó el límite de memoria".into(),
         Some(code) => format!("con código {code}"),
-        // El límite de memoria mata a toda la unidad, incluido `bwrap`.
         None => "a la fuerza: seguramente superó el límite de memoria".into(),
     }
 }
 
-/// Log legible, limpio y con tamaño máximo.
 struct Log {
     file: BufWriter<File>,
     lines: u64,
     bytes: u64,
     max_bytes: u64,
     full: bool,
-    /// Últimas líneas, también las que ya no caben en el fichero.
     last: VecDeque<String>,
 }
 
@@ -335,7 +299,6 @@ impl Log {
         Ok(Self { file, lines: 0, bytes: 0, max_bytes, full: false, last: VecDeque::new() })
     }
 
-    /// Escribe una o más líneas; parte las largas.
     async fn write(&mut self, text: &str) -> Result<()> {
         for mut line in text.split('\n') {
             line = line.strip_suffix('\r').unwrap_or(line);
@@ -355,7 +318,6 @@ impl Log {
         if !self.full {
             let cut = format!("[log recortado al llegar a {} bytes]", self.max_bytes);
             let size = |s: &str| s.len() as u64 + 1;
-            // Se reserva sitio para el aviso.
             self.full = self.bytes + size(&line) + size(&cut) > self.max_bytes;
             let text = if self.full { &cut } else { &line };
             self.file.write_all(text.as_bytes()).await?;
@@ -380,8 +342,6 @@ impl Log {
     }
 }
 
-/// Lee `count` líneas desde `start` sin cargar el fichero entero en memoria. Las líneas largas se
-/// recortan y, si aún no hay log, no devuelve ninguna.
 pub async fn read_log(path: &Path, start: u64, count: u32) -> Result<Vec<String>> {
     let file = match File::open(path).await {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
@@ -400,7 +360,6 @@ pub async fn read_log(path: &Path, start: u64, count: u32) -> Result<Vec<String>
         }
         let newline = chunk.iter().position(|b| *b == b'\n');
         if index >= start {
-            // Un byte de más basta para saber que hay que recortar.
             let room = text::MAX_LINE + 1 - line.len();
             line.extend(chunk[..newline.unwrap_or(chunk.len())].iter().take(room));
         }

@@ -1,7 +1,3 @@
-//! Sesiones de Claude Code: un proceso que recibe los mensajes por la entrada. Cada conversación es
-//! un fichero de `.claude/projects`, y `--resume` la continúa con el mismo identificador. Un turno
-//! cortado no se repite solo: espera al siguiente mensaje.
-
 use std::cell::Cell;
 
 use anyhow::Result;
@@ -17,19 +13,12 @@ use crate::{
 
 pub const READY: bool = true;
 
-/// Claude borra al arrancar las conversaciones sin usar en 30 días. Va en los argumentos para que no
-/// lo cambien los ajustes del repositorio.
 const SETTINGS: &str = r#"--settings={"cleanupPeriodDays":36500}"#;
-/// Petición con la que se pregunta lo ya gastado.
 const SPENT: &str = "stardust-gastado";
 
-/// Errores (2.1.358) con los que no se puede seguir la conversación. Los de límite de uso, sesión
-/// caducada o red no están: con ellos sigue sirviendo.
 const LOST: &[&str] = &[
-    // También si el fichero está vacío o ilegible. Si solo falla una parte, sigue con el resto.
     "No conversation found with session ID",
     "Error: --resume requires a valid session ID",
-    // Historial que la API rechaza siempre.
     "API Error: 400 due to tool use concurrency issues",
     "Prompt is too long · compacted, but",
 ];
@@ -37,10 +26,7 @@ const LOST: &[&str] = &[
 #[derive(Default)]
 pub struct Claude {
     interrupts: u32,
-    /// Falta preguntar lo ya gastado.
     ask: Cell<bool>,
-    /// Lo gastado antes de este proceso. Si el anterior se cerró bien, Claude lo guardó y lo suma a
-    /// su total; si lo mataron, empieza de cero.
     spent_usd: Cell<f64>,
 }
 
@@ -74,7 +60,6 @@ impl Provider for Claude {
         if !self.ask.take() {
             return format!("{message}\n");
         }
-        // Contesta antes de empezar el turno.
         let spent = json!({
             "type": "control_request",
             "request_id": SPENT,
@@ -111,8 +96,6 @@ impl Provider for Claude {
         error.lines().any(|line| LOST.iter().any(|lost| line.starts_with(lost)))
     }
 
-    /// Al reanudar ocupa en memoria entre 6 y 15 veces lo guardado, y el sandbox suele tener 2 GB:
-    /// <https://github.com/anthropics/claude-code/issues/79196>.
     fn max_kept_mb(&self) -> u64 {
         64
     }
@@ -134,7 +117,6 @@ fn parse(event: &Value) -> Vec<SessionEvent> {
         }
         Some("stream_event") => match event["event"]["delta"]["text"].as_str() {
             Some(text) => vec![SessionEvent::Text(text::reveal(text))],
-            // Separa los párrafos de antes y después de usar una herramienta.
             None if event["event"]["content_block"]["type"] == "text" => {
                 vec![SessionEvent::Text("\n\n".into())]
             }
@@ -188,7 +170,6 @@ mod tests {
         assert_eq!(parse(&limit), [SessionEvent::TurnEnded { cost_usd: 0.5, error }]);
     }
 
-    /// Grabado con Claude Code 2.1.358 y una API simulada.
     fn replay(claude: &mut Claude, recording: &str) -> Vec<SessionEvent> {
         recording.lines().flat_map(|l| claude.parse(&serde_json::from_str(l).unwrap())).collect()
     }
@@ -206,7 +187,6 @@ mod tests {
         let Some(SessionEvent::TurnEnded { cost_usd, error: None }) = events.pop() else {
             panic!()
         };
-        // El total dice 1.68, pero 0.84 son de antes.
         assert!((cost_usd - 0.84).abs() < 1e-9, "{cost_usd}");
         let id = "toolu_1798128444480351717".to_owned();
         assert_eq!(
@@ -236,7 +216,6 @@ mod tests {
         let [SessionEvent::TurnEnded { error: Some(error), .. }] = &events[..] else { panic!() };
         assert!(claude.lost(error));
         assert!(claude.lost(&format!("Claude Code terminó con código 1\n{error}")));
-        // Mensajes reales.
         for error in [
             "Failed to authenticate. API Error: 401 OAuth token has expired. Please obtain a new token",
             "Not logged in · Please run /login",

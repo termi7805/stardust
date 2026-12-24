@@ -1,5 +1,3 @@
-//! Panel inferior con todo lo que va pasando. Cerrado mientras no se pida.
-
 use std::ops::Range;
 
 use gpui::{
@@ -143,7 +141,6 @@ impl Render for EventBus {
                                 d.cursor_pointer().hover(|s| s.bg(veil(0.06))).on_click(
                                     move |_, _, cx| {
                                         act(&model, cx, |m| {
-                                            // El evento puede ser de un workflow ya borrado.
                                             if m.node(&key).is_some() {
                                                 m.open_node(key.clone(), Tab::Summary)
                                             }

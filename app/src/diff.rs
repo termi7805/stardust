@@ -1,5 +1,3 @@
-//! Diff unificado listo para pintar: filas de ancho acotado, sin ocultar ningún carácter.
-
 use std::ops::Range;
 
 use crate::text;
@@ -8,7 +6,6 @@ use crate::text;
 pub enum LineKind {
     File,
     Meta,
-    /// Cabecera que cambia algo que las líneas no enseñan: permisos, enlaces, binarios.
     Warning,
     Hunk,
     Added,
@@ -19,14 +16,12 @@ pub enum LineKind {
 struct Line {
     text: Range<usize>,
     kind: LineKind,
-    /// Número en el archivo nuevo, o en el viejo si es una línea eliminada.
     number: Option<u32>,
 }
 
 pub struct Row<'a> {
     pub kind: LineKind,
     pub text: &'a str,
-    /// `None` también en las continuaciones de una línea partida.
     pub number: Option<u32>,
 }
 
@@ -34,9 +29,7 @@ pub struct Row<'a> {
 pub struct DiffText {
     text: String,
     lines: Vec<Line>,
-    /// Lo que no se ve leyendo las líneas, con su archivo.
     pub warnings: Vec<String>,
-    /// Línea y trozo de cada fila, para el ancho `cols`.
     rows: Vec<(u32, Range<u32>)>,
     cols: usize,
 }
@@ -47,12 +40,8 @@ impl DiffText {
         let (mut lines, mut warnings) = (vec![], vec![]);
         let mut file = String::new();
         let (mut old, mut new) = (0, 0);
-        // En la cabecera de un archivo, «--- x» no es una línea borrada.
         let mut header = true;
         for line in diff.split_terminator('\n') {
-            // El contenido siempre lleva delante su marca, así que esto no puede ser contenido.
-            // No se usan las longitudes del bloque: si mintieran, algo añadido pasaría por
-            // contexto, y se aprueba lo que se ve.
             if let Some(paths) = line.strip_prefix("diff --git ") {
                 header = true;
                 let path = paths.rsplit_once(" b/").map_or(paths, |(_, path)| path);
@@ -85,7 +74,6 @@ impl DiffText {
         Self { text, lines, warnings, rows: vec![], cols: 0 }
     }
 
-    /// Reparte el texto en filas de `cols` columnas. No hace nada si el ancho no cambia.
     pub fn wrap(&mut self, cols: usize) {
         let cols = cols.max(20);
         if self.cols == cols {
@@ -117,7 +105,6 @@ impl DiffText {
     }
 }
 
-/// Lo que una línea de cabecera cambia sin que el contenido lo muestre.
 fn warning(line: &str) -> Option<&'static str> {
     if line.starts_with("Binary files ") || line == "GIT binary patch" {
         return Some("archivo binario, su contenido no se puede revisar aquí");
@@ -125,7 +112,6 @@ fn warning(line: &str) -> Option<&'static str> {
     let mode = ["new file mode ", "deleted file mode ", "new mode "]
         .iter()
         .find_map(|prefix| line.strip_prefix(prefix))
-        // `index a..b 120000`: el modo no cambia, pero sigue siendo un enlace o un submódulo.
         .or_else(|| line.strip_prefix("index ")?.split_once(' ').map(|(_, mode)| mode))?;
     match mode.trim() {
         "120000" => Some("enlace simbólico"),
@@ -145,7 +131,6 @@ fn next(n: &mut u32) -> u32 {
     current
 }
 
-/// `@@ -a,b +c,d @@`: primera línea en el archivo viejo y en el nuevo.
 fn hunk(line: &str) -> Option<(u32, u32)> {
     let (old, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
     let (new, _) = rest.split_once(" @@")?;
@@ -217,10 +202,8 @@ mod tests {
             diff.wrap(80);
             rows(&diff).iter().map(|r| r.0).collect::<Vec<_>>()
         };
-        // Declara más líneas de las que tiene: el archivo siguiente se analiza desde cero.
         let long = "@@ -1,9 +1,9 @@\n a\ndiff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n+b";
         assert_eq!(kinds(long), [Hunk, Context, File, Meta, Meta, Hunk, Added]);
-        // Declara menos: lo que sobra sigue saliendo como añadido o eliminado.
         assert_eq!(kinds("@@ -1 +1 @@\n+a\n-b\n+c\n-d"), [Hunk, Added, Removed, Added, Removed]);
     }
 

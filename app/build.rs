@@ -1,5 +1,3 @@
-//! Genera las constantes de diseño y resuelve el enlace con `libxkbcommon-x11`.
-
 use std::{env, fmt::Write, fs, os::unix::fs::symlink, path::Path};
 
 use serde_json::Value;
@@ -20,7 +18,6 @@ fn main() {
     link_xkbcommon(&out);
 }
 
-/// Una constante por hoja: `color.surface.void` pasa a ser `COLOR_SURFACE_VOID`.
 fn constants(code: &mut String, path: &str, value: &Value) {
     let name = || {
         let mut name = String::new();
@@ -59,7 +56,6 @@ fn constants(code: &mut String, path: &str, value: &Value) {
     }
 }
 
-/// Acepta `#rrggbb` y `rgba(r, g, b, a)`.
 fn color(s: &str) -> Option<[f32; 4]> {
     if let Some(hex) = s.strip_prefix('#') {
         let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6)?;
@@ -72,8 +68,6 @@ fn color(s: &str) -> Option<[f32; 4]> {
     Some([r / 255., g / 255., b / 255., a])
 }
 
-/// GPUI enlaza con `libxkbcommon-x11.so`, que solo trae el paquete `-dev`. Si falta pero está
-/// la biblioteca de ejecución, se enlaza con ella para no exigir permisos de administrador.
 fn link_xkbcommon(out: &str) {
     let dirs = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"].map(Path::new);
     if dirs.iter().any(|d| d.join("libxkbcommon-x11.so").exists()) {

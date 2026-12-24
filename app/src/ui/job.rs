@@ -1,5 +1,3 @@
-//! Un job: sus fases y, de la elegida, qué ha hecho, con qué, su log y sus cambios.
-
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, ScrollHandle,
     StyleRefinement, Window, div, prelude::*, px, relative,
@@ -27,7 +25,6 @@ use crate::{
     theme::*,
 };
 
-/// Pasos que se pintan; los anteriores solo se cuentan.
 const MAX_STEPS: usize = 100;
 
 pub struct JobView {
@@ -37,8 +34,6 @@ pub struct JobView {
     log: Entity<LogView>,
     dag: Entity<Dag>,
     scroll: ScrollHandle,
-    /// Nodo al que se refiere el borrador: al cambiar se vacía, para no enviar a uno lo que se
-    /// escribió para otro.
     shown: Option<NodeKey>,
     directive: Entity<TextInput>,
     confirm_cancel: Option<WorkflowId>,
@@ -77,7 +72,6 @@ impl JobView {
         }
     }
 
-    /// Lo único que pide el job ahora mismo, o cómo pararlo.
     fn main_action(&self, wf: &Workflow, view: View, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model = self.model.read(cx);
         let (online, id) = (model.online(), wf.id);
@@ -96,12 +90,9 @@ impl JobView {
             return match attention.kind {
                 AttentionKind::Decide if here(&attention, Tab::Summary) => None,
                 AttentionKind::Decide => Some(go("Responder", color, key, Tab::Summary)),
-                // Se aprueba junto al diff: ahí está el botón.
                 AttentionKind::Review if here(&attention, Tab::Changes) => None,
                 AttentionKind::Review => Some(go("Revisar los cambios", color, key, Tab::Changes)),
-                // Repetir solo la aprobación volvería a enseñar lo mismo.
                 AttentionKind::Repair if wf.node(&attention.node).is_ok_and(rejected) => {
-                    // Al abrir otra fase ya se está eligiendo.
                     let lost =
                         model.selected.as_ref() == Some(&key) && view != View::Job(Tab::Summary);
                     lost.then(|| go("Elegir la fase", color, key, Tab::Summary))
@@ -175,7 +166,6 @@ impl JobView {
         button("retry", label, look, online)
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 if online && ev.click_count() == 1 {
-                    // Lo escrito es para el intento que empieza ahora, aunque no se guardara.
                     this.send_directive(cx);
                     act(&this.model, cx, |m| m.retry(key.clone()));
                 }
@@ -183,7 +173,6 @@ impl JobView {
             .into_any_element()
     }
 
-    /// Envía la instrucción escrita para la fase que se ve, si hay alguna.
     fn send_directive(&mut self, cx: &mut Context<Self>) {
         let text = self.directive.read(cx).text().trim().to_owned();
         let Some(key) = self.shown.clone().filter(|_| !text.is_empty()) else { return };
@@ -336,8 +325,6 @@ impl JobView {
             NodeStatus::Checkpoint => "Mira los cambios y decide si se entregan.".to_owned(),
             _ => "No dejó ningún resumen.".to_owned(),
         };
-        // Se prueba la transición real sobre una copia: así no se duplican sus reglas. La fase
-        // que falla ya tiene el botón en la cabecera.
         let main = wf.attention().is_some_and(|a| a.node == node.spec.id);
         let retry = wf.clone().retry(&node.spec.id).ok().filter(|_| !main).map(|requeued| {
             let label = match requeued.len() - 1 {
@@ -475,7 +462,6 @@ impl JobView {
             )
     }
 
-    /// Cada herramienta con su momento y su duración dentro de la fase.
     fn activity(&self, node: &Node) -> Div {
         if node.steps.is_empty() {
             let text = match node.spec.kind {
@@ -545,8 +531,6 @@ impl JobView {
     }
 }
 
-/// Inicio y ancho, de 0 a 1, de un paso dentro de una fase que dura `span`. Los tiempos vienen de
-/// fuera: aunque no cuadren, la barra se ve y no se sale.
 fn bar(from: u64, took: u64, span: u64) -> (f32, f32) {
     const LEAST: f32 = 0.02;
     let part = |ms: u64| ms as f32 / span.max(1) as f32;

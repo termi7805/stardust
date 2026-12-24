@@ -1,15 +1,3 @@
-//! Daemon de mentira para ver la app con datos variados, sin agentes ni repositorios.
-//!
-//! ```sh
-//! export XDG_RUNTIME_DIR=$(mktemp -d)
-//! cargo run -p stardust-app --example fake_daemon -- [--live] [--vacio] &
-//! cargo run -p stardust-app
-//! ```
-//!
-//! Con `--live`, la fase en marcha escribe log y eventos; con `--vacio` no hay ningún job. Por la entrada estándar acepta
-//! `commit` (el trabajo por revisar cambia de commit), `recorta` (los diffs salen recortados) y `cae`
-//! (corta las conexiones).
-
 use std::{
     env,
     fs::{self, Permissions},
@@ -34,7 +22,6 @@ use stardust_core::{
     },
 };
 
-/// El job en marcha y el que espera revisión.
 const RUNNING: WorkflowId = WorkflowId(4);
 const REVIEW: WorkflowId = WorkflowId(1);
 
@@ -115,12 +102,10 @@ fn send(stream: &mut UnixStream, message: &ServerMessage) -> io::Result<()> {
     stream.write_all(&line)
 }
 
-/// Un paso de actividad cada 300 ms en la fase en marcha.
 fn live(state: &Mutex<State>) {
     for i in 1..=u64::MAX {
         thread::sleep(Duration::from_millis(300));
         let mut state = state.lock().unwrap();
-        // Puede que se haya descartado o detenido.
         let Some(ix) = state.workflows.iter().position(|w| w.id == RUNNING) else { continue };
         let node = state.workflows[ix].node_mut(&id("implementar")).unwrap();
         if node.status != NodeStatus::Running {
@@ -366,7 +351,6 @@ impl State {
             truncated: false,
         };
 
-        // Por revisar, y con fases en paralelo: sirve también para ver el grafo.
         let mut oauth = workflow(
             1,
             "Vincular dispositivos con OAuth",
@@ -403,7 +387,6 @@ impl State {
         pass(&mut oauth, "firma", 160, 0, (9, 214, 19), "Los cambios se integran sin conflictos.");
         state.workflows.push(oauth);
 
-        // Una fase fallida, con un nombre hostil.
         let mut stripe = job(2, "Webhooks de Stripe duplicados", "payments-api", Delivery::Merge);
         stripe.spec.name.push_str("\u{1b}[31m\u{202e}");
         pass(&mut stripe, "contexto", 5_200, 4_100, (0, 0, 0), "Carrera reproducida en 12 ms.");
@@ -416,7 +399,6 @@ impl State {
         stripe.fail(&id("gate"), attempt, error.into(), now() - 540_000).unwrap();
         state.workflows.push(stripe);
 
-        // Una pregunta.
         let mut export = job(3, "Exportar facturas a CSV", "payments-api", Delivery::PullRequest);
         let attempt = export.start(&id("contexto"), now() - 200_000).unwrap();
         let questions = vec![
@@ -428,7 +410,6 @@ impl State {
         export.ask(&id("contexto"), attempt, questions, now() - 125_000).unwrap();
         state.workflows.push(export);
 
-        // En marcha.
         let mut limiter =
             job(4, "Límite de peticiones por cliente", "gateway", Delivery::PullRequest);
         pass(
@@ -450,10 +431,8 @@ impl State {
         node.directives.push("Compara con «leaky bucket» antes de decidir.".into());
         state.workflows.push(limiter);
 
-        // A la espera de sitio.
         state.workflows.push(job(5, "Modo oscuro en los correos", "mailer", Delivery::Merge));
 
-        // Terminados.
         let pr = "https://github.com/dev/design-system/pull/128";
         for (number, name, delivery, result) in [
             (6, "Publicar los tokens de diseño en cada fusión", Delivery::PullRequest, pr),

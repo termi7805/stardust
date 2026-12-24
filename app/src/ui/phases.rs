@@ -1,19 +1,15 @@
-//! Las fases de un job, en el orden en que se recorren, y los textos que lo resumen.
-
 use gpui::{Div, FontWeight, Stateful, div, prelude::*, px};
 use stardust_core::{Delivery, Engine, Node, NodeKind, NodeStatus, Workflow};
 
 use super::widgets::*;
 use crate::{model::stopped, text, theme::*};
 
-/// Una raya por fase, sin nombres.
 pub fn strip(wf: &Workflow) -> Div {
     div().flex().gap_1().children(
         wf.nodes.iter().map(|n| div().h(px(4.)).flex_1().rounded_full().bg(node_color(n))),
     )
 }
 
-/// Marca del estado: que no dependa solo del color.
 pub fn mark(node: &Node) -> impl IntoElement + use<> {
     let name = match node.status {
         NodeStatus::Queued => "queued",
@@ -27,7 +23,6 @@ pub fn mark(node: &Node) -> impl IntoElement + use<> {
     glyph(name, 15., node_color(node))
 }
 
-/// Fase con nombre, para elegirla.
 pub fn phase(ix: usize, node: &Node, selected: bool) -> Stateful<Div> {
     let queued = node.status == NodeStatus::Queued;
     div()
@@ -57,7 +52,6 @@ pub fn phase(ix: usize, node: &Node, selected: bool) -> Stateful<Div> {
         )
 }
 
-/// Qué está haciendo o hizo por última vez el nodo.
 pub fn activity(node: &Node) -> String {
     if let (NodeStatus::Failed, Some(error)) = (node.status, &node.error) {
         return first_line(error);
@@ -83,7 +77,6 @@ pub fn engine_label(engine: &Engine) -> String {
     }
 }
 
-/// Los motores del job, sin repetir: `Claude Code (opus, sonnet) + Codex`.
 pub fn engines(wf: &Workflow) -> String {
     let mut found: Vec<(&str, Vec<&str>)> = vec![];
     for node in &wf.nodes {
@@ -110,13 +103,11 @@ pub fn engines(wf: &Workflow) -> String {
     found.iter().map(label).collect::<Vec<_>>().join(" + ")
 }
 
-/// `repo → rama`.
 pub fn target(wf: &Workflow) -> String {
     let repo = wf.spec.repo.file_name().map_or("/".into(), |n| n.to_string_lossy());
     format!("{repo} → {}", wf.spec.base_branch)
 }
 
-/// Lo que pasa al aprobar el último gate, en futuro.
 pub fn delivery(wf: &Workflow) -> String {
     let branch = &wf.spec.base_branch;
     match wf.spec.delivery {
@@ -129,7 +120,6 @@ pub fn cost(wf: &Workflow) -> String {
     format!("${:.2}", wf.cost_usd())
 }
 
-/// Tiempo desde la primera fase iniciada hasta la última terminada, o hasta ahora.
 pub fn elapsed(wf: &Workflow) -> String {
     let Some(start) = wf.nodes.iter().filter_map(|n| n.started_at).min() else {
         return "—".into();
@@ -149,7 +139,6 @@ pub fn node_elapsed(node: &Node) -> String {
     text::duration(end.saturating_sub(start))
 }
 
-/// `+a −b` en sus colores, o nada si no hay cambios.
 pub fn diff_stat(node: &Node) -> Div {
     let diff = node.diff;
     div().flex().gap_1().when(diff.files > 0, |d| {

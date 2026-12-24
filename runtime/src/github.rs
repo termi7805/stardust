@@ -1,8 +1,3 @@
-//! GitHub mediante `gh` y `git push`, fuera del sandbox y con la sesión del usuario.
-//!
-//! El texto de issues y agentes no es de confianza: nunca va en los argumentos y sale sin
-//! menciones ni órdenes de cierre activas.
-
 use std::{
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -17,7 +12,6 @@ use tokio::{process::Command, time::timeout};
 use crate::{git, text};
 
 const MAX_TITLE: usize = 250;
-/// GitHub admite 65536 caracteres.
 const MAX_BODY: usize = 60_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,24 +22,18 @@ pub struct Issue {
 }
 
 pub struct PullRequest<'a> {
-    /// El commit aprobado. Se publica su árbol exacto en un solo commit, sin la historia intermedia.
     pub commit: &'a str,
-    /// Rama nueva en el remoto; nunca la base.
     pub branch: &'a str,
     pub base: &'a str,
-    /// Commit de la base del que partió el workflow. Debe estar ya en GitHub: si no, el pull
-    /// request publicaría también commits del usuario que nadie ha aprobado.
     pub expected_base: &'a str,
     pub title: &'a str,
     pub body: &'a str,
 }
 
-/// Lee una issue del repositorio de `origin`. El texto no es de confianza.
 pub async fn read_issue(repo: &Path, number: u64) -> Result<Issue> {
     read_issue_with(Path::new("gh"), repo, number).await
 }
 
-/// Como [`read_issue`], con el `gh` indicado.
 pub async fn read_issue_with(gh: &Path, repo: &Path, number: u64) -> Result<Issue> {
     let origin = Origin::of(gh, repo).await?;
     let issue = origin.api("GET", &format!("issues/{number}"), None).await?;
@@ -59,13 +47,10 @@ pub async fn read_issue_with(gh: &Path, repo: &Path, number: u64) -> Result<Issu
     })
 }
 
-/// Sube el commit y abre un pull request en borrador. Devuelve su URL. Repetirla tras un fallo a
-/// medias termina el trabajo en vez de duplicarlo.
 pub async fn open_pull_request(repo: &Path, request: PullRequest<'_>) -> Result<String> {
     open_pull_request_with(Path::new("gh"), repo, request).await
 }
 
-/// Como [`open_pull_request`], con el `gh` indicado.
 pub async fn open_pull_request_with(
     gh: &Path,
     repo: &Path,
@@ -86,7 +71,6 @@ pub async fn open_pull_request_with(
         .remote_branch(base)
         .await?
         .with_context(|| format!("la rama {base} no existe en GitHub"))?;
-    // Trae la base remota para compararla, sin tocar ninguna rama local.
     let refspec = format!("refs/heads/{base}");
     let fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"];
     let mut args = fetch.to_vec();
@@ -104,7 +88,6 @@ pub async fn open_pull_request_with(
     let commit = git::squash(&origin.common, &commit, &expected).await?;
 
     match origin.remote_branch(branch).await? {
-        // Un intento anterior llegó hasta aquí.
         Some(tip) if tip == commit => {}
         Some(_) => bail!("la rama {branch} ya existe en GitHub con otro contenido"),
         None => {
@@ -142,14 +125,10 @@ pub async fn open_pull_request_with(
     origin.checked_url(&pull["html_url"], &format!("pull/{number}"))
 }
 
-/// Como [`neutralize`], para texto que GitHub interpreta como Markdown: además escapa las entidades
-/// HTML, que podrían esconder un `@` o un `#`. Las ya escapadas quedan igual, así que se puede
-/// aplicar dos veces.
 fn neutralize_markdown(text: &str) -> String {
     static ENTITY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new("&(#[0-9]|#[xX][0-9A-Fa-f]|[A-Za-z][A-Za-z0-9]*;)").unwrap());
     let escaped = ENTITY.replace_all(text, |found: &regex::Captures| {
-        // Estas se convierten una sola vez, y en un carácter inofensivo.
         if ["amp;", "lt;", "gt;", "quot;"].contains(&&found[1]) {
             found[0].to_owned()
         } else {
@@ -159,7 +138,6 @@ fn neutralize_markdown(text: &str) -> String {
     neutralize(&escaped)
 }
 
-/// Desactiva menciones y «Closes #1» con un espacio de ancho cero, sin cambiar lo que se lee.
 fn neutralize(text: &str) -> String {
     static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new("@([[:alnum:]])").unwrap());
     static CLOSING: LazyLock<Regex> = LazyLock::new(|| {
@@ -167,7 +145,6 @@ fn neutralize(text: &str) -> String {
     });
     let text = MENTION.replace_all(text, "@\u{200b}$1");
     let lines: Vec<&str> = text.split('\n').collect();
-    // Solo cuenta si hay algo que cerrar; el resto de la prosa queda igual. En Markdown, `\#` es `#`.
     let refers = |line: &str| {
         let plain = line.replace('\\', "").to_lowercase();
         ["#", "gh-", "github.com"].iter().any(|s| plain.contains(s))
@@ -183,10 +160,8 @@ fn neutralize(text: &str) -> String {
     lines.iter().enumerate().map(line).collect::<Vec<_>>().join("\n")
 }
 
-/// Repositorio de GitHub al que apunta `origin`.
 struct Origin {
     gh: PathBuf,
-    /// Directorio git del repositorio local.
     common: PathBuf,
     remote: String,
     owner: String,
@@ -202,7 +177,6 @@ impl Origin {
             .await?
             .ok("leer `origin`")
             .context("el repositorio no tiene un remoto `origin`")?;
-        // La URL puede llevar un token: nunca se cita.
         let (remote, owner, name) =
             parse_url(&url).context("`origin` no es un repositorio de github.com")?;
         Ok(Self { gh: gh.into(), common, remote, owner, name })
@@ -210,7 +184,6 @@ impl Origin {
 
     async fn run(&self, args: &[&str]) -> Result<git::Output> {
         let mut cmd = git::command();
-        // Además de las credenciales del usuario, sirve la sesión de `gh`.
         let helper = "credential.https://github.com.helper=!gh auth git-credential";
         cmd.args(["-c", helper, "-c", "push.pushOption=", "--git-dir"]).arg(&self.common);
         cmd.args(args).current_dir("/");
@@ -239,7 +212,6 @@ impl Origin {
         let full = format!("refs/heads/{branch}");
         let args = ["ls-remote", "--quiet", "--", &self.remote, &full];
         let list = self.git(&args, "consultar GitHub").await?;
-        // El patrón también encaja con otras ramas que acaban igual.
         Ok(list.lines().find_map(|line| {
             let (commit, name) = line.split_once('\t')?;
             (name == full).then(|| commit.to_owned())
@@ -262,15 +234,12 @@ impl Origin {
             .context("GitHub no responde")?
             .context("no se pudo ejecutar `gh`: instala GitHub CLI y ejecuta `gh auth login`")?;
         if out.code != Some(0) {
-            // El detalle útil («Draft pull requests are not supported»…) viene en el cuerpo.
             let detail = format!("{}\n{}", out.stderr.trim(), out.stdout.trim());
             bail!("GitHub rechazó la petición: {}", text::truncate(text::clean(&detail), 1000));
         }
         serde_json::from_str(&out.stdout).context("respuesta de `gh` no válida")
     }
 
-    /// La interfaz abrirá esta dirección, así que solo vale la esperada. Si el repositorio cambió
-    /// de nombre, GitHub responde con el nuevo.
     fn checked_url(&self, url: &Value, end: &str) -> Result<String> {
         let url = url.as_str().unwrap_or_default();
         let valid = url.strip_prefix("https://github.com/").is_some_and(|rest| {
@@ -291,7 +260,6 @@ fn valid_part(part: &str) -> bool {
         && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-/// URL limpia (sin usuario ni token), dueño y nombre.
 fn parse_url(url: &str) -> Option<(String, String, String)> {
     let https = url.strip_prefix("https://").map(|rest| {
         let (host, path) = rest.split_once('/')?;

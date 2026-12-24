@@ -1,5 +1,3 @@
-//! Sesiones de Codex: un proceso `codex exec` por mensaje, que continúa la conversación guardada.
-
 use std::{cell::Cell, collections::HashSet};
 
 use anyhow::Result;
@@ -17,13 +15,11 @@ pub const READY: bool = true;
 
 #[derive(Default)]
 pub struct Codex {
-    /// Lo que debe saber del sitio donde trabaja una conversación nueva; al reanudarla ya lo sabe.
     place: Cell<String>,
     open: HashSet<String>,
 }
 
 impl Provider for Codex {
-    /// Sus bases de datos son índices que rehace a partir de esto.
     fn kept(&self) -> &'static [(&'static str, &'static str)] {
         &[(".codex/sessions", ".codex/sessions")]
     }
@@ -37,7 +33,6 @@ impl Provider for Codex {
         launch.args.retain(|arg| arg != "--ephemeral");
         self.place.set(match resume {
             Some(id) => {
-                // Las opciones van antes: `resume` no admite todas las de `exec`.
                 let stdin = launch.args.len() - 1;
                 launch.args.splice(stdin..stdin, ["resume".into(), id.into()]);
                 String::new()
@@ -53,24 +48,18 @@ impl Provider for Codex {
 
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
         let string = |v: &Value, max| text::one_line(v.as_str().unwrap_or_default(), max);
-        let ended = |error| {
-            // Codex no dice lo que cuesta.
-            vec![SessionEvent::TurnEnded { cost_usd: 0., error }]
-        };
+        let ended = |error| vec![SessionEvent::TurnEnded { cost_usd: 0., error }];
         let item = &event["item"];
         match event["type"].as_str() {
             Some("thread.started") => {
-                // Cada proceso vuelve a numerar sus pasos desde el principio.
                 self.open.clear();
                 vec![SessionEvent::Started { id: string(&event["thread_id"], 200) }]
             }
             Some("item.started") => self.step(item).into_iter().collect(),
             Some("item.completed") => match item["type"].as_str() {
                 Some("agent_message") => paragraph(&item["text"]),
-                // Los avisos, como que no conoce el modelo, no son de la conversación.
                 Some("error") if item["severity"] != "warning" => paragraph(&item["message"]),
                 _ => {
-                    // Puede llegar ya terminado, sin haber empezado.
                     let mut events: Vec<_> = self.step(item).into_iter().collect();
                     let id = string(&item["id"], 100);
                     if self.open.remove(&id) {
@@ -85,13 +74,10 @@ impl Provider for Codex {
                 let reason = event["error"]["message"].as_str().unwrap_or("motivo desconocido");
                 ended(Some(text::truncate(text::clean(reason), MAX_ERROR)))
             }
-            // `error` es un corte del que aún puede recuperarse; si no, sigue `turn.failed`.
             _ => vec![],
         }
     }
 
-    /// Solo lo que dice cuando falta o está dañado lo guardado. La cuota, la red y las
-    /// credenciales fallan después, con la conversación ya abierta.
     fn lost(&self, error: &str) -> bool {
         error.contains("thread/resume failed")
             && ["no rollout found", "failed to read session metadata"]
@@ -101,7 +87,6 @@ impl Provider for Codex {
 }
 
 impl Codex {
-    /// El paso que empieza, si es uno que se muestra y no había empezado.
     fn step(&mut self, item: &Value) -> Option<SessionEvent> {
         let (tool, input) = match item["type"].as_str()? {
             "command_execution" => ("Bash", &item["command"]),
@@ -116,7 +101,6 @@ impl Codex {
     }
 }
 
-/// Los mensajes llegan enteros: una línea en blanco los separa.
 fn paragraph(text: &Value) -> Vec<SessionEvent> {
     let text = text::reveal(text.as_str().unwrap_or_default().trim());
     if text.is_empty() { vec![] } else { vec![SessionEvent::Text(format!("\n\n{text}"))] }
@@ -126,7 +110,6 @@ fn paragraph(text: &Value) -> Vec<SessionEvent> {
 mod tests {
     use super::*;
 
-    /// Grabaciones de Codex 0.180.0 reanudando una conversación, con una API simulada.
     fn replay(lines: &str) -> Vec<SessionEvent> {
         let mut codex = Codex::default();
         lines.lines().flat_map(|l| codex.parse(&serde_json::from_str(l).unwrap())).collect()

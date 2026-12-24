@@ -14,17 +14,13 @@ pub struct Config {
     pub runtime_dir: PathBuf,
     pub data_dir: PathBuf,
     pub max_running: usize,
-    /// Memoria que se deja siempre libre para el resto del equipo.
     pub reserve_mb: u64,
-    /// Consumo esperado de un nodo; el tope real es `limits.memory_mb`.
     pub per_node_mb: u64,
     pub limits: Limits,
-    /// Tiempo máximo de cada operación de git.
     pub git_limit: Duration,
 }
 
 impl Config {
-    /// Valores pensados para un equipo de 8 GB.
     pub fn new(runtime_dir: PathBuf, data_dir: PathBuf) -> Self {
         Self {
             runtime_dir,
@@ -74,8 +70,6 @@ fn set<T: FromStr + PartialEq + Default>(target: &mut T, name: &str) -> Result<(
     Ok(())
 }
 
-/// Cierra los descriptores que haya filtrado quien lanzó el daemon: los heredarían los agentes, y
-/// con ellos podrían leer o escribir fuera del sandbox. Hay que llamarla antes de abrir nada.
 pub fn close_inherited_fds() -> Result<()> {
     let open: Vec<i32> = fs::read_dir("/proc/self/fd")
         .context("no se puede leer /proc/self/fd")?
@@ -83,18 +77,15 @@ pub fn close_inherited_fds() -> Result<()> {
         .filter(|fd| *fd > 2)
         .collect();
     for fd in open {
-        // El del propio listado ya está cerrado: su error no importa.
         let _ = nix::unistd::close(fd);
     }
     Ok(())
 }
 
-/// UID del proceso, sin `unsafe` ni dependencias: es el dueño de su entrada en `/proc`.
 pub fn own_uid() -> Result<u32> {
     Ok(fs::metadata("/proc/self").context("no se puede leer /proc/self")?.uid())
 }
 
-/// Crea el directorio si falta y garantiza que es del usuario y 0700.
 pub fn private_dir(path: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -110,7 +101,6 @@ pub fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Bloqueo exclusivo que dura lo que viva el fichero devuelto.
 pub fn lock(path: &Path) -> Result<fs::File> {
     let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
     match file.try_lock() {

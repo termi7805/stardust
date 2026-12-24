@@ -19,21 +19,16 @@ impl fmt::Display for WorkflowId {
 pub enum NodeStatus {
     Queued,
     Running,
-    /// Gate listo para que decida una persona.
     Checkpoint,
     Verified,
     Failed,
 }
 
-/// El acto que se espera de una persona.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttentionKind {
-    /// Responder las preguntas de un agente.
     Decide,
-    /// Revisar el trabajo terminado y aprobarlo o rechazarlo.
     Review,
-    /// Algo falló: corregir la causa o dar una directiva, y reintentar.
     Repair,
 }
 
@@ -44,7 +39,6 @@ pub struct Attention {
     pub since: u64,
 }
 
-/// Siempre derivado de los nodos; nunca se guarda por separado.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowStatus {
@@ -70,7 +64,6 @@ pub enum StepStatus {
     Failed,
 }
 
-/// Llamada a una herramienta, para el waterfall del Inspector. Tiempos en ms Unix.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolStep {
     pub id: String,
@@ -86,28 +79,21 @@ pub struct Node {
     #[serde(flatten)]
     pub spec: NodeSpec,
     pub status: NodeStatus,
-    /// Número de ejecuciones iniciadas. Descarta resultados tardíos de intentos anteriores.
     pub attempt: u32,
     pub started_at: Option<u64>,
     pub ended_at: Option<u64>,
     pub steps: Vec<ToolStep>,
     pub tokens: u64,
     pub cost_usd: f64,
-    /// Lo gastado en intentos anteriores.
     #[serde(default)]
     pub past_cost_usd: f64,
     pub diff: DiffStat,
-    /// Commit con el resultado del nodo: es lo que reciben sus sucesores.
     pub commit: Option<String>,
-    /// Texto que se entrega a los sucesores como contexto.
     pub summary: String,
     pub error: Option<String>,
-    /// Si no está vacío, el nodo falló porque necesita que una persona decida.
     #[serde(default)]
     pub questions: Vec<String>,
-    /// Líneas de log del intento actual.
     pub log_lines: u64,
-    /// Instrucciones humanas; se añaden al prompt del siguiente intento.
     pub directives: Vec<String>,
 }
 
@@ -117,12 +103,10 @@ pub struct Workflow {
     pub spec: WorkflowHeader,
     pub nodes: Vec<Node>,
     pub created_at: u64,
-    /// Resultado de la entrega: el commit fusionado o la URL del pull request.
     #[serde(default)]
     pub delivered: Option<String>,
 }
 
-/// La parte del spec que no son nodos; estos viven en [`Workflow::nodes`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowHeader {
     pub name: String,
@@ -149,10 +133,8 @@ pub enum EventKind {
     System,
 }
 
-/// Entrada del Event Bus.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
-    /// Creciente y sin huecos por base de datos.
     pub seq: u64,
     pub at: u64,
     pub workflow: Option<WorkflowId>,
@@ -258,7 +240,6 @@ impl Workflow {
             .filter(move |n| self.spec.edges.iter().any(|e| e.from == n.spec.id && e.to == *id))
     }
 
-    /// Un gate sin sucesores es la salida del workflow: aprobarlo entrega el trabajo.
     pub fn delivers_on_approve(&self, id: &NodeId) -> bool {
         self.node(id).is_ok_and(|n| n.spec.kind == NodeKind::Gate)
             && !self.spec.edges.iter().any(|e| e.from == *id)
@@ -269,8 +250,6 @@ impl Workflow {
             && self.upstream(id).all(|n| n.status == NodeStatus::Verified)
     }
 
-    /// Inicia un intento y devuelve su número. Un gate también pasa por aquí mientras el
-    /// daemon prepara el commit de integración que se va a revisar.
     pub fn start(&mut self, id: &NodeId, now: u64) -> Result<u32> {
         if !self.is_ready(id) {
             let status = self.node(id)?.status;
@@ -284,7 +263,6 @@ impl Workflow {
         Ok(node.attempt)
     }
 
-    /// Nodo en marcha, solo si `attempt` es el intento vigente.
     pub fn running_mut(&mut self, id: &NodeId, attempt: u32) -> Result<&mut Node> {
         let node = self.node_mut(id)?;
         if node.attempt != attempt || node.status != NodeStatus::Running {
@@ -293,7 +271,6 @@ impl Workflow {
         Ok(node)
     }
 
-    /// Termina bien un intento. Los gates quedan a la espera de una persona.
     pub fn finish(
         &mut self,
         id: &NodeId,
@@ -322,7 +299,6 @@ impl Workflow {
         Ok(())
     }
 
-    /// El agente se detuvo porque falta una decisión. Se responde con directiva y reintento.
     pub fn ask(&mut self, id: &NodeId, attempt: u32, questions: Vec<String>, now: u64) -> Result {
         let node = self.running_mut(id, attempt)?;
         node.set_failed("necesita que decidas para continuar".into(), now);
@@ -330,7 +306,6 @@ impl Workflow {
         Ok(())
     }
 
-    /// Lo que espera a una persona, si hay algo: primero lo que menos cuesta resolver.
     pub fn attention(&self) -> Option<Attention> {
         let kind = |n: &Node| match n.status {
             NodeStatus::Checkpoint => Some(AttentionKind::Review),
@@ -355,8 +330,6 @@ impl Workflow {
         Ok(node)
     }
 
-    /// Registra la aprobación. Si [`Self::delivers_on_approve`], llamar tras entregar con éxito.
-    /// Repetirla es un error: aprobar nunca reabre el gate.
     pub fn approve(&mut self, id: &NodeId, now: u64) -> Result {
         let node = self.checkpoint_mut(id, "aprobar")?;
         node.status = NodeStatus::Verified;
@@ -369,7 +342,6 @@ impl Workflow {
         Ok(())
     }
 
-    /// Devuelve a la cola el nodo y todo lo que depende de él.
     pub fn retry(&mut self, id: &NodeId) -> Result<Vec<NodeId>> {
         let node = self.node(id)?;
         if !matches!(node.status, NodeStatus::Failed | NodeStatus::Verified) {
@@ -411,7 +383,6 @@ impl Workflow {
         found
     }
 
-    /// Tras reiniciar el daemon no queda ningún proceso: lo que estaba en marcha ha fallado.
     pub fn recover(&mut self, now: u64) -> Vec<NodeId> {
         let mut lost = vec![];
         for node in &mut self.nodes {
@@ -425,14 +396,12 @@ impl Workflow {
 }
 
 impl Workflow {
-    /// Coste total, reintentos incluidos.
     pub fn cost_usd(&self) -> f64 {
         self.nodes.iter().map(|n| n.cost_usd + n.past_cost_usd).sum()
     }
 }
 
 impl Node {
-    /// Borra los resultados del intento; conserva directivas y número de intento.
     fn reset(&mut self) {
         self.started_at = None;
         self.ended_at = None;

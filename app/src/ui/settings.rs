@@ -1,5 +1,3 @@
-//! Ajustes: las cuentas de los agentes y el servicio que trabaja en segundo plano.
-
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Window, div, prelude::*, px};
 use stardust_core::Backend;
 
@@ -18,11 +16,9 @@ const WIDTH: f32 = 640.;
 
 pub struct SettingsView {
     model: Entity<Model>,
-    /// Se ha pedido reiniciar con agentes trabajando: falta confirmarlo.
     confirming: bool,
 }
 
-/// Una línea de ajustes: qué es, cómo está y qué se puede hacer.
 fn line(icon: AnyElement, name: &str, detail: String) -> Div {
     div()
         .px_4()
@@ -40,7 +36,6 @@ fn line(icon: AnyElement, name: &str, detail: String) -> Div {
         )
 }
 
-/// Separa las líneas de una tarjeta.
 fn lines(all: Vec<Div>) -> Div {
     card().flex().flex_col().children(
         all.into_iter().enumerate().map(|(ix, line)| {
@@ -56,7 +51,6 @@ impl SettingsView {
         Self { model, confirming: false }
     }
 
-    /// Al entrar en la página: nada a medias y las cuentas al día.
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.confirming = false;
         act(&self.model, cx, Model::read_backends);

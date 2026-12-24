@@ -1,5 +1,3 @@
-//! La lista de modelos, leída en el sandbox real. Las herramientas se sustituyen por scripts.
-
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use stardust_core::Backend;
@@ -7,7 +5,6 @@ use stardust_runtime::{Tools, accounts, models::list_with};
 
 const KEY: &str = "CLAVE-SECRETA";
 
-/// Equipo con sesión de clave de API en Codex y OpenCode.
 fn tools(base: &Path) -> Tools {
     let mut tools = Tools::detect().unwrap();
     tools.accounts = base.join("cuentas");
@@ -40,7 +37,6 @@ async fn each_tool_tells_its_models() {
 echo '{"models":[{"slug":"gpt-7","display_name":"GPT-7","visibility":"list","priority":1},
 {"slug":"--malo","display_name":"Malo","visibility":"list","priority":2}]}'"#,
     );
-    // No recibe las claves, y los modelos de quien no tiene cuenta no se ofrecen.
     script(
         &tools.opencode.path,
         r#"[ "$*" = "models --verbose" ] || exit 3
@@ -61,7 +57,6 @@ done"#,
     assert!(list_with(&tools, Backend::Claude).await.is_err());
 }
 
-/// Con los programas de verdad y claves falsas: `CODEX=… OPENCODE=… cargo test -- --ignored`.
 #[tokio::test]
 #[ignore = "necesita Codex y OpenCode"]
 async fn the_real_programs_tell_their_models() {

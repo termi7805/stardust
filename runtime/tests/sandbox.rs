@@ -1,5 +1,3 @@
-//! Pruebas con el sandbox real (systemd-run + bwrap). Claude se sustituye por un script.
-
 use std::{
     fs,
     os::{
@@ -75,7 +73,6 @@ impl Fixture {
             },
         };
         let mut tools = Tools::detect().unwrap();
-        // Ni el Claude ni las credenciales reales intervienen en las pruebas.
         let fake = |name: &str| Program { path: base.join(format!("{name}-falso")) };
         tools.claude = fake("claude");
         tools.codex = fake("codex");
@@ -101,7 +98,6 @@ impl Fixture {
         .await;
         fs::write(&f.tools.claude.path, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&f.tools.claude.path, fs::Permissions::from_mode(0o755)).unwrap();
-        // Lo que guardaría Claude al iniciar sesión.
         accounts::login(&f.tools, Backend::Claude, &[]).unwrap();
         fs::write(f.account("claude/.claude/.credentials.json"), "SESION").unwrap();
         f
@@ -111,7 +107,6 @@ impl Fixture {
         self.tools.accounts.join(path)
     }
 
-    /// El resumen de una ejecución que termina bien.
     async fn run(&self) -> (Result<String, String>, Vec<RunEvent>) {
         let (result, events) = self.run_with(CancellationToken::new()).await;
         let summary = result.map(|outcome| match outcome {
@@ -138,7 +133,6 @@ impl Fixture {
         (result.map_err(|e| format!("{e:#}")), events)
     }
 
-    /// Ficheros privados que quedan.
     fn leftovers(&self) -> usize {
         fs::read_dir(self.tools.runtime_dir.join("stardust-sandbox")).unwrap().count()
     }
@@ -148,7 +142,6 @@ impl Fixture {
     }
 }
 
-/// Procesos del equipo cuya orden contiene `mark`.
 fn alive(mark: &str) -> usize {
     fs::read_dir("/proc")
         .unwrap()
@@ -165,8 +158,6 @@ async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
-/// Árbol que se resiste a morir: ignora SIGTERM, cambia de sesión y deja nietos. La marca es una
-/// duración de `sleep` única, visible desde fuera del sandbox.
 fn stubborn(mark: &str) -> String {
     format!("trap '' TERM HUP; setsid sleep {mark} & (sleep {mark} &) ; echo listo; sleep {mark}")
 }
@@ -231,7 +222,6 @@ echo fin
     assert!(!tools.home.join("x").exists());
 }
 
-/// Del repositorio original solo llega el historial, sin secretos del checkout ni de `.git`.
 #[tokio::test]
 async fn hides_the_original_checkout_and_git_secrets() {
     let mut f = Fixture::command("").await;
@@ -253,7 +243,6 @@ async fn hides_the_original_checkout_and_git_secrets() {
     for file in ["modules/sub/config", "logs/viejo", "FETCH_HEAD", "credentials"] {
         fs::write(repo.join(".git").join(file), url).unwrap();
     }
-    // Un worktree dentro de la raíz del repositorio, como los que crea el usuario.
     let api = Repo::open(&repo, "main").await.unwrap();
     let head = api.head_of("main").await.unwrap();
     let worktree = repo.join(".worktrees/n");
@@ -280,7 +269,6 @@ git status --porcelain; git log --format=%s; git diff | grep '^[+-][^+-]'
     assert_eq!(f.leftovers(), 0);
 }
 
-/// El agente tiene su propio localhost y no llega al del equipo ni a sus otras direcciones.
 #[tokio::test]
 async fn network_is_isolated_from_the_host() {
     let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
@@ -326,7 +314,6 @@ print(urllib.request.urlopen('http://localhost:%d/' % s.server_port).status)
     assert!(!f.request.worktree.join("SE_EJECUTÓ").exists());
 }
 
-/// Resuelve un nombre y completa una negociación TLS, sin enviar datos.
 #[tokio::test]
 #[ignore = "necesita Internet"]
 async fn reaches_the_internet() {
@@ -336,7 +323,6 @@ async fn reaches_the_internet() {
     assert!(Fixture::command(run).await.run().await.0.unwrap().starts_with("TLS"));
 }
 
-/// Los sockets abstractos (X11 los usa) tampoco se ven.
 #[tokio::test]
 async fn cannot_reach_abstract_sockets() {
     let name = format!("stardust-test-{}", std::process::id());
@@ -387,7 +373,6 @@ async fn timeout_and_cancel_leave_no_processes() {
     assert_eq!(result.unwrap_err(), "cancelado");
     assert_eq!(alive(&mark), 0);
 
-    // Al terminar bien tampoco sobrevive lo que quedó en segundo plano.
     let mark = format!("70003.{pid}");
     let f = Fixture::command(&format!("setsid sleep {mark} & echo listo")).await;
     assert_eq!(f.run().await.0.unwrap(), "listo");
@@ -407,7 +392,6 @@ async fn dropping_the_future_kills_everything() {
 
 const VICTIM: &str = "STARDUST_TEST_VICTIM";
 
-/// Proceso auxiliar de la prueba siguiente; por sí solo no hace nada.
 #[tokio::test]
 async fn victim() {
     if let Ok(mark) = std::env::var(VICTIM) {
@@ -426,7 +410,6 @@ async fn killing_the_daemon_kills_the_agents() {
         .spawn()
         .unwrap();
     wait_for("arranque", || alive(&format!("sleep\0{mark}")) >= 3).await;
-    // El grupo incluye a pasta y a los intermediarios.
     let unit = format!("stardust-victima-{}.scope", mark.replace('.', "-"));
     let show = ["--user", "show", "--property=ControlGroup", "--value", &unit];
     let group = Command::new("systemctl").args(show).output().unwrap().stdout;
@@ -514,7 +497,6 @@ async fn agent_gets_prompt_and_private_config() {
     for arg in ["--print", "--output-format=stream-json", "--permission-mode=bypassPermissions"] {
         assert!(args.lines().any(|a| a == arg), "{args}");
     }
-    // La herramienta renueva su sesión, pero no cambia lo que verán otros agentes.
     let session = fs::read_to_string(f.account("claude/.claude/.credentials.json")).unwrap();
     assert_eq!(session, "SESION renovada\n");
     assert_eq!(read("ajustes"), "no\n");
@@ -576,7 +558,6 @@ async fn read_log_is_bounded() {
     assert!(read_log(&path, 99, 5).await.unwrap().is_empty());
 }
 
-/// Solo cuenta como fallo de la orden lo que `bwrap` dice que terminó por sí mismo.
 #[tokio::test]
 async fn only_the_command_can_fail_by_itself() {
     let outcome = async |f: &Fixture| f.run_with(CancellationToken::new()).await.0;
@@ -591,7 +572,6 @@ async fn only_the_command_can_fail_by_itself() {
     assert!(error.contains("sandbox"), "{error}");
 }
 
-/// Ni descriptores, ni entorno, ni argumentos del daemon llegan al agente.
 #[tokio::test]
 async fn inherits_nothing_from_the_daemon() {
     let mut canary =
@@ -617,7 +597,6 @@ tr '\0' ' ' < /proc/1/cmdline"#,
     assert!(env.split_whitespace().all(|key| known.contains(&key)), "{env}");
 }
 
-/// La orden puede llevar datos privados y `/proc/*/cmdline` lo lee cualquier usuario.
 #[tokio::test]
 async fn commands_are_not_visible_in_arguments() {
     let mark = format!("PRIVADO{}", std::process::id());
@@ -654,7 +633,6 @@ E
 python3 /tmp/k.py"#,
     )
     .await;
-    // 1 es EPERM y 31, SIGSYS.
     assert_eq!(f.run().await.0.unwrap(), format!("{}\nseñal 31", "1 ".repeat(10)));
 }
 
@@ -667,12 +645,10 @@ async fn stale_secrets_are_removed_at_startup() {
     fs::write(dir.join("stardust-viejo"), "SECRETO").unwrap();
     cleanup_stale(&f.tools).unwrap();
     assert_eq!(f.leftovers(), 0);
-    // Un directorio que otros pueden leer no se usa.
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(f.run().await.0.is_err());
 }
 
-/// Un agente que inunda la salida no puede acaparar el único hilo del daemon.
 #[tokio::test]
 async fn huge_events_do_not_stall_the_daemon() {
     let f = Fixture::agent(
@@ -702,8 +678,6 @@ E"#,
     assert!(late < total / 2, "bloqueado {late:?} de {total:?}");
 }
 
-/// Las cuatro herramientas pasan por el mismo sandbox, con su cuenta y nada más. Son
-/// programas falsos: ninguna prueba usa las de verdad.
 #[tokio::test]
 async fn every_engine_runs_in_the_sandbox() {
     let session = |f: &Fixture, backend| match backend {
@@ -758,7 +732,6 @@ async fn every_engine_runs_in_the_sandbox() {
 
             let outcome = f.run_with(CancellationToken::new()).await.0.unwrap();
             match (&expected, &outcome) {
-                // Sin permiso para preguntar, el bloque es texto como otro cualquiera.
                 (Outcome::Done(_), Outcome::Done(text)) => assert!(text.contains("<preguntas>")),
                 _ => assert_eq!(outcome, expected),
             }
@@ -792,7 +765,6 @@ async fn availability_explains_what_is_missing() {
     let problem = agy.problem.as_ref().unwrap();
     assert!(problem.contains("falta iniciar sesión") && problem.ends_with(" login agy`"));
 
-    // Una cuenta de OpenCode sin clave vale para jobs, pero no para sesiones.
     let opencode = &f.tools.opencode;
     fs::write(&opencode.path, "").unwrap();
     for (account, ready) in [
@@ -808,7 +780,6 @@ async fn availability_explains_what_is_missing() {
 
 #[tokio::test]
 async fn a_session_keeps_one_process_and_leaves_none() {
-    // Contesta a cada mensaje con su número y el PID, y al interrumpirlo acaba el turno.
     let f = Fixture::agent(
         r#"n=0
 while read -r line; do
@@ -851,7 +822,6 @@ done"#,
     result.unwrap();
     assert_eq!(fs::read_to_string(f.request.worktree.join("turnos")).unwrap(), "1\n2\n");
 
-    // Con la entrada abierta, cancelar lo cierra igual.
     let (_input, inputs) = mpsc::channel(8);
     let (events, _heard) = mpsc::channel(8);
     let run = session::run_with(&f.tools, request, inputs, events, cancel.clone());
@@ -863,7 +833,6 @@ done"#,
     result.unwrap();
 }
 
-/// Con una clave de API no se monta ninguna cuenta: el agente solo recibe la clave.
 #[tokio::test]
 async fn an_api_key_needs_no_account() {
     let f = Fixture::agent(
@@ -878,8 +847,6 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ya"}'"#,
     assert!(f.log().contains("clave de API") && !f.log().contains("sk-de-prueba"));
 }
 
-/// El Claude de verdad, sin iniciar sesión ni usar la red: reconoce la carpeta de la cuenta y no
-/// puede tocar lo tapado.
 #[tokio::test]
 #[ignore = "necesita Claude Code instalado"]
 async fn the_real_claude_uses_its_own_folder() {

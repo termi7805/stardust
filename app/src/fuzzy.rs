@@ -1,12 +1,7 @@
-//! Filtrado difuso de la paleta.
-
-/// Puntúa `text` si contiene las letras de `query` en orden, sin distinguir mayúsculas ni
-/// tildes. Premia los inicios de palabra y las letras seguidas.
 pub fn score(query: &str, text: &str) -> Option<i32> {
     let text: Vec<char> = text.chars().map(fold).collect();
     let query: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).map(fold).collect();
     let Some(&first) = query.first() else { return Some(0) };
-    // La primera aparición no siempre es la mejor («wf» en «new workflow»): se prueban todas.
     (0..text.len()).filter(|&i| text[i] == first).filter_map(|i| score_from(&query, &text, i)).max()
 }
 
@@ -43,7 +38,6 @@ fn fold(c: char) -> char {
     }
 }
 
-/// Índices de los elementos que coinciden, del mejor al peor; a igualdad, en su orden original.
 pub fn filter<'a>(query: &str, items: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
     let mut hits: Vec<(i32, usize)> =
         items.into_iter().enumerate().filter_map(|(i, t)| Some((score(query, t)?, i))).collect();

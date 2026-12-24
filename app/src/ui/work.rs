@@ -1,5 +1,3 @@
-//! Trabajo: qué necesita a la persona, qué está en marcha y qué ha terminado, por ese orden.
-
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
 };
@@ -20,7 +18,6 @@ use crate::{
     theme::*,
 };
 
-/// Los terminados anteriores siguen a mano con Ctrl K.
 const MAX_DONE: usize = 30;
 
 pub struct Work {
@@ -35,7 +32,6 @@ impl Work {
         Self { model, answers }
     }
 
-    /// Botón que abre el job por una fase y una pestaña.
     fn open(
         &self,
         id: &'static str,
@@ -49,7 +45,6 @@ impl Work {
             .on_click(move |_, _, cx| act(&model, cx, |m| m.open_node(key.clone(), tab)))
     }
 
-    /// `first`: solo lo más urgente lleva el botón relleno.
     fn needs(&self, wf: &Workflow, attention: &Attention, first: bool, cx: &mut App) -> Div {
         let (label, color) = attention_look(wf, attention);
         let key = (wf.id, attention.node.clone());
@@ -236,7 +231,6 @@ impl Work {
             })
     }
 
-    /// Solo hay sesiones: primero las que esperan a la persona.
     fn sessions(&self, model: &Model) -> Div {
         let block = |name, color, status: fn(&Session) -> bool| {
             let found: Vec<_> = model.sessions.iter().rev().filter(|s| status(s)).collect();
@@ -259,7 +253,6 @@ impl Work {
             .children(block("En marcha", COLOR_SEMANTIC_RUNNING, working))
     }
 
-    /// Sin nada que hacer, que se sepa por qué.
     fn calm(&self, cx: &App) -> Div {
         let model = self.model.read(cx);
         let paused = model.system.is_some_and(|s| !s.running);
@@ -373,7 +366,6 @@ fn title(wf: &Workflow) -> Div {
         .child(wf.spec.name.clone())
 }
 
-/// El commit fusionado o el enlace al PR; con `full`, también dónde ha acabado.
 pub fn delivered(wf: &Workflow, full: bool) -> Option<AnyElement> {
     let result = wf.delivered.clone()?;
     let branch = &wf.spec.base_branch;
@@ -433,7 +425,6 @@ impl Render for Work {
         let total = groups.done.len();
         let hidden = total.saturating_sub(MAX_DONE);
         let done: Vec<_> = groups.done.iter().take(MAX_DONE).map(|w| self.done(w, cx)).collect();
-        // Se clona solo esto: los formularios de respuesta necesitan `cx`.
         let needs: Vec<_> = groups.needs.into_iter().map(|(w, a)| (w.clone(), a)).collect();
         let count = needs.len();
         let mut cards = vec![];

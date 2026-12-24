@@ -1,5 +1,3 @@
-//! Navegación: Home, una sesión nueva, Trabajo, los proyectos con sus sesiones y lo demás.
-
 use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
 use stardust_core::{Project, Session, Workflow};
 
@@ -9,7 +7,6 @@ use crate::{
     theme::*,
 };
 
-/// Terminados que se listan; el resto está en Trabajo y en la paleta.
 const MAX_DONE: usize = 12;
 
 pub struct Sidebar {
@@ -28,7 +25,6 @@ fn section(name: &'static str) -> Div {
     )
 }
 
-/// Entrada fija: su icono, su nombre y su atajo.
 fn place(
     (id, name): (&'static str, &'static str),
     label: &'static str,
@@ -71,7 +67,6 @@ impl Sidebar {
             .child(logo(session.engine.backend, 13.))
     }
 
-    /// El proyecto y, debajo, sus sesiones.
     fn project(&self, project: &Project, model: &Model) -> Div {
         let (target, id) = (self.model.clone(), project.id);
         let active = model.view == View::Project(id);

@@ -1,11 +1,8 @@
-//! Iconos incluidos en el ejecutable.
-
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 use image::RgbaImage;
 
-/// Logo para la barra de tareas y el cambio de ventanas (solo X11).
 pub fn app_icon() -> Option<RgbaImage> {
     let png = include_bytes!("../icons/app.png");
     image::load_from_memory(png).ok().map(|icon| icon.into_rgba8())

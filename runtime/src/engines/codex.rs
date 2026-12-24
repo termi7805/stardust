@@ -1,5 +1,3 @@
-//! Codex en modo no interactivo (`codex exec --json`).
-
 use anyhow::Result;
 use serde_json::Value;
 use stardust_core::Backend;
@@ -7,8 +5,6 @@ use stardust_core::Backend;
 use super::{Launch, Parser, Progress, enter, sum};
 use crate::sandbox::Tools;
 
-/// Sin su sandbox ni sus permisos, porque ya corre dentro del nuestro. Sin la configuración del
-/// usuario, donde están sus MCP.
 pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch> {
     let mut args: Vec<String> = [
         "exec",
@@ -23,12 +19,10 @@ pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch
     .map(Into::into)
     .into();
     args.extend(model.map(|m| format!("--model={m}")));
-    // La tarea llega por la entrada estándar.
     args.push("-".into());
     let launch = Launch {
         args,
         input: super::with_place(prompt),
-        // Sus índices, fuera de la cuenta: hablan de conversaciones de otras sesiones.
         env: vec![("CODEX_SQLITE_HOME", "/tmp".into())],
         ..Launch::default()
     };
@@ -55,7 +49,6 @@ impl Parser for Events {
                     }
                     Some("error") => progress.say(item["message"].as_str().unwrap_or_default()),
                     _ => {
-                        // Los cambios de archivos llegan ya terminados.
                         start(item, progress);
                         let output = item["aggregated_output"].as_str().unwrap_or_default();
                         let failed = matches!(item["status"].as_str(), Some("failed" | "declined"));
@@ -64,7 +57,6 @@ impl Parser for Events {
                 }
             }
             Some("turn.completed") => {
-                // La entrada incluye lo leído de caché; la salida, el razonamiento.
                 let usage = &event["usage"];
                 let input = sum(usage, &["input_tokens"])
                     .saturating_sub(sum(usage, &["cached_input_tokens"]));
@@ -76,7 +68,6 @@ impl Parser for Events {
             Some("turn.failed") => {
                 progress.fail(event["error"]["message"].as_str().unwrap_or("motivo desconocido"));
             }
-            // Puede ser un corte del que se recupera; si no, sigue `turn.failed`.
             Some("error") => progress.say(event["message"].as_str().unwrap_or_default()),
             _ => {}
         }
@@ -106,7 +97,6 @@ mod tests {
 
     #[test]
     fn events_become_progress() {
-        // Escrito a partir del código de Codex 0.180: no hay grabaciones reales.
         let (outcome, log, events) = replay(
             Backend::Codex,
             r#"{"type":"thread.started","thread_id":"t"}

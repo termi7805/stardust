@@ -1,5 +1,3 @@
-//! El punto de partida dentro de la app: empezar una sesión o entrar en un proyecto.
-
 use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px, svg,
 };

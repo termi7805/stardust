@@ -23,7 +23,6 @@ use tokio_util::sync::CancellationToken;
 use crate::{config, engine::Msg};
 
 const MAX_CONNECTIONS: usize = 32;
-/// Peticiones sin responder por conexión.
 const MAX_IN_FLIGHT: usize = 8;
 const MAX_QUEUED_LINES: usize = 1024;
 const MAX_QUEUED_BYTES: usize = 4 * MAX_LINE_BYTES;
@@ -38,7 +37,6 @@ pub struct Socket {
 impl Socket {
     pub fn bind(runtime_dir: &Path) -> Result<Self> {
         let uid = config::own_uid()?;
-        // Quien pueda escribir en el directorio padre podría sustituir el nuestro.
         let meta = fs::metadata(runtime_dir)
             .with_context(|| format!("no existe {}", runtime_dir.display()))?;
         ensure!(
@@ -50,7 +48,6 @@ impl Socket {
         let dir = path.parent().context("ruta de socket sin directorio")?;
         config::private_dir(dir)?;
         let lock = config::lock(&dir.join("stardustd.lock"))?;
-        // Con el bloqueo tomado, un socket existente solo puede ser de un daemon ya muerto.
         if let Ok(meta) = fs::symlink_metadata(&path) {
             ensure!(meta.file_type().is_socket(), "{} no es un socket", path.display());
             fs::remove_file(&path)?;
@@ -76,7 +73,6 @@ pub async fn accept(socket: Socket, engine: mpsc::Sender<Msg>, closing: Cancella
             accepted = socket.listener.accept() => match accepted {
                 Ok((stream, _)) => stream,
                 Err(e) => {
-                    // Sin descriptores libres, `accept` falla al instante: evita un bucle activo.
                     eprintln!("stardustd: accept: {e}");
                     sleep(Duration::from_secs(1)).await;
                     continue;
@@ -140,7 +136,6 @@ async fn read_requests(
     }
 }
 
-/// `None` al cerrarse. Nunca acumula más de `MAX_LINE_BYTES`: una línea mayor es un error.
 pub async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Vec<u8>>> {
     let mut line = vec![];
     let n = reader.take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', &mut line).await?;
@@ -164,7 +159,6 @@ async fn write_lines(
     }
 }
 
-/// Cola de salida acotada de una conexión. Enviar nunca espera: si el cliente no lee, se cierra.
 #[derive(Clone)]
 pub struct Outbox {
     lines: mpsc::Sender<Arc<str>>,
@@ -214,7 +208,6 @@ pub fn encode(message: &ServerMessage) -> Arc<str> {
     line.into()
 }
 
-/// Respuesta pendiente. Si se descarta sin contestar, el cliente recibe un error.
 pub struct Responder {
     outbox: Option<Outbox>,
     id: u64,

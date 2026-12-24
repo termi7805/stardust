@@ -1,5 +1,3 @@
-//! Proyecto: un repositorio con nombre propio que agrupa sesiones.
-
 use std::{fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +12,6 @@ impl fmt::Display for ProjectId {
     }
 }
 
-/// Existe aunque no tenga sesiones. Dos proyectos no comparten repositorio.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: ProjectId,
@@ -23,7 +20,6 @@ pub struct Project {
     pub created_at: u64,
 }
 
-/// Dónde se abre una sesión: en un proyecto, o en una carpeta sin pertenecer a ninguno.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Place {

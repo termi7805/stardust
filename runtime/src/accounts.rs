@@ -1,13 +1,3 @@
-//! La cuenta con la que trabaja cada herramienta dentro de Stardust.
-//!
-//! El inicio de sesión lo hace el programa oficial, sin modificar, y él mismo guarda, renueva y
-//! borra lo suyo en una carpeta aparte. Stardust la monta en el sandbox, pero nunca lee, copia ni
-//! transmite lo que contiene: varios proveedores lo prohíben. Las claves de API sí las guarda, si
-//! la persona elige usar una.
-//!
-//! Como los agentes escriben en esa carpeta, lo que podría alterar a otro agente (ajustes, hooks,
-//! plugins, conversaciones…) se tapa en cada sandbox.
-
 use std::{
     ffi::OsString,
     fs::{self, DirBuilder, OpenOptions},
@@ -22,35 +12,25 @@ use stardust_core::Backend;
 
 use crate::Tools;
 
-/// Carpeta de la cuenta tal como se ve en el sandbox.
 pub(crate) struct Mount {
     pub source: PathBuf,
-    /// Relativa a `$HOME`.
     pub target: &'static str,
-    /// Subcarpetas que cada agente recibe vacías y solo para él.
     pub own: &'static [&'static str],
-    /// Ficheros de solo lectura, con este contenido.
     pub fixed: &'static [(&'static str, &'static str)],
 }
 
 struct Layout {
     folder: &'static str,
-    /// Lo que se monta, dentro de `folder`.
     mounted: &'static str,
     target: &'static str,
-    /// Donde la herramienta guarda la sesión, según cómo se haya entrado.
     sessions: &'static [&'static str],
     own: &'static [&'static str],
     fixed: &'static [(&'static str, &'static str)],
-    /// Variable con la que recibe una clave de API, si no la guarda ella.
     key: Option<&'static str>,
 }
 
-/// La clave de API, si se ha elegido usar una.
 const KEY: &str = "clave";
 
-/// La configuración va un nivel por debajo de lo montado: el bloqueo con el que varios procesos se
-/// turnan para renovar la sesión se crea junto a ella y tienen que compartirlo.
 const CLAUDE: Layout = Layout {
     folder: "claude",
     mounted: "",
@@ -134,7 +114,6 @@ const ANTIGRAVITY: Layout = Layout {
     key: Some("GEMINI_API_KEY"),
 };
 
-/// OpenCode no está: solo se usa con las claves de API que la persona haya puesto en él.
 fn layout(backend: Backend) -> Option<&'static Layout> {
     match backend {
         Backend::Claude => Some(&CLAUDE),
@@ -144,15 +123,11 @@ fn layout(backend: Backend) -> Option<&'static Layout> {
     }
 }
 
-/// Con qué entra un agente.
 pub(crate) enum Account {
-    /// Con lo que guardó la herramienta al iniciar sesión.
     Session(Mount),
-    /// Con una clave de API: variable de entorno y valor.
     Key(&'static str, OsString),
 }
 
-/// La cuenta de una herramienta, lista para un agente. Falla diciendo cómo iniciar sesión.
 pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
     let layout = layout(backend).context("esta herramienta no usa una cuenta propia")?;
     let folder = tools.accounts.join(layout.folder);
@@ -160,7 +135,6 @@ pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
         return Ok(Account::Key(variable, key.into()));
     }
     let used = |path: &&str| {
-        // Solo se mira si hay algo, no qué.
         let path = folder.join(path);
         path.symlink_metadata().is_ok_and(|m| match m.is_dir() {
             true => fs::read_dir(&path).is_ok_and(|mut all| all.next().is_some()),
@@ -181,13 +155,11 @@ pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
     Ok(Account::Session(Mount { source, target, own, fixed }))
 }
 
-/// El programa `stardust`, que se instala junto a los demás.
 fn command() -> PathBuf {
     let beside = std::env::current_exe().ok().map(|exe| exe.with_file_name("stardust"));
     beside.filter(|path| path.is_file()).unwrap_or_else(|| "stardust".into())
 }
 
-/// Como se escribe en la terminal.
 pub fn name(backend: Backend) -> &'static str {
     match backend {
         Backend::Claude => "claude",
@@ -197,7 +169,6 @@ pub fn name(backend: Backend) -> &'static str {
     }
 }
 
-/// Crea lo que se va a tapar. Un agente ha podido escribir aquí: no se sigue ningún enlace.
 fn prepare(source: &Path, layout: &Layout) -> Result<()> {
     let folder = |path: &Path| -> Result<()> {
         match DirBuilder::new().mode(0o700).create(path) {
@@ -265,13 +236,10 @@ fn folder_of(tools: &Tools, backend: Backend) -> Result<(&'static Layout, PathBu
     Ok((layout, folder))
 }
 
-/// El programa oficial, apuntando a la cuenta de Stardust. Quien llama lo ejecuta en la terminal de
-/// la persona, sin mirar lo que escribe.
 fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
     let mut command = Command::new(&tools.program(backend).path);
     match backend {
         Backend::Claude => {
-            // Con ellas entraría de otra forma, sin decirlo.
             for other in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
                 command.env_remove(other);
             }
@@ -282,8 +250,6 @@ fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
             command.env("CODEX_HOME", folder);
         }
         Backend::Antigravity => {
-            // No tiene variable para su carpeta. Sin esto usaría el llavero, que no se puede
-            // separar por cuenta ni abrir desde el sandbox.
             command.env("HOME", folder).env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true");
         }
         Backend::Opencode => {}
@@ -291,7 +257,6 @@ fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
     command
 }
 
-/// La orden con la que la persona inicia sesión. `extra` son opciones de la propia herramienta.
 pub fn login(tools: &Tools, backend: Backend, extra: &[&str]) -> Result<Command> {
     let (_, folder) = folder_of(tools, backend)?;
     remove_key(&folder)?;
@@ -299,14 +264,12 @@ pub fn login(tools: &Tools, backend: Backend, extra: &[&str]) -> Result<Command>
     match backend {
         Backend::Claude => command.args(["auth", "login"]),
         Backend::Codex => command.arg("login"),
-        // Con otro `$HOME`, el navegador se abriría con un perfil vacío: da la dirección.
         _ => command.args(["login", "--no-browser"]),
     };
     command.args(extra);
     Ok(command)
 }
 
-/// La orden con la que la herramienta borra su sesión.
 pub fn logout(tools: &Tools, backend: Backend) -> Result<Command> {
     let (_, folder) = folder_of(tools, backend)?;
     remove_key(&folder)?;
@@ -318,7 +281,6 @@ pub fn logout(tools: &Tools, backend: Backend) -> Result<Command> {
     Ok(command)
 }
 
-/// Guarda una clave de API, que desde entonces se usa en vez de la sesión.
 pub fn save_key(tools: &Tools, backend: Backend, key: &str) -> Result<()> {
     let (layout, folder) = folder_of(tools, backend)?;
     if layout.key.is_none() {
@@ -369,7 +331,6 @@ mod tests {
             let login = login(&tools, backend, &[]).unwrap();
             let home = login.get_envs().find(|(k, _)| *k == variable).unwrap().1.unwrap();
             assert!(Path::new(home).starts_with(dir.path()));
-            // Ilegible: así se nota si Stardust intentara leerla.
             let mut file = OpenOptions::new();
             let path = Path::new(home).join(session);
             file.write(true).create(true).mode(0o200).open(path).unwrap().write_all(b"x").unwrap();

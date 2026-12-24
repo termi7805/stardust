@@ -1,6 +1,3 @@
-//! Las herramientas de agente. Cada una traduce su flujo JSON a lo mismo: log legible, pasos,
-//! consumo y un resultado. Nada de lo que escriben es de confianza.
-
 use std::{collections::HashSet, ffi::OsString, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -19,31 +16,23 @@ mod claude;
 mod codex;
 mod opencode;
 
-/// El daemon guarda los pasos en memoria; los siguientes solo aparecen en el log.
 const MAX_STEPS: usize = 2000;
 const MAX_RESULT_LINES: usize = 40;
 
-/// Lo que sabe el agente del sitio donde trabaja.
 const PLACE: &str = "Trabajas en un worktree aislado de Stardust. El directorio .git es de solo \
                      lectura: no hagas commits ni cambies de rama; Stardust guarda tus cambios al \
                      terminar.";
 
-/// Lo necesario para lanzar una herramienta dentro del sandbox.
 #[derive(Default)]
 pub struct Launch {
     pub args: Vec<String>,
-    /// Entrada estándar completa.
     pub input: String,
-    /// La cuenta que guarda la propia herramienta.
     pub account: Option<Mount>,
-    /// Ficheros de solo lectura: ruta relativa a `$HOME` y contenido.
     pub files: Vec<(&'static str, Vec<u8>)>,
     pub env: Vec<(&'static str, OsString)>,
-    /// El agente recibe una clave de API: no caduca, y si la filtra sirve hasta que se revoque.
     pub long_lived_key: bool,
 }
 
-/// Prepara la herramienta. Falla con un motivo comprensible si no hay sesión.
 pub fn launch(tools: &Tools, engine: &Engine, prompt: &str) -> Result<Launch> {
     installed(tools, engine.backend)?;
     let model = engine.model.as_deref();
@@ -55,10 +44,8 @@ pub fn launch(tools: &Tools, engine: &Engine, prompt: &str) -> Result<Launch> {
     }
 }
 
-/// Comprueba que la herramienta está instalada y con sesión.
 pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
     if backend == Backend::Opencode {
-        // Con varios proveedores hace falta elegir modelo, pero se puede usar.
         installed(tools, backend)?;
         opencode::providers(&tools.opencode_keys)?;
     } else {
@@ -67,7 +54,6 @@ pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
     Ok(())
 }
 
-/// Comprueba que además sirve para una sesión.
 pub fn check_session(tools: &Tools, backend: Backend) -> Result<()> {
     check(tools, backend)?;
     if backend == Backend::Opencode {
@@ -80,14 +66,12 @@ pub fn check_session(tools: &Tools, backend: Backend) -> Result<()> {
     Ok(())
 }
 
-/// Proveedores de OpenCode conectados con clave de API, los únicos que admite una sesión.
 pub(crate) fn key_providers(tools: &Tools) -> Result<HashSet<String>> {
     installed(tools, Backend::Opencode)?;
     let all = opencode::providers(&tools.opencode_keys)?;
     Ok(all.into_iter().filter(|(_, a)| a["type"] == "api").map(|(provider, _)| provider).collect())
 }
 
-/// Añade la cuenta de la herramienta.
 fn enter(tools: &Tools, backend: Backend, launch: Launch) -> Result<Launch> {
     let mut launch = launch;
     match accounts::open(tools, backend)? {
@@ -105,13 +89,10 @@ fn installed(tools: &Tools, backend: Backend) -> Result<()> {
     Ok(())
 }
 
-/// Las herramientas sin una opción para esto lo reciben al principio de la tarea.
 pub(crate) fn with_place(prompt: &str) -> String {
     format!("{PLACE}\n\n{prompt}")
 }
 
-/// Lee un fichero de sesión en JSON; `missing` dice cómo conseguirlo. Los errores nunca citan su
-/// contenido. Las órdenes que debe ejecutar la persona van entre acentos graves: la app las separa.
 fn read_session(path: &Path, missing: &str) -> Result<Value> {
     let raw = std::fs::read(path).ok().with_context(|| missing.to_owned())?;
     serde_json::from_slice(&raw)
@@ -119,14 +100,12 @@ fn read_session(path: &Path, missing: &str) -> Result<Value> {
         .with_context(|| format!("la sesión guardada en {} está dañada", path.display()))
 }
 
-/// Lo que se va sabiendo de una ejecución.
 #[derive(Default)]
 struct Progress {
     log: String,
     events: Vec<RunEvent>,
     open: HashSet<String>,
     steps: usize,
-    /// Texto final del agente o motivo del fallo.
     result: Option<Result<String, String>>,
 }
 
@@ -194,12 +173,10 @@ impl Progress {
     }
 }
 
-/// Qué hace una herramienta con cada evento suyo.
 trait Parser: Send {
     fn event(&mut self, event: &Value, progress: &mut Progress);
 }
 
-/// Interpreta la salida de una herramienta.
 pub struct Stream {
     backend: Backend,
     parser: Box<dyn Parser>,
@@ -217,11 +194,9 @@ impl Stream {
         Self { backend, parser, progress: Progress::default() }
     }
 
-    /// Procesa una línea y devuelve texto legible y cambios.
     pub fn line(&mut self, line: &[u8]) -> (String, Vec<RunEvent>) {
         match serde_json::from_slice::<Value>(line) {
             Ok(event) => self.parser.event(&event, &mut self.progress),
-            // Errores que se imprimen como texto antes de empezar.
             Err(_) if !line.trim_ascii().is_empty() => {
                 self.progress.say(&String::from_utf8_lossy(line));
             }
@@ -230,7 +205,6 @@ impl Stream {
         (std::mem::take(&mut self.progress.log), std::mem::take(&mut self.progress.events))
     }
 
-    /// Veredicto final, con el código de salida y las últimas líneas del log.
     pub fn outcome(self, code: Option<i32>, tail: &str) -> Result<String> {
         let name = self.backend.label();
         match self.progress.result {
@@ -246,7 +220,6 @@ impl Stream {
     }
 }
 
-/// Frase para los fallos habituales. El texto lo controla el agente: solo sirve para orientar.
 fn explain(backend: Backend, error: &str) -> String {
     let (name, error) = (backend.label(), error.to_lowercase());
     let has = |list: &[&str]| list.iter().any(|s| error.contains(s));
@@ -287,7 +260,6 @@ fn explain(backend: Backend, error: &str) -> String {
     }
 }
 
-/// Lo más descriptivo de los argumentos de una herramienta.
 pub(crate) fn detail(input: &Value) -> String {
     let keys = [
         "command",
@@ -315,7 +287,6 @@ fn sum(usage: &Value, keys: &[&str]) -> u64 {
 mod tests {
     use super::*;
 
-    /// Resultado, log y cambios de una grabación.
     pub fn replay(
         backend: Backend,
         lines: &str,

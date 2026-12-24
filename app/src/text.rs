@@ -1,12 +1,7 @@
-//! Texto que viene de agentes, repos o procesos: se neutraliza antes de guardarlo en el modelo,
-//! así ninguna vista puede olvidarse de hacerlo. También los formatos numéricos de la UI.
-
 use std::{fmt::Write, ops::Range};
 
 use stardust_core::is_deceptive;
 
-/// Una línea apta para mostrar: sin secuencias ANSI, con los caracteres engañosos a la vista y
-/// como mucho `max` caracteres.
 pub fn clean(s: &str, max: usize) -> String {
     let mut out = reveal(&strip_ansi(s.trim_end_matches(['\r', '\n'])));
     if let Some((cut, _)) = out.char_indices().nth(max) {
@@ -17,9 +12,7 @@ pub fn clean(s: &str, max: usize) -> String {
     out
 }
 
-/// Igual que [`clean`], pero conserva los saltos de línea; `max` limita el total.
 pub fn clean_block(s: &str, max: usize) -> String {
-    // Se recorta antes para no procesar megas que no se van a mostrar.
     let end = s.char_indices().nth(max).map_or(s.len(), |(i, _)| i);
     let mut out = s[..end].lines().map(|l| clean(l, max)).collect::<Vec<_>>().join("\n");
     if end < s.len() {
@@ -28,8 +21,6 @@ pub fn clean_block(s: &str, max: usize) -> String {
     out
 }
 
-/// Hace visibles los controles, el bidi y los caracteres invisibles en vez de borrarlos: en un
-/// diff, que estén ahí es justo lo que hay que ver.
 pub fn reveal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -42,7 +33,6 @@ pub fn reveal(s: &str) -> String {
     out
 }
 
-/// Quita CSI (`ESC [ … letra`), OSC/DCS (`ESC ] … BEL|ST`) y los escapes de dos caracteres.
 fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -74,8 +64,6 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
-/// Trozos de `line` que caben en `cols` columnas monoespaciadas. Lo que no es ASCII cuenta
-/// doble: sobra sitio, pero nunca queda texto fuera de la vista.
 pub fn wrap(line: &str, cols: usize) -> Vec<Range<usize>> {
     let mut rows = vec![];
     let (mut start, mut width) = (0, 0);
@@ -109,7 +97,6 @@ pub fn duration(ms: u64) -> String {
     }
 }
 
-/// Cuánto hace de un instante, sin segundos: no obliga a repintar a cada momento.
 pub fn ago(at: u64) -> String {
     match now_ms().saturating_sub(at) / 60_000 {
         0 => "ahora mismo".into(),
@@ -124,7 +111,6 @@ pub fn gigabytes(mb: u64) -> String {
     format!("{:.1} GB", mb as f64 / 1024.)
 }
 
-/// Hora local de un instante Unix en ms.
 pub fn clock(ms: u64) -> String {
     jiff::Timestamp::from_millisecond(ms as i64)
         .map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M:%S").to_string())
@@ -154,10 +140,8 @@ mod tests {
 
     #[test]
     fn bidi_and_invisibles_are_visible() {
-        // Ejemplo de «Trojan Source».
         assert_eq!(reveal("/*\u{202e} } \u{2066}if"), "/*‹U+202E› } ‹U+2066›if");
         assert_eq!(reveal("pass\u{200b}word\u{e0041}"), "pass‹U+200B›word‹U+E0041›");
-        // Código escondido en una cadena que parece vacía.
         assert_eq!(
             reveal("eval(\"\u{fe01}\u{e0101}\u{3164}\")"),
             "eval(\"‹U+FE01›‹U+E0101›‹U+3164›\")"

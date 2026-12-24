@@ -1,5 +1,3 @@
-//! Log en vivo de la fase elegida.
-
 use std::ops::Range;
 
 use gpui::{
@@ -29,7 +27,6 @@ impl LogView {
             let source = model.read(cx).log.source().cloned();
             let changed = source != this.source;
             this.source = source;
-            // Solo sigue el final si la persona ya estaba abajo.
             if changed || this.scroll.is_scrolled_to_end().unwrap_or(true) {
                 this.scroll.scroll_to_bottom();
             }
@@ -57,7 +54,6 @@ impl Render for LogView {
             "log",
             log.total() as usize,
             cx.processor(move |this, range: Range<usize>, _, cx| {
-                // Medir la fila más ancha llega aquí como una petición de una sola línea.
                 if range.len() > 1 || this.model.read(cx).log.total() == 1 {
                     let visible = range.start as u64..range.end as u64;
                     act(&this.model, cx, |m| m.read_log(visible));
@@ -93,7 +89,6 @@ impl Render for LogView {
             .text_size(SMALL)
             .text_color(COLOR_TEXT_MUTED)
             .on_scroll(cx.listener(|this, _, _, _| {
-                // Un salto al final aún sin pintar desharía lo que se acaba de desplazar.
                 this.scroll.0.borrow_mut().deferred_scroll_to_item = None;
             }))
             .child(

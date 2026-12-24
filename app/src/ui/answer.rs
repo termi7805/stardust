@@ -1,5 +1,3 @@
-//! Preguntas de un agente, con un campo para contestar cada una.
-
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::{App, Context, Entity, FontWeight, Window, div, prelude::*};
@@ -14,19 +12,15 @@ pub struct AnswerForm {
     model: Entity<Model>,
     node: NodeKey,
     fields: Vec<(String, Entity<TextInput>)>,
-    /// Se ha intentado enviar con algo sin contestar.
     incomplete: bool,
 }
 
-/// Formularios a medio escribir. Trabajo y el detalle del job enseñan el mismo.
 #[derive(Clone, Default)]
 pub struct Answers(Rc<RefCell<Forms>>);
 
-/// Por nodo e intento.
 type Forms = HashMap<(NodeKey, u32), Entity<AnswerForm>>;
 
 impl Answers {
-    /// El formulario del intento actual del nodo, si está preguntando algo.
     pub fn form(
         &self,
         node: &NodeKey,
@@ -35,7 +29,6 @@ impl Answers {
     ) -> Option<Entity<AnswerForm>> {
         let state = model.read(cx);
         let mut forms = self.0.borrow_mut();
-        // Lo ya contestado no vuelve: cada intento trae sus preguntas.
         forms.retain(|(key, attempt), _| {
             state.node(key).is_some_and(|n| n.attempt == *attempt && !n.questions.is_empty())
         });

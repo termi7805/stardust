@@ -1,5 +1,3 @@
-//! Lo que hace falta para clonar un repositorio de GitHub, y cómo va mientras se clona.
-
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -25,10 +23,8 @@ pub struct CloneForm {
     source: Entity<TextInput>,
     dest: Entity<TextInput>,
     name: Entity<TextInput>,
-    /// Destino y nombre propuestos: cambian con el repositorio mientras nadie los toque.
     proposed: (String, String),
     pub error: Option<String>,
-    /// Se enseña el progreso en vez de los campos.
     working: bool,
 }
 
@@ -205,13 +201,11 @@ impl CloneForm {
     }
 }
 
-/// Junto al último proyecto, que suele ser donde la persona los guarda.
 fn home_for(last: Option<&Path>) -> PathBuf {
     let beside = last.and_then(Path::parent).filter(|p| p.parent().is_some());
     beside.map_or_else(|| expand_home("~/proyectos"), Path::to_owned)
 }
 
-/// Columna de un formulario de esta página.
 pub(super) fn column() -> Div {
     div().w_full().flex().flex_col().gap_4()
 }
@@ -230,7 +224,6 @@ impl Render for CloneForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let working = self.model.read(cx).cloning.is_some();
         if std::mem::replace(&mut self.working, working) && !working {
-            // El campo dejó de existir con el foco puesto: vuelve listo para corregirlo.
             window.focus(&self.source.focus_handle(cx), cx);
         }
         let content = match &self.model.read(cx).cloning {

@@ -1,5 +1,3 @@
-//! Dominio de Stardust. Sin E/S: solo datos, transiciones y reglas de planificación.
-
 mod github;
 mod project;
 pub mod protocol;
@@ -27,7 +25,6 @@ pub use workflow::{
     TransitionError, Workflow, WorkflowId, WorkflowStatus,
 };
 
-/// plan → work → verify → gate.
 #[cfg(test)]
 fn test_spec() -> WorkflowSpec {
     let id = |s: &str| NodeId::try_from(s).unwrap();

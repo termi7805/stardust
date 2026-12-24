@@ -1,5 +1,3 @@
-//! Proyectos clonados de GitHub. El estado de cada clonación vive solo mientras dura.
-
 use stardust_core::{GithubRepo, protocol::CloneStage};
 
 use super::{
@@ -14,7 +12,6 @@ pub enum CloneMsg {
     Ended { respond: Responder, name: String, dest: PathBuf, result: Result<PathBuf> },
 }
 
-/// Las clonaciones en marcha, por destino.
 pub type Clones = HashMap<PathBuf, CancellationToken>;
 
 impl<B: Backend> Engine<B> {
@@ -36,14 +33,12 @@ impl<B: Backend> Engine<B> {
             let (target, updates) = (dest.clone(), tx.clone());
             let result = guard(async move {
                 let progress = |stage, percent| {
-                    // Si el motor va cargado, uno perdido no importa: vendrá otro.
                     let dest = target.clone();
                     let msg = CloneMsg::Progress { dest, stage, percent };
                     let _ = updates.try_send(Msg::Clone(msg));
                 };
                 backend.clone_repo(&repo, &target, &progress, &cancel).await?;
                 let open = async { Ok(open_repo(&*backend, &target, None).await?.0) };
-                // Lo ya clonado está completo: no se borra porque aquí no se pueda usar.
                 limited(READ_LIMIT, "abrir el repositorio", open).await.with_context(|| {
                     format!("se ha clonado en {}, pero no se puede usar", target.display())
                 })
@@ -53,7 +48,6 @@ impl<B: Backend> Engine<B> {
         });
     }
 
-    /// Lo que se puede saber antes de descargar nada.
     fn check_clone(&self, name: &str, source: &str, dest: &Path) -> Result<GithubRepo> {
         project_name(name)?;
         let repo = GithubRepo::parse(source).map_err(|e| anyhow!(e))?;
@@ -74,7 +68,6 @@ impl<B: Backend> Engine<B> {
             }
             CloneMsg::Ended { respond, name, dest, result } => {
                 let cancelled = self.clones.remove(&dest).is_some_and(|c| c.is_cancelled());
-                // Quien la pidió puede haberse ido: queda dicho en los eventos.
                 match &result {
                     Ok(_) => {
                         let text = format!("repositorio clonado en {}", dest.display());

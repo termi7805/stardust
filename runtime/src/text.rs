@@ -1,12 +1,7 @@
-//! Neutraliza la salida no fiable antes de guardarla o mostrarla.
-
 use stardust_core::is_deceptive;
 
-/// Longitud máxima de una línea de log. Con `protocol::MAX_LOG_LINES` líneas y todo escapado en
-/// JSON, la respuesta sigue cabiendo en `protocol::MAX_LINE_BYTES`.
 pub const MAX_LINE: usize = 2000;
 
-/// Conserva `\n` y `\t` y hace visible lo demás, para que quien revisa un diff lo vea.
 pub fn reveal(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -20,7 +15,6 @@ pub fn reveal(text: &str) -> String {
     out
 }
 
-/// Como [`reveal`], pero quita antes las secuencias ANSI, que en un log solo son ruido.
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -35,7 +29,6 @@ pub fn clean(text: &str) -> String {
                 while chars.next_if(|c| (' '..='?').contains(c)).is_some() {}
                 chars.next_if(|c| ('@'..='~').contains(c));
             }
-            // OSC: solo se quita el inicio; el contenido queda como texto inofensivo.
             Some(']') => {
                 chars.next();
             }
@@ -47,9 +40,7 @@ pub fn clean(text: &str) -> String {
     reveal(&out)
 }
 
-/// Una sola línea limpia de `max` bytes como mucho.
 pub fn one_line(text: &str, max: usize) -> String {
-    // Se recorta antes para no limpiar megabytes que se van a descartar.
     let line = text.trim_start().lines().next().unwrap_or_default();
     truncate(clean(truncated(line, max * 4)).replace('\t', " "), max)
 }
@@ -66,11 +57,9 @@ pub fn truncate(mut s: String, max: usize) -> String {
     s
 }
 
-/// Separa líneas de un flujo de bytes sin acumular más de `max`.
 pub struct Lines {
     buf: Vec<u8>,
     max: usize,
-    /// Las líneas demasiado largas se parten en trozos (`true`) o se descartan enteras.
     split: bool,
     discarding: bool,
 }
@@ -119,7 +108,6 @@ impl Lines {
     }
 }
 
-/// Dónde cortar para no partir un carácter UTF-8 en dos trozos.
 fn char_cut(buf: &[u8]) -> usize {
     match buf.utf8_chunks().last() {
         Some(last) if (1..4).contains(&last.invalid().len()) && buf.len() > 4 => {
@@ -139,7 +127,6 @@ mod tests {
         assert_eq!(clean("a\u{1b}]0;título\u{7}b"), "a0;título⟨U+0007⟩b");
         assert_eq!(clean("a\u{202e}b\rc\u{9b}31m"), "a⟨U+202E⟩b␍c⟨U+009B⟩31m");
         assert_eq!(reveal("+\tx\u{2066}\u{1b}[8m\n"), "+\tx⟨U+2066⟩⟨U+001B⟩[8m\n");
-        // Quitar una secuencia no puede formar otra.
         assert!(!clean("\u{1b}\u{1b}[31m[31m").contains('\u{1b}'));
         assert_eq!(one_line("\n  ls\tx\nrm", 50), "ls x");
         assert_eq!(truncate("ñññ".into(), 5), "ñ…");

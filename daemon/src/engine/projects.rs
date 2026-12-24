@@ -1,5 +1,3 @@
-//! Proyectos: se guardan en el momento, y quitar uno no borra nada de su carpeta.
-
 use stardust_core::{Place, Project, ProjectId};
 use stardust_runtime::git::OWN;
 
@@ -17,7 +15,6 @@ pub(super) fn project_name(name: &str) -> Result<String> {
 }
 
 impl<B: Backend> Engine<B> {
-    /// Comprueba que la carpeta es un repositorio en el que se podría abrir una sesión.
     pub(super) fn create_project(&self, respond: Responder, name: String, repo: PathBuf) {
         let name = match project_name(&name) {
             Ok(name) => name,
@@ -67,7 +64,6 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    /// Sus sesiones siguen, como independientes.
     pub(super) fn remove_project(&mut self, id: ProjectId) -> Result<()> {
         self.project(id)?;
         self.store.remove_project(id)?;
@@ -91,7 +87,6 @@ impl<B: Backend> Engine<B> {
             let work = async {
                 let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
                 let branches = backend.branches(&repo).await?;
-                // Sin rama activa, por ejemplo a mitad de un rebase, aún se puede elegir otra.
                 Ok(Reply::Branches { current: backend.current_branch(&repo).ok(), branches })
             };
             let reply = limited(READ_LIMIT, "leer las ramas", work).await;
@@ -107,7 +102,6 @@ impl<B: Backend> Engine<B> {
     }
 }
 
-/// Ruta real del repositorio, la rama pedida o la activa, y la cabeza de esta.
 pub(super) async fn open_repo<B: Backend>(
     backend: &B,
     repo: &Path,

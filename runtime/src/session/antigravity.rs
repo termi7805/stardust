@@ -1,6 +1,3 @@
-//! Sesiones de Antigravity (`agy`): un proceso que recibe los mensajes por la entrada. Un mensaje
-//! enviado antes de tiempo espera a que acabe el turno.
-
 use std::{cell::RefCell, collections::HashSet, time::Duration};
 
 use anyhow::Result;
@@ -21,22 +18,16 @@ pub struct Antigravity {
     process: RefCell<Process>,
 }
 
-/// Lo que se sabe del proceso en marcha.
 #[derive(Default)]
 struct Process {
     resume: Option<String>,
-    /// Ya sabe dónde trabaja.
     placed: bool,
-    /// Ha llegado algo más que el eco del mensaje.
     moving: bool,
-    /// Pasos sin terminar.
     open: HashSet<String>,
-    /// El último paso con texto.
     writing: Option<String>,
 }
 
 impl Provider for Antigravity {
-    /// Basta con esto: cada conversación es una base SQLite. El token vive un nivel más arriba.
     fn kept(&self) -> &'static [(&'static str, &'static str)] {
         &[(".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/conversations")]
     }
@@ -48,7 +39,6 @@ impl Provider for Antigravity {
     fn launch(&self, tools: &Tools, engine: &Engine, resume: Option<&str>) -> Result<Launch> {
         let resume = resume.map(str::to_owned);
         let mut launch = engines::launch(tools, engine, "")?;
-        // Un mensaje como `/model` cerraría el proceso.
         launch.args.push("--disable-slash-commands".into());
         launch.args.extend(resume.iter().map(|id| format!("--conversation={id}")));
         self.process.replace(Process { placed: resume.is_some(), resume, ..Default::default() });
@@ -62,15 +52,11 @@ impl Provider for Antigravity {
         format!("{}\n", json!({ "event": "user", "message": message }))
     }
 
-    // Sin `interrupt`: un `control_request` cierra la sesión con un error. Al matarlo, la
-    // conversación conserva hasta el último paso.
-
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
         self.process.get_mut().parse(event)
     }
 
     fn lost(&self, error: &str) -> bool {
-        // Lo mismo si el fichero falta que si está dañado. Los errores del modelo no son así.
         error.lines().any(|line| {
             let line = line.trim();
             let line = line.strip_prefix("error: ").unwrap_or(line);
@@ -78,8 +64,6 @@ impl Provider for Antigravity {
         })
     }
 
-    /// Hay informes de que a veces se queda parado al reanudar, después de `init`. Un modelo puede
-    /// pensar varios minutos sin escribir nada.
     fn start_limit(&self) -> Option<Duration> {
         Some(Duration::from_secs(5 * 60))
     }
@@ -95,7 +79,6 @@ impl Process {
             Some("init") => {
                 let id = event["conversation_id"].as_str().unwrap_or_default();
                 if let Some(old) = self.resume.take().filter(|old| old != id) {
-                    // Ha empezado otra sin decirlo: que reciba lo hablado.
                     let error = Some(format!("conversation \"{old}\" not found"));
                     return vec![SessionEvent::TurnEnded { cost_usd: 0., error }];
                 }
@@ -112,7 +95,6 @@ impl Process {
                     let reason = result["error"].as_str().or(result["status"].as_str());
                     text::truncate(text::clean(reason.unwrap_or("motivo desconocido")), MAX_ERROR)
                 });
-                // No dice lo que cuesta.
                 vec![SessionEvent::TurnEnded { cost_usd: 0., error }]
             }
             _ => vec![],
@@ -121,14 +103,11 @@ impl Process {
 
     fn step(&mut self, step: &Value) -> Vec<SessionEvent> {
         let kind = step["step_type"].as_str().unwrap_or_default();
-        // Los reintentos por límite de uso o red llegan como `error_message`: no está parado.
         self.moving |= !matches!(kind, "user_input" | "system_message");
-        // La numeración vuelve a empezar en cada conversación.
         let conversation = step["conversation_id"].as_str().unwrap_or_default();
         let id = text::one_line(&format!("{}-{conversation}", step["step_index"]), 100);
         let mut events = vec![];
         if let Some(text) = step["text_delta"].as_str() {
-            // Separa los párrafos de antes y después de usar una herramienta.
             if self.writing.as_ref() != Some(&id) {
                 self.writing = Some(id.clone());
                 events.push(SessionEvent::Text("\n\n".into()));
@@ -208,7 +187,6 @@ mod tests {
         assert_eq!(steps, ["run_command: echo hola", "mal: false"]);
         assert_eq!(ended(&events), [None, None]);
 
-        // El programa real continúa la misma conversación, con lo que se habló antes.
         assert_eq!(id_of(recording!("resumed.jsonl")), id);
         let events = replay(&mut resuming(&id), recording!("resumed.jsonl"));
         assert_eq!(text(&events), "\n\nveo PRIMERO+SEGUNDO+TERCERO\n");
@@ -239,7 +217,6 @@ mod tests {
             assert!(!agent.lost(error), "{error}");
         }
 
-        // Si empezara otra conversación sin avisar, tampoco sirve.
         let events = replay(&mut resuming("otra"), recording!("resumed.jsonl"));
         assert!(agent.lost(ended(&events)[0].as_ref().unwrap()));
     }

@@ -1,5 +1,3 @@
-//! Disposición del DAG por niveles topológicos.
-
 use std::collections::HashMap;
 
 use stardust_core::{EdgeSpec, NodeId};
@@ -12,15 +10,12 @@ const MARGIN: f32 = 24.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
-    /// Esquina superior izquierda de cada nodo, en el orden recibido.
     pub nodes: Vec<(f32, f32)>,
     pub levels: usize,
     pub width: f32,
     pub height: f32,
 }
 
-/// Cada nodo va en la columna siguiente a la de su predecesor más lejano. Dentro de la columna
-/// se ordenan según la altura media de sus predecesores, para cruzar menos cables.
 pub fn layout<'a>(ids: impl IntoIterator<Item = &'a NodeId>, edges: &[EdgeSpec]) -> Layout {
     let ids: Vec<&NodeId> = ids.into_iter().collect();
     let index: HashMap<&NodeId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
@@ -28,7 +23,6 @@ pub fn layout<'a>(ids: impl IntoIterator<Item = &'a NodeId>, edges: &[EdgeSpec])
         edges.iter().filter_map(|e| Some((*index.get(&e.from)?, *index.get(&e.to)?))).collect();
 
     let mut level = vec![0; ids.len()];
-    // El daemon garantiza que no hay ciclos; el tope evita colgarse si alguna vez los hubiera.
     for _ in 0..ids.len() {
         let mut changed = false;
         for &(a, b) in &edges {
@@ -83,7 +77,6 @@ mod tests {
 
     #[test]
     fn columns_follow_the_longest_path() {
-        // `gate` cuelga también de `plan`, pero va después de `verify`.
         let l = graph(
             &["gate", "plan", "api", "ui", "verify"],
             &[

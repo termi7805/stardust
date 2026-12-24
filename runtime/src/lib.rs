@@ -1,5 +1,3 @@
-//! Todo lo que toca el sistema al ejecutar un nodo: git, sandbox y procesos.
-
 pub mod accounts;
 mod ask;
 pub mod backends;

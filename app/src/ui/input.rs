@@ -1,5 +1,3 @@
-//! Campo de texto de una o varias líneas. Parte del ejemplo `input` de GPUI (Apache-2.0).
-
 use std::ops::Range;
 
 use gpui::{
@@ -67,7 +65,6 @@ pub struct TextInput {
     focus: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
-    /// Líneas visibles, o el máximo si es `bare`, que crece con el texto. Con más de una, Intro inserta un salto y el texto se ajusta al ancho.
     rows: usize,
     selection: Range<usize>,
     reversed: bool,
@@ -75,7 +72,6 @@ pub struct TextInput {
     layout: Option<Layout>,
     scroll: Point<Pixels>,
     selecting: bool,
-    /// Sin borde ni fondo: los pone quien lo contiene.
     bare: bool,
 }
 
@@ -244,12 +240,10 @@ impl TextInput {
         self.valid(layout.index(position - layout.bounds.origin - self.scroll))
     }
 
-    /// Lo último pintado puede ser el texto de ejemplo, u otro anterior a este.
     fn valid(&self, index: usize) -> usize {
         self.content.floor_char_boundary(index)
     }
 
-    /// Quita lo que no se puede escribir en este campo.
     fn accept(&self, text: &str) -> String {
         let mut text: String = text
             .replace("\r\n", "\n")
@@ -399,7 +393,6 @@ impl EntityInputHandler for TextInput {
     }
 }
 
-/// Texto ya colocado: una entrada por línea lógica, que puede ocupar varias filas.
 struct Layout {
     lines: Vec<(usize, Pixels, WrappedLine)>,
     len: usize,
@@ -439,7 +432,6 @@ impl Layout {
         start + index
     }
 
-    /// Un rectángulo por fila seleccionada.
     fn selection(&self, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
         let mut quads = vec![];
         for (start, top, line) in &self.lines {
@@ -459,7 +451,6 @@ impl Layout {
                             - line.unwrapped_layout.x_for_index(row_start)
                     };
                     let (left, right) = (x(from.min(start + end)), x(to));
-                    // Un salto de línea seleccionado también se ve.
                     let width = (right - left).max(px(4.));
                     let origin = point(left, *top + LINE_H * row as f32);
                     quads.push(Bounds::new(origin, size(width, LINE_H)));
@@ -563,7 +554,6 @@ impl Element for TextElement {
             window.text_system().shape_text(text, size_px, &runs, wrap, None).unwrap_or_default();
         let layout = Layout::new(lines, bounds);
 
-        // Desplaza lo justo para que el cursor quede a la vista.
         let at = if empty { Point::default() } else { layout.position(input.cursor()) };
         let keep = |scroll: Pixels, at: Pixels, extent: Pixels, view: Pixels| {
             if at + scroll < px(0.) {

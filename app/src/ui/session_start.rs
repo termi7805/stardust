@@ -1,5 +1,3 @@
-//! Una sesión nueva: se escribe el primer mensaje y ya está.
-
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -38,28 +36,18 @@ enum Menu {
 pub struct SessionStart {
     model: Entity<Model>,
     input: Entity<TextInput>,
-    /// Proyecto elegido; si no, la sesión es independiente.
     project: Option<ProjectId>,
-    /// Carpeta elegida para una independiente.
     repo: String,
-    /// Rama elegida; si no, la activa en la carpeta.
     base: Option<String>,
-    /// La de otro, mientras se escribe.
     path: Entity<TextInput>,
     backend: Backend,
-    /// Vacío: el predeterminado del agente.
     model_name: String,
-    /// Nombre de otro modelo, mientras se escribe.
     typed: Entity<TextInput>,
-    /// Si se está escribiendo.
     typing: bool,
-    /// Lo que se enfoca al abrir el menú de agentes.
     menu_focus: FocusHandle,
     recent: Vec<String>,
     menu: Option<Menu>,
-    /// Agente cuyos modelos enseña el menú.
     shown: Backend,
-    /// Si enseña también los modelos anteriores.
     older: bool,
     error: Option<String>,
 }
@@ -85,7 +73,6 @@ impl SessionStart {
                 }
                 Create::Failed(e) => {
                     this.error = Some(e);
-                    // Se cuenta una vez: si no, volvería con cualquier otro cambio.
                     act(&model, cx, |m| m.starting = Create::Idle);
                 }
                 Create::Idle | Create::Sending => {}
@@ -121,7 +108,6 @@ impl SessionStart {
         }
     }
 
-    /// El proyecto elegido, si sigue existiendo.
     fn project<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Project> {
         self.model.read(cx).project(self.project?)
     }
@@ -137,7 +123,6 @@ impl SessionStart {
         self.close(window, cx);
     }
 
-    /// Dónde se abriría la sesión.
     fn place(&self, cx: &Context<Self>) -> Option<Place> {
         match self.project(cx) {
             Some(project) => Some(Place::Project { project: project.id }),
@@ -152,7 +137,6 @@ impl SessionStart {
         }
     }
 
-    /// Al llegar a la página: las ramas pueden haber cambiado desde la última vez.
     pub fn enter(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.read_branches(cx);
         self.focus(window, cx);
@@ -176,7 +160,6 @@ impl SessionStart {
             act(&self.model, cx, Model::read_backends);
             self.read_models(cx);
         }
-        // Se escribe aparte de lo elegido, que solo cambia al confirmar.
         self.typed.update(cx, |input, cx| input.set_text("", cx));
         self.typing = false;
         let focus = match menu {
@@ -188,7 +171,6 @@ impl SessionStart {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // El fallo de un menú se lee dentro de él.
         (self.menu, self.error) = (None, None);
         self.focus(window, cx);
         cx.notify();
@@ -208,7 +190,6 @@ impl SessionStart {
         self.close(window, cx);
     }
 
-    /// Intro en un menú: da por bueno lo escrito.
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu == Some(Menu::Agent) {
             let name = self.typed.read(cx).text().trim().to_owned();
@@ -283,15 +264,12 @@ impl SessionStart {
         cx.notify();
     }
 
-    /// Por qué no se puede usar. Mientras no se sepa, decide el daemon.
     fn problem(&self, backend: Backend, cx: &Context<Self>) -> Option<String> {
         let problem = self.model.read(cx).problem(backend)?;
         let label = backend.label();
         Some(if problem.contains(label) { problem.clone() } else { format!("{label}: {problem}") })
     }
 
-    /// Los que se pueden elegir. Los de Claude Code se saben de antemano; los demás los dice su
-    /// herramienta y dependen de la cuenta.
     fn offered(&self, backend: Backend, cx: &Context<Self>) -> Vec<ModelInfo> {
         let model = |(label, name): &(&str, &str), older| ModelInfo {
             name: (*name).into(),
@@ -306,7 +284,6 @@ impl SessionStart {
         } else if let Some(Offer::Ready(models)) = self.model.read(cx).models.get(&backend) {
             all.extend(models.iter().cloned());
         }
-        // El que se escribió a mano también se ve en la lista.
         let known = all.iter().any(|m| m.name == self.model_name);
         if backend == self.backend && !known {
             all.insert(1, model(&(&self.model_name, &self.model_name), false));
@@ -318,7 +295,6 @@ impl SessionStart {
         self.backend == self.shown && self.model_name == model.name
     }
 
-    /// Pregunta por los modelos del agente que se mira, si puede usarse.
     fn read_models(&self, cx: &mut Context<Self>) {
         let backend = self.shown;
         if backend != Backend::Claude && self.problem(backend, cx).is_none() {
@@ -333,7 +309,6 @@ impl SessionStart {
         });
     }
 
-    /// Un problema por partes: el texto, y cada orden en su recuadro para copiarla.
     fn explain(&self, problem: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let parts = problem.split('`').enumerate().map(|(ix, part)| {
             if ix % 2 == 0 {
@@ -436,7 +411,6 @@ impl SessionStart {
             .child(other)
     }
 
-    /// De qué rama parte la sesión. Las abiertas en otro worktree dicen en cuál.
     fn branches(&self, cx: &mut Context<Self>) -> Div {
         let small = || muted().px_2p5().text_size(SMALL);
         let menu = menu(420.).track_focus(&self.menu_focus).p_1p5().flex().flex_col().gap_0p5();
@@ -445,7 +419,6 @@ impl SessionStart {
         let rows = found.list.iter().map(|branch| {
             let name = branch.name.clone();
             let chosen = chosen.as_ref() == Some(&name);
-            // Solo la carpeta: la ruta entera no cabe, y lo que la distingue es el final.
             let place = branch.worktree.as_deref().and_then(Path::file_name);
             let place = place.map(|p| p.to_string_lossy().into_owned());
             option(SharedString::from(format!("branch-{name}")), chosen, true)
@@ -472,7 +445,6 @@ impl SessionStart {
             ))
     }
 
-    /// A la izquierda los agentes; a la derecha, los modelos del que se mira o lo que le falta.
     fn agents(&self, cx: &mut Context<Self>) -> Div {
         let agents = Backend::ALL.map(|backend| {
             let ready = self.problem(backend, cx).is_none();
@@ -531,7 +503,6 @@ impl SessionStart {
             None => {
                 let models = self.offered(self.shown, cx);
                 let has_older = models.iter().any(|m| m.older);
-                // Con cuentas de varios proveedores, el mismo modelo sale en cada una.
                 let provider = |m: &ModelInfo| {
                     let (provider, _) = m.name.split_once('/')?;
                     Some(SharedString::from(provider.to_owned()))
@@ -619,7 +590,6 @@ impl SessionStart {
             .child(side(div()).flex_1().min_w_0().child(right))
     }
 
-    /// Lo elegido, en pequeño; al pulsarlo se abre su menú.
     fn picker(&self, which: Menu, label: String, cx: &mut Context<Self>) -> Div {
         let open = self.menu == Some(which);
         let list = open.then(|| match which {
@@ -642,13 +612,11 @@ impl SessionStart {
             .child(icon)
             .child(div().min_w_0().truncate().child(label))
             .child(glyph("chevron", 14., COLOR_TEXT_MUTED))
-            // Lo de fuera cierra el menú: aquí ya lo hace el propio clic.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.open(which, window, cx)));
         div().relative().min_w_0().child(chip).children(list.map(|list| {
             let list = list
                 .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)));
-            // En una ventana baja se corre hacia arriba en vez de cortarse.
             let list = anchored().snap_to_window_with_margin(px(12.)).child(list);
             div().absolute().top(px(38.)).left_0().child(deferred(list))
         }))
@@ -684,7 +652,6 @@ impl SessionStart {
     }
 }
 
-/// Los actuales, con su nombre completo para que la versión sea la que se lee.
 const CLAUDE: &[(&str, &str)] = &[
     ("Fable 5.2", "claude-fable-5-2"),
     ("Opus 5.6", "claude-opus-5-6"),
@@ -692,8 +659,6 @@ const CLAUDE: &[(&str, &str)] = &[
     ("Haiku 5.5", "claude-haiku-5-5"),
 ];
 
-/// Los anteriores que siguen en servicio y sin fecha de retirada:
-/// <https://platform.claude.com/docs/en/about-claude/model-deprecations>.
 const OLDER_CLAUDE: &[(&str, &str)] = &[
     ("Fable 5.1", "claude-fable-5-1"),
     ("Fable 5", "claude-fable-5"),
@@ -719,7 +684,6 @@ fn menu(width: f32) -> Div {
         .rounded(px(RADIUS_NODE_CARD))
 }
 
-/// Fila de un menú.
 fn option(id: impl Into<ElementId>, active: bool, ready: bool) -> Stateful<Div> {
     row(id, active).text_color(if ready { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED })
 }
@@ -761,7 +725,6 @@ impl Render for SessionStart {
                 None => cx.propagate(),
             }))
             .when(self.menu.is_some(), |d| {
-                // Los menús tapan el ratón: aquí solo llega lo de fuera.
                 d.on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close(window, cx)),
@@ -782,7 +745,6 @@ impl Render for SessionStart {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Nueva sesión"),
             )
-            // El aviso cuelga de la caja: que aparezca no la mueve.
             .child(
                 div()
                     .relative()

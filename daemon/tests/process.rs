@@ -1,5 +1,3 @@
-//! Pruebas sobre el binario real.
-
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -8,7 +6,6 @@ use std::{
     time::Duration,
 };
 
-/// Quien lanza el daemon puede haber dejado ficheros abiertos; los agentes no deben heredarlos.
 #[test]
 fn inherited_descriptors_are_closed() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,11 +1,7 @@
-//! Crear un proyecto clonando de GitHub. Lo hace el daemon: aquí solo se sigue cómo va.
-
 use super::*;
 
-/// La clonación que se ha pedido desde esta ventana.
 pub struct Cloning {
     pub dest: PathBuf,
-    /// En qué va y su porcentaje. `None` hasta que git empieza a contarlo.
     pub progress: Option<(CloneStage, u8)>,
     pub cancelling: bool,
 }
@@ -30,7 +26,6 @@ impl Model {
         let Some(cloning) = self.cloning.as_mut().filter(|c| !c.cancelling) else { return };
         cloning.cancelling = true;
         let dest = cloning.dest.clone();
-        // Si ya había acabado, lo dirá la otra respuesta.
         if let Err(e) = self.request(Command::CancelClone { dest }, Pending::CancelClone) {
             self.fail(e);
         }
@@ -44,7 +39,6 @@ impl Model {
         }
     }
 
-    /// Quien se haya ido a otra página se queda en ella: se lo dice un aviso.
     pub(super) fn cloned(&mut self, result: Result<Reply, String>) {
         let cancelled = self.cloning.take().is_some_and(|c| c.cancelling);
         let here = self.view == View::NewProject;

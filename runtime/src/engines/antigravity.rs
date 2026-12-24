@@ -1,5 +1,3 @@
-//! Antigravity (`agy`) en modo no interactivo.
-
 use anyhow::Result;
 use serde_json::{Value, json};
 use stardust_core::Backend;
@@ -9,8 +7,6 @@ use crate::sandbox::Tools;
 
 const MAX_PENDING: usize = 16 * 1024;
 
-/// `--no-server` evita que delegue el trabajo en un servidor de fuera del sandbox. No pide
-/// permisos porque el sandbox es la barrera.
 pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch> {
     let mut args: Vec<String> = [
         "--no-server",
@@ -30,7 +26,6 @@ pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch
     };
     let mut launch = enter(tools, Backend::Antigravity, launch)?;
     if launch.account.is_none() {
-        // La variable con la clave no basta: <https://antigravity.google/docs/install>.
         let settings = br#"{"modelProvider":"gemini"}"#.to_vec();
         launch.files.push((".gemini/antigravity-cli/settings.json", settings));
     }
@@ -39,7 +34,6 @@ pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch
 
 #[derive(Default)]
 pub struct Events {
-    /// Texto que llega a trozos.
     pending: String,
     tokens: u64,
 }

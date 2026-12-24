@@ -1,5 +1,3 @@
-//! Sesiones de OpenCode en el sandbox real. OpenCode se sustituye por un script.
-
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
 
 use stardust_core::{Backend, Engine};
@@ -12,8 +10,6 @@ use stardust_runtime::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// Guarda un turno por línea en su «base de datos», cuya primera línea es el identificador, y
-/// responde con lo que hay en ella. Como el de verdad, si no la encuentra empieza otra.
 const AGENT: &str = r#"#!/bin/sh
 db=$HOME/.local/share/opencode/$OPENCODE_DB
 message=$(cat)
@@ -74,7 +70,6 @@ impl Talk {
         heard.expect("no contesta").expect("ha terminado")
     }
 
-    /// Lo que se oye hasta el final del turno, que va el último.
     async fn say(&mut self, text: &str) -> Vec<SessionEvent> {
         self.input.send(Input::Message(text.into())).await.unwrap();
         self.rest().await
@@ -172,19 +167,16 @@ async fn each_message_continues_the_saved_conversation() {
         assert_eq!(first[1..], [answer("uno,"), first.last().unwrap().clone()]);
         assert_eq!(ended(first.last()), (0.5, ""));
 
-        // La clave renovada sustituye a la anterior.
         key("CLAVE-2");
         let second = talk.say("dos").await;
         assert_eq!((started(&second), &second[0]), (None, &answer("uno,dos,")));
         assert_eq!(ended(second.last()), (1., ""));
 
-        // Muere a mitad: el siguiente mensaje continúa la misma conversación.
         let killed = talk.say("muere").await;
         assert_eq!(ended(killed.last()).0, 1.5);
         assert!(!ended(killed.last()).1.is_empty());
         assert_eq!(talk.say("tres").await[0], answer("uno,dos,muere,tres,"));
 
-        // Un límite de uso no es una conversación perdida.
         let limited = talk.say("limite").await;
         assert_eq!(ended(limited.last()).1, "rate limit (429)");
         assert_eq!(limited.len(), 1);
@@ -210,7 +202,6 @@ async fn each_message_continues_the_saved_conversation() {
     assert!(!read("carpeta").contains("auth.json"));
     assert!(!read("args").contains("--archived"));
 
-    // Otro daemon continúa la conversación.
     request.resume = Some(id.clone());
     request.history = "Persona: uno\n".into();
     let (run, mut talk) = open(&request);
@@ -219,7 +210,6 @@ async fn each_message_continues_the_saved_conversation() {
             matches!(&talk.say("sigo").await[0], SessionEvent::Text(t) if t.contains("fin,sigo,"))
         );
 
-        // Sin conversación, o con ella dañada, otro agente recibe lo hablado.
         fs::remove_file(&saved).unwrap();
         let relayed = talk.say("perdida").await;
         assert_eq!(relayed[0], SessionEvent::Relayed);

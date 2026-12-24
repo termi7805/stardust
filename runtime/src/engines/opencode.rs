@@ -1,5 +1,3 @@
-//! OpenCode en modo no interactivo (`opencode run`).
-
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -8,8 +6,6 @@ use serde_json::{Map, Value, json};
 
 use super::{Launch, Parser, Progress, read_session, sum};
 
-/// `--standalone` evita el servidor compartido, que corre fuera del sandbox. `--auto` no pide
-/// permisos porque el sandbox es la barrera.
 pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launch> {
     let mut args: Vec<String> =
         ["run", "--standalone", "--archived", "--format=json", "--auto"].map(Into::into).into();
@@ -25,7 +21,6 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
     })
 }
 
-/// Sesiones guardadas, por proveedor.
 pub fn providers(source: &Path) -> Result<Map<String, Value>> {
     let all = match from_database(&source.with_file_name("opencode.db")) {
         Some(all) => all,
@@ -38,7 +33,6 @@ pub fn providers(source: &Path) -> Result<Map<String, Value>> {
     Ok(all)
 }
 
-/// Solo el proveedor del modelo elegido, sin token de renovación, y si es una clave de API.
 fn credentials(source: &Path, model: Option<&str>) -> Result<(Vec<u8>, bool)> {
     let mut all = providers(source)?;
     let provider = match model {
@@ -50,7 +44,6 @@ fn credentials(source: &Path, model: Option<&str>) -> Result<(Vec<u8>, bool)> {
     let one = all
         .remove(&provider)
         .with_context(|| format!("OpenCode no tiene clave del proveedor {provider}"))?;
-    // Las demás son sesiones de otros servicios, y sus condiciones no permiten llevárselas.
     ensure!(
         one["type"] == "api",
         "OpenCode está conectado a {provider} con una cuenta. En Stardust solo se usa con claves \
@@ -59,8 +52,6 @@ fn credentials(source: &Path, model: Option<&str>) -> Result<(Vec<u8>, bool)> {
     Ok((json!({ provider: one }).to_string().into_bytes(), true))
 }
 
-/// Desde la versión 2 las sesiones están en SQLite. Una base nueva, como la del sandbox, importa
-/// el `auth.json` antiguo, así que se convierten a ese formato.
 fn from_database(path: &Path) -> Option<Map<String, Value>> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     let mut query =
@@ -73,7 +64,6 @@ fn from_database(path: &Path) -> Option<Map<String, Value>> {
             let value: Value = serde_json::from_str(&value).ok()?;
             let old = match value["type"].as_str()? {
                 "key" => json!({ "type": "api", "key": value["key"] }),
-                // Solo que existe: su sesión no se usa.
                 "oauth" => json!({ "type": "oauth" }),
                 _ => return None,
             };
@@ -96,7 +86,6 @@ impl Parser for Events {
             Some("text") => {
                 let text = part["text"].as_str().unwrap_or_default();
                 progress.say(text);
-                // El último texto es la respuesta: no hay un evento final.
                 progress.succeed(text);
             }
             Some("tool_use") => {
@@ -181,7 +170,6 @@ mod tests {
         assert!(get(Some("suelto")).unwrap_err().contains("proveedor/modelo"));
         assert!(get(Some("otro/m")).unwrap_err().contains("otro"));
 
-        // La base de datos de la versión 2 manda sobre el fichero antiguo.
         let db = Connection::open(dir.path().join("opencode.db")).unwrap();
         db.execute_batch(
             r#"CREATE TABLE credential (id, integration_id, label, value, active);

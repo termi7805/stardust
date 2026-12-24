@@ -1,6 +1,3 @@
-//! Preguntas de un agente a la persona, igual para todas las herramientas: un bloque al final de
-//! su respuesta.
-
 use anyhow::{Context, Result, ensure};
 
 use crate::{run::Outcome, text};
@@ -10,7 +7,6 @@ const CLOSE: &str = "</preguntas>";
 const MAX_QUESTIONS: usize = 5;
 const MAX_QUESTION: usize = 1000;
 
-/// Añade a la tarea cómo preguntar.
 pub fn instructions(prompt: &str) -> String {
     format!(
         "{prompt}\n\n---\nSi no puedes continuar sin una decisión que solo puede tomar una \
@@ -21,13 +17,10 @@ pub fn instructions(prompt: &str) -> String {
     )
 }
 
-/// Separa las preguntas del final de la respuesta. Un bloque a medias es un error: el agente
-/// quería preguntar y seguir sin respuesta sería peor.
 pub fn parse(answer: &str) -> Result<Outcome> {
     let Some(start) = answer.lines().rev().find(|l| l.trim() == OPEN) else {
         return Ok(Outcome::Done(answer.into()));
     };
-    // `start` es un trozo de `answer`.
     let from = start.as_ptr() as usize - answer.as_ptr() as usize + start.len();
     let questions = answer[from..]
         .trim()
@@ -61,6 +54,5 @@ fn questions_are_strict_and_bounded() {
         assert!(parse(&block(bad)).is_err(), "{bad}");
     }
     assert!(parse(&format!("{}algo más", block(r#"["¿A?"]"#))).is_err());
-    // El ejemplo de las instrucciones no debe confundirse con una respuesta.
     assert!(parse(&instructions("x")).is_err());
 }

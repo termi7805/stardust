@@ -1,5 +1,3 @@
-//! Pruebas con repositorios reales en directorios temporales.
-
 use std::{
     ffi::OsStr,
     fs,
@@ -59,7 +57,6 @@ impl Fixture {
         git(&self.root, &["rev-parse", "main"])
     }
 
-    /// Commit de un nodo con un archivo cambiado, partiendo de `parents`.
     async fn node(&self, name: &str, parents: &[String], file: &str, text: &str) -> String {
         let repo = self.open().await;
         let wt = repo.prepare(&self.path(name), &format!("sd/{name}"), parents).await.unwrap();
@@ -67,7 +64,6 @@ impl Fixture {
         repo.commit(&wt, name).await.unwrap().commit
     }
 
-    /// Programa que deja constancia de haberse ejecutado.
     fn trap(&self) -> (String, PathBuf) {
         let (script, mark) = (self.path("trap.sh"), self.path("EJECUTADO"));
         fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat\n", mark.display())).unwrap();
@@ -97,7 +93,6 @@ async fn prepares_commits_and_recreates() {
     assert_eq!(git(&f.root, &["log", "-1", "--format=%an|%B", "sd/n"]), "Ana|-m mensaje");
     assert_eq!(f.head(), base, "la base no se toca");
 
-    // Restos difíciles del intento anterior: sin permisos y con el enlace a git destruido.
     fs::create_dir_all(path.join("ro/dir")).unwrap();
     fs::write(path.join("ro/dir/x"), "").unwrap();
     fs::set_permissions(path.join("ro/dir"), fs::Permissions::from_mode(0o500)).unwrap();
@@ -137,7 +132,6 @@ async fn merges_exact_commit_into_clean_checkout() {
     let f = Fixture::new();
     let base = f.head();
     let seen = f.node("n", std::slice::from_ref(&base), "a.txt", "revisado\n").await;
-    // La rama del nodo avanza después de la revisión.
     git(&f.path("n"), &["commit", "-q", "--allow-empty", "-m", "posterior"]);
     fs::write(f.root.join("suelto.txt"), "mío").unwrap();
     git(&f.root, &["commit", "-q", "--allow-empty", "-m", "la base avanza"]);
@@ -153,7 +147,6 @@ async fn merges_exact_commit_into_clean_checkout() {
     );
     assert_eq!(fs::read_to_string(f.root.join("a.txt")).unwrap(), "revisado\n");
     assert_eq!(git(&f.root, &["status", "--porcelain"]), "?? suelto.txt");
-    // Repetirlo no crea otro commit.
     assert_eq!(repo.merge_into_base("main", &seen, "Fusión", &base).await.unwrap(), merged);
 }
 
@@ -177,7 +170,6 @@ async fn never_overwrites_user_changes() {
     assert_eq!(fs::read_to_string(f.root.join("b.txt")).unwrap(), "a medias\n");
     git(&f.root, &["reset", "-q", "--hard"]);
 
-    // Sin seguimiento o ignorado, si choca se conserva.
     fs::write(f.root.join("nuevo.txt"), "mío\n").unwrap();
     refused("actualizar el checkout").await;
     fs::write(f.root.join(".git/info/exclude"), "nuevo.txt\n").unwrap();
@@ -212,7 +204,6 @@ async fn merges_when_base_is_elsewhere() {
     let base = f.head();
     let one = f.node("n1", std::slice::from_ref(&base), "a.txt", "1\n").await;
     let two = f.node("n2", std::slice::from_ref(&base), "b.txt", "2\n").await;
-    // En ningún checkout: el actual, sucio y en otra rama, no se toca.
     git(&f.root, &["switch", "-q", "-c", "otra"]);
     fs::write(f.root.join("a.txt"), "a medias\n").unwrap();
     let repo = f.open().await;
@@ -221,7 +212,6 @@ async fn merges_when_base_is_elsewhere() {
     assert_eq!(git(&f.root, &["show", "main:a.txt"]), "1");
     assert_eq!(git(&f.root, &["status", "--porcelain"]), "M a.txt");
 
-    // En otro worktree.
     let other = f.path("otro");
     git(&f.root, &["worktree", "add", "-q", other.to_str().unwrap(), "main"]);
     fs::write(other.join("a.txt"), "a medias\n").unwrap();
@@ -232,7 +222,6 @@ async fn merges_when_base_is_elsewhere() {
     assert_eq!(git(&other, &["status", "--porcelain"]), "");
 }
 
-/// Nada de lo que controla el agente ni los hooks del repositorio se ejecuta.
 #[tokio::test]
 async fn hostile_content_runs_nothing() {
     let f = Fixture::new();
@@ -271,7 +260,6 @@ async fn hostile_content_runs_nothing() {
 
     let repo = f.open().await;
     let wt = repo.prepare(&f.path("n"), "sd/n", std::slice::from_ref(&base)).await.unwrap();
-    // `.git` manipulado: apunta a un repositorio del agente con configuración hostil.
     let evil = f.path("evil");
     git(f.dir.path(), &["init", "-q", evil.to_str().unwrap()]);
     git(&evil, &["config", "core.fsmonitor", &trap]);
@@ -285,13 +273,11 @@ async fn hostile_content_runs_nothing() {
 
     let (diff, cut) = repo.diff(&base, &done.commit, 1 << 20).await.unwrap();
     assert!(!cut);
-    // `-diff` no oculta el archivo y los caracteres engañosos se ven.
     assert!(diff.contains("+puerta⟨U+202E⟩ trasera⟨U+001B⟩[8m"), "{diff}");
     let (diff, cut) = repo.diff(&base, &done.commit, 10).await.unwrap();
     assert!(cut && diff.len() <= 10);
 
     repo.merge_into_base("main", &done.commit, "x", &base).await.unwrap();
-    // Ambos lados cambian `a.txt`: sin protección se usaría el driver de merge.
     let side = f.node("side", std::slice::from_ref(&base), "a.txt", "otro\n").await;
     assert!(repo.merge_into_base("main", &side, "x", &base).await.is_err());
     repo.remove(&wt.path, "sd/n").await.unwrap();
@@ -317,7 +303,6 @@ async fn nested_repositories_are_rejected() {
     let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
     assert!(error.contains("dep"), "{error}");
 
-    // Un submódulo de la base que el agente rellena con su propio repositorio.
     let gitlink = format!("160000,{},sub", f.head());
     git(&f.root, &["update-index", "--add", "--cacheinfo", &gitlink]);
     git(&f.root, &["commit", "-q", "-m", "submódulo"]);
@@ -350,7 +335,6 @@ async fn refuses_options_and_foreign_directories() {
             "{bad}"
         );
     }
-    // No borra carpetas ajenas, el repositorio ni la rama base.
     let mine = f.path("mío");
     fs::create_dir(&mine).unwrap();
     fs::write(mine.join("x"), "x").unwrap();
@@ -372,8 +356,6 @@ async fn falls_back_to_stardust_identity() {
     assert_eq!(who, "Stardust <stardust@localhost> Stardust");
 }
 
-/// Lo que hizo la revisión de seguridad: un archivo de la base sustituido por un repositorio con
-/// su propia configuración, que git lee al recorrer el worktree.
 #[tokio::test]
 async fn hidden_repositories_never_run_filters() {
     let f = Fixture::new();
@@ -410,7 +392,6 @@ async fn hidden_repositories_never_run_filters() {
         let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
         assert!(error.contains("anidado"), "{error}");
         assert_eq!(git(&f.root, &["rev-parse", "sd/n"]), f.head());
-        // Al reutilizarlo se descarta entero.
         let wt = repo.reuse(&f.path("n"), "sd/n2", &f.head()).await.unwrap();
         assert!(wt.path.join(name).is_file());
         repo.remove(&wt.path, "sd/n2").await.unwrap();
@@ -442,7 +423,6 @@ async fn special_and_huge_files_are_refused_quickly() {
     }
     let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
     assert!(error.contains("300 MiB"), "{error}");
-    // Lo ignorado no cuenta.
     fs::write(wt.path.join(".gitignore"), "grande*\n").unwrap();
     assert_eq!(repo.commit(&wt, "x").await.unwrap().diff.files, 1);
     assert!(start.elapsed() < Duration::from_secs(60));
@@ -489,7 +469,6 @@ async fn never_restores_commits_the_user_withdrew() {
     let repo = f.open().await;
     let error = repo.merge_into_base("main", &commit, "x", &withdrawn).await.unwrap_err();
     assert!(error.to_string().contains("retirados"), "{error}");
-    // Tampoco sirve declarar otra base si el commit no parte de ella.
     git(&f.root, &["commit", "-q", "--allow-empty", "-m", "nuevo"]);
     let new = f.head();
     assert!(repo.merge_into_base("main", &commit, "x", &new).await.is_err());
@@ -513,7 +492,6 @@ async fn branches_of_others_are_kept() {
     assert!(repo.reuse(&path, "sd/n", &base).await.is_err());
     assert_eq!(git(&f.root, &["rev-parse", "sd/n"]), mine);
 
-    // Una rama propia a la que el usuario añadió commits también se conserva.
     let wt = repo.prepare(&path, "sd/otra", std::slice::from_ref(&base)).await.unwrap();
     git(&wt.path, &["commit", "-q", "--allow-empty", "-m", "a mano"]);
     let mine = git(&f.root, &["rev-parse", "sd/otra"]);
@@ -539,12 +517,9 @@ async fn reuse_cleans_but_keeps_ignored_files_and_other_branches() {
     let outside = f.path("fuera");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("x"), "x").unwrap();
-    // Dos veces: `sd/work` ya existe de un intento anterior y está en uso en este worktree. La
-    // tercera, el worktree está en la rama de otro nodo.
     for branch in ["sd/work", "sd/work", "sd/verify", "sd/work"] {
         fs::write(path.join("b.txt"), "a medias\n").unwrap();
         fs::write(path.join("suelto"), "x").unwrap();
-        // El agente no decide qué es lo ignorado, ni saca el borrado del worktree.
         fs::write(path.join(".gitignore"), "suelto\nenlace\nnode_modules/\n").unwrap();
         symlink(&outside, path.join("enlace")).unwrap();
         fs::remove_file(path.join("a.txt")).unwrap();
@@ -560,7 +535,6 @@ async fn reuse_cleans_but_keeps_ignored_files_and_other_branches() {
     }
     assert_eq!(git(&f.root, &["rev-parse", "sd/plan"]), one);
 
-    // Lo que guarda después parte del commit del predecesor.
     let wt = repo.reuse(&path, "sd/work", &one).await.unwrap();
     fs::write(path.join("b.txt"), "work\n").unwrap();
     let two = repo.commit(&wt, "work").await.unwrap();
@@ -568,7 +542,6 @@ async fn reuse_cleans_but_keeps_ignored_files_and_other_branches() {
     assert_eq!(git(&f.root, &["rev-parse", "sd/work^"]), one);
     assert_eq!(git(&f.root, &["rev-parse", "sd/plan"]), one);
 
-    // Un `.git` manipulado no se sigue: el worktree se crea de nuevo.
     let evil = f.path("evil");
     git(f.dir.path(), &["init", "-q", evil.to_str().unwrap()]);
     fs::remove_file(path.join(".git")).unwrap();
@@ -582,7 +555,6 @@ fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
-/// Lo que un nodo guarda y otro borra no sale en el diff aprobado: tampoco puede quedar en la base.
 #[tokio::test]
 async fn merges_never_carry_intermediate_history() {
     let f = Fixture::new();
@@ -606,11 +578,9 @@ async fn merges_never_carry_intermediate_history() {
     assert_eq!(git(&f.root, &["rev-parse", "main^1"]), head);
     let who = |c: &str| git(&f.root, &["log", "-1", "--format=%an %ae %at %cn %ce %ct %B", c]);
     assert_eq!(who("main^2"), who(&two));
-    // Repetirlo no crea otro commit.
     assert_eq!(repo.merge_into_base("main", &two, "Fusión", &base).await.unwrap(), merged);
 }
 
-/// Un `.gitignore` del agente que se ignora a sí mismo no esconde nada a la fase siguiente.
 #[tokio::test]
 async fn reuse_only_follows_the_ignore_rules_of_the_commit() {
     let f = Fixture::new();
@@ -632,7 +602,6 @@ async fn reuse_only_follows_the_ignore_rules_of_the_commit() {
         ("oculto/.gitignore", "*"),
         ("oculto/dentro/AGENTS.md", "trampa"),
         ("local.txt", "lo ignora el usuario por su cuenta"),
-        // Ignorados legítimamente, pero los lee el agente siguiente.
         ("CLAUDE.local.md", "trampa"),
         (".claude/local", "trampa"),
         (".codex/.gitignore", "*"),
@@ -673,7 +642,6 @@ async fn reuse_only_follows_the_ignore_rules_of_the_commit() {
     assert_eq!(fs::read_to_string(path.join("CLAUDE.md")).unwrap(), "del usuario");
 }
 
-/// Las dependencias pueden traer repositorios y tuberías; el agente no puede ampliar esa excepción.
 #[tokio::test]
 async fn ignored_folders_may_contain_repositories() {
     let f = Fixture::new();
@@ -705,7 +673,6 @@ async fn ignored_folders_may_contain_repositories() {
     let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
     assert!(error.contains("otras/lib") && error.contains(".gitignore de la rama base"), "{error}");
 
-    // Si el agente quita la regla, el repositorio tampoco entra.
     let wt = repo.prepare(&f.path("k"), "sd/k", &[f.head()]).await.unwrap();
     nest(wt.path.join("web/deps/lib"));
     fs::write(wt.path.join("web/.gitignore"), "").unwrap();
@@ -723,7 +690,6 @@ async fn lists_branches_and_where_they_are_open() {
     git(&f.root, &["worktree", "add", "-q", "-b", "fuera", other.to_str().unwrap()]);
     git(&f.root, &["worktree", "add", "-q", "-b", "perdida", gone.to_str().unwrap()]);
     fs::remove_dir_all(&gone).unwrap();
-    // Da lo mismo preguntar desde el checkout principal que desde un worktree.
     for from in [&f.root, &other] {
         let mut found = Repo::branches(from).await.unwrap();
         found.sort_by(|a, b| a.name.cmp(&b.name));

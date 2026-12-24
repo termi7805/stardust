@@ -1,5 +1,3 @@
-//! Pull requests e issues con un remoto local y un `gh` falso. Nada contacta con GitHub.
-
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -43,7 +41,6 @@ impl Fixture {
         git(&root, &["config", "user.email", "ana@example.com"]);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "inicio"]);
         git(&root, &["remote", "add", "origin", "https://ana:TOKEN@github.com/ana/x.git"]);
-        // El código usa la dirección de GitHub; git la cambia por el remoto local.
         let local = format!("url.{}.insteadOf", remote.display());
         git(&root, &["config", &local, "https://github.com/ana/x.git"]);
         git(&root, &["push", "-q", "https://github.com/ana/x.git", "main"]);
@@ -53,7 +50,6 @@ impl Fixture {
         let commit = git(&root, &["rev-parse", "HEAD"]);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "posterior"]);
         git(&root, &["switch", "-q", "main"]);
-        // Un hook del usuario no debe correr.
         let hook = root.join(".git/hooks/pre-push");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
         fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
@@ -61,7 +57,6 @@ impl Fixture {
         Self { _dir: temp, dir, root, remote, gh, base, commit }
     }
 
-    /// `gh` falso: apunta cada llamada y responde con estos ficheros.
     fn gh(&self, list: &str, post: &str) {
         fs::write(self.dir.join("lista"), list).unwrap();
         fs::write(self.dir.join("nuevo"), post).unwrap();
@@ -88,7 +83,6 @@ impl Fixture {
             base: "main",
             expected_base: &self.base,
             title: "--title de @ana &lt; &#64;",
-            // Lo que va tras la segunda línea ya viene escapado por stardustd.
             body: "Closes #1\nx\u{202e}y\n&amp;#x40;ana &lt;b> &num;1",
         };
         change(&mut request);
@@ -105,7 +99,6 @@ const CREATED: &str = r#"{"number":7,"html_url":"https://github.com/ana/x/pull/7
 #[tokio::test]
 async fn publishes_exactly_the_approved_commit() {
     let f = Fixture::new();
-    // Falla a medias: la rama se sube, pero GitHub rechaza el pull request.
     f.gh("[]", "");
     let error = f.open(|_| {}).await.unwrap_err();
     assert!(error.contains("rechazó") && !error.contains("TOKEN"), "{error}");
@@ -121,7 +114,6 @@ async fn publishes_exactly_the_approved_commit() {
     assert_eq!((&sent["draft"], &sent["head"]), (&true.into(), &"stardust/wf-1".into()));
     assert!(!f.read("llamadas").contains("title de"), "el texto no va en los argumentos");
 
-    // Repetirlo encuentra el que ya existe.
     let existing = format!(
         r#"[{{"number":7,"html_url":"https://github.com/ana/x/pull/7","base":{{"ref":"main"}},
 "head":{{"ref":"stardust/wf-1","sha":"{}"}}}}]"#,
@@ -132,7 +124,6 @@ async fn publishes_exactly_the_approved_commit() {
     assert_eq!(git(&f.root, &["for-each-ref", "refs/remotes"]), "");
 }
 
-/// Un secreto guardado en una fase y borrado en otra no sale en el diff aprobado ni en GitHub.
 #[tokio::test]
 async fn intermediate_history_is_never_published() {
     let mut f = Fixture::new();
@@ -143,7 +134,6 @@ async fn intermediate_history_is_never_published() {
     git(&f.root, &["rm", "-q", ".env"]);
     fs::write(f.root.join("bueno"), "bueno").unwrap();
     git(&f.root, &["add", "bueno"]);
-    // Con fecha antigua: si el commit compactado llevara la actual, repetirlo daría otro distinto.
     let old = "@1000000000 +0200";
     let commit = Command::new("git")
         .args(["-c", "commit.gpgSign=false", "commit", "-q", "-m", "ajustes"])
@@ -168,7 +158,6 @@ async fn intermediate_history_is_never_published() {
     assert_eq!(show(&f.remote, "%T", "stardust/wf-1"), show(&f.root, "%T", &f.commit));
     let who = "%an %ae %ad %cn %ce %cd %B";
     assert_eq!(show(&f.remote, who, "stardust/wf-1"), show(&f.root, who, &f.commit));
-    // Ni siquiera como objeto suelto.
     let secret = git(&f.root, &["rev-parse", &format!("{}^:.env", f.commit)]);
     let objects = ["cat-file", "--batch-all-objects", "--batch-check"];
     assert!(!git(&f.remote, &objects).contains(&secret));
@@ -186,17 +175,14 @@ async fn refuses_before_publishing() {
     assert!(f.open(|r| r.base = "no-existe").await.is_err());
     assert!(f.open(|r| r.title = " ").await.is_err());
 
-    // El workflow partió de un commit del usuario que no está en GitHub.
     let error = f.open(|r| (r.expected_base, r.commit) = (&private, &private)).await.unwrap_err();
     assert!(error.contains("súbelo antes"), "{error}");
     assert_eq!(f.remote_refs(), before);
     assert_eq!(f.read("llamadas"), "");
 
-    // Una rama remota con otro contenido no se pisa, aunque se pudiera avanzar.
     git(&f.remote, &["update-ref", "refs/heads/stardust/wf-1", &f.base]);
     assert!(f.open(|_| {}).await.unwrap_err().contains("ya existe"));
 
-    // Una dirección que no es de GitHub no se devuelve.
     git(&f.remote, &["update-ref", "-d", "refs/heads/stardust/wf-1"]);
     f.gh("[]", r#"{"number":7,"html_url":"https://malo.com/ana/x/pull/7"}"#);
     assert!(f.open(|_| {}).await.unwrap_err().contains("inesperada"));

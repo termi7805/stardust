@@ -1,5 +1,3 @@
-//! Qué herramientas de agente se pueden usar en este equipo.
-
 use std::time::Duration;
 
 use stardust_core::{Backend, protocol::BackendInfo};
@@ -7,7 +5,6 @@ use tokio::{task::spawn_blocking, time::timeout};
 
 use crate::{Tools, engines};
 
-/// Comprueba qué herramientas están instaladas y con sesión, sin ejecutarlas ni gastar cuota.
 pub async fn available() -> Vec<BackendInfo> {
     match Tools::detect() {
         Ok(tools) => available_with(&tools).await,
@@ -20,13 +17,10 @@ pub async fn available() -> Vec<BackendInfo> {
     }
 }
 
-/// Como [`available`], con los programas indicados.
 pub async fn available_with(tools: &Tools) -> Vec<BackendInfo> {
     let mut all = vec![];
     for backend in Backend::ALL {
         let tools = tools.clone();
-        // Prepararla comprueba lo mismo que al ejecutarla. La carpeta personal puede estar en un
-        // disco de red que no responde.
         let check = spawn_blocking(move || {
             [engines::check, engines::check_session]
                 .map(|check| check(&tools, backend).err().map(|e| format!("{e:#}")))

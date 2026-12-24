@@ -1,5 +1,3 @@
-//! Daemon de Stardust: motor, persistencia y servidor. Ver `docs/security.md`.
-
 mod backend;
 mod config;
 mod delivery;
@@ -25,8 +23,6 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<()> {
     serve(config, Rc::new(backend::RealBackend::default()), stop).await
 }
 
-/// Atiende hasta que se cancele `stop` o un cliente pida `Shutdown`. Debe llamarse dentro de un
-/// `LocalSet`: todo vive en un solo hilo.
 async fn serve<B: backend::Backend>(
     config: Config,
     backend: Rc<B>,

@@ -7,14 +7,10 @@ use crate::{
 pub struct Capacity {
     pub max_running: usize,
     pub available_mb: u64,
-    /// Memoria que siempre debe quedar libre para el resto del equipo.
     pub reserve_mb: u64,
-    /// Estimación por nodo recién lanzado, que aún no se refleja en `available_mb`.
     pub per_node_mb: u64,
 }
 
-/// Nodos que se pueden lanzar ahora, por antigüedad de workflow. Los gates no consumen hueco
-/// ni memoria de agente.
 pub fn ready_nodes<'a>(
     workflows: impl IntoIterator<Item = &'a Workflow> + Clone,
     capacity: Capacity,

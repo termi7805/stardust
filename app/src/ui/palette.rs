@@ -1,5 +1,3 @@
-//! Paleta de órdenes (Ctrl K).
-
 use std::ops::Range;
 
 use gpui::{
@@ -22,7 +20,6 @@ use crate::{
 
 const ITEM_H: f32 = 36.;
 
-/// Ya se ha elegido algo. Lleva la acción que debe lanzar la ventana, si no es del modelo.
 pub struct Picked(pub Option<Box<dyn Action>>);
 
 enum Target {
@@ -37,7 +34,6 @@ enum Target {
 struct Item {
     label: String,
     hint: &'static str,
-    /// Las acciones llevan icono; lo demás, un punto con su estado.
     icon: Option<&'static str>,
     color: gpui::Rgba,
     target: Target,
@@ -46,7 +42,6 @@ struct Item {
 pub struct Palette {
     model: Entity<Model>,
     query: Entity<TextInput>,
-    /// Foto del estado al abrirla: que la lista no baile mientras se elige.
     items: Vec<Item>,
     matches: Vec<usize>,
     selected: usize,

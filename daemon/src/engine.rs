@@ -49,21 +49,14 @@ mod projects;
 mod sessions;
 
 const NOTIFY_DELAY: Duration = Duration::from_millis(100);
-/// Los cambios sin importancia (log, consumo, herramientas) se guardan agrupados.
 const SOFT_SAVE_DELAY: Duration = Duration::from_secs(2);
-/// Solo late si hay clientes suscritos o nodos esperando memoria.
 const TICK: Duration = Duration::from_secs(5);
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(30);
-/// Lo que tarda en notarse en `MemAvailable` un nodo recién lanzado.
 const WARMUP_MS: u64 = 20_000;
-/// Lecturas de git que alguien está esperando.
 const READ_LIMIT: Duration = Duration::from_secs(30);
-/// Más que lo que espera el runtime, que así puede limpiar.
 const MODELS_LIMIT: Duration = Duration::from_secs(60);
 const GITHUB_LIMIT: Duration = Duration::from_secs(180);
-/// Solo se miran archivos: basta para juntar preguntas seguidas.
 const BACKENDS_CACHE: Duration = Duration::from_secs(2);
-/// Pedir los modelos arranca la herramienta, y cambian muy de vez en cuando.
 const MODELS_CACHE: Duration = Duration::from_secs(60 * 60);
 
 const MAX_SPEC_BYTES: usize = 256 * 1024;
@@ -72,19 +65,15 @@ const MAX_TEXT_BYTES: usize = 4 * 1024;
 const MAX_DIRECTIVES: usize = 12;
 const MAX_WORKFLOW_DIRECTIVES: usize = 64;
 const MAX_ACTIVE_WORKFLOWS: usize = 100;
-/// Workflows terminados que se cargan al arrancar; los demás siguen en la base de datos.
 const MAX_LOADED_COMPLETED: usize = 100;
 const MAX_SUMMARY_BYTES: usize = 16 * 1024;
 const MAX_STEPS: usize = 200;
-/// Un agente no puede desalojar del historial los eventos de los demás.
 const MAX_TOOL_EVENTS: u32 = 500;
 const MAX_QUESTIONS: usize = 10;
 const MAX_QUESTION_BYTES: usize = 1000;
 const MAX_ISSUE_BYTES: usize = 24 * 1024;
-/// Lo detuvo una persona: no es una avería.
 const STOPPED: &str = "detenido por ti";
 pub const RECENT_EVENTS: usize = 200;
-/// JSON puede sextuplicar el tamaño al escapar controles: así un diff o un log siempre caben.
 const MAX_RAW_BYTES: usize = MAX_LINE_BYTES / 7;
 const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
 const MAX_STATE_BYTES: usize = MAX_LINE_BYTES * 3 / 4;
@@ -92,56 +81,18 @@ const MAX_STATE_BYTES: usize = MAX_LINE_BYTES * 3 / 4;
 pub type Key = (WorkflowId, NodeId);
 
 pub enum Msg {
-    Request {
-        respond: Responder,
-        command: Command,
-    },
-    /// Resultado de comprobar el repositorio de un `Create`.
-    Checked {
-        respond: Responder,
-        spec: WorkflowSpec,
-        result: Result<PathBuf>,
-    },
-    /// Cabeza de la rama base de la que partirán las raíces del workflow.
-    Pinned {
-        workflow: WorkflowId,
-        result: Result<String>,
-    },
-    Progress {
-        key: Key,
-        attempt: u32,
-        batch: Batch,
-    },
-    Finished {
-        key: Key,
-        attempt: u32,
-        result: Result<Finish>,
-    },
-    Delivered {
-        key: Key,
-        respond: Responder,
-        result: Result<String>,
-    },
-    Backends {
-        result: Result<Vec<BackendInfo>>,
-    },
-    Models {
-        backend: Tool,
-        result: Result<Vec<ModelInfo>>,
-    },
-    /// Comprobada la carpeta de un `CreateProject`.
-    ProjectChecked {
-        respond: Responder,
-        name: String,
-        result: Result<PathBuf>,
-    },
+    Request { respond: Responder, command: Command },
+    Checked { respond: Responder, spec: WorkflowSpec, result: Result<PathBuf> },
+    Pinned { workflow: WorkflowId, result: Result<String> },
+    Progress { key: Key, attempt: u32, batch: Batch },
+    Finished { key: Key, attempt: u32, result: Result<Finish> },
+    Delivered { key: Key, respond: Responder, result: Result<String> },
+    Backends { result: Result<Vec<BackendInfo>> },
+    Models { backend: Tool, result: Result<Vec<ModelInfo>> },
+    ProjectChecked { respond: Responder, name: String, result: Result<PathBuf> },
     Clone(CloneMsg),
     Session(SessionMsg),
-    /// Se ha borrado lo que tenía en disco un workflow descartado, salvo `left`.
-    Wiped {
-        workflow: WorkflowId,
-        left: Vec<String>,
-    },
+    Wiped { workflow: WorkflowId, left: Vec<String> },
 }
 
 struct Job {
@@ -151,7 +102,6 @@ struct Job {
     tool_events: u32,
 }
 
-/// Lo aprobado, tal como sale del equipo.
 struct Shipment {
     target: Target,
     delivery: Delivery,
@@ -162,7 +112,6 @@ struct Shipment {
     body: String,
 }
 
-/// Único dueño del estado. El trabajo lento va en tareas aparte que responden con [`Msg`].
 pub struct Engine<B> {
     config: Config,
     backend: Rc<B>,
@@ -179,12 +128,9 @@ pub struct Engine<B> {
     running: bool,
     stopping: bool,
 
-    /// Tareas vivas. Tras cancelar, el nodo ya figura como fallido pero su tarea sigue aquí
-    /// hasta que muere el último proceso; mientras tanto no se relanza.
     jobs: HashMap<Key, Job>,
     delivering: HashSet<WorkflowId>,
     pinning: HashSet<WorkflowId>,
-    /// Workflows que se están descartando y quién espera a que termine.
     discarding: HashMap<WorkflowId, Vec<Responder>>,
     backends: Option<(Instant, Vec<BackendInfo>)>,
     backends_waiting: Vec<Responder>,
@@ -192,12 +138,10 @@ pub struct Engine<B> {
     models_waiting: HashMap<Tool, Vec<Responder>>,
 
     subscribers: Vec<Outbox>,
-    /// Pendiente de avisar y de guardar, respectivamente.
     changed: HashSet<WorkflowId>,
     unsaved: HashSet<WorkflowId>,
     unsaved_discards: Vec<WorkflowId>,
     unsaved_events: Vec<Event>,
-    /// Hay un cambio de estado: planificar y guardar ya.
     urgent: bool,
     waiting_memory: bool,
     notify_at: Option<Instant>,
@@ -268,7 +212,6 @@ impl<B: Backend> Engine<B> {
             save_at: None,
             tick_at: None,
         };
-        // Por si el daemon murió justo al quitar un proyecto.
         engine.release_sessions();
         engine.place_sessions();
         for warning in warnings {
@@ -336,11 +279,9 @@ impl<B: Backend> Engine<B> {
         self.notify();
     }
 
-    /// Aplica las consecuencias del último cambio.
     fn settle(&mut self) {
         if std::mem::take(&mut self.urgent) {
             self.schedule();
-            // `schedule` solo crea tareas; no corren hasta que el motor cede, ya guardado.
             self.urgent = false;
             self.save();
         }
@@ -391,7 +332,6 @@ impl<B: Backend> Engine<B> {
                 for respond in self.models_waiting.remove(&backend).unwrap_or_default() {
                     respond.send(result.clone().map(|models| Reply::Models { models }));
                 }
-                // Un fallo no se guarda: la próxima vez se vuelve a intentar.
                 if let Ok(models) = result {
                     self.models.insert(backend, (Instant::now(), models));
                 }
@@ -405,13 +345,10 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    // --- Órdenes ---
-
     fn request(&mut self, respond: Responder, command: Command) {
         if self.stopping {
             return respond.send(Err("el daemon se está apagando".into()));
         }
-        // Las órdenes que esperan a git se quedan con `respond`; el resto contesta aquí.
         let done = match command {
             Command::Subscribe => {
                 let state = self.state();
@@ -505,7 +442,6 @@ impl<B: Backend> Engine<B> {
             return respond.send(Ok(Reply::Backends { backends: backends.clone() }));
         }
         self.backends_waiting.push(respond);
-        // Una sola comprobación en curso, la pidan cuantos la pidan.
         if self.backends_waiting.len() > 1 {
             return;
         }
@@ -564,7 +500,6 @@ impl<B: Backend> Engine<B> {
         if self.records.values().filter(active).count() >= MAX_ACTIVE_WORKFLOWS {
             bail!("hay demasiados workflows sin terminar");
         }
-        // Si se perdió la base de datos, no reutiliza el número (ni la rama) de otro workflow.
         while self.worktrees(WorkflowId(self.next_workflow)).exists() {
             self.next_workflow += 1;
         }
@@ -602,7 +537,6 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    /// Devuelve lo que hay que entregar, o `None` si bastaba con registrar la aprobación.
     fn try_approve(
         &mut self,
         id: WorkflowId,
@@ -685,7 +619,6 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    /// Responder y reintentar son un solo paso: la segunda respuesta ya no encuentra preguntas.
     fn answer(&mut self, id: WorkflowId, node: NodeId, text: String) -> Result<()> {
         check_text(&text)?;
         let n = self.record(id)?.workflow.node(&node)?;
@@ -708,8 +641,6 @@ impl<B: Backend> Engine<B> {
     fn requeue(&mut self, id: WorkflowId, node: &NodeId) -> Result<()> {
         self.ensure_free(id)?;
         let record = self.record(id)?;
-        // El motivo del rechazo se borra al reintentar: antes pasa a ser una instrucción. Un
-        // gate fallido que conserva su commit lo rechazó una persona; si no, falló al prepararse.
         let rejections: Vec<_> = record
             .workflow
             .nodes
@@ -730,7 +661,6 @@ impl<B: Backend> Engine<B> {
             record.node_bases.remove(n);
             record.logs.remove(n);
         }
-        // Sin resultados que dependan de ella, la base se vuelve a tomar de la rama.
         let untouched = |n: &stardust_core::Node| {
             matches!(n.status, NodeStatus::Queued | NodeStatus::Failed) && n.commit.is_none()
         };
@@ -744,7 +674,6 @@ impl<B: Backend> Engine<B> {
     fn cancel(&mut self, id: WorkflowId) -> Result<()> {
         self.ensure_free(id)?;
         let wf = &mut self.record(id)?.workflow;
-        // Lo que está listo pero sin hueco también se para; si no, arrancaría a continuación.
         let ready: Vec<_> =
             wf.nodes.iter().map(|n| n.spec.id.clone()).filter(|n| wf.is_ready(n)).collect();
         for node in &ready {
@@ -756,7 +685,6 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    /// Detiene los nodos en marcha. Devuelve si había alguno.
     fn stop_nodes(&mut self, id: WorkflowId) -> Result<bool> {
         let wf = &self.record(id)?.workflow;
         let running: Vec<_> = wf
@@ -776,7 +704,6 @@ impl<B: Backend> Engine<B> {
         Ok(!running.is_empty())
     }
 
-    /// Contesta cuando ya no queda nada: antes hay que esperar a que muera lo que esté en marcha.
     fn discard(&mut self, respond: Responder, id: WorkflowId) {
         if let Some(waiting) = self.discarding.get_mut(&id) {
             return waiting.push(respond);
@@ -795,7 +722,6 @@ impl<B: Backend> Engine<B> {
         self.jobs.keys().any(|(wf, _)| *wf == id)
     }
 
-    /// Borra lo que el workflow tiene en disco. Solo cuando no le queda ninguna tarea viva.
     fn wipe(&self, id: WorkflowId) {
         let wf = &self.records[&id].workflow;
         let started = wf.nodes.iter().filter(|n| n.attempt > 0).map(|n| &n.spec.id).collect();
@@ -815,14 +741,12 @@ impl<B: Backend> Engine<B> {
         });
     }
 
-    /// Se olvida aunque quede algo sin borrar: el repositorio puede no existir ya.
     fn discarded(&mut self, id: WorkflowId, left: &[String]) {
         let Some(record) = self.records.remove(&id) else { return };
         self.changed.remove(&id);
         self.unsaved.remove(&id);
         self.unsaved_discards.push(id);
         let name = clip(&visible_line(&record.workflow.spec.name), 100);
-        // Sin workflow asociado: ya no existe, y el aviso debe verse igualmente.
         if left.is_empty() {
             self.event(None, None, EventKind::System, &format!("{id} descartado: {name}"));
         } else {
@@ -873,7 +797,6 @@ impl<B: Backend> Engine<B> {
             Ok(found) => found,
             Err(e) => return respond.send(Err(format!("{e:#}"))),
         };
-        // Los intentos anteriores a la versión 2 no anotaban sus trozos.
         let segments = segments.unwrap_or_else(|| {
             let path = self.logs().join(format!("{}.log", run_name(id, &node, attempt)));
             vec![Segment { title: None, path, lines: total }]
@@ -915,7 +838,6 @@ impl<B: Backend> Engine<B> {
             let diff = limited(READ_LIMIT, "leer el diff", diff).await;
             respond.send(
                 diff.map(|(text, cut)| {
-                    // `from_utf8_lossy` en el runtime puede alargar el texto por encima del tope.
                     let end = text.floor_char_boundary(MAX_RAW_BYTES);
                     Reply::Diff {
                         commit,
@@ -927,8 +849,6 @@ impl<B: Backend> Engine<B> {
             );
         });
     }
-
-    // --- Ejecución ---
 
     fn schedule(&mut self) {
         self.waiting_memory = false;
@@ -948,7 +868,6 @@ impl<B: Backend> Engine<B> {
         };
         let candidates = self.records.values().filter(|r| !r.discarding).map(|r| &r.workflow);
         for key in ready_nodes(candidates, capacity) {
-            // Un nodo cancelado que aún no ha muerto conserva el worktree que comparte su cadena.
             let path = self.worktree(&self.records[&key.0].workflow, &key.1);
             if self.jobs.contains_key(&key) || self.jobs.values().any(|job| job.path == path) {
                 continue;
@@ -972,8 +891,6 @@ impl<B: Backend> Engine<B> {
         nodes.filter(|n| n.status == NodeStatus::Running && n.spec.kind != NodeKind::Gate)
     }
 
-    /// Memoria disponible, descontada la que aún tienen que ocupar los agentes recién lanzados,
-    /// sean de una sesión o de un workflow.
     fn free_mb(&self) -> u64 {
         let now = now_ms();
         let recent = |n: &&Node| n.started_at.is_some_and(|at| at + WARMUP_MS > now);
@@ -990,7 +907,6 @@ impl<B: Backend> Engine<B> {
             .is_some_and(|n| n.attempt == attempt && n.status == NodeStatus::Running)
     }
 
-    /// Todas las raíces parten del mismo commit; se resuelve al lanzar la primera.
     fn pin(&mut self, id: WorkflowId) {
         if !self.pinning.insert(id) {
             return;
@@ -1026,7 +942,6 @@ impl<B: Backend> Engine<B> {
         self.touch(id);
     }
 
-    /// Devuelve si el nodo ocupa hueco.
     fn launch(&mut self, key: Key, path: PathBuf) -> bool {
         let (id, node) = &key;
         let (logs, own_path) = (self.logs(), self.worktrees(*id).join(node.as_str()));
@@ -1099,7 +1014,6 @@ impl<B: Backend> Engine<B> {
     fn progress(&mut self, key: &Key, attempt: u32, batch: Batch) {
         let now = now_ms();
         let Some(record) = self.records.get_mut(&key.0) else { return };
-        // Un intento cancelado puede seguir emitiendo hasta que muere.
         let Ok(node) = record.workflow.running_mut(&key.1, attempt) else { return };
         let segments = record.logs.entry(key.1.clone()).or_default();
         segments.extend(batch.segment);
@@ -1153,7 +1067,6 @@ impl<B: Backend> Engine<B> {
 
     fn finished(&mut self, key: Key, attempt: u32, result: Result<Finish>) {
         self.jobs.remove(&key);
-        // Aunque el resultado se descarte, ha quedado un hueco libre.
         self.urgent = true;
         if self.discarding.contains_key(&key.0) && !self.has_jobs(key.0) {
             self.wipe(key.0);
@@ -1220,8 +1133,6 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    /// Tras la entrega, elimina los worktrees y ramas cuyo trabajo ya ha salido: los gates de
-    /// salida y sus antecesores. Las ramas laterales sin entregar se conservan.
     fn clean_up(&self, id: WorkflowId) {
         let wf = &self.records[&id].workflow;
         let root = self.worktrees(id);
@@ -1246,29 +1157,22 @@ impl<B: Backend> Engine<B> {
                     eprintln!("stardustd: {}: {e:#}", path.display());
                 }
             }
-            // Falla, a propósito, si queda algo dentro.
             let _ = fs::remove_dir(root);
         });
     }
 
-    /// Worktree y rama de cada nodo, en el orden en que se pueden borrar.
     fn owned(&self, wf: &Workflow, mut nodes: Vec<&NodeId>) -> Vec<(PathBuf, String)> {
         nodes.sort_unstable();
         nodes.dedup();
-        // Primero los dueños de un worktree: puede estar en la rama de cualquiera de su cadena, y
-        // git no borra una rama en uso.
         nodes.sort_by_key(|n| chain_head(wf, n) != *n);
         let root = self.worktrees(wf.id);
         nodes.into_iter().map(|n| (root.join(n.as_str()), branch(wf.id, n))).collect()
     }
 
-    // --- Estado, avisos y persistencia ---
-
     fn record(&mut self, id: WorkflowId) -> Result<&mut Record> {
         self.records.get_mut(&id).ok_or_else(|| anyhow!("no existe {id}"))
     }
 
-    /// Ni entregándose ni descartándose.
     fn ensure_free(&self, id: WorkflowId) -> Result<()> {
         if self.discarding.contains_key(&id) {
             bail!("{id} se está descartando");
@@ -1283,7 +1187,6 @@ impl<B: Backend> Engine<B> {
         self.config.data_dir.join("worktrees").join(format!("wf-{}", id.0))
     }
 
-    /// Un worktree por cadena de nodos: el de su primer nodo.
     fn worktree(&self, wf: &Workflow, node: &NodeId) -> PathBuf {
         self.worktrees(wf.id).join(chain_head(wf, node).as_str())
     }
@@ -1346,11 +1249,9 @@ impl<B: Backend> Engine<B> {
         self.broadcast(|| ServerMessage::System { system });
     }
 
-    /// Si falla (disco lleno, por ejemplo), lo pendiente se conserva y se reintenta.
     fn save(&mut self) {
         self.save_at = None;
         self.save_sessions();
-        // Todo otro cambio persistente toca un workflow o genera un evento.
         if self.unsaved.is_empty() && self.unsaved_events.is_empty() {
             return;
         }
@@ -1404,8 +1305,6 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    /// Estado inicial de un cliente. Si no cabe en una línea, se omiten los workflows
-    /// terminados más antiguos y, en último caso, los activos más antiguos.
     fn state(&self) -> Reply {
         let events: Vec<_> = self.recent.iter().cloned().collect();
         let mut order: Vec<_> = self.records.values().map(|r| &r.workflow).collect();
@@ -1428,8 +1327,6 @@ impl<B: Backend> Engine<B> {
     }
 }
 
-/// Devuelve lo que no ha podido borrar. `limit` es para todo: con git colgado no se espera por
-/// cada rama.
 async fn remove_branches<B: Backend>(
     backend: &B,
     target: &Target,
@@ -1450,7 +1347,6 @@ async fn remove_branches<B: Backend>(
     cause.map(describe).into_iter().collect()
 }
 
-/// Borra los worktrees que git no haya podido quitar y los logs. Devuelve lo que queda.
 fn remove_files(root: &Path, logs: &Path, prefix: &str) -> Vec<String> {
     let mut left = vec![];
     let mut check = |path: &Path, result: io::Result<()>| match result {
@@ -1492,7 +1388,6 @@ async fn ship<B: Backend>(backend: &B, s: Shipment, git_limit: Duration) -> Resu
     }
 }
 
-/// Lee un log formado por varios ficheros como si fuera uno.
 async fn read_segments<B: Backend>(
     backend: &B,
     segments: Vec<Segment>,
@@ -1520,7 +1415,6 @@ async fn read_segments<B: Backend>(
         let short = found.len() < want;
         lines.extend(found);
         skip = 0;
-        // Lo que falte aún se está escribiendo: seguir descolocaría las líneas.
         if short {
             break;
         }
@@ -1528,8 +1422,6 @@ async fn read_segments<B: Backend>(
     Ok(lines)
 }
 
-/// Primer nodo de la cadena en la que cada uno es el único sucesor de su único predecesor. Toda
-/// la cadena comparte worktree: nunca hay dos de sus nodos a la vez.
 fn chain_head<'a>(wf: &'a Workflow, node: &'a NodeId) -> &'a NodeId {
     let mut head = node;
     loop {
@@ -1550,7 +1442,6 @@ fn keep_last<T>(items: &mut Vec<T>, max: usize) {
     items.drain(..items.len().saturating_sub(max));
 }
 
-/// Convierte un pánico en error: si no, el nodo quedaría en marcha para siempre.
 async fn guard<T: 'static>(work: impl Future<Output = Result<T>> + 'static) -> Result<T> {
     spawn_local(work).await.unwrap_or_else(|e| Err(anyhow!("fallo interno: {e}")))
 }
@@ -1601,8 +1492,6 @@ fn json_len(value: &impl serde::Serialize) -> usize {
     serde_json::to_string(value).map_or(usize::MAX, |s| s.len())
 }
 
-/// Copia que cabe en una línea del protocolo, con su tamaño. Solo un workflow enorme pierde
-/// detalle: primero las llamadas a herramientas y luego el final de los textos.
 fn fit(wf: &Workflow) -> (Workflow, usize) {
     let mut copy = wf.clone();
     let mut len = json_len(&copy);
@@ -1621,7 +1510,6 @@ fn fit(wf: &Workflow) -> (Workflow, usize) {
     (copy, len)
 }
 
-/// Si no caben todas, devuelve menos: el cliente sigue pidiendo desde `start + lines.len()`.
 fn fit_lines(lines: Vec<String>) -> Vec<String> {
     let mut left = MAX_RAW_BYTES;
     lines

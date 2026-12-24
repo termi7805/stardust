@@ -1,6 +1,3 @@
-//! Qué modelos ofrece cada herramienta con la cuenta de la persona. Se lo dice ella misma, en su
-//! sandbox y sin gastar cuota.
-
 use std::collections::HashSet;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -20,14 +17,12 @@ pub async fn list(backend: Backend) -> Result<Vec<ModelInfo>> {
     list_with(&Tools::detect()?, backend).await
 }
 
-/// Como [`list`], con los programas indicados.
 pub async fn list_with(tools: &Tools, backend: Backend) -> Result<Vec<ModelInfo>> {
     let name = backend.label();
     let output = ask(tools, backend, prepare(tools, backend)?, |_| false).await?;
     let mut models = match backend {
         Backend::Codex => codex(&output)?,
         Backend::Opencode => {
-            // Sin cuenta también ofrece los gratuitos de su servicio, que una sesión no puede usar.
             let usable = engines::key_providers(tools)?;
             let mut models = opencode(&output)?;
             models.retain(|m| m.name.split_once('/').is_some_and(|(p, _)| usable.contains(p)));
@@ -35,7 +30,6 @@ pub async fn list_with(tools: &Tools, backend: Backend) -> Result<Vec<ModelInfo>
         }
         _ => antigravity(&output),
     };
-    // Los nombres acaban como argumento, y nada de esto es de confianza.
     models.retain(|m| Engine { backend, model: Some(m.name.clone()) }.valid());
     models.truncate(MAX_MODELS);
     for model in &mut models {
@@ -59,7 +53,6 @@ fn prepare(tools: &Tools, backend: Backend) -> Result<Launch> {
         }
         Backend::Opencode => Launch {
             args: args(&["models", "--verbose"]),
-            // Solo mira de qué proveedores hay clave: no necesita las de verdad.
             files: vec![(
                 ".local/share/opencode/auth.json",
                 Value::Object(
@@ -77,14 +70,12 @@ fn prepare(tools: &Tools, backend: Backend) -> Result<Launch> {
     })
 }
 
-/// El nombre sin la versión: lo que comparten las versiones de un mismo modelo.
 fn family(label: &str) -> String {
     let words = label.split(|c: char| !c.is_alphanumeric() && c != '.');
     let words = words.filter(|w| !w.is_empty() && !w.starts_with(|c: char| c.is_ascii_digit()));
     words.collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// `codex debug models`. Son anteriores los que tienen sustituto o una versión más reciente.
 fn codex(output: &str) -> Result<Vec<ModelInfo>> {
     let all: Value = serde_json::from_str(output).context("la lista de Codex no se entiende")?;
     let mut all = all["models"].as_array().cloned().unwrap_or_default();
@@ -100,8 +91,6 @@ fn codex(output: &str) -> Result<Vec<ModelInfo>> {
     Ok(models.collect())
 }
 
-/// `opencode models --verbose`: el nombre de cada modelo y, debajo, su ficha en JSON. A la vista
-/// queda el más reciente de cada familia, si no se ha quedado atrás: hay proveedores con cien.
 fn opencode(output: &str) -> Result<Vec<ModelInfo>> {
     let mut found: Vec<(String, Value)> = vec![];
     let mut rest = output;
@@ -112,7 +101,6 @@ fn opencode(output: &str) -> Result<Vec<ModelInfo>> {
         found.push((name, card.context("la lista de OpenCode no se entiende")?));
         rest = &rest[at + cards.byte_offset()..];
     }
-    // Un agente necesita herramientas y texto.
     let able = |card: &Value| {
         card["capabilities"]["toolcall"] != false && card["capabilities"]["output"]["text"] != false
     };
@@ -123,7 +111,6 @@ fn opencode(output: &str) -> Result<Vec<ModelInfo>> {
         Some(label) => label.to_owned(),
         None => name.to_owned(),
     };
-    // De lo más reciente a lo más antiguo. Del mismo día, primero el nombre sin apellidos.
     found.sort_by_cached_key(|(name, card)| {
         let date = std::cmp::Reverse(text(card, "release_date"));
         (provider(card), date, label(name, card).len(), name.clone())
@@ -143,13 +130,11 @@ fn opencode(output: &str) -> Result<Vec<ModelInfo>> {
     Ok(models.collect())
 }
 
-/// Meses de una fecha `AAAA-MM-DD`.
 fn months(date: &str) -> Option<i32> {
     let mut parts = date.split('-').map(|part| part.parse::<i32>().ok());
     Some(parts.next()?? * 12 + parts.next()??)
 }
 
-/// `agy models`: el nombre, un tabulador y cómo se llama.
 fn antigravity(output: &str) -> Vec<ModelInfo> {
     let models = output.lines().filter_map(|line| line.split_once('\t'));
     let models = models.map(|(name, label)| {
@@ -164,7 +149,6 @@ fn antigravity(output: &str) -> Vec<ModelInfo> {
     models.collect()
 }
 
-/// `Gemini Neon` no dice su versión, pero su nombre, `gemini-4-neon`, sí.
 fn versioned(name: &str, label: &str) -> String {
     let version = name.split('-').skip(1).take_while(|w| w.bytes().all(|b| b.is_ascii_digit()));
     let version = version.collect::<Vec<_>>().join(".");

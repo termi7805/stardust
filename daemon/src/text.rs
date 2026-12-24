@@ -1,8 +1,5 @@
-//! Tratamiento de texto no fiable.
-
 use stardust_core::is_deceptive;
 
-/// Corta a `max` bytes sin partir caracteres.
 pub fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
@@ -10,7 +7,6 @@ pub fn clip(s: &str, max: usize) -> String {
     format!("{}…", &s[..s.floor_char_boundary(max)])
 }
 
-/// Como [`clip`], pero conserva el final.
 pub fn clip_start(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
@@ -18,8 +14,6 @@ pub fn clip_start(s: &str, max: usize) -> String {
     format!("…{}", &s[s.ceil_char_boundary(s.len() - max)..])
 }
 
-/// Hace visibles los controles, el bidi y los caracteres invisibles, para que el texto no pueda
-/// mover el cursor, ocultar nada ni aparentar otra cosa.
 pub fn visible(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -32,7 +26,6 @@ pub fn visible(s: &str) -> String {
     out
 }
 
-/// Como [`visible`], en una sola línea: impide fingir líneas adicionales.
 pub fn visible_line(s: &str) -> String {
     visible(s).replace(['\n', '\t'], " ")
 }

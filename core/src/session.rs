@@ -1,15 +1,10 @@
-//! Sesión: una conversación continua con un agente que trabaja en su propio worktree.
-
 use std::{collections::VecDeque, fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{DiffStat, Engine, ProjectId};
 
-/// Lo que ocupa como mucho una conversación; al pasarse se olvida lo más antiguo. JSON puede
-/// sextuplicar el texto al escaparlo, y aun así cabe en un mensaje del protocolo.
 const MAX_BYTES: usize = 512 * 1024;
-/// Una entrada mayor se parte: si no, olvidar «lo más antiguo» podría vaciar la conversación.
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
 const ENTRY_OVERHEAD: usize = 64;
 
@@ -26,38 +21,29 @@ impl fmt::Display for SessionId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
-    /// Le toca escribir a la persona.
     Waiting,
     Working,
-    /// Se están entregando sus cambios.
     Delivering,
 }
 
-/// Lo que se ve de una sesión sin abrirla.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,
     pub title: String,
-    /// `None`: es independiente.
     #[serde(default)]
     pub project: Option<ProjectId>,
     pub repo: PathBuf,
     pub base_branch: String,
-    /// Rama propia de la sesión, que vive en su worktree.
     #[serde(default)]
     pub branch: String,
-    /// Aparece al preparar el primer turno.
     #[serde(default)]
     pub worktree: PathBuf,
     pub engine: Engine,
     pub status: SessionStatus,
-    /// El modelo que dice estar usando el agente.
     pub model: Option<String>,
     pub cost_usd: f64,
-    /// Cambios sin entregar, guardados al final del último turno.
     pub diff: DiffStat,
     pub commit: Option<String>,
-    /// Última entrega: el commit fusionado o la dirección del pull request.
     pub delivered: Option<String>,
     pub created_at: u64,
 }
@@ -65,26 +51,11 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Entry {
-    Person {
-        text: String,
-    },
-    Agent {
-        text: String,
-    },
-    Step {
-        id: String,
-        tool: String,
-        detail: String,
-        /// `None` mientras corre.
-        failed: Option<bool>,
-    },
-    Problem {
-        text: String,
-    },
-    /// Algo que ha hecho Stardust: parar el turno, entregar los cambios.
-    Note {
-        text: String,
-    },
+    Person { text: String },
+    Agent { text: String },
+    Step { id: String, tool: String, detail: String, failed: Option<bool> },
+    Problem { text: String },
+    Note { text: String },
 }
 
 impl Entry {
@@ -100,29 +71,18 @@ impl Entry {
     }
 }
 
-/// Cambio en una conversación. El daemon y sus clientes lo aplican igual.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
-    Add {
-        entry: Entry,
-    },
-    /// Continúa lo que está diciendo el agente.
-    Text {
-        text: String,
-    },
-    StepEnded {
-        id: String,
-        failed: bool,
-    },
-    /// Nada sigue corriendo.
+    Add { entry: Entry },
+    Text { text: String },
+    StepEnded { id: String, failed: bool },
     StepsStopped,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Conversation {
     pub entries: VecDeque<Entry>,
-    /// Entradas antiguas que ya no están.
     pub forgotten: u64,
 }
 
@@ -133,7 +93,6 @@ impl Conversation {
             Update::Add { entry } => self.entries.push_back(entry),
             Update::Text { text } => {
                 let speaking = matches!(self.entries.back(), Some(Entry::Agent { .. }));
-                // Los saltos entre párrafos no empiezan nada.
                 if !speaking && text.trim().is_empty() {
                     return;
                 }
@@ -163,7 +122,6 @@ impl Conversation {
         self.trim();
     }
 
-    /// Añade lo que dice el agente en entradas de `MAX_ENTRY_BYTES` como mucho.
     fn speak(&mut self, mut text: &str, mut new: bool) {
         loop {
             let used = match self.entries.back() {
@@ -184,7 +142,6 @@ impl Conversation {
         }
     }
 
-    /// Una conversación guardada antes de que hubiera tope por entrada, ya dentro de él.
     pub fn refit(&mut self) {
         let long = |e: &Entry| e.len() > ENTRY_OVERHEAD + MAX_ENTRY_BYTES;
         if self.entries.iter().any(long) {
@@ -205,7 +162,6 @@ impl Conversation {
         }
     }
 
-    /// El final de la conversación como texto, para ponerla al día a un agente recién arrancado.
     pub fn transcript(&self, max: usize) -> String {
         let (mut parts, mut bytes) = (vec![], 0);
         for entry in self.entries.iter().rev() {
@@ -227,7 +183,6 @@ impl Conversation {
     }
 }
 
-/// Los primeros `max` bytes, mejor hasta un salto de línea, y el resto.
 pub fn split_text(text: &str, max: usize) -> (&str, &str) {
     if text.len() <= max {
         return (text, "");

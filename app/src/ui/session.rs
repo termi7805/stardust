@@ -1,5 +1,3 @@
-//! Una sesión: la conversación, los pasos del agente y sus cambios.
-
 use std::{cell::RefCell, ops::Range};
 
 use gpui::{
@@ -19,7 +17,6 @@ use crate::{
 actions!(session, [Send]);
 
 const DIFF_W: f32 = 520.;
-/// Columna de los números de línea.
 const GUTTER: f32 = 48.;
 pub const TEXT_W: f32 = 760.;
 
@@ -27,11 +24,8 @@ pub struct SessionView {
     model: Entity<Model>,
     list: ListState,
     input: Entity<TextInput>,
-    /// Sesión cuya conversación tiene `list`, y cuántas entradas olvidadas y presentes conoce.
     shown: Option<(SessionId, u64, usize)>,
-    /// Lo escrito y sin enviar en las demás sesiones.
     drafts: Vec<(SessionId, String)>,
-    /// Se ha pedido cerrarla y falta confirmarlo.
     closing: bool,
 }
 
@@ -50,7 +44,6 @@ impl SessionView {
         Self { model, list, input, shown: None, drafts: vec![], closing: false }
     }
 
-    /// Ajusta la lista a la conversación del modelo.
     fn sync(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<Self>) {
         let read = model.read(cx);
         let Some(open) = &read.open else { return };
@@ -63,7 +56,6 @@ impl SessionView {
                 self.list.splice(0..gone, 0);
                 let left = len - gone;
                 self.list.splice(left..left, now.1.saturating_sub(left));
-                // La última que había puede haber crecido.
                 self.list.remeasure_items(left.saturating_sub(1)..now.1);
             }
             _ => {
@@ -96,13 +88,11 @@ impl SessionView {
         if arrived.contains(&text) {
             text.clear();
         }
-        // Lo que se haya escrito mientras tanto va detrás.
         let parts = unsent.into_iter().chain([text]).filter(|t| !t.is_empty());
         let text = parts.collect::<Vec<_>>().join("\n\n");
         self.input.update(cx, |input, cx| input.set_text(text, cx));
     }
 
-    /// Tras pulsar un botón se sigue escribiendo sin volver a pinchar en el campo.
     fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
@@ -290,7 +280,6 @@ impl SessionView {
             .child(deliver("pr", "Abrir pull request".into(), Look::Soft, Delivery::PullRequest))
             .child(deliver("merge", merge, Look::Solid(COLOR_SEMANTIC_VERIFIED), Delivery::Merge));
         let warnings = diff.borrow().warnings.clone();
-        // En una ventana estrecha cede sitio a la conversación.
         let width = (center_width(window) * 0.46).min(DIFF_W);
         let font = window.text_system().resolve_font(&font(mono()));
         let char_w = window.text_system().ch_advance(font, SMALL).unwrap_or(px(8.));
@@ -357,7 +346,6 @@ impl SessionView {
     }
 }
 
-/// La caja para escribir, con lo que lleve debajo.
 pub fn composer(
     input: Entity<TextInput>,
     under: Option<AnyElement>,
@@ -389,7 +377,6 @@ pub fn composer(
                 .pt_3p5()
                 .child(input)
                 .child(div().flex().items_center().gap_2().child(under).child(action)),
-            // Sin nada debajo, el botón va al lado: vacía, la caja ocupa una línea.
             None => body
                 .items_end()
                 .gap_2()
@@ -417,7 +404,6 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
                 Some(false) => (tool_icon(tool), COLOR_SYNTAX_COMMENT),
                 Some(true) => ("alert", COLOR_SEMANTIC_FAULT),
             };
-            // Los pasos seguidos forman una sola tarjeta.
             let round = px(RADIUS_NODE_CARD);
             body.child(
                 div()
@@ -455,14 +441,12 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
         Entry::Problem { text } => body.child(fault(text)),
     };
     let row = div().w_full().flex().justify_center().px_6();
-    // Los pasos seguidos se leen como un solo bloque.
     row.when(!follows_step, |d| d.pt_2())
         .when(!precedes_step, |d| d.pb_2())
         .child(body)
         .into_any_element()
 }
 
-/// Qué está haciendo, dicho para una persona.
 fn verb(tool: &str) -> &str {
     match tool {
         "Read" => "Lee",
@@ -519,7 +503,6 @@ fn diff_row(diff: &RefCell<DiffText>, ix: usize) -> Div {
         .child(line.text.to_owned())
 }
 
-/// Lo justo de Markdown: títulos, listas, bloques de código, negrita y código en línea.
 fn markdown(text: &str) -> Vec<Div> {
     let mut blocks = vec![];
     let mut code: Option<String> = None;
@@ -561,7 +544,6 @@ fn markdown(text: &str) -> Vec<Div> {
             blocks.push(div().child(inline(line)));
         }
     }
-    // Un bloque sin cerrar es que aún se está escribiendo.
     blocks.extend(code.map(fence));
     blocks
 }
@@ -605,7 +587,6 @@ impl Render for SessionView {
         let Some((session, open)) = model.open_one() else {
             return div().size_full().child(placeholder("Leyendo la sesión…"));
         };
-        // `Rc` y copias pequeñas: los botones necesitan `cx`.
         let session = session.clone();
         let diff = open.diff.clone();
         let talk = self.model.clone();

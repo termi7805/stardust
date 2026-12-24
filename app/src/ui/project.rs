@@ -1,5 +1,3 @@
-//! Un proyecto: su página con sus sesiones, y los formularios para crearlo o cambiarle el nombre.
-
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*, px,
 };
@@ -21,13 +19,10 @@ use crate::{
 
 pub struct ProjectView {
     model: Entity<Model>,
-    /// De dónde sale el que se está creando: de GitHub o de una carpeta.
     from_github: bool,
     clone: Entity<CloneForm>,
-    /// Carpeta y nombre del que se está creando.
     path: Entity<TextInput>,
     name: Entity<TextInput>,
-    /// El nombre nuevo del que se está cambiando.
     renaming: Option<(ProjectId, Entity<TextInput>)>,
     error: Option<String>,
 }
@@ -83,7 +78,6 @@ impl ProjectView {
     }
 
     fn choose(&mut self, from_github: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Lo que se está creando sigue a la vista hasta que acabe.
         if self.model.read(cx).creating != Create::Sending {
             self.from_github = from_github;
             self.focus(window, cx);
@@ -193,10 +187,7 @@ impl ProjectView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Nuevo proyecto"),
             )
-            .child(
-                // Con el mismo alto en los dos casos, elegir no mueve la página.
-                column().max_w(px(440.)).min_h(px(330.)).child(self.sources(cx)).child(fields),
-            )
+            .child(column().max_w(px(440.)).min_h(px(330.)).child(self.sources(cx)).child(fields))
     }
 
     fn page(&self, project: &Project, cx: &mut Context<Self>) -> Div {
@@ -297,7 +288,6 @@ impl Render for ProjectView {
     }
 }
 
-/// Una sesión en una lista: qué es, de dónde parte y cómo va.
 pub fn session_row(model: &Entity<Model>, session: &Session) -> Stateful<Div> {
     let (model, id) = (model.clone(), session.id);
     let (state, color) = session_look(session);

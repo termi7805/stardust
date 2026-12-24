@@ -1,5 +1,3 @@
-//! La cuenta de cada agente: su propio programa la abre y la cierra en una terminal.
-
 use std::time::Duration;
 
 use gpui::{App, Entity};
@@ -8,7 +6,6 @@ use stardust_core::Backend;
 use super::act;
 use crate::{launch, model::Model};
 
-/// Mientras la persona está en la terminal: diez minutos.
 const CHECKS: u32 = 200;
 const EVERY: Duration = Duration::from_secs(3);
 
@@ -18,7 +15,6 @@ pub enum Change {
     Logout,
 }
 
-/// Como la llama `stardust login`. OpenCode no usa cuentas aquí, solo claves de API.
 pub fn tool(backend: Backend) -> Option<&'static str> {
     match backend {
         Backend::Claude => Some("claude"),
@@ -28,7 +24,6 @@ pub fn tool(backend: Backend) -> Option<&'static str> {
     }
 }
 
-/// Abre la terminal y se entera solo de cuándo ha terminado; entonces llama a `done`.
 pub fn change(
     model: &Entity<Model>,
     backend: Backend,

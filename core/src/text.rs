@@ -1,6 +1,3 @@
-/// Carácter invisible o que altera el orden del texto: puede hacer que una persona apruebe algo
-/// distinto de lo que lee, así que siempre se muestra marcado. Incluye los de control salvo `\n`
-/// y `\t`, que cada vista trata a su manera.
 pub fn is_deceptive(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\t'))
         || matches!(c,

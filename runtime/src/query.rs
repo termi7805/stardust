@@ -1,6 +1,3 @@
-//! Preguntas a la propia herramienta, en su sandbox y sin gastar cuota: qué modelos ofrece, cuánto
-//! se lleva gastado…
-
 use std::{
     ffi::OsString,
     process::Stdio,
@@ -25,18 +22,13 @@ use crate::{
 
 const LIMIT: Duration = Duration::from_secs(25);
 const QUOTA: Quota = Quota { memory_mb: 2048, max_tasks: 256, timeout_secs: LIMIT.as_secs() };
-/// Codex y OpenCode cuentan mucho más que el nombre de cada modelo.
 const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
 
 enum Stop {
-    /// Ya está lo que se buscaba.
     Enough(String),
     Failed(anyhow::Error),
 }
 
-/// Lanza la herramienta con `launch` y devuelve lo que escribe. Vale también para las que
-/// conversan: `launch.input` se envía al empezar, la entrada sigue abierta y todo acaba en cuanto
-/// `enough` acepta una línea. Sin `input`, la entrada está cerrada.
 pub(crate) async fn ask(
     tools: &Tools,
     backend: Backend,
@@ -45,7 +37,6 @@ pub(crate) async fn ask(
 ) -> Result<String> {
     let name = backend.label();
     let path = tools.program(backend).path.canonicalize()?;
-    // La unidad de una lectura anterior puede tardar en desaparecer.
     static READS: AtomicU32 = AtomicU32::new(0);
     let number = READS.fetch_add(1, Ordering::Relaxed);
     let unit = format!("consulta-{}-{number}", std::process::id());
@@ -62,7 +53,6 @@ pub(crate) async fn ask(
     let mut stdin = running.child.stdin.take().filter(|_| !launch.input.is_empty());
     let result = timeout(LIMIT, async {
         if let Some(stdin) = &mut stdin {
-            // Si cierra la entrada sin leerla, su salida dirá qué ha pasado.
             let _ = stdin.write_all(launch.input.as_bytes()).await;
         }
         let errors = async { read(stderr).await.map_err(Stop::Failed) };
@@ -105,7 +95,6 @@ async fn read_until(
     }
 }
 
-/// Lo leído hasta el final, que no puede pasar de `MAX_OUTPUT`.
 async fn read(from: impl AsyncRead + Unpin) -> Result<String> {
     let mut bytes = vec![];
     let read = from.take(MAX_OUTPUT).read_to_end(&mut bytes).await?;

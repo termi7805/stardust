@@ -14,48 +14,34 @@ use stardust_core::{
 use crate::config;
 
 const MAX_EVENTS: u64 = 5000;
-/// 1: agentes con `model`, solo de Claude. 2: agentes con `engine`.
 const SCHEMA: u32 = 2;
 
-/// Un workflow y lo que el daemon necesita saber de él y no interesa a los clientes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
     pub workflow: Workflow,
-    /// Commit de la rama base del que parten todas las raíces: `base..gate` es lo que se entrega.
     pub base: Option<String>,
-    /// Commit de partida del último intento terminado de cada nodo.
     pub node_bases: BTreeMap<NodeId, String>,
-    /// Ficheros que forman el log del intento actual de cada nodo.
     #[serde(default)]
     pub logs: BTreeMap<NodeId, Vec<Segment>>,
-    /// Preguntas ya respondidas de cada nodo, por rondas.
     #[serde(default)]
     pub asked: BTreeMap<NodeId, Vec<Vec<String>>>,
-    /// Se pidió descartarlo: si el daemon muere a medias, se termina al arrancar.
     #[serde(default)]
     pub discarding: bool,
 }
 
-/// Una sesión y lo que hace falta para seguirla.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub session: Session,
     pub conversation: Conversation,
-    /// Commit de la rama base del que parte: `base..tip` es lo que se entrega.
     pub base: String,
-    /// Punta de la rama de la sesión.
     pub tip: String,
-    /// Ya tiene worktree.
     pub prepared: bool,
-    /// Con qué identificador la reanuda la herramienta.
     #[serde(default)]
     pub resume: Option<String>,
 }
 
-/// Trozo de log. Un nodo que corrige y repite escribe un fichero por ejecución.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
-    /// Ocupa una línea antes del contenido.
     pub title: Option<String>,
     pub path: PathBuf,
     pub lines: u64,
@@ -66,23 +52,19 @@ pub struct Store {
     _lock: std::fs::File,
 }
 
-/// Lo que había guardado.
 pub struct Saved {
     pub records: Vec<Record>,
     pub sessions: Vec<SessionRecord>,
     pub projects: Vec<Project>,
-    /// Los eventos más recientes, del más antiguo al más nuevo.
     pub events: Vec<Event>,
     pub running: bool,
     pub next_workflow: u32,
     pub next_session: u32,
     pub next_event: u64,
-    /// Avisos para la persona, si algo no se pudo leer.
     pub warnings: Vec<String>,
 }
 
 impl Store {
-    /// Abre el estado guardado. Lo que no se entiende se aparta, nunca se borra ni impide arrancar.
     pub fn open(dir: &Path, recent_events: usize) -> Result<(Self, Saved)> {
         config::private_dir(dir)?;
         let lock = config::lock(&dir.join("lock"))?;
@@ -104,7 +86,6 @@ impl Store {
         Ok((Self { db, _lock: lock }, saved))
     }
 
-    /// Guarda todo o nada.
     pub fn save<'a>(
         &mut self,
         records: impl Iterator<Item = &'a Record>,
@@ -119,7 +100,6 @@ impl Store {
         }
         for id in discarded {
             tx.execute("DELETE FROM workflows WHERE id = ?", [id.0])?;
-            // Su número no se reutiliza: sigue en el historial y quizá en alguna rama.
             tx.execute(
                 "INSERT INTO settings VALUES ('last_discarded', ?1) ON CONFLICT (key)
                  DO UPDATE SET value = max(CAST(value AS INTEGER), ?1)",
@@ -175,7 +155,6 @@ impl Store {
         for id in removed {
             tx.execute("DELETE FROM sessions WHERE id = ?", [id.0])?;
         }
-        // Un número usado no se reutiliza: puede quedar en alguna rama.
         tx.execute(
             "INSERT OR REPLACE INTO settings
              SELECT 'last_session', max(coalesce((SELECT max(id) FROM sessions), 0),
@@ -198,7 +177,6 @@ impl std::fmt::Display for NewerSchema {
 
 impl std::error::Error for NewerSchema {}
 
-/// El contenido no sirve, a diferencia de un fallo pasajero (permisos, disco lleno).
 fn is_unusable(e: &anyhow::Error) -> bool {
     let code = e.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code);
     e.is::<NewerSchema>()
@@ -216,7 +194,6 @@ fn set_aside(path: &Path) -> Result<PathBuf> {
         n += 1;
     }
     let aside = format!(".apartado-{n}");
-    // Con sus ficheros auxiliares, o se perderían los últimos cambios.
     for extra in ["-wal", "-shm"] {
         if suffixed(extra).exists() {
             std::fs::rename(suffixed(extra), suffixed(&format!("{aside}{extra}")))?;
@@ -275,7 +252,6 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     }
     let mut sessions = vec![];
     for (id, data) in rows(&tx, "SELECT id, data FROM sessions ORDER BY id")? {
-        // Se queda en la base de datos: no se borra lo que no se entiende.
         match serde_json::from_slice::<SessionRecord>(&data) {
             Ok(record) if i64::from(record.session.id.0) == id => sessions.push(record),
             _ => warnings.push(format!("la sesión S-{id:02} no se pudo leer y no se muestra")),
@@ -333,7 +309,6 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     Ok((db, saved))
 }
 
-/// Como bytes: una celda dañada puede no ser texto válido.
 fn rows(db: &Connection, sql: &str) -> Result<Vec<(i64, Vec<u8>)>> {
     let mut query = db.prepare(sql)?;
     let rows = query.query_map([], |r| {
@@ -347,7 +322,6 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
     if version < 2
         && let Some(nodes) = value.pointer_mut("/workflow/nodes").and_then(Value::as_array_mut)
     {
-        // Sin esto el modelo elegido se perdería en silencio.
         for kind in nodes.iter_mut().filter_map(|n| n.get_mut("kind")?.as_object_mut()) {
             if let Some(model) = kind.remove("model") {
                 kind.insert("engine".into(), json!({ "backend": "claude", "model": model }));
@@ -385,7 +359,6 @@ mod tests {
         assert_eq!((saved.running, saved.next_event), (false, MAX_EVENTS + 11));
     }
 
-    /// Fila escrita por la versión 1, tal cual.
     const V1: &str = r#"{"workflow":{"id":4,"spec":{"name":"Demo","repo":"/r","base_branch":"main","edges":[{"from":"plan","to":"gate","label":""}]},"nodes":[{"id":"plan","name":"Planner","role":"planner","kind":{"type":"agent","prompt":"x","model":"sonnet"},"status":"verified","attempt":1,"started_at":1,"ended_at":2,"steps":[],"tokens":0,"cost_usd":0.0,"diff":{"files":0,"added":0,"removed":0},"commit":"c1","summary":"","error":null,"log_lines":3,"directives":[]},{"id":"gate","name":"Gate","role":"gate","kind":{"type":"gate"},"status":"checkpoint","attempt":1,"started_at":1,"ended_at":null,"steps":[],"tokens":0,"cost_usd":0.0,"diff":{"files":0,"added":0,"removed":0},"commit":"c1","summary":"","error":null,"log_lines":0,"directives":[]}],"created_at":0},"base":"b","node_bases":{"plan":"b"}}"#;
 
     fn write_v1(dir: &Path) {

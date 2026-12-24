@@ -1,5 +1,3 @@
-//! Lo que cuenta Antigravity de su cuenta.
-
 use anyhow::Result;
 use stardust_core::Usage;
 

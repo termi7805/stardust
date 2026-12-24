@@ -1,6 +1,3 @@
-//! Sesiones de Codex en el sandbox real. Codex se sustituye por un script que guarda y pide la
-//! conversación como él.
-
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -22,7 +19,6 @@ use tokio_util::sync::CancellationToken;
 
 const ID: &str = "01a2a8c7-4e23-78a2-bd5a-ecf84b007387";
 
-/// Apunta sus argumentos y lo que recibe. Contesta con cuántos mensajes tiene la conversación.
 const CODEX: &str = r#"#!/bin/sh
 echo "$*" >> args
 grep -q ACCESO ~/.codex/auth.json || exit 9
@@ -63,7 +59,6 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// `mark` es una duración de `sleep` única, visible desde fuera del sandbox.
     async fn new(mark: &str) -> Self {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let base = dir.path().canonicalize().unwrap();
@@ -84,7 +79,6 @@ impl Fixture {
         }
         tools.runtime_dir = base.join("run");
         tools.home = base.join("home");
-        // Ni el Codex ni las credenciales reales intervienen en las pruebas.
         tools.codex.path = base.join("codex-falso");
         tools.accounts = base.join("cuentas");
         fs::write(&tools.codex.path, CODEX.replace("ID", ID).replace("MARCA", mark)).unwrap();
@@ -110,8 +104,6 @@ impl Fixture {
         Self { _dir: dir, base, tools, request, mark: mark.into() }
     }
 
-    /// Envía los mensajes de uno en uno, cada uno al acabar el turno del anterior. A los que
-    /// cuelgan los interrumpe en cuanto empiezan un paso.
     async fn talk(&self, resume: Option<&str>, history: &str, messages: &[&str]) -> Vec<String> {
         let request = SessionRequest {
             resume: resume.map(Into::into),
@@ -149,7 +141,6 @@ impl Fixture {
         fs::read_to_string(self.request.worktree.join(name)).unwrap()
     }
 
-    /// Lo conservado son solo las conversaciones, sin credenciales, y nada queda fuera.
     fn check_kept(&self) {
         let mut files = vec![];
         list(&self.request.state, &mut files);
@@ -180,7 +171,6 @@ fn show(event: &SessionEvent) -> String {
     }
 }
 
-/// Procesos del equipo cuya orden contiene `mark`.
 fn alive(mark: &str) -> usize {
     fs::read_dir("/proc")
         .unwrap()
@@ -196,13 +186,11 @@ async fn each_message_continues_the_conversation() {
     let said = f.talk(None, "", &["uno", "dos", "cuelga", "limite", "tres"]).await;
     assert_eq!(said[..4], [&started, "van 1", "fin 0", "van 2"]);
     assert_eq!(said[4..7], ["fin 0", "+Bash", "mal: turno interrumpido"]);
-    // El límite de uso no hace olvidar la conversación.
     assert_eq!(said[7..], ["mal: You’ve hit your usage limit.", "van 5", "fin 0"]);
     let args = f.read("args");
     let args: Vec<_> = args.lines().collect();
     assert!(args[0].ends_with("--model=un-modelo -") && !args[0].contains("resume"), "{args:?}");
     assert!(args[1..].iter().all(|a| a.ends_with(&format!("resume {ID} -"))), "{args:?}");
-    // Dónde trabaja solo se le explica al empezar.
     assert_eq!(f.read("entrada").matches("worktree aislado").count(), 1);
     f.check_kept();
 }
@@ -214,7 +202,6 @@ async fn a_dead_agent_or_daemon_is_resumed() {
     assert!(said[1].starts_with("mal: Codex terminó"), "{said:?}");
     assert_eq!(said[2..], ["van 2", "fin 0"]);
 
-    // El daemon desaparece a mitad de turno: nadie espera ya a la sesión.
     let (input, inputs) = mpsc::channel(8);
     let (events, mut heard) = mpsc::channel(64);
     let request = SessionRequest { resume: Some(ID.into()), ..f.request.clone() };
@@ -229,7 +216,6 @@ async fn a_dead_agent_or_daemon_is_resumed() {
         assert!(start.elapsed() < Duration::from_secs(20), "quedan procesos");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    // La unidad del muerto puede tardar algo más en desaparecer: la siguiente usa otro nombre.
     let mut f = f;
     f.request.name.push_str("-b");
     assert_eq!(f.talk(Some(ID), "lo de antes", &["cuatro"]).await, ["van 4", "fin 0"]);

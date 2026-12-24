@@ -1,8 +1,3 @@
-//! Sesiones: conversaciones con un agente que sigue vivo entre mensajes.
-//!
-//! El agente arranca con el primer mensaje. Si muere, por un fallo o al reiniciar el daemon, el
-//! siguiente mensaje reanuda su conversación. Si no se puede, otro agente recibe lo hablado.
-
 use stardust_core::{
     Conversation, DiffStat, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus,
     Update, split_text,
@@ -18,16 +13,12 @@ use super::{projects::open_repo, *};
 use crate::{store::SessionRecord, text::visible};
 
 const MAX_SESSIONS: usize = 100;
-/// Tope del resumen que recibe un agente que toma el relevo.
 const MAX_TRANSCRIPT_BYTES: usize = 48 * 1024;
-/// Ritmo al que se reenvía lo que escribe el agente.
 const FLUSH: Duration = Duration::from_millis(50);
-/// Trozo de texto que va en un mensaje.
 const MAX_BATCH_TEXT: usize = 128 * 1024;
 const COMMIT_MESSAGE: &str = "Sesión de Stardust";
 
 pub enum SessionMsg {
-    /// Comprobado el repositorio de un `OpenSession`.
     Opened {
         respond: Responder,
         project: Option<ProjectId>,
@@ -43,12 +34,10 @@ pub enum SessionMsg {
         run: u32,
         events: Vec<SessionEvent>,
     },
-    /// Guardado lo que ha cambiado el último turno: la nueva punta y su diferencia con la base.
     Saved {
         session: SessionId,
         result: Result<(String, DiffStat)>,
     },
-    /// No queda ningún proceso del agente.
     Ended {
         session: SessionId,
         run: u32,
@@ -72,15 +61,11 @@ pub struct Shipped {
 }
 
 enum AfterDelivery {
-    /// El pull request sigue abierto: la base no cambia.
     Same,
-    /// Ya está en lo fusionado, y la sesión sigue desde ahí.
     Moved,
-    /// Es otro directorio, o ninguno: el agente en marcha ya no lo ve.
     Replaced { ready: bool },
 }
 
-/// Agente en marcha.
 struct Live {
     run: u32,
     started_at: u64,
@@ -91,13 +76,9 @@ struct Live {
 struct Chat {
     record: SessionRecord,
     live: Option<Live>,
-    /// La persona ha pedido parar: el error con que acaba el turno no es un fallo.
     stopping: bool,
-    /// Guardando los cambios de un turno. Hasta que acaba, la sesión sigue ocupada.
     saving: bool,
-    /// Coste de los agentes anteriores: cada uno cuenta solo el suyo.
     past_cost_usd: f64,
-    /// Quién espera a que se cierre.
     closing: Option<Vec<Responder>>,
 }
 
@@ -149,13 +130,11 @@ impl Sessions {
         self.chats.values().filter_map(|c| c.live.as_ref()).for_each(|l| l.cancel.cancel());
     }
 
-    /// Agentes recién lanzados, cuya memoria aún no se nota en la del equipo.
     pub fn warming(&self, now: u64) -> u64 {
         let live = self.chats.values().filter_map(|c| c.live.as_ref());
         live.filter(|l| l.started_at + WARMUP_MS > now).count() as u64
     }
 
-    /// Hay algo que no se debe dejar a medias al apagar.
     pub fn busy(&self) -> bool {
         self.chats.values().any(|c| {
             c.live.is_some()
@@ -179,7 +158,6 @@ fn session_branch(id: SessionId) -> String {
     format!("{OWN}sesion-{}", id.0)
 }
 
-/// Reparte los cambios en mensajes que caben en el protocolo.
 fn batches(updates: Vec<Update>) -> Vec<Vec<Update>> {
     let (mut all, mut bytes) = (vec![vec![]], 0);
     let mut add = |update, len| {
@@ -200,14 +178,12 @@ fn batches(updates: Vec<Update>) -> Vec<Vec<Update>> {
                     rest = next;
                 }
             }
-            // Los demás ya llegan acotados.
             update => add(update, MAX_TEXT_BYTES),
         }
     }
     all
 }
 
-/// La primera línea del primer mensaje, corta.
 fn title(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or_default();
     let line = visible_line(line);
@@ -288,7 +264,6 @@ impl<B: Backend> Engine<B> {
     pub(super) fn session_msg(&mut self, msg: SessionMsg) {
         match msg {
             SessionMsg::Opened { respond, project, engine, text, result } => {
-                // Mientras se abría el repositorio pueden haberse lanzado otros o pausado.
                 let opened = result.and_then(|from| {
                     self.not_paused()?;
                     self.room_for_agent()?;
@@ -321,7 +296,6 @@ impl<B: Backend> Engine<B> {
         engine: Tool,
         text: String,
     ) -> SessionId {
-        // Si se perdió la base de datos, no reutiliza el número: borraría el trabajo de otra.
         while self.session_worktree(SessionId(self.sessions.next)).exists() {
             self.sessions.next += 1;
         }
@@ -330,7 +304,6 @@ impl<B: Backend> Engine<B> {
         let session = Session {
             id,
             title: title(&text),
-            // Puede haberse quitado mientras se abría el repositorio.
             project: project.filter(|p| self.projects.contains_key(p)),
             repo,
             base_branch,
@@ -380,7 +353,6 @@ impl<B: Backend> Engine<B> {
             SessionStatus::Working => bail!("el agente aún está trabajando"),
             SessionStatus::Delivering => bail!("se están entregando los cambios"),
         }
-        // Un agente recién muerto aún puede figurar como vivo: entonces se arranca otro.
         let sent = chat
             .live
             .as_ref()
@@ -413,7 +385,6 @@ impl<B: Backend> Engine<B> {
         chat.live = Some(Live { run, started_at: now_ms(), input, cancel: cancel.clone() });
         chat.past_cost_usd = chat.record.session.cost_usd;
         let request = SessionRequest {
-            // Con la hora, para no chocar con lo que dejara un daemon anterior.
             name: format!("sesion{}-{run}-{}", id.0, now_ms()),
             engine: chat.record.session.engine.clone(),
             repo: chat.record.session.repo.clone(),
@@ -445,7 +416,6 @@ impl<B: Backend> Engine<B> {
         self.config.data_dir.join("worktrees").join(format!("sesion-{}", id.0))
     }
 
-    /// Lo que guarda la herramienta para reanudar la conversación. Se borra al cerrar la sesión.
     fn session_state(&self, id: SessionId) -> PathBuf {
         self.config.data_dir.join("sesiones").join(id.0.to_string())
     }
@@ -456,7 +426,6 @@ impl<B: Backend> Engine<B> {
             bail!("el agente no está trabajando");
         }
         let live = chat.live.as_ref().context("el agente aún está arrancando")?;
-        // Pedirlo otra vez es que no hace caso: se cierra, y el siguiente mensaje arranca otro.
         if chat.stopping || live.input.try_send(Input::Interrupt).is_err() {
             live.cancel.cancel();
         }
@@ -464,7 +433,6 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    /// Si es el agente actual de la sesión; los avisos de uno anterior no cuentan.
     fn is_live(&self, id: SessionId, run: u32) -> bool {
         let live = self.sessions.chats.get(&id).and_then(|c| c.live.as_ref());
         live.is_some_and(|l| l.run == run)
@@ -501,7 +469,6 @@ impl<B: Backend> Engine<B> {
                     }
                     continue;
                 }
-                // Pendiente de mostrarse: ver `Usage`.
                 SessionEvent::Usage(_) => continue,
                 SessionEvent::Text(text) => match updates.last_mut() {
                     Some(Update::Text { text: all }) => {
@@ -528,7 +495,6 @@ impl<B: Backend> Engine<B> {
         self.told(id, updates);
     }
 
-    /// El agente ya no trabaja: guarda lo que haya cambiado antes de devolver el turno.
     fn end_turn(&mut self, id: SessionId, error: Option<String>) {
         let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
         if chat.record.session.status != SessionStatus::Working || chat.saving {
@@ -598,7 +564,6 @@ impl<B: Backend> Engine<B> {
         if chat.closing.is_some() {
             return self.close_now(id);
         }
-        // Si nadie lo esperaba, el siguiente mensaje arranca otro.
         let error = match result {
             Ok(()) => "El agente se ha cerrado a mitad.".to_owned(),
             Err(e) => format!("{e:#}"),
@@ -606,7 +571,6 @@ impl<B: Backend> Engine<B> {
         self.end_turn(id, Some(error));
     }
 
-    /// Aplica los cambios y los reenvía a quien esté mirando.
     fn told(&mut self, id: SessionId, updates: Vec<Update>) {
         if updates.is_empty() {
             return;
@@ -616,13 +580,11 @@ impl<B: Backend> Engine<B> {
         }
         for updates in batches(updates) {
             let chat = self.sessions.chats.get_mut(&id).expect("existe");
-            // En los mismos trozos que los clientes, para que todos acaben con lo mismo.
             for update in &updates {
                 chat.record.conversation.apply(update.clone());
             }
             self.broadcast(|| ServerMessage::Conversation { session: id, updates });
         }
-        // Lo que dice puede no volver a repetirse: si el daemon muere, se pierde poco.
         self.sessions.unsaved.insert(id);
         self.save_at.get_or_insert_with(|| Instant::now() + SOFT_SAVE_DELAY);
     }
@@ -635,7 +597,6 @@ impl<B: Backend> Engine<B> {
         self.urgent = true;
     }
 
-    /// Las guardadas antes de que la sesión dijera dónde trabaja.
     pub(super) fn place_sessions(&mut self) {
         for id in self.sessions.chats.keys().copied().collect::<Vec<_>>() {
             let worktree = self.session_worktree(id);
@@ -644,7 +605,6 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    /// Las de proyectos que ya no existen pasan a ser independientes.
     pub(super) fn release_sessions(&mut self) {
         let orphan = |c: &&mut Chat| {
             c.record.session.project.is_some_and(|p| !self.projects.contains_key(&p))
@@ -689,7 +649,6 @@ impl<B: Backend> Engine<B> {
             if commit != seen {
                 bail!("los cambios ya no son los que has visto: revísalos otra vez");
             }
-            // Con el commit, para poder abrir otro si la sesión sigue después.
             let branch = format!("{}-{}", session_branch(id), commit.get(..8).unwrap_or(&commit));
             Ok(Shipment {
                 target: session_target(&c.record.session),
@@ -719,7 +678,6 @@ impl<B: Backend> Engine<B> {
                 if delivery == Delivery::PullRequest {
                     return Ok(Shipped { what, worktree: AfterDelivery::Same });
                 }
-                // Sigue desde lo fusionado: si no, los siguientes cambios incluirían estos.
                 let place = |path: &Path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
                 let before = place(&path);
                 let branch = session_branch(id);
@@ -776,7 +734,6 @@ impl<B: Backend> Engine<B> {
         };
         self.session_changed(id);
         respond.send(reply);
-        // Se pidió cerrarla mientras tanto.
         if self.sessions.chats[&id].closing.is_some() {
             self.close_now(id);
         }
@@ -795,7 +752,6 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    /// Primero muere el agente y acaba de guardarse el turno; quien termine el último vuelve aquí.
     fn close_now(&mut self, id: SessionId) {
         let chat = &self.sessions.chats[&id];
         match &chat.live {
@@ -844,7 +800,6 @@ impl<B: Backend> Engine<B> {
     }
 }
 
-/// Lo que necesita la tarea que acompaña a un agente.
 struct Agent {
     session: SessionId,
     run: u32,
@@ -879,7 +834,6 @@ impl Agent {
         let listen = async {
             while let Some(first) = heard.recv().await {
                 let mut events = vec![first];
-                // Lo que escribe llega a trozos: se agrupa para no repintar con cada palabra.
                 let limit = Instant::now() + FLUSH;
                 while !matches!(events.last(), Some(SessionEvent::TurnEnded { .. }))
                     && events.len() < 256

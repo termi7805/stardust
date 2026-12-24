@@ -1,5 +1,3 @@
-//! Lo que recibe cada agente. Todo texto producido por otros procesos va en bloques marcados.
-
 use std::{
     collections::HashSet,
     fmt::Write,
@@ -10,20 +8,16 @@ use stardust_core::{Node, NodeId, NodeKind, Role, Workflow};
 
 use crate::text::{clip, clip_start, visible};
 
-/// Con el prompt y las directivas, el total cabe en los 128 KiB que Linux admite en un solo
-/// argumento, que es como algunas herramientas reciben el prompt.
 const MAX_PROMPT_BYTES: usize = 112 * 1024;
 const MAX_CONTEXT_BYTES: usize = 48 * 1024;
 const MIN_CONTEXT_BYTES: usize = 12 * 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 
-/// Un agente que analiza o revisa: lo que cambie en el worktree se descarta.
 pub fn is_read_only(node: &Node) -> bool {
     matches!(node.spec.kind, NodeKind::Agent { .. })
         && matches!(node.spec.role, Role::Planner | Role::Verifier)
 }
 
-/// Antecesores, del más cercano al más lejano.
 pub fn ancestors<'a>(wf: &'a Workflow, id: &NodeId) -> Vec<&'a Node> {
     let mut found: Vec<&Node> = vec![];
     let mut seen = HashSet::from([id.clone()]);
@@ -42,7 +36,6 @@ pub fn ancestors<'a>(wf: &'a Workflow, id: &NodeId) -> Vec<&'a Node> {
     found
 }
 
-/// Marca que un agente no puede adivinar, y por tanto no puede cerrar el bloque antes de tiempo.
 fn new_mark() -> String {
     format!("datos-{:016x}", RandomState::new().build_hasher().finish())
 }
@@ -57,7 +50,6 @@ fn warn(out: &mut String, mark: &str) {
 
 pub fn build(wf: &Workflow, node: &Node, prompt: &str, asked: &[Vec<String>]) -> String {
     let mark = new_mark();
-    // También lo que escribe la persona: puede venir pegado de una issue con texto oculto.
     let mut out = visible(&prompt.replace("\r\n", "\n"));
     if !node.directives.is_empty() {
         out.push_str("\n\n## Instrucciones de la persona responsable\n");
@@ -83,8 +75,6 @@ pub fn build(wf: &Workflow, node: &Node, prompt: &str, asked: &[Vec<String>]) ->
     out + &context
 }
 
-/// Resúmenes de todos los agentes antecesores y de lo que precede directamente al nodo. Los más
-/// cercanos se quedan con más espacio; se muestran en el orden en que ocurrieron.
 fn context(wf: &Workflow, node: &Node, mark: &str, used: usize) -> String {
     let direct: HashSet<_> = wf.upstream(&node.spec.id).map(|n| &n.spec.id).collect();
     let relevant: Vec<_> = ancestors(wf, &node.spec.id)
@@ -92,7 +82,6 @@ fn context(wf: &Workflow, node: &Node, mark: &str, used: usize) -> String {
         .filter(|n| !n.summary.is_empty())
         .filter(|n| match n.spec.kind {
             NodeKind::Agent { .. } => true,
-            // Su resumen cuenta qué hubo que corregir.
             NodeKind::Command { fix: Some(_), .. } => true,
             _ => direct.contains(&n.spec.id),
         })
@@ -113,7 +102,6 @@ fn context(wf: &Workflow, node: &Node, mark: &str, used: usize) -> String {
     format!("\n## Resultados de las fases anteriores\n{}", blocks.concat())
 }
 
-/// Encargo de un agente que corrige lo que hace fallar `run`.
 pub fn fix(wf: &Workflow, node: &Node, run: &str) -> FixPrompt {
     let mark = new_mark();
     let mut head = format!(
@@ -148,8 +136,6 @@ impl FixPrompt {
     }
 }
 
-/// La tarea no figura en el dominio: se toma del agente antecesor más cercano, que en la
-/// plantilla de job la lleva tras «Tarea:». En otros workflows sirve su prompt entero.
 fn task<'a>(wf: &'a Workflow, node: &Node) -> Option<&'a str> {
     ancestors(wf, &node.spec.id).into_iter().find_map(|n| match &n.spec.kind {
         NodeKind::Agent { prompt, .. } => {
@@ -169,7 +155,6 @@ mod tests {
         s.try_into().unwrap()
     }
 
-    /// Job con todo terminado hasta `last`, incluido.
     fn job(last: &str, summary: impl Fn(&str) -> String) -> Workflow {
         let spec = Job {
             name: "Demo".into(),

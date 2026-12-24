@@ -1,5 +1,3 @@
-//! Arranque de `stardustd` cuando no hay ninguno escuchando.
-
 use std::{
     env,
     fs::File,
@@ -11,15 +9,11 @@ use std::{
 
 use rustix::fs::{MemfdFlags, memfd_create};
 
-/// Además de `XDG_*`. El agente de SSH es para subir la rama de un pull request; el sandbox no lo
-/// recibe.
 const ENVIRONMENT: [&str; 6] =
     ["HOME", "PATH", "USER", "LANG", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"];
 
-/// Lanza el daemon que acompaña a este ejecutable, nunca el que haya en el `PATH`.
 #[derive(Default)]
 pub struct Launcher {
-    /// Con lo que escribe en stderr, para explicar por qué no arranca.
     child: Option<(Child, File)>,
 }
 
@@ -27,12 +21,10 @@ impl Launcher {
     pub fn launch(&mut self) -> Result<(), String> {
         if let Some((child, errors)) = &mut self.child {
             match child.try_wait() {
-                Ok(None) => return Ok(()), // Aún está arrancando.
-                // Se apagó porque se le pidió: se arranca otro sin más.
+                Ok(None) => return Ok(()),
                 Ok(Some(status)) if status.success() => self.child = None,
                 Ok(Some(status)) => {
                     let reason = first_line(errors);
-                    // Se avisa una vez; el siguiente intento lo vuelve a lanzar.
                     self.child = None;
                     return Err(format!(
                         "stardustd se ha cerrado al arrancar ({status}): {reason}"
@@ -63,10 +55,7 @@ fn first_line(errors: &File) -> String {
     text.lines().next().unwrap_or("sin más detalles").to_owned()
 }
 
-/// Orden que sobrevive a esta ventana y no recibe nada de ella: ni la terminal, ni sus archivos
-/// abiertos, ni las claves que pueda haber en su entorno.
 fn detached(path: &Path) -> Command {
-    // Biblioteca estándar y GPUI ya abren casi todo con CLOEXEC; esto cubre el resto.
     close_fds::set_fds_cloexec_threadsafe(3, &[]);
     let kept = env::vars_os().filter(|(name, _)| {
         name.to_str().is_some_and(|n| ENVIRONMENT.contains(&n) || n.starts_with("XDG_"))
@@ -82,10 +71,7 @@ fn detached(path: &Path) -> Command {
     command
 }
 
-/// Abre una terminal para iniciar (`login`) o cerrar (`logout`) la sesión de un agente. Lo hace su programa oficial: aquí
-/// no se ve nada de lo que se escriba.
 pub fn account(order: &'static str, tool: &'static str) -> Result<(), String> {
-    // Que se pueda leer cómo ha acabado antes de que se cierre la ventana.
     const SCRIPT: &str = r#""$0" "$1" "$2"; printf '\nPulsa Intro para cerrar. '; read -r _"#;
     let stardust = beside("stardust")?;
     for (terminal, run) in [
@@ -113,7 +99,6 @@ fn daemon_path() -> Result<PathBuf, String> {
     beside("stardustd")
 }
 
-/// Un programa instalado junto a este.
 fn beside(name: &str) -> Result<PathBuf, String> {
     let exe = env::current_exe().map_err(|e| format!("no se localiza el ejecutable: {e}"))?;
     let path = exe.with_file_name(name);
@@ -128,7 +113,6 @@ mod tests {
 
     #[test]
     fn the_daemon_inherits_neither_files_nor_secrets() {
-        // Sin CLOEXEC, como podría dejarlo una biblioteca en C.
         let (reader, _writer) = rustix::pipe::pipe().unwrap();
         let pipe = format!("/proc/self/fd/{}", reader.as_raw_fd());
         let pipe = std::fs::read_link(pipe).unwrap().display().to_string();
@@ -137,7 +121,6 @@ mod tests {
         let output = String::from_utf8(output.stdout).unwrap();
         let (files, vars) = output.split_once("---\n").unwrap();
         assert!(files.contains("/dev/null") && !files.contains(&pipe), "{files}");
-        // Cargo define muchas variables en los tests; ninguna debe pasar.
         assert!(env::vars().any(|(name, _)| name.starts_with("CARGO")));
         for name in vars.lines().filter_map(|l| Some(l.split_once('=')?.0)) {
             let own = ["PWD", "OLDPWD", "SHLVL", "_"].contains(&name);

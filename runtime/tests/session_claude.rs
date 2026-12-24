@@ -1,5 +1,3 @@
-//! Reanudar sesiones de Claude Code en el sandbox real, con un Claude simulado.
-
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -22,9 +20,6 @@ use tokio_util::sync::CancellationToken;
 const ID: &str = "20ae039a-cb6a-409e-9d70-ef825d042228";
 const OTHER: &str = "11111111-2222-3333-4444-555555555555";
 
-/// Guarda cada mensaje en su conversación y contesta con cuántos lleva. Con `muere` se mata a
-/// mitad de respuesta; con `caducado` falla como si no valiera la sesión. Como el real, al
-/// despedirse apunta lo gastado, y al reanudar lo suma.
 const FAKE: &str = r#"#!/bin/sh
 id=NUEVO; resume=
 for arg; do case "$arg" in
@@ -85,13 +80,11 @@ impl Fixture {
         let name = format!("test-claude-{}", name.trim_start_matches('.'));
 
         let mut tools = Tools::detect().unwrap();
-        // Ni los agentes ni las credenciales reales intervienen en las pruebas.
         let fake = |name: &str| Program { path: base.join(name) };
         tools.claude = fake("claude-falso");
         (tools.codex, tools.opencode, tools.antigravity) = (fake("no"), fake("no"), fake("no"));
         tools.runtime_dir = base.join("run");
         fs::create_dir(&tools.runtime_dir).unwrap();
-        // Una duración única, para buscar desde fuera lo que quede vivo.
         let mark = format!("98{}.{}", std::process::id(), base.as_os_str().len());
         fs::write(&tools.claude.path, FAKE.replace("NUEVO", ID).replace("MARCA", &mark)).unwrap();
         fs::set_permissions(&tools.claude.path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -123,7 +116,6 @@ impl Fixture {
         SessionRequest { resume: Some(id.into()), history, ..self.request.clone() }
     }
 
-    /// Envía los mensajes, cada uno al acabar el turno anterior, y devuelve lo que cuenta el agente.
     async fn talk(
         &self,
         request: SessionRequest,
@@ -200,13 +192,11 @@ async fn a_dead_agent_continues_its_conversation() {
     assert_eq!(texts(&events), ["1", "2", "3"]);
     assert_eq!(costs(&events), [1., 2.]);
 
-    // Lo mataron sin apuntar lo gastado: el siguiente empieza de cero.
     let (result, events) = f.talk(f.resuming(ID), &["cuatro"]).await;
     result.unwrap();
     assert_eq!((texts(&events), costs(&events)), (vec!["4"], vec![1.]));
     assert!(!events.contains(&SessionEvent::Relayed));
 
-    // Se despidió: su total incluye lo anterior, pero aquí solo cuenta lo nuevo.
     let (result, events) = f.talk(f.resuming(ID), &["cinco", "seis"]).await;
     result.unwrap();
     assert_eq!((texts(&events), costs(&events)), (vec!["5", "6"], vec![1., 2.]));

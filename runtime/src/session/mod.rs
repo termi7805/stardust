@@ -1,9 +1,3 @@
-//! Sesión interactiva con un agente en su sandbox. Según la herramienta, un proceso atiende todos
-//! los mensajes o cada mensaje arranca el suyo, que continúa la conversación guardada.
-//!
-//! Lo que la herramienta guarda para reanudar vive en una carpeta privada de la sesión. Si no se
-//! puede reanudar, empieza otro agente que recibe lo hablado como texto.
-
 use std::{
     fs::DirBuilder,
     os::unix::fs::DirBuilderExt,
@@ -35,23 +29,17 @@ mod opencode;
 
 const MAX_JSON_LINE: usize = 1024 * 1024;
 const MAX_ERROR: usize = 2000;
-/// Lo más reciente de lo hablado que recibe quien toma el relevo.
 const MAX_HISTORY: usize = 48 * 1024;
-/// Aunque nadie la cierre. La conversación sigue con el siguiente mensaje.
 const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct SessionRequest {
-    /// Da nombre a la unidad de systemd: `[a-z0-9-]`.
     pub name: String,
     pub engine: Engine,
     pub repo: PathBuf,
     pub worktree: PathBuf,
-    /// Carpeta privada de la sesión, que se conserva entre agentes.
     pub state: PathBuf,
-    /// Conversación de la herramienta que se continúa.
     pub resume: Option<String>,
-    /// Lo hablado hasta ahora, por si no se puede reanudar.
     pub history: String,
     pub limits: Limits,
 }
@@ -59,78 +47,46 @@ pub struct SessionRequest {
 #[derive(Clone, Debug)]
 pub enum Input {
     Message(String),
-    /// Corta el turno en curso; la conversación sigue.
     Interrupt,
 }
 
-/// Lo que cuenta el agente. El texto llega limpio, pero no es de confianza.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
-    /// Identificador con el que la herramienta puede reanudar esta conversación.
-    Started {
-        id: String,
-    },
-    /// No se ha podido reanudar: sigue un agente nuevo, que conoce lo hablado.
+    Started { id: String },
     Relayed,
     Model(String),
-    /// Trozo de respuesta, según se escribe.
     Text(String),
-    Step {
-        id: String,
-        tool: String,
-        detail: String,
-    },
-    StepEnded {
-        id: String,
-        failed: bool,
-    },
-    /// Lo que cuenta de lo gastado en la cuenta. Sustituye a lo anterior.
+    Step { id: String, tool: String, detail: String },
+    StepEnded { id: String, failed: bool },
     Usage(Usage),
-    /// El agente espera a la persona. `cost_usd` es el total de la sesión.
-    TurnEnded {
-        cost_usd: f64,
-        error: Option<String>,
-    },
+    TurnEnded { cost_usd: f64, error: Option<String> },
 }
 
-/// Lo que cambia de una herramienta a otra.
 trait Provider: Send {
-    /// Carpetas donde guarda las conversaciones: en lo que se conserva de la sesión y en `$HOME`.
-    /// No deben contener credenciales.
     fn kept(&self) -> &'static [(&'static str, &'static str)];
 
-    /// Un proceso atiende todos los mensajes; si no, cada mensaje arranca uno.
     fn stays(&self) -> bool;
 
-    /// Prepara la herramienta para empezar una conversación o continuar `resume`. No se usa el
-    /// `input` que devuelva.
     fn launch(&self, tools: &Tools, engine: &Engine, resume: Option<&str>) -> Result<Launch>;
 
-    /// Lo que se escribe en su entrada para enviarle un mensaje.
     fn message(&mut self, text: &str) -> String;
 
-    /// Lo que se escribe para cortar el turno. Sin nada que escribir, se mata el proceso.
     fn interrupt(&mut self) -> Option<String> {
         None
     }
 
-    /// Traduce un evento. El coste de `TurnEnded` es el del proceso hasta entonces.
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent>;
 
-    /// Si este error al reanudar significa que la conversación guardada ya no sirve.
     fn lost(&self, error: &str) -> bool;
 
-    /// Al reanudar, cuánto se espera a que dé señales antes de darla por perdida.
     fn start_limit(&self) -> Option<Duration> {
         None
     }
 
-    /// Si lo que ha escrito hasta ahora vale como señal para `start_limit`.
     fn moving(&self) -> bool {
         true
     }
 
-    /// Con más guardado que esto no se intenta reanudar.
     fn max_kept_mb(&self) -> u64 {
         512
     }
@@ -145,7 +101,6 @@ fn provider(backend: Backend) -> Box<dyn Provider> {
     }
 }
 
-/// Qué herramientas admiten sesiones.
 pub fn supports(backend: Backend) -> bool {
     match backend {
         Backend::Claude => claude::READY,
@@ -155,15 +110,12 @@ pub fn supports(backend: Backend) -> bool {
     }
 }
 
-/// Lo elige el agente y acaba en los argumentos del siguiente.
 fn valid_id(id: &str) -> bool {
     (1..=100).contains(&id.len())
         && !id.starts_with('-')
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// Mantiene la conversación hasta que se cierre `input`, se cancele o termine el agente. Al volver
-/// no queda ningún proceso.
 pub async fn run(
     request: SessionRequest,
     input: mpsc::Receiver<Input>,
@@ -173,7 +125,6 @@ pub async fn run(
     run_with(&Tools::detect()?, request, input, events, cancel).await
 }
 
-/// Como [`run`], con los programas indicados.
 pub async fn run_with(
     tools: &Tools,
     request: SessionRequest,
@@ -189,15 +140,10 @@ pub async fn run_with(
     Talk { tools, request, provider, input, events, cancel, cost_usd: 0., speaking }.run().await
 }
 
-/// Cómo acaba un proceso.
 enum End {
-    /// Por sí mismo, o porque se cerró la entrada.
     Exited { error: Option<String> },
-    /// Se ha matado para cortar el turno.
     Interrupted,
-    /// No ha podido reanudar la conversación.
     Lost,
-    /// Se cancela, o ya nadie escucha.
     Closed,
 }
 
@@ -208,9 +154,7 @@ struct Talk<'a> {
     input: mpsc::Receiver<Input>,
     events: mpsc::Sender<SessionEvent>,
     cancel: CancellationToken,
-    /// Lo gastado por los procesos anteriores.
     cost_usd: f64,
-    /// Lo último de `request.history` es texto del agente, que puede seguir.
     speaking: bool,
 }
 
@@ -264,7 +208,6 @@ impl Talk<'_> {
                 End::Exited { error } => error,
                 End::Interrupted => Some("turno interrumpido".into()),
             };
-            // Con el proceso muerto ya no cambia nada en el worktree.
             let ended = SessionEvent::TurnEnded { cost_usd: self.cost_usd, error };
             if self.events.send(ended).await.is_err() {
                 return Ok(());
@@ -273,12 +216,10 @@ impl Talk<'_> {
         Ok(())
     }
 
-    /// Apunta un mensaje de la persona, por si otro agente tiene que tomar el relevo.
     fn asked(&mut self, text: &str) {
         self.note(&format!("Persona: {text}\n\n"));
     }
 
-    /// Apunta lo que hace el agente.
     fn answered(&mut self, event: &SessionEvent) {
         match event {
             SessionEvent::Text(text) if self.speaking => self.remember(text),
@@ -329,7 +270,6 @@ impl Talk<'_> {
         let path = tools.program(request.engine.backend).path.canonicalize()?;
         sandbox.agent(&path, &launch)?;
         for (folder, target) in provider.kept() {
-            // El agente solo escribe dentro de lo montado: no puede desviar esta ruta.
             let own = request.state.join(folder);
             DirBuilder::new()
                 .recursive(true)
@@ -349,7 +289,6 @@ impl Talk<'_> {
             >> 20
     }
 
-    /// Borra lo guardado, para que el siguiente agente empiece de cero.
     fn forget(&self) -> Result<()> {
         match std::fs::remove_dir_all(&self.request.state) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -359,7 +298,6 @@ impl Talk<'_> {
         }
     }
 
-    /// Conversa con un proceso hasta que acabe. Deja en `resume` cómo continuarla.
     async fn attend(
         &mut self,
         running: &mut Running,
@@ -371,15 +309,13 @@ impl Talk<'_> {
         let mut stdout = running.child.stdout.take().expect("stdout es una tubería");
         let mut stderr = running.child.stderr.take().expect("stderr es una tubería");
 
-        // Escribe aparte: si el agente no lee, no debe dejar de leerse lo que él escribe.
         let (say, mut said) = mpsc::unbounded_channel::<String>();
         let _ = say.send(self.provider.message(prompt));
-        // Cerrar la entrada es la forma de despedirse.
         let mut say = stays.then_some(say);
         let write = async move {
             while let Some(text) = said.recv().await {
                 if stdin.write_all(text.as_bytes()).await.is_err() {
-                    return; // Ha terminado: el motivo está en su salida.
+                    return;
                 }
             }
         };
@@ -395,7 +331,6 @@ impl Talk<'_> {
         let (mut writing, mut listening) = (true, true);
         let mut tail = None;
 
-        // Reanudando y sin haber dicho nada: un error aún puede ser que no hay conversación.
         let mut resuming = resume.is_some();
         let limit = self.provider.start_limit().filter(|_| resuming);
         let deadline = tokio::time::sleep(limit.unwrap_or(MAX_LIFE));
@@ -430,7 +365,6 @@ impl Talk<'_> {
                                 let _ = say.send(text);
                             }
                             _ => {
-                                // Los pasos que ya había terminado se han pagado.
                                 self.cost_usd += ended.map_or(0., |(cost_usd, _)| cost_usd);
                                 return Ok(End::Interrupted);
                             }
@@ -512,7 +446,6 @@ impl Talk<'_> {
     }
 }
 
-/// Bytes que ocupa una carpeta, sin seguir enlaces.
 fn size(path: &Path) -> u64 {
     let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
     entries

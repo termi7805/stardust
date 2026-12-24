@@ -1,6 +1,3 @@
-//! Sesiones de Antigravity en el sandbox real. `agy` se sustituye por un script que guarda las
-//! conversaciones donde él; la última prueba usa el de verdad contra una API simulada.
-
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -22,7 +19,6 @@ use tokio_util::sync::CancellationToken;
 
 const TOKEN: &str = "TOKEN-INVENTADO";
 
-/// Contesta con el PID, los mensajes guardados y si ha recibido lo hablado.
 const AGENT: &str = r#"
 kept=$HOME/.gemini/antigravity-cli/conversations
 id=
@@ -75,7 +71,6 @@ impl Fixture {
         let head = git.head_of("main").await.unwrap();
         let worktree = git.prepare(&base.join("wt"), "sd/n", &[head]).await.unwrap().path;
         let mut tools = Tools::detect().unwrap();
-        // Ni el programa ni las credenciales reales intervienen.
         let fake = |name: &str| Program { path: base.join(name) };
         tools.claude = fake("claude");
         tools.codex = fake("codex");
@@ -112,7 +107,6 @@ impl Fixture {
         self.request.state.join(".gemini/antigravity-cli/conversations")
     }
 
-    /// Lo guardado no lleva credenciales y no queda ningún proceso.
     fn assert_clean(&self) {
         for entry in fs::read_dir(self.kept()).unwrap() {
             let content = fs::read(entry.unwrap().path()).unwrap();
@@ -141,7 +135,6 @@ impl Chat {
         self.input.send(Input::Message(text.into())).await.unwrap();
     }
 
-    /// Espera texto o el fin del turno. Vacío si el agente ha terminado.
     async fn next(&mut self) -> Option<Result<String, Option<String>>> {
         loop {
             match self.heard.recv().await? {
@@ -158,7 +151,6 @@ impl Chat {
         self.next().await.unwrap().unwrap()
     }
 
-    /// Un turno entero, que acaba bien.
     async fn turn(&mut self, text: &str) -> String {
         self.say(text).await;
         let mut answer = String::new();
@@ -179,7 +171,6 @@ impl Chat {
     }
 }
 
-/// Habla con un agente hasta que acabe `talk`.
 async fn with<T>(
     f: &Fixture,
     request: SessionRequest,
@@ -225,7 +216,6 @@ async fn a_dead_agent_continues_its_conversation() {
     .await;
     result.unwrap();
 
-    // Un límite de uso no es motivo para olvidarla.
     fs::write(request.worktree.join("limite"), "").unwrap();
     let (result, ()) = with(&f, request.clone(), async |chat| {
         chat.say("cinco").await;
@@ -237,7 +227,6 @@ async fn a_dead_agent_continues_its_conversation() {
     assert!(result.is_err());
     fs::remove_file(request.worktree.join("limite")).unwrap();
 
-    // Sin lo guardado, otro agente recibe lo hablado.
     fs::remove_dir_all(f.kept()).unwrap();
     let (result, ()) = with(&f, request.clone(), async |chat| {
         let answer = chat.turn("seis").await;
@@ -260,7 +249,6 @@ async fn interrupting_kills_it_and_the_next_message_resumes() {
         assert!(first.ends_with(" 1 no") && second.ends_with(" 2 no"), "{first} {second}");
         assert!(!chat.relayed);
 
-        // Si entre medias se pierde, el relevo conoce también lo hablado con estos agentes.
         chat.say("ESPERA").await;
         chat.text().await;
         chat.interrupt().await;
@@ -290,7 +278,6 @@ async fn getting_stuck_while_resuming_ends_in_a_relay() {
     let request = SessionRequest { resume: id, history, ..f.request.clone() };
     let (result, ()) = with(&f, request, async |chat| {
         chat.say("dos").await;
-        // Ha llegado `init`, que no basta como señal de vida.
         assert_eq!(chat.heard.recv().await, Some(SessionEvent::Model("m".into())));
         let started = Instant::now();
         while stuck.exists() {
@@ -308,13 +295,11 @@ async fn getting_stuck_while_resuming_ends_in_a_relay() {
     result.unwrap();
 }
 
-/// `agy` de verdad, con una clave inventada y sin más salida que la API simulada. Necesita python3.
 #[tokio::test]
 #[ignore = "necesita agy instalado"]
 async fn the_real_program_resumes() {
     let real = Tools::detect().unwrap().antigravity.path.canonicalize().unwrap();
     let mock = include_str!("fixtures/sessions/antigravity/mock.py");
-    // Los proxies apuntan a un puerto cerrado: nada sale a Internet.
     let script = format!(
         r#"cat > /tmp/mock.py <<'FIN'
 {mock}
@@ -350,7 +335,6 @@ exec {} '--settings={{"modelProvider":"gemini"}}' "$@""#,
     .await;
     result.unwrap();
 
-    // Con lo guardado dañado, releva.
     for entry in fs::read_dir(f.kept()).unwrap() {
         fs::write(entry.unwrap().path(), "dañado").unwrap();
     }

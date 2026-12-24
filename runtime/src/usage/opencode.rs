@@ -1,5 +1,3 @@
-//! Lo que cuenta OpenCode de su cuenta.
-
 use anyhow::Result;
 use stardust_core::Usage;
 

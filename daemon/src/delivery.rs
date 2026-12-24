@@ -1,5 +1,3 @@
-//! Lo que se publica en GitHub tras la aprobación.
-
 use std::fmt::Write;
 
 use stardust_core::{Node, NodeId, NodeKind, Role, Workflow, WorkflowId};
@@ -11,7 +9,6 @@ use crate::{
 
 const MAX_SECTION_BYTES: usize = 12 * 1024;
 
-/// Rama remota: `stardust/wf-3-arregla-el-login`.
 pub fn branch(id: WorkflowId, name: &str) -> String {
     let mut slug = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
@@ -37,7 +34,6 @@ pub fn branch(id: WorkflowId, name: &str) -> String {
     format!("stardust/wf-{}-{}", id.0, if slug.is_empty() { "job" } else { slug })
 }
 
-/// Sin escapar: GitHub no interpreta Markdown ni entidades en los títulos.
 pub fn title(wf: &Workflow) -> String {
     visible_line(&wf.spec.name)
 }
@@ -56,7 +52,6 @@ pub fn body(wf: &Workflow, gate: &NodeId) -> String {
     let mut checks = String::new();
     for n in &phases {
         if let NodeKind::Command { run, .. } = &n.spec.kind {
-            // Como bloque sangrado: la orden no puede cerrar el formato ni mencionar a nadie.
             let run = clip(&visible(run), 1000).replace('\n', "\n      ");
             let name = inert(&visible_line(&n.spec.name));
             let _ = write!(checks, "\n- {name}: superada\n\n      {run}\n");
@@ -77,10 +72,6 @@ pub fn body(wf: &Workflow, gate: &NodeId) -> String {
     out
 }
 
-/// Texto de agentes sin HTML oculto a quien revise ni entidades: GitHub las decodifica antes de
-/// buscar menciones y «fixes #1», así que `&commat;ana` avisaría a alguien. Las menciones y
-/// cierres escritos tal cual los desactiva `stardust_runtime::github`, el último en tocar el texto:
-/// un carácter invisible puesto aquí lo haría visible.
 fn inert(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (i, c) in text.char_indices() {
@@ -93,8 +84,6 @@ fn inert(text: &str) -> String {
     out
 }
 
-/// Lo que sigue a `&` forma una entidad. `&self` o `a && b` se quedan como están: dentro de código
-/// GitHub mostraría el escape.
 fn starts_entity(rest: &str) -> bool {
     let name = rest.strip_prefix('#').unwrap_or(rest);
     let end = name.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(name.len());

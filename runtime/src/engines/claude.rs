@@ -1,5 +1,3 @@
-//! Claude Code en modo no interactivo.
-
 use anyhow::Result;
 use serde_json::Value;
 use stardust_core::Backend;
@@ -7,8 +5,6 @@ use stardust_core::Backend;
 use super::{Launch, Parser, Progress, enter, sum};
 use crate::{sandbox::Tools, text};
 
-/// El sandbox es la barrera, así que Claude no pregunta. Sin MCP: ni los del repositorio ni los
-/// conectores de la cuenta, que darían acceso a datos del usuario ajenos a la tarea.
 pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch> {
     let mut args: Vec<String> = [
         "--print",
@@ -38,12 +34,10 @@ pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch
     enter(tools, Backend::Claude, launch)
 }
 
-/// Sin las lecturas de caché, que repiten el contexto en cada turno e inflarían el total.
 fn tokens(usage: &Value) -> u64 {
     sum(usage, &["input_tokens", "output_tokens", "cache_creation_input_tokens"])
 }
 
-/// `content` es un texto o una lista de bloques.
 fn content_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
@@ -56,7 +50,6 @@ fn content_text(content: &Value) -> String {
 
 #[derive(Default)]
 pub struct Events {
-    /// Tokens de los mensajes terminados y del que está en curso.
     done: u64,
     current: (String, u64),
 }
@@ -94,7 +87,6 @@ impl Events {
                 _ => {}
             }
         }
-        // Cada bloque de un mismo mensaje repite su `usage`.
         let count = tokens(&message["usage"]);
         if count > 0 {
             let id = text::one_line(message["id"].as_str().unwrap_or_default(), 100);

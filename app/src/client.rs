@@ -1,6 +1,3 @@
-//! Conexión con `stardustd`. Todo el E/S va en hilos propios: la UI solo encola peticiones y
-//! recibe mensajes por un canal acotado.
-
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -21,24 +18,19 @@ use std::{
 use async_channel::{Receiver, Sender};
 use stardust_core::protocol::{Command, MAX_LINE_BYTES, Request, ServerMessage, VERSION};
 
-/// La suscripción la envía el propio cliente; el modelo numera desde 1.
 pub const SUBSCRIBE_ID: u64 = 0;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_RETRY: Duration = Duration::from_millis(250);
 const MAX_RETRY: Duration = Duration::from_secs(10);
-/// Cada cuánto mira, mientras espera, si han pedido reiniciar el daemon.
 const STEP: Duration = Duration::from_millis(100);
-/// Si la UI o el daemon se atascan, se para aquí en vez de acumular memoria.
 const QUEUE: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Connecting,
     Online,
-    /// Con el motivo, para mostrarlo.
     Offline(String),
-    /// El daemon es de otra versión: hay que reiniciarlo con [`Link::restart`].
     Outdated,
 }
 
@@ -49,7 +41,6 @@ pub enum Incoming {
     Message(ServerMessage),
 }
 
-/// Extremo de envío. Sobrevive a las reconexiones; sin conexión, enviar falla al momento.
 #[derive(Clone, Default)]
 pub struct Link {
     queue: Arc<Mutex<Option<SyncSender<Vec<u8>>>>>,
@@ -68,8 +59,6 @@ impl Link {
         queue.try_send(line).map_err(|_| "stardustd no responde".into())
     }
 
-    /// Pide apagar el daemon de otra versión; al faltar, se arranca el de esta. Con el de la misma
-    /// versión basta con enviar `Shutdown`.
     pub fn restart(&self) {
         self.restart.store(true, Ordering::Relaxed);
     }
@@ -87,8 +76,6 @@ impl Link {
     }
 }
 
-/// Mantiene la conexión hasta que se suelte el receptor. `launch` arranca el daemon y se llama
-/// solo si no hay ninguno escuchando.
 pub fn start(
     socket: impl AsRef<Path> + Send + 'static,
     launch: impl FnMut() -> Result<(), String> + Send + 'static,
@@ -105,7 +92,6 @@ pub fn start(
 
 struct Failure {
     reason: String,
-    /// No hay nadie escuchando: tiene sentido arrancar el daemon.
     absent: bool,
     was_online: bool,
     status: Option<Status>,
@@ -163,7 +149,6 @@ fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
                 break;
             }
         }
-        // También despierta al lector si lo que falló fue la escritura.
         let _ = stream.shutdown(std::net::Shutdown::Both);
     });
     link.set(Some(queue));
@@ -225,7 +210,6 @@ fn connect(socket: &Path, link: &Link) -> Result<(BufReader<UnixStream>, UnixStr
     let writer = stream.try_clone().map_err(io_failure)?;
     let mut reader = BufReader::new(stream);
     match read_message(&mut reader, &mut vec![]) {
-        // Una petición de reinicio vieja no debe apagar luego otro daemon.
         Ok(ServerMessage::Hello { version: VERSION }) => {
             link.restart.store(false, Ordering::Relaxed);
         }
@@ -245,7 +229,6 @@ fn connect(socket: &Path, link: &Link) -> Result<(BufReader<UnixStream>, UnixStr
     Ok((reader, writer))
 }
 
-/// Apaga un daemon de otra versión, que solo tiene que entender esta orden, y espera a que cierre.
 fn shut_down(mut reader: BufReader<UnixStream>, mut writer: UnixStream) -> io::Result<()> {
     let request = Request { id: SUBSCRIBE_ID, command: Command::Shutdown };
     let mut line = serde_json::to_vec(&request)?;
@@ -273,7 +256,6 @@ fn describe(e: &io::Error) -> String {
 fn read_message(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<ServerMessage> {
     line.clear();
     line.shrink_to(64 * 1024);
-    // El salto de línea no cuenta para el límite.
     reader.take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', line)?;
     if line.is_empty() {
         return Err(io::ErrorKind::UnexpectedEof.into());
@@ -303,7 +285,6 @@ mod tests {
     const SYSTEM: System =
         System { running: true, running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
 
-    /// Directorio de ejecución temporal con el socket donde lo espera el protocolo.
     fn socket() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = socket_path(dir.path());

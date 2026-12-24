@@ -1,5 +1,3 @@
-//! Ventana: barra superior, zona central, paneles, barra de estado y capas emergentes.
-
 use std::time::Duration;
 
 use gpui::{
@@ -32,7 +30,6 @@ use crate::{
     theme::*,
 };
 
-/// Marco que se ve alrededor de la hoja central.
 const FRAME: f32 = 8.;
 
 pub struct Root {
@@ -48,7 +45,6 @@ pub struct Root {
     dock: Entity<Dock>,
     session: Entity<SessionView>,
     project: Entity<ProjectView>,
-    /// Se conserva al salir: volver no pierde lo escrito.
     settings: Entity<SettingsView>,
     start: Entity<SessionStart>,
     palette: Option<(Entity<Palette>, Subscription)>,
@@ -67,11 +63,9 @@ impl Root {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        // Al desaparecer un botón enfocado, los atajos deben seguir funcionando.
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
             let focus = this.focus.clone();
             window.focus(&focus, cx);
-            // GPUI no repinta por esto, y sin repintar no avisaría de la siguiente pérdida.
             window.defer(cx, |window, _| window.refresh());
         });
         let answers = Answers::default();
@@ -97,7 +91,6 @@ impl Root {
         }
     }
 
-    /// Los avisos se quitan solos; los errores esperan a que alguien los lea.
     fn expire_notice(&mut self, notice: Option<Notice>, cx: &mut Context<Self>) {
         self.notice_timer = match notice {
             Some(Notice { error: false, .. }) => cx.spawn(async move |this, cx| {
@@ -236,7 +229,6 @@ impl Root {
         )
     }
 
-    /// Fondo oscuro que cierra la capa al pulsar fuera de ella.
     fn overlay(&self, child: AnyElement, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .absolute()
@@ -255,7 +247,6 @@ impl Root {
                 cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
             )
             .child(
-                // Los clics de dentro no cierran.
                 div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(child),
@@ -311,7 +302,6 @@ impl Render for Root {
             .text_size(TEXT)
             .line_height(LINE)
             .font_family(sans())
-            // La bienvenida ocupa toda la ventana: sin barras ni avisos del daemon.
             .map(|d| {
                 if view == View::Welcome {
                     return d.child(center);
@@ -347,12 +337,10 @@ impl Render for Root {
     }
 }
 
-/// Hoja sobre el marco de la ventana: la zona central y el panel de eventos.
 pub fn sheet() -> Div {
     card().bg(COLOR_SURFACE_CHROME)
 }
 
-/// Ancho de la zona central, sin el borde de la hoja.
 pub fn center_width(window: &Window) -> f32 {
     f32::from(window.viewport_size().width) - LAYOUT_SIDEBAR_WIDTH_PX - FRAME - 2.
 }

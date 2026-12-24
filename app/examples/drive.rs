@@ -1,8 +1,3 @@
-//! La app real, manejada desde la entrada estándar para probarla sin tocar el ratón de la sesión.
-//!
-//! Órdenes, una por línea: `click X Y`, `double X Y`, `drag X Y X2 Y2`, `scroll X Y DY`,
-//! `key ctrl-k`, `type texto`, `size W H` y `quit`.
-
 use std::{io, thread, time::Duration};
 
 use gpui::{
@@ -26,7 +21,6 @@ fn main() -> anyhow::Result<()> {
                     if cx.update(|window, cx| run(&line, window, cx)).is_err() {
                         break;
                     }
-                    // Deja pintar, para que la orden siguiente vea el resultado de esta.
                     cx.background_executor().timer(Duration::from_millis(120)).await;
                 }
             })
@@ -64,7 +58,6 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
         ("key", _) => match Keystroke::parse_with_os(rest, cx.platform_info().os) {
             Ok(keystroke) => {
                 window.dispatch_keystroke(keystroke.clone(), cx);
-                // Los botones enfocados actúan al soltar la tecla.
                 window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
             }
             Err(e) => eprintln!("{e}"),

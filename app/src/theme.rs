@@ -1,5 +1,3 @@
-//! Tokens de diseño (generados por `build.rs`) y lo que se deriva de ellos.
-
 use std::sync::OnceLock;
 
 use gpui::{App, Pixels, Rgba, SharedString, px};
@@ -10,7 +8,6 @@ use stardust_core::{
 
 use crate::model::{rejected, stopped};
 
-// No todos los tokens se usan aún.
 #[allow(dead_code)]
 mod tokens {
     use gpui::Rgba;
@@ -19,21 +16,16 @@ mod tokens {
 }
 pub use tokens::*;
 
-/// Datos secundarios y texto monoespaciado, que abulta más.
 pub const SMALL: Pixels = px(TYPOGRAPHY_MIN_SIZE_PX);
 pub const TEXT: Pixels = px(TYPOGRAPHY_BASE_SIZE_PX);
 pub const TITLE: Pixels = px(TYPOGRAPHY_TITLE_SIZE_PX);
-/// Título de una página.
 pub const HEADLINE: Pixels = px(TYPOGRAPHY_HEADLINE_SIZE_PX);
-/// Alto de línea del texto.
 pub const LINE: Pixels = px(20.);
-/// Alto de línea de los listados monoespaciados.
 pub const ROW: Pixels = px(20.);
 
 static SANS: OnceLock<SharedString> = OnceLock::new();
 static MONO: OnceLock<SharedString> = OnceLock::new();
 
-/// Elige, de cada lista de los tokens, la primera fuente instalada.
 pub fn init(cx: &App) {
     let installed = cx.text_system().all_font_names();
     let pick = |families: &str, fallback: &str| -> SharedString {
@@ -68,7 +60,6 @@ pub fn node_color(node: &Node) -> Rgba {
         NodeStatus::Running => COLOR_SEMANTIC_RUNNING,
         NodeStatus::Checkpoint => COLOR_SEMANTIC_CHECKPOINT,
         NodeStatus::Verified => COLOR_SEMANTIC_VERIFIED,
-        // No ha fallado: está preguntando.
         NodeStatus::Failed if !node.questions.is_empty() => COLOR_ACCENT_CERENKOV,
         NodeStatus::Failed if stopped(node) => COLOR_TEXT_MUTED,
         NodeStatus::Failed => COLOR_SEMANTIC_FAULT,
@@ -88,7 +79,6 @@ pub fn node_label(node: &Node) -> &'static str {
     }
 }
 
-/// Si espera a la persona, el color de lo que le pide; si no, el de su estado.
 pub fn workflow_color(wf: &Workflow) -> Rgba {
     if let Some(attention) = wf.attention() {
         return attention_look(wf, &attention).1;
@@ -102,7 +92,6 @@ pub fn workflow_color(wf: &Workflow) -> Rgba {
     }
 }
 
-/// Qué se pide a la persona y con qué color.
 pub fn attention_look(wf: &Workflow, attention: &Attention) -> (&'static str, Rgba) {
     match attention.kind {
         _ if wf.node(&attention.node).is_ok_and(stopped) => ("Detenido", COLOR_TEXT_MUTED),

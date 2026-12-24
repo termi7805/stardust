@@ -1,5 +1,3 @@
-//! Piezas pequeñas compartidas.
-
 use std::path::Path;
 
 use gpui::{
@@ -11,19 +9,15 @@ use stardust_core::{Backend, Role, Session, SessionStatus};
 use crate::theme::*;
 
 pub enum Look {
-    /// Acción principal, con ese color de fondo.
     Solid(Rgba),
-    /// Acción secundaria: un velo claro que vale sobre cualquier superficie.
     Soft,
     Ghost,
 }
 
-/// Velo para lo que se puede pulsar: aclara cualquier superficie sin cambiarle el tono.
 pub fn veil(alpha: f32) -> Rgba {
     Rgba { a: alpha, ..COLOR_BORDER_STRONG }
 }
 
-/// Botón accesible con teclado. Desactivado se atenúa; quien lo usa decide no actuar.
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -41,7 +35,6 @@ pub fn button(
         .justify_center()
         .gap_1p5()
         .rounded(px(RADIUS_PANEL_CONTROL))
-        // Transparente hasta que se enfoca: así el foco no mueve nada.
         .border_1()
         .border_color(gpui::transparent_black())
         .text_size(TEXT)
@@ -65,7 +58,6 @@ pub fn button(
         }),
     };
     if enabled {
-        // El azul del foco no se vería sobre un botón de ese color.
         let ring = match look {
             Look::Solid(_) => COLOR_ACCENT_STARLIGHT,
             _ => COLOR_ACCENT_CERENKOV,
@@ -76,7 +68,6 @@ pub fn button(
     }
 }
 
-/// Botón que solo enseña un icono; `label` lo dice en voz alta.
 pub fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
@@ -96,7 +87,6 @@ pub fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(name).flex_none().size(px(size)).text_color(color)
 }
 
-/// El logo de cada agente. Los de varios colores se pintan como imagen; el de OpenCode no tiene.
 pub fn logo(backend: Backend, size: f32) -> AnyElement {
     let picture = |name: &'static str| img(name).flex_none().size(px(size)).into_any_element();
     match backend {
@@ -107,7 +97,6 @@ pub fn logo(backend: Backend, size: f32) -> AnyElement {
     }
 }
 
-/// El de un agente que aún no se puede usar: gris y translúcido.
 pub fn faded_logo(backend: Backend, size: f32) -> Div {
     let gray = |name| glyph(name, size, COLOR_TEXT_MUTED).into_any_element();
     let picture = |name: &'static str| img(name).size(px(size)).grayscale(true).into_any_element();
@@ -119,7 +108,6 @@ pub fn faded_logo(backend: Backend, size: f32) -> Div {
     })
 }
 
-/// Icono dentro de un recuadro teñido de su color.
 pub fn sign(name: &'static str, color: Rgba) -> Div {
     div()
         .flex_none()
@@ -132,7 +120,6 @@ pub fn sign(name: &'static str, color: Rgba) -> Div {
         .child(glyph(name, 17., color))
 }
 
-/// Aviso de un fallo: la primera línea lo dice y el resto lo detalla.
 pub fn fault(text: &str) -> Div {
     let (title, detail) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
     let detail = detail.trim();
@@ -161,12 +148,10 @@ pub fn fault(text: &str) -> Div {
         .child(body)
 }
 
-/// Aspa para quitar un aviso.
 pub fn dismiss(id: &'static str) -> Stateful<Div> {
     icon_button(id, "close", "Cerrar", Look::Ghost, true)
 }
 
-/// Etiqueta teñida del color indicado.
 pub fn badge(label: impl Into<SharedString>, color: Rgba) -> Div {
     div()
         .flex_none()
@@ -183,7 +168,6 @@ pub fn dot(color: Rgba) -> Div {
     div().flex_none().size(px(7.)).rounded_full().bg(color)
 }
 
-/// Atajo de teclado.
 pub fn keys(keys: &'static str) -> Div {
     div()
         .flex_none()
@@ -197,12 +181,10 @@ pub fn icon(role: Role, color: Rgba, size: f32) -> impl IntoElement {
     svg().path(role_icon(role)).size(px(size)).flex_none().text_color(color)
 }
 
-/// Título de sección.
 pub fn heading(label: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::MEDIUM).text_color(COLOR_TEXT_MUTED).child(label.into())
 }
 
-/// Mensaje centrado para vistas sin contenido.
 pub fn placeholder(text: impl Into<SharedString>) -> Div {
     div()
         .size_full()
@@ -216,7 +198,6 @@ pub fn placeholder(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// Tarjeta: se separa del fondo por su superficie; el borde solo la perfila.
 pub fn card() -> Div {
     div()
         .rounded(px(RADIUS_NODE_CARD))
@@ -225,7 +206,6 @@ pub fn card() -> Div {
         .bg(COLOR_SURFACE_PANEL)
 }
 
-/// Lo que flota sobre lo demás: menús, avisos y la paleta.
 pub fn floating() -> Div {
     div()
         .rounded(px(RADIUS_MATRIX_CARD))
@@ -235,7 +215,6 @@ pub fn floating() -> Div {
         .shadow_xl()
 }
 
-/// Fila que se puede elegir, en un menú o en la barra lateral.
 pub fn row(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -255,7 +234,6 @@ pub fn row(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         .cursor_pointer()
 }
 
-/// Cable Bézier entre dos puertos, en coordenadas relativas a `bounds`.
 pub fn cable(
     bounds: Bounds<Pixels>,
     from: Point<Pixels>,
@@ -273,7 +251,6 @@ pub fn cable(
     }
 }
 
-/// Cómo está una sesión, dicho para la persona.
 pub fn session_look(session: &Session) -> (&'static str, Rgba) {
     match session.status {
         SessionStatus::Waiting => ("Te toca", COLOR_SEMANTIC_VERIFIED),
@@ -282,7 +259,6 @@ pub fn session_look(session: &Session) -> (&'static str, Rgba) {
     }
 }
 
-/// `/home/ana/proyectos` como `~/proyectos`.
 pub fn short_path(path: &Path) -> String {
     match std::env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
@@ -295,12 +271,10 @@ pub fn muted() -> Div {
     div().text_color(COLOR_TEXT_MUTED)
 }
 
-/// Caja para contenido que viene de fuera: errores, resúmenes, órdenes.
 pub fn boxed() -> Div {
     div().p_3().rounded(px(RADIUS_PANEL_CONTROL)).bg(COLOR_SURFACE_PANEL)
 }
 
-/// Pestaña de una fila.
 pub fn tab(id: &'static str, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
     button(id, label, Look::Ghost, true)
         .when(active, |b| b.bg(veil(0.11)).text_color(COLOR_TEXT_PRIMARY))

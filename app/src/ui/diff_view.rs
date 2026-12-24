@@ -1,7 +1,3 @@
-//! Diff del nodo seleccionado y, si es un gate pendiente, la decisión de aprobarlo.
-//!
-//! Es el único sitio desde el que se aprueba: así siempre hay un diff delante.
-
 use std::ops::Range;
 
 use gpui::{
@@ -24,7 +20,6 @@ const MAX_WARNINGS: usize = 6;
 pub struct DiffView {
     model: Entity<Model>,
     scroll: UniformListScrollHandle,
-    /// Gate que se está rechazando, con el motivo a medio escribir.
     rejecting: Option<NodeKey>,
     reason: Entity<TextInput>,
 }
@@ -53,7 +48,6 @@ impl DiffView {
             .on_click(move |_, _, cx| act(&model, cx, Model::open_diff))
     }
 
-    /// Mensaje centrado con un botón para volver a pedir el diff.
     fn retry(&self, message: String, label: &'static str) -> Div {
         div()
             .size_full()
@@ -68,7 +62,6 @@ impl DiffView {
             .child(self.reload(label))
     }
 
-    /// Barra de decisión de un gate pendiente.
     fn gate(&self, cx: &mut Context<Self>) -> Option<Div> {
         let model = self.model.read(cx);
         let approval = model.approval();
@@ -173,11 +166,9 @@ impl DiffView {
                                     .on_click(open),
                             )
                         })
-                        // Mientras se escribe el motivo de un rechazo no hay nada que aprobar.
                         .when(!rejecting, |d| {
                             d.child(button("approve", label, Look::Solid(color), ready).on_click(
                                 move |ev, _, cx| {
-                                    // El segundo clic de un doble clic no decide nada.
                                     if ev.click_count() == 1 {
                                         act(&approve, cx, Model::approve);
                                     }
@@ -365,16 +356,7 @@ impl Render for DiffView {
                     ),
             )
             .children(gate)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    // Que una línea teñida no tape las esquinas de la hoja.
-                    .pb_3()
-                    .font_family(mono())
-                    .text_size(SMALL)
-                    .child(body),
-            )
+            .child(div().flex_1().min_h_0().pb_3().font_family(mono()).text_size(SMALL).child(body))
             .into_any_element()
     }
 }

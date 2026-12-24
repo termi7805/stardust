@@ -1,6 +1,3 @@
-//! Ventana nativa de Stardust: muestra lo que cuenta `stardustd` y le envía órdenes. No es dueña
-//! de los workflows, así que cerrarla no los detiene.
-
 mod assets;
 mod client;
 mod diff;
@@ -26,12 +23,10 @@ use stardust_core::protocol::socket_path;
 
 use crate::{client::Incoming, launch::Launcher, model::Model, ui::act};
 
-/// Abre la ventana y no vuelve hasta que se cierra.
 pub fn run() -> Result<()> {
     run_with(|_, _| {})
 }
 
-/// Como [`run`], con acceso a la ventana recién abierta. Lo usa el ejemplo `drive`.
 pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result<()> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("falta XDG_RUNTIME_DIR")?;
     let runtime = PathBuf::from(runtime);
@@ -80,20 +75,17 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
     Ok(())
 }
 
-/// Pasa los mensajes del daemon al modelo, agrupando los que ya estén en la cola.
 async fn listen(model: Entity<Model>, incoming: Receiver<Incoming>, cx: &mut AsyncApp) {
     while let Ok(first) = incoming.recv().await {
         cx.update(|cx| {
             act(&model, cx, |model| {
                 model.receive(first);
-                // Con tope, para que una ráfaga no bloquee la ventana.
                 (0..64).map_while(|_| incoming.try_recv().ok()).for_each(|m| model.receive(m));
             });
         });
     }
 }
 
-/// Mantiene al día los tiempos: cada segundo con algo en marcha y, si no, cada minuto.
 async fn tick(model: Entity<Model>, cx: &mut AsyncApp) {
     for second in 1..=u64::MAX {
         cx.background_executor().timer(Duration::from_secs(1)).await;

@@ -1,5 +1,3 @@
-//! Las fases de un job como grafo: nodos arrastrables unidos por cables.
-
 use std::collections::HashMap;
 
 use gpui::{
@@ -19,16 +17,12 @@ const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=1.5;
 
 pub struct Dag {
     model: Entity<Model>,
-    /// Nodos movidos a mano, en coordenadas del lienzo. Solo en memoria.
     moved: HashMap<NodeKey, Point<Pixels>>,
-    /// Nodo arrastrado y distancia del puntero a su origen, en píxeles de pantalla.
     drag: Option<(NodeKey, Point<Pixels>)>,
-    /// `None` ajusta el lienzo al ancho disponible.
     zoom: Option<f32>,
     scroll: ScrollHandle,
 }
 
-/// Grosor y color de un cable según los nodos que une.
 fn cable_look(from: &Node, to: &Node) -> (f32, Rgba) {
     match (from.status, to.status) {
         (NodeStatus::Failed, _) => (1.8, fade(node_color(from), 0.8)),
@@ -53,7 +47,7 @@ impl Dag {
     fn on_move(&mut self, ev: &MouseMoveEvent, z: f32, cx: &mut Context<Self>) {
         let Some((key, grab)) = &self.drag else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
-            self.drag = None; // El botón se soltó fuera de la vista.
+            self.drag = None;
             return;
         }
         let at = (ev.position - *grab) / z;
@@ -244,7 +238,6 @@ impl Render for Dag {
                 );
             }
         }
-        // El lienzo crece si se arrastra un nodo más allá del borde.
         let extent = |get: fn(&Point<Pixels>) -> Pixels, size: f32, least: f32| {
             let far = positions.iter().map(|p| f32::from(get(p)) + size + 16.);
             px(far.fold(least, f32::max) * z)
@@ -279,7 +272,6 @@ impl Render for Dag {
                             .size_full()
                             .overflow_scroll()
                             .track_scroll(&self.scroll)
-                            // Interlineado y letra siguen al zoom.
                             .text_size(TEXT * z)
                             .line_height(LINE * z)
                             .child(

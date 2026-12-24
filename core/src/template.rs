@@ -4,12 +4,9 @@ use crate::spec::{
     Backend, Delivery, EdgeSpec, Engine, FixLoop, NodeId, NodeKind, NodeSpec, Role, WorkflowSpec,
 };
 
-/// Motores de un job, que pueden ser de herramientas distintas.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Engines {
-    /// Analizar, implementar y revisar.
     pub deep: Engine,
-    /// Comprobar hallazgos y corregir fallos del gate.
     pub standard: Engine,
 }
 
@@ -26,16 +23,13 @@ impl Engines {
     }
 }
 
-/// Una tarea, de principio a fin.
 #[derive(Clone, Debug)]
 pub struct Job {
     pub name: String,
     pub repo: PathBuf,
     pub base_branch: String,
     pub task: String,
-    /// Prepara el worktree, por ejemplo `pnpm install`. Vacío: no hay preflight.
     pub setup: String,
-    /// La comprobación que decide si el trabajo vale, por ejemplo `pnpm check`.
     pub check: String,
     pub engines: Engines,
     pub delivery: Delivery,
@@ -44,7 +38,6 @@ pub struct Job {
 const MAX_GATE_FIXES: u8 = 3;
 
 impl Job {
-    /// Contexto → Preflight → Implementar → Gate → Revisión → Ajustes → Gate final → Aprobación.
     pub fn spec(self) -> WorkflowSpec {
         let task = self.task.trim();
         let agent = |prompt: String, engine: &Engine, may_ask| NodeKind::Agent {

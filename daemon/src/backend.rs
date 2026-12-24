@@ -22,7 +22,6 @@ use stardust_runtime::{
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
-/// Repositorio y rama base de un workflow.
 #[derive(Clone, Debug)]
 pub struct Target {
     pub repo: PathBuf,
@@ -35,14 +34,9 @@ pub struct Memory {
     pub total_mb: u64,
 }
 
-/// Todo lo que el motor necesita del sistema. Los futuros se ejecutan en un `LocalSet`.
 pub trait Backend: 'static {
-    /// Borra las credenciales temporales de un daemon que murió de golpe. Se llama una vez, con
-    /// el bloqueo de instancia única tomado y antes de lanzar nada.
     fn cleanup_stale(&self) -> Result<()>;
-    /// La rama activa del checkout.
     fn current_branch(&self, repo: &Path) -> Result<String>;
-    /// Comprueba el repositorio y devuelve la cabeza de la rama base.
     async fn head(&self, target: &Target) -> Result<String>;
     async fn prepare(
         &self,
@@ -51,7 +45,6 @@ pub trait Backend: 'static {
         branch: &str,
         parents: &[String],
     ) -> Result<Worktree>;
-    /// Pasa el worktree al nodo siguiente, conservando los archivos ignorados.
     async fn reuse(
         &self,
         target: &Target,
@@ -65,7 +58,6 @@ pub trait Backend: 'static {
         events: mpsc::Sender<RunEvent>,
         cancel: CancellationToken,
     ) -> Result<Outcome>;
-    /// Mantiene una conversación hasta que se cierre `inputs`, se cancele o muera el agente.
     async fn converse(
         &self,
         request: SessionRequest,
@@ -82,7 +74,6 @@ pub trait Backend: 'static {
         to: &str,
         max_bytes: usize,
     ) -> Result<(String, bool)>;
-    /// `expected_base` es el commit de la rama base del que partió el trabajo.
     async fn merge(
         &self,
         target: &Target,
@@ -90,7 +81,6 @@ pub trait Backend: 'static {
         commit: &str,
         message: &str,
     ) -> Result<String>;
-    /// Publica el commit y devuelve la URL. Repetirla tras un fallo no duplica nada.
     async fn open_pull_request(&self, target: &Target, request: PullRequest<'_>) -> Result<String>;
     async fn remove(&self, target: &Target, path: &Path, branch: &str) -> Result<()>;
     async fn read_log(&self, path: &Path, start: u64, count: u32) -> Result<Vec<String>>;
@@ -98,7 +88,6 @@ pub trait Backend: 'static {
     async fn models(&self, backend: stardust_core::Backend) -> Result<Vec<ModelInfo>>;
     async fn branches(&self, repo: &Path) -> Result<Vec<Branch>>;
     async fn read_issue(&self, repo: &Path, number: u64) -> Result<Issue>;
-    /// Si falla o se cancela, `dest` queda como estaba.
     async fn clone_repo(
         &self,
         repo: &GithubRepo,
@@ -109,12 +98,8 @@ pub trait Backend: 'static {
     fn memory(&self) -> Memory;
 }
 
-/// Implementación sobre `stardust-runtime`.
 #[derive(Default)]
 pub struct RealBackend {
-    /// Las operaciones que tocan refs o la lista de worktrees van de una en una en cada
-    /// repositorio: git usa ficheros de bloqueo y falla en vez de esperar. Un git colgado no
-    /// debe afectar a otros repositorios.
     locks: RefCell<HashMap<PathBuf, Rc<Mutex<()>>>>,
 }
 
@@ -124,8 +109,6 @@ impl RealBackend {
     }
 }
 
-/// Clave de bloqueo: el directorio git común, como `git rev-parse --git-common-dir`. Lo comparten
-/// los subdirectorios de un repositorio y todos sus worktrees.
 fn shared_git_dir(repo: &Path) -> PathBuf {
     let repo = repo.canonicalize().unwrap_or_else(|_| repo.into());
     let Some(git_dir) = git_dir(&repo) else { return repo };
@@ -136,7 +119,6 @@ fn shared_git_dir(repo: &Path) -> PathBuf {
     common.canonicalize().unwrap_or(common)
 }
 
-/// Directorio git propio del checkout que contiene `repo`.
 fn git_dir(repo: &Path) -> Option<PathBuf> {
     repo.ancestors().find_map(|dir| {
         let git = dir.join(".git");
@@ -146,7 +128,6 @@ fn git_dir(repo: &Path) -> Option<PathBuf> {
         if let Ok(link) = fs::read_to_string(&git) {
             return Some(dir.join(link.strip_prefix("gitdir:")?.trim()));
         }
-        // Repositorio sin checkout.
         (dir.join("HEAD").is_file() && dir.join("objects").is_dir()).then(|| dir.into())
     })
 }
@@ -286,7 +267,6 @@ impl Backend for RealBackend {
         clone::clone(repo, dest, progress, cancel).await
     }
 
-    /// Si `/proc/meminfo` no se puede leer, 0 disponible: no se lanza nada a ciegas.
     fn memory(&self) -> Memory {
         parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default())
     }
@@ -313,7 +293,6 @@ fn meminfo_is_parsed() {
 fn repositories_do_not_block_each_other() {
     let dir = tempfile::tempdir().unwrap();
     let path = |p: &str| dir.path().join(p);
-    // Sin lanzar git: su `fork` heredaría un instante los bloqueos de otras pruebas.
     let linked = "a/.git/worktrees/w";
     for sub in ["a/x/y", linked, "b/.git", "w/x", "bare/objects"] {
         fs::create_dir_all(path(sub)).unwrap();

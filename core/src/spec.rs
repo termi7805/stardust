@@ -2,8 +2,6 @@ use std::{collections::HashSet, fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Identificador de nodo. Acaba en rutas y ramas de git, así que solo admite `[a-z0-9-]`,
-/// también al deserializar.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct NodeId(String);
@@ -59,26 +57,21 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeKind {
-    /// Un agente de línea de órdenes en modo no interactivo.
     Agent {
         prompt: String,
         #[serde(default)]
         engine: Engine,
-        /// Puede detenerse y hacer preguntas a la persona en vez de dar un resultado.
         #[serde(default)]
         may_ask: bool,
     },
-    /// Orden de shell, por ejemplo la suite de tests.
     Command {
         run: String,
         #[serde(default)]
         fix: Option<FixLoop>,
     },
-    /// Aprobación humana. Si no tiene sucesores, aprobarla entrega el trabajo ([`Delivery`]).
     Gate,
 }
 
-/// Si la orden falla, un agente corrige la causa y se repite, hasta `max_attempts` veces.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixLoop {
     pub max_attempts: u8,
@@ -86,18 +79,13 @@ pub struct FixLoop {
     pub engine: Engine,
 }
 
-/// La herramienta que ejecuta un agente. Todas corren en el mismo sandbox.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backend {
-    /// `claude -p`
     #[default]
     Claude,
-    /// `codex exec`
     Codex,
-    /// `opencode run`
     Opencode,
-    /// Antigravity: `agy --print`
     Antigravity,
 }
 
@@ -114,8 +102,6 @@ impl Backend {
     }
 }
 
-/// Qué herramienta y qué modelo usa un agente. El modelo se pasa tal cual, sin traducirlo entre
-/// herramientas; `None` deja el predeterminado de cada una.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Engine {
     #[serde(default)]
@@ -129,20 +115,16 @@ impl Engine {
         Self { backend, model: model.map(Into::into) }
     }
 
-    /// El modelo acaba en los argumentos de la herramienta.
     pub fn valid(&self) -> bool {
         self.model.as_deref().is_none_or(valid_model)
     }
 }
 
-/// Qué ocurre al aprobar el último gate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
-    /// Fusión local en la rama base.
     #[default]
     Merge,
-    /// Sube una rama y abre un pull request en borrador contra la rama base.
     PullRequest,
 }
 
@@ -165,7 +147,6 @@ pub struct EdgeSpec {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowSpec {
     pub name: String,
-    /// Ruta absoluta del repositorio.
     pub repo: PathBuf,
     pub base_branch: String,
     #[serde(default)]
@@ -217,14 +198,12 @@ fn valid_name(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control)
 }
 
-/// Acaba como argumento de una herramienta: no puede parecer una opción.
 fn valid_model(s: &str) -> bool {
     (1..=120).contains(&s.len())
         && s.as_bytes()[0].is_ascii_alphanumeric()
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:@#[]".contains(&b))
 }
 
-/// Subconjunto conservador de `git check-ref-format`; impide opciones (`-x`) y revspecs.
 fn valid_branch(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 200
@@ -288,7 +267,6 @@ impl WorkflowSpec {
                 return Err(SpecError::DuplicateEdge(edge.from.clone(), edge.to.clone()));
             }
         }
-        // Kahn: si alguna ronda no libera nodos, lo que queda es un ciclo.
         let mut left: Vec<&NodeId> = self.nodes.iter().map(|n| &n.id).collect();
         while !left.is_empty() {
             let blocked: Vec<&NodeId> = left

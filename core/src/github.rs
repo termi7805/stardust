@@ -1,18 +1,11 @@
-//! Un repositorio de GitHub, tal como lo escribe una persona.
-
-/// Solo github.com. Dueño y nombre se validan de forma estricta: acaban en la orden de git y en el
-/// nombre de una carpeta.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GithubRepo {
     pub owner: String,
     pub name: String,
-    /// La persona dio la dirección SSH: se clona con su clave.
     pub ssh: bool,
 }
 
 impl GithubRepo {
-    /// Admite `dueño/repo`, `https://github.com/dueño/repo(.git)` y `git@github.com:dueño/repo.git`.
-    /// El error no cita el texto, que puede llevar un token.
     pub fn parse(text: &str) -> Result<Self, &'static str> {
         const HELP: &str = "escribe dueño/repositorio o su dirección de github.com";
         let text = text.trim();
@@ -55,7 +48,6 @@ impl std::fmt::Display for GithubRepo {
 }
 
 fn valid_owner(owner: &str) -> bool {
-    // El guion bajo lo llevan las cuentas gestionadas por una empresa.
     (1..=39).contains(&owner.len())
         && !owner.starts_with('-')
         && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))

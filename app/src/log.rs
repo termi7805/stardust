@@ -1,5 +1,3 @@
-//! Log de un nodo por ventanas: solo se guardan los tramos cercanos a lo que se ve.
-
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Range,
@@ -9,9 +7,7 @@ use gpui::SharedString;
 
 use crate::{model::NodeKey, text};
 
-/// Líneas por petición.
 const CHUNK: u64 = 200;
-/// Tramos que se conservan por encima y por debajo de lo visible.
 const KEEP: u64 = 3;
 const LINE_CHARS: usize = 600;
 
@@ -19,18 +15,15 @@ const _: () = assert!(CHUNK <= stardust_core::protocol::MAX_LOG_LINES as u64);
 
 #[derive(Default)]
 pub struct LogStore {
-    /// Nodo e intento a los que pertenecen las líneas.
     source: Option<(NodeKey, u32)>,
     total: u64,
     chunks: BTreeMap<u64, Vec<SharedString>>,
     in_flight: HashSet<u64>,
-    /// Tramo que el daemon devolvió vacío y el total de entonces: no se repite hasta que crezca.
     stalled: Option<(u64, u64)>,
     pub error: Option<String>,
 }
 
 impl LogStore {
-    /// Apunta a un nodo. Devuelve si cambia algo visible.
     pub fn follow(&mut self, source: Option<(NodeKey, u32)>, total: u64) -> bool {
         if self.source != source {
             *self = Self { source, total, ..Self::default() };
@@ -49,12 +42,10 @@ impl LogStore {
         self.total
     }
 
-    /// `None` si esa línea aún no ha llegado.
     pub fn line(&self, ix: u64) -> Option<&SharedString> {
         self.chunks.get(&(ix / CHUNK))?.get((ix % CHUNK) as usize)
     }
 
-    /// La línea más larga de las cargadas: fija el ancho desplazable.
     pub fn widest(&self) -> Option<u64> {
         let lines = self.chunks.iter().flat_map(|(chunk, lines)| {
             lines.iter().enumerate().map(move |(i, l)| (l.len(), chunk * CHUNK + i as u64))
@@ -62,7 +53,6 @@ impl LogStore {
         lines.max().map(|(_, ix)| ix)
     }
 
-    /// Descarta lo lejano a `visible` y devuelve las peticiones que faltan (inicio y cuenta).
     pub fn want(&mut self, visible: Range<u64>) -> Vec<(u64, u32)> {
         if self.error.is_some() || visible.is_empty() {
             return vec![];
@@ -84,7 +74,6 @@ impl LogStore {
         requests
     }
 
-    /// Guarda una respuesta. `source` es el de la petición: si ya se mira otra cosa, se ignora.
     pub fn receive(
         &mut self,
         source: &(NodeKey, u32),
@@ -117,7 +106,6 @@ impl LogStore {
         true
     }
 
-    /// Tras reconectar no llegarán las respuestas pendientes.
     pub fn disconnected(&mut self) {
         self.in_flight.clear();
         self.stalled = None;
@@ -175,7 +163,6 @@ mod tests {
         log.receive(&source(1), 0, Ok((0, 10, lines(0, 10))));
         assert!(log.follow(Some(source(1)), 15));
         assert_eq!(log.want(0..15), [(10, 5)]);
-        // El daemon puede recortar la respuesta: se pide el resto.
         log.receive(&source(1), 10, Ok((10, 15, lines(10, 2))));
         assert_eq!(log.want(0..15), [(12, 3)]);
         log.receive(&source(1), 12, Ok((12, 15, vec![])));

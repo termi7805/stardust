@@ -1,5 +1,3 @@
-//! Pruebas del daemon completo, por su socket real y con git y procesos simulados.
-
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -51,15 +49,11 @@ const GIT_LIMIT: Duration = Duration::from_secs(3);
 #[derive(Default)]
 struct Fake {
     commits: Cell<u32>,
-    /// Ejecuciones que esperan a `release` o a que las cancelen: un nodo, o «f1» para la
-    /// primera corrección.
     hold: RefCell<HashSet<String>>,
-    /// Lo cancelado tarda en morir y aun así dice haber terminado bien.
     stubborn: Cell<bool>,
     release: Notify,
     prompts: RefCell<Vec<(String, String)>>,
     engines: RefCell<Vec<(String, Engine)>>,
-    /// Orden de creación y traspaso de worktrees: (creado, nombre, rama, partida).
     worktrees: RefCell<Vec<(bool, String, String, String)>>,
     busy: RefCell<HashSet<PathBuf>>,
     commands_fail: Cell<u32>,
@@ -78,16 +72,13 @@ struct Fake {
     logs: RefCell<HashMap<PathBuf, Vec<String>>>,
     huge_log: Cell<bool>,
     no_memory: Cell<bool>,
-    /// La memoria libre, que no baja aunque se lancen agentes.
     memory_mb: Cell<u64>,
     cleanups: Cell<u32>,
     backend_checks: Cell<u32>,
     model_reads: Cell<u32>,
     github_hangs: Cell<bool>,
     cloned: RefCell<Vec<String>>,
-    /// Lo que ha recibido cada agente de una sesión.
     said: RefCell<Vec<(String, String)>>,
-    /// Con qué arranca cada agente: identificador y lo hablado.
     resumed: RefCell<Vec<(Option<String>, String)>>,
     talking: Cell<u32>,
 }
@@ -131,7 +122,6 @@ impl Fake {
             tool: "Bash".into(),
             detail: detail.into(),
         };
-        // Los ids se repiten en cada ejecución, como puede ocurrir de verdad.
         events.send(step("s1", "ls\x1b[2J")).await?;
         events.send(RunEvent::Usage { tokens: 10, cost_usd: 0.5 }).await?;
         let lines = vec![format!("salida de {}", request.name); 3];
@@ -143,7 +133,6 @@ impl Fake {
             }
         }
 
-        // «wf1-gate-2-f1»: nodo «gate», intento 2, corrección 1.
         let (rest, last) = request.name.rsplit_once('-').unwrap();
         let fixing = last.starts_with('f');
         let rest =
@@ -239,7 +228,6 @@ impl Backend for Fake {
         Ok(if repo.ends_with("repo") { "main" } else { "missing" }.into())
     }
 
-    /// Contesta a cada mensaje. Con «cuelga» espera a que lo paren y con «muere» se cae.
     async fn converse(
         &self,
         request: SessionRequest,
@@ -301,7 +289,6 @@ impl Backend for Fake {
 
     async fn diff(&self, _: &Target, a: &str, b: &str, max: usize) -> Result<(String, bool)> {
         self.diffs.borrow_mut().push((a.into(), b.into()));
-        // El peor caso al escapar en JSON.
         Ok(("\x01".repeat(max), true))
     }
 
@@ -374,8 +361,6 @@ impl Backend for Fake {
         Ok(Issue { title: format!("Issue {number}"), body: "x".repeat(100_000), url: "u".into() })
     }
 
-    /// Deja un repositorio usable solo si el destino se llama «repo». Con `github_hangs` espera a
-    /// que la cancelen.
     async fn clone_repo(
         &self,
         repo: &GithubRepo,
@@ -432,7 +417,6 @@ impl Daemon {
         protocol::socket_path(&self.dir.path().join("run"))
     }
 
-    /// plan (solo lectura) → work → verify → gate.
     fn spec(&self) -> WorkflowSpec {
         let agent = |may_ask| NodeKind::Agent {
             prompt: "haz algo".into(),
@@ -469,7 +453,6 @@ impl Daemon {
         }
     }
 
-    /// Con «verify» capaz de corregir.
     fn fixing(&self, max_attempts: u8) -> WorkflowSpec {
         let mut spec = self.spec();
         let engine = Engine::new(Tool::Codex, Some("m"));
@@ -568,7 +551,6 @@ impl Client {
         }
     }
 
-    /// Espera a que le toque a la persona y devuelve la sesión y su conversación.
     async fn turn(&mut self, id: SessionId) -> (Session, Vec<Entry>) {
         for _ in 0..500 {
             let session = self.sessions().await.into_iter().find(|s| s.id == id).unwrap();
@@ -611,7 +593,6 @@ impl Client {
         self.until(&format!("{id} {status:?}"), |wf| node(wf, id).status == status).await
     }
 
-    /// Crea el workflow estándar y espera a que pida aprobación.
     async fn at_gate(&mut self, daemon: &Daemon) -> String {
         self.create(daemon.spec()).await;
         let wf = self.until_status(WorkflowStatus::Checkpoint).await;
@@ -625,7 +606,6 @@ impl Client {
     async fn log(&mut self, node: &str) -> Vec<String> {
         let (mut node, mut all) = (node.try_into().unwrap(), vec![]);
         loop {
-            // De dos en dos, para cruzar las uniones entre ficheros.
             let start = all.len() as u64;
             let read = Command::ReadLog { workflow: WF, node, start, count: 2 };
             let Ok(Reply::Log { lines, total, .. }) = self.call(read.clone()).await else {
@@ -665,7 +645,6 @@ fn local(test: impl Future<Output = ()>) {
 
 const DISCARD: Command = Command::Discard { workflow: WF };
 
-/// Ficheros del daemon que mencionan el workflow 1.
 fn traces(d: &Daemon) -> Vec<String> {
     let names = |dir: &str| {
         let entries = fs::read_dir(d.dir.path().join("data").join(dir)).into_iter().flatten();
@@ -750,7 +729,6 @@ fn double_approval_merges_once() {
         a.send(7, approve(&commit)).await;
         sleep(Duration::from_millis(50)).await;
         assert!(b.call(approve(&commit)).await.unwrap_err().contains("en curso"));
-        // Durante la fusión nada puede cambiar lo que se está aprobando.
         assert!(b.call(retry("work")).await.is_err());
         assert!(b.call(Command::Cancel { workflow: WF }).await.is_err());
         d.fake.release.notify_one();
@@ -871,7 +849,6 @@ fn restart_recovers_state() {
     });
 }
 
-/// Un corte brusco deja nodos en marcha en la base de datos.
 #[test]
 fn crash_leaves_no_node_running() {
     local(async {
@@ -903,7 +880,6 @@ fn low_memory_waits_and_resumes() {
         sleep(Duration::from_millis(100)).await;
         assert_eq!(c.workflow().await.status(), WorkflowStatus::Queued);
         d.fake.no_memory.set(false);
-        // Nadie envía órdenes: lo despierta el temporizador lento.
         sleep(Duration::from_millis(5500)).await;
         c.until_status(WorkflowStatus::Checkpoint).await;
     });
@@ -915,7 +891,6 @@ fn slow_client_is_dropped_without_blocking_others() {
         let d = Daemon::new(Fake::default()).await;
         let (mut slow, mut c) = (d.client().await, d.client().await);
         c.at_gate(&d).await;
-        // Pide diffs de ~4 MB y no lee ninguno.
         let read = Command::ReadDiff { workflow: WF, node: "gate".try_into().unwrap() };
         for id in 0..8 {
             slow.send(id, read.clone()).await;
@@ -924,7 +899,6 @@ fn slow_client_is_dropped_without_blocking_others() {
         c.workflow().await;
         assert!(begin.elapsed() < Duration::from_secs(2));
         sleep(Duration::from_millis(500)).await;
-        // Lo ya enviado se puede leer; después, la conexión está cerrada.
         let mut rest = vec![];
         let end = timeout(Duration::from_secs(5), slow.reader.read_to_end(&mut rest)).await;
         assert!(end.is_ok(), "debe haberse cerrado");
@@ -1035,7 +1009,6 @@ fn second_instance_is_refused() {
         d.client().await;
         let error = start(d.dir.path(), &d.fake).1.await.unwrap().unwrap_err();
         assert!(error.to_string().contains("otro stardustd"));
-        // Las credenciales en uso son de la primera instancia.
         assert_eq!(d.fake.cleanups.get(), 1);
         d.client().await;
     });
@@ -1069,7 +1042,6 @@ fn job_runs_every_phase_in_one_worktree() {
         assert_eq!(d.fake.runs(), phases.map(|p| format!("wf1-{p}-1")));
         let created = d.fake.worktrees.borrow().iter().filter(|w| w.0).count();
         assert_eq!(created, 1, "conserva lo que instaló preflight");
-        // Contexto y Revisión no aportan cambios.
         assert_eq!(node(&wf, "contexto").commit.as_deref(), Some("base"));
         assert_eq!(node(&wf, "revision").commit, node(&wf, "gate").commit);
         assert_eq!(node(&wf, "revision").diff, DiffStat::default());
@@ -1077,7 +1049,6 @@ fn job_runs_every_phase_in_one_worktree() {
         assert_eq!(engines[0], ("wf1-contexto-1".into(), Engines::recommended().deep));
         assert_eq!(engines[3], ("wf1-ajustes-1".into(), Engines::recommended().standard));
 
-        // Nada sale del equipo hasta aprobar, y un fallo deja el gate abierto.
         assert!(d.fake.pull_requests.borrow().is_empty());
         let commit = node(&wf, "aprobacion").commit.clone().unwrap();
         let approve = Command::Approve {
@@ -1126,7 +1097,6 @@ fn questions_are_answered_once_and_reach_the_next_attempt() {
         assert!(a.call(answer("work", "x")).await.is_err(), "work no ha preguntado");
         assert!(a.call(answer("plan", " ")).await.is_err());
 
-        // Dos respuestas a la vez: solo una cuenta y solo se lanza un intento.
         a.send(1, answer("plan", "la A")).await;
         b.send(1, answer("plan", "la B")).await;
         let (first, second) = (a.reply().await.1, b.reply().await.1);
@@ -1232,7 +1202,6 @@ fn cancelling_a_fix_stops_the_loop() {
     });
 }
 
-/// `work` se cancela pero tarda en morir; `plan`, anterior y con el mismo worktree, debe esperar.
 #[test]
 fn retrying_an_earlier_phase_waits_for_the_shared_worktree() {
     local(async {
@@ -1259,7 +1228,6 @@ fn parallel_branches_do_not_share_worktrees() {
         let d = Daemon::new(Fake::default()).await;
         let mut c = d.client().await;
         let mut spec = d.spec();
-        // plan → {work, verify} → gate
         spec.edges[1].from = "plan".try_into().unwrap();
         let edge = EdgeSpec {
             from: "work".try_into().unwrap(),
@@ -1315,7 +1283,6 @@ fn event_flood_is_bounded() {
         let begin = Instant::now();
         c.workflow().await;
         assert!(begin.elapsed() < Duration::from_secs(1), "el motor sigue atendiendo");
-        // El agente no puede desalojar los eventos de los demás.
         sleep(Duration::from_millis(500)).await;
         let Ok(Reply::State { events, .. }) = c.call(Command::Subscribe).await else { panic!() };
         assert!(events.iter().any(|e| e.kind == EventKind::Spawn));
@@ -1483,7 +1450,6 @@ fn discard_without_repository_says_what_is_left() {
     });
 }
 
-/// El daemon muere mientras borra: al volver, termina.
 #[test]
 fn interrupted_discard_is_resumed() {
     local(async {
@@ -1558,7 +1524,6 @@ async fn a_session_talks_delivers_and_goes_on() {
             assert_eq!((session.commit, session.diff.files), (None, 0));
             assert_eq!(*daemon.fake.merges.borrow(), [("base".into(), commit)]);
 
-            // El mismo agente recibe el segundo mensaje, y lo nuevo parte de lo fusionado.
             client.call(say(id, "ahora la división")).await.unwrap();
             client.turn(id).await;
             let said = daemon.fake.said.borrow().clone();
@@ -1595,7 +1560,6 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             assert_eq!(problem(&entries), "se ha caído");
             assert!(session.commit.is_some(), "guarda lo que dejó a medias");
 
-            // Se reanuda la misma conversación, con lo hablado por si no se puede.
             client.call(say(id, "cuelga")).await.unwrap();
             while daemon.fake.said.borrow().len() < 3 {
                 sleep(Duration::from_millis(5)).await;
@@ -1727,11 +1691,9 @@ async fn a_cloned_repository_becomes_a_project() {
                 matches!(m, ServerMessage::Project { project: p } if p.id == project)
             };
             assert!(client.seen.iter().any(known));
-            // Ni se intenta: ya es de un proyecto.
             let error = client.call(clone("ana/x", "a/repo")).await.unwrap_err();
             assert!(error.contains("«Pagos»"), "{error}");
             assert_eq!(daemon.fake.cloned.borrow().len(), 1);
-            // Mismas comprobaciones que una carpeta existente; lo clonado se conserva.
             let error = client.call(clone("ana/x", "sin-rama")).await.unwrap_err();
             assert!(error.contains("se ha clonado en") && error.contains("no existe la rama"));
             assert!(daemon.dir.path().join("sin-rama").exists());
@@ -1755,7 +1717,6 @@ async fn a_clone_does_not_block_and_can_be_cancelled() {
             let cancel = Command::CancelClone { dest };
             assert!(client.call(cancel.clone()).await.is_err());
             client.send(7, clone.clone()).await;
-            // El motor sigue atendiendo.
             let error = client.call(clone.clone()).await.unwrap_err();
             assert!(error.contains("ya se está clonando"), "{error}");
             client.send(8, cancel).await;
@@ -1764,7 +1725,6 @@ async fn a_clone_does_not_block_and_can_be_cancelled() {
             assert_eq!(replies[0].1.as_ref().unwrap_err(), "clonación cancelada");
             assert!(replies[1].1.is_ok());
 
-            // Apagar también la detiene.
             client.send(9, clone).await;
             while daemon.fake.cloned.borrow().len() < 2 {
                 sleep(Duration::from_millis(5)).await;
@@ -1779,7 +1739,6 @@ async fn a_session_can_start_from_another_branch() {
     LocalSet::new()
         .run_until(async {
             let daemon = Daemon::new(Fake::default()).await;
-            // Como si se hubiera perdido la base de datos con una sesión abierta.
             let old = daemon.dir.path().join("data/worktrees/sesion-1");
             fs::create_dir_all(&old).unwrap();
             let mut client = daemon.client().await;
@@ -1811,7 +1770,6 @@ async fn sessions_share_memory_and_obey_the_pause() {
     LocalSet::new()
         .run_until(async {
             let daemon = Daemon::new(Fake::default()).await;
-            // Cabe uno: la reserva y lo de un agente y medio.
             daemon.fake.memory_mb.set(1024 + 700 + 350);
             let mut client = daemon.client().await;
             let first = client.open(&daemon, "cuelga").await;
@@ -1828,7 +1786,6 @@ async fn sessions_share_memory_and_obey_the_pause() {
             client.call(Command::SetRunning { running: false }).await.unwrap();
             let error = client.call(open()).await.unwrap_err();
             assert!(error.contains("en pausa"), "{error}");
-            // Lo que estaba en marcha sigue, y se puede parar.
             client.call(Command::Interrupt { session: first }).await.unwrap();
             client.turn(first).await;
             assert!(client.call(say(first, "sigue")).await.unwrap_err().contains("en pausa"));
@@ -1849,7 +1806,6 @@ async fn a_huge_answer_disconnects_nobody() {
             watcher.sessions().await;
             let mut client = daemon.client().await;
             let id = client.open(&daemon, "enorme").await;
-            // Quien mira aplica los cambios y acaba con lo mismo que el daemon.
             let mut seen = Conversation::default();
             loop {
                 match watcher.receive().await.expect("sigue conectado") {

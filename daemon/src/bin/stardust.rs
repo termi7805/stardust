@@ -1,5 +1,3 @@
-//! Cliente de terminal de `stardustd`.
-
 use std::{
     io::{self, BufRead, ErrorKind, IsTerminal, Write},
     path::PathBuf,
@@ -63,7 +61,6 @@ fn main() {
         .map_err(Into::into)
         .and_then(|rt| rt.block_on(run(&args.iter().map(String::as_str).collect::<Vec<_>>())));
     if let Err(e) = result {
-        // `stardust log … | head` no es un error.
         if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == ErrorKind::BrokenPipe) {
             return;
         }
@@ -73,7 +70,6 @@ fn main() {
 }
 
 async fn run(args: &[&str]) -> Result<()> {
-    // Se interpreta antes de conectar: un error de uso no depende del daemon.
     let command = match args {
         [] | ["help" | "-h" | "--help"] => return print(USAGE),
         ["list"] => return list().await,
@@ -113,7 +109,6 @@ async fn run(args: &[&str]) -> Result<()> {
         ["pause"] => Command::SetRunning { running: false },
         ["resume"] => Command::SetRunning { running: true },
         ["shutdown"] => {
-            // Tras actualizar, el que está en marcha puede ser de otra versión.
             Client::open().await?.0.request(Command::Shutdown).await?;
             return print("hecho\n");
         }
@@ -135,7 +130,6 @@ fn account(tool: &str) -> Result<Backend> {
     found.with_context(|| format!("no conozco {tool}: usa claude, codex o agy"))
 }
 
-/// Deja a la persona con el programa oficial. Stardust no ve lo que escribe ni lo que guarda.
 fn login(backend: Backend, extra: &[&str]) -> Result<()> {
     let tools = Tools::detect()?;
     if extra == ["--api-key"] {
@@ -144,7 +138,6 @@ fn login(backend: Backend, extra: &[&str]) -> Result<()> {
             accounts::save_key(&tools, backend, &key)?;
             return print("Guardada.\n");
         }
-        // Codex la guarda él mismo.
         let mut login = accounts::login(&tools, backend, &["--with-api-key"])?;
         let mut child = login.stdin(Stdio::piped()).spawn()?;
         child.stdin.take().context("sin entrada")?.write_all(key.trim().as_bytes())?;
@@ -163,7 +156,6 @@ fn login(backend: Backend, extra: &[&str]) -> Result<()> {
     print("\nListo: ya puedes volver a Stardust.\n")
 }
 
-/// Lee una línea sin mostrarla. También vale por una tubería.
 fn secret(prompt: &str) -> Result<String> {
     let echo = |on| {
         let mode = if on { "echo" } else { "-echo" };
@@ -258,7 +250,6 @@ async fn run_job(flags: Flags<'_>) -> Result<()> {
         let Reply::Issue { title, body, url } = client.request(command).await? else {
             bail!("respuesta inesperada")
         };
-        // Lo escribió cualquiera que pueda abrir issues: que se vea qué se va a encargar.
         print(&format!(
             "{}\n{}\n\n{}\n\n",
             visible_line(&title),
@@ -315,7 +306,6 @@ fn clone_command(source: &str, args: &[&str]) -> Result<Command> {
     Ok(Command::CloneProject { name, source: source.into(), dest })
 }
 
-/// Con Ctrl-C se cancela también en el daemon, que lo borra todo antes de contestar.
 async fn clone(command: Command) -> Result<()> {
     let Command::CloneProject { dest, .. } = &command else { bail!("orden inesperada") };
     let dest = dest.clone();
@@ -379,7 +369,6 @@ async fn backends() -> Result<()> {
     print(&backends.iter().map(line).collect::<String>())
 }
 
-/// Todo texto que venga del daemon debe pasar antes por `visible` o `visible_line`.
 fn print(text: &str) -> Result<()> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())?;
@@ -403,7 +392,6 @@ impl Client {
         Ok(client)
     }
 
-    /// Conecta con cualquier versión y dice cuál es.
     async fn open() -> Result<(Self, u32)> {
         let dir =
             std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR no está definido")?;
@@ -425,7 +413,6 @@ impl Client {
         Ok(serde_json::from_slice(&line)?)
     }
 
-    /// Las peticiones van de una en una, así que basta un id fijo.
     async fn request(&mut self, command: Command) -> Result<Reply> {
         let mut line = serde_json::to_vec(&Request { id: 1, command })?;
         line.push(b'\n');
@@ -475,7 +462,6 @@ async fn list() -> Result<()> {
     print(&out)
 }
 
-/// Lo que espera a una persona, con la orden que lo resuelve. Primero lo más fácil y antiguo.
 fn attention(workflows: &[Workflow]) -> String {
     let mut waiting: Vec<_> =
         workflows.iter().filter_map(|wf| Some((wf, wf.attention()?))).collect();
@@ -509,8 +495,6 @@ fn attention(workflows: &[Workflow]) -> String {
     out
 }
 
-// Los mismos nombres que la ventana.
-
 fn workflow_label(wf: &Workflow) -> &'static str {
     match wf.status() {
         WorkflowStatus::Queued => "Pendiente",
@@ -531,7 +515,6 @@ fn node_label(n: &Node) -> &'static str {
         NodeStatus::Checkpoint => "Por revisar",
         NodeStatus::Verified => "Hecha",
         NodeStatus::Failed if !n.questions.is_empty() => "Pregunta",
-        // Llegó a tener algo que revisar: lo rechazó una persona.
         NodeStatus::Failed if n.spec.kind == NodeKind::Gate && n.commit.is_some() => "Rechazada",
         NodeStatus::Failed => "Fallida",
     }
@@ -677,7 +660,6 @@ async fn discard(id: WorkflowId, yes: bool) -> Result<()> {
     print("descartado\n")
 }
 
-/// Lo que se pierde al descartar.
 fn discard_summary(wf: &Workflow) -> String {
     let id = wf.id;
     let mut out = format!("{id} {}\n", visible_line(&wf.spec.name));
@@ -705,8 +687,6 @@ fn discard_summary(wf: &Workflow) -> String {
     out
 }
 
-/// Ficheros de un diff, con lo que no se aprecia al leer sus líneas. Dentro de un fichero cada
-/// línea lleva prefijo, así que el contenido no puede fingir una cabecera.
 fn files(diff: &str) -> Vec<(&str, Vec<&'static str>)> {
     let mut files: Vec<(&str, Vec<&'static str>)> = vec![];
     let mut in_header = false;

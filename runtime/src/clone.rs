@@ -1,11 +1,3 @@
-//! Clonar de GitHub con `git`, fuera del sandbox y con la autenticación que ya tenga el usuario.
-//!
-//! - Nunca pregunta nada: sin terminal, sin ventanas y con SSH en modo no interactivo.
-//! - El contenido no es de confianza: sin submódulos, hooks ni plantillas, y con un árbol de
-//!   atributos vacío, como en [`git`]. Así no corre ningún filtro del usuario por culpa del
-//!   repositorio; los archivos de Git LFS quedan como punteros, que `git lfs pull` completa.
-//! - Se clona en una carpeta temporal junto al destino, que solo aparece si todo sale bien.
-
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
@@ -29,26 +21,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{git, text};
 
-/// Un repositorio grande con una conexión lenta tarda, pero no para siempre.
 const LIMIT: Duration = Duration::from_secs(60 * 60);
 const MAX_ERRORS: usize = 16 * 1024;
-/// El árbol vacío, que git conoce sin que exista en el repositorio.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const CONFIG: &[&str] = &[
-    // Además de las credenciales del usuario, sirve la sesión de `gh`.
     "credential.https://github.com.helper=!gh auth git-credential",
     "credential.interactive=false",
-    // Una conexión parada se corta; la de SSH, con `ServerAlive*`.
     "http.lowSpeedLimit=1",
     "http.lowSpeedTime=60",
-    // Nada que el servidor mande bajar de otro sitio.
     "transfer.bundleURI=false",
 ];
-/// `ControlMaster=no` usa una conexión ya abierta, pero no deja una propia al terminar.
 const SSH_OPTIONS: &str = "-oBatchMode=yes -oControlMaster=no -oConnectTimeout=20 \
                            -oServerAliveInterval=15 -oServerAliveCountMax=4";
 
-/// Clona en `dest`, que no debe existir o estar vacía. Si falla o se cancela, no deja nada.
 pub async fn clone(
     repo: &GithubRepo,
     dest: &Path,
@@ -61,7 +46,6 @@ pub async fn clone(
 }
 
 struct Cloner {
-    /// Las pruebas cambian aquí GitHub por un repositorio local.
     config: Vec<String>,
     protocols: &'static str,
     limit: Duration,
@@ -93,7 +77,6 @@ impl Cloner {
                 bail!("la clonación ha tardado más de {} minutos", self.limit.as_secs() / 60)
             }),
         };
-        // Borrar un repositorio a medias puede llevar un rato.
         spawn_blocking(move || match done {
             Ok(()) => site.publish(),
             Err(e) => {
@@ -112,9 +95,7 @@ impl Cloner {
         cmd.current_dir("/")
             .env("GIT_ALLOW_PROTOCOL", self.protocols)
             .env("GIT_ATTR_SOURCE", EMPTY_TREE)
-            // El motor lee `HEAD` como archivo.
             .env("GIT_DEFAULT_REF_FORMAT", "files")
-            // Vacío, ni siquiera prueba con el programa configurado, que abriría una ventana.
             .env("GIT_ASKPASS", "")
             .env("SSH_ASKPASS_REQUIRE", "never")
             .env("GCM_INTERACTIVE", "never")
@@ -147,7 +128,6 @@ impl Cloner {
             tokio::pin!(reading);
             tokio::select! {
                 status = child.wait() => {
-                    // Algo que git haya dejado en marcha puede seguir con la salida abierta.
                     let _ = timeout(Duration::from_secs(1), reading).await;
                     status
                 }
@@ -160,7 +140,6 @@ impl Cloner {
     }
 }
 
-/// Git y lo que lance (`ssh`, `git-remote-https`…). Si se suelta sin acabar, mueren todos.
 struct Group(Option<Pid>);
 
 impl Drop for Group {
@@ -171,7 +150,6 @@ impl Drop for Group {
     }
 }
 
-/// Lo que git cuenta por stderr: separa el progreso del resto.
 struct Messages<F> {
     line: Vec<u8>,
     errors: String,
@@ -214,7 +192,6 @@ impl<F: FnMut(CloneStage, u8)> Messages<F> {
     }
 }
 
-/// La primera línea dice qué ha pasado y la segunda, qué hacer.
 fn explain(errors: &str, repo: &GithubRepo) -> anyhow::Error {
     static USER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"://[^/\s]*@").unwrap());
     let says = |all: &[&str]| all.iter().any(|s| errors.contains(s));
@@ -254,21 +231,16 @@ fn explain(errors: &str, repo: &GithubRepo) -> anyhow::Error {
     } else if says(&["No space left on device"]) {
         "no queda sitio en el disco".into()
     } else {
-        // El usuario puede tener un token en una regla `insteadOf`.
         let detail = USER.replace_all(errors.trim(), "://");
         format!("git no pudo clonar {repo}\n{}", text::truncate(text::clean(&detail), 1000))
     };
     anyhow::Error::msg(message)
 }
 
-/// Lo que crea esta clonación, y nada más. Se borra al soltarlo, salvo lo publicado.
 struct Site {
-    /// Carpeta temporal junto al destino.
     holder: PathBuf,
-    /// Dentro de la anterior, que es privada; esta lleva los permisos normales.
     copy: PathBuf,
     dest: PathBuf,
-    /// Carpetas que faltaban hasta llegar al destino.
     parents: Vec<PathBuf>,
 }
 
@@ -300,7 +272,6 @@ impl Site {
     }
 
     fn publish(mut self) -> Result<()> {
-        // Solo puede sustituir a una carpeta vacía: si no, falla sin tocar nada.
         if let Err(e) = fs::rename(&self.copy, &self.dest) {
             ensure_free(&self.dest)?;
             return Err(e).with_context(|| format!("no se pudo crear {}", self.dest.display()));
@@ -312,7 +283,6 @@ impl Site {
 
 impl Drop for Site {
     fn drop(&mut self) {
-        // Un proceso recién matado aún puede estar soltando un último archivo.
         for _ in 0..20 {
             match fs::remove_dir_all(&self.holder) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => sleep(Duration::from_millis(50)),
@@ -320,7 +290,6 @@ impl Drop for Site {
             }
         }
         for dir in self.parents.iter().rev() {
-            // Falla si alguien ha guardado algo dentro: entonces se queda.
             let _ = fs::remove_dir(dir);
         }
     }
@@ -354,7 +323,6 @@ mod tests {
         root: PathBuf,
     }
 
-    /// Un «GitHub» local con un repositorio que intenta ejecutar cosas al clonarlo.
     impl Fixture {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
@@ -364,7 +332,6 @@ mod tests {
             fs::write(work.join(".gitattributes"), "* filter=trampa\n").unwrap();
             fs::write(work.join("a.txt"), "hola\n").unwrap();
             git(&work, &["add", "."]);
-            // Un submódulo que no se debe ni mirar.
             let modules = "[submodule \"s\"]\n\tpath = s\n\turl = https://github.com/ana/s.git\n";
             fs::write(work.join(".gitmodules"), modules).unwrap();
             git(&work, &["add", ".gitmodules"]);
@@ -390,7 +357,6 @@ mod tests {
             }
         }
 
-        /// Un `ssh` que apunta quién es y se queda colgado.
         fn hanging(&self) -> Cloner {
             let (script, pids) = (self.root.join("ssh.sh"), self.root.join("pids"));
             let body = "echo \"$@\" > \"$0.args\"\nsleep 300 &\necho $$ $! > \"$0.tmp\"\n\
@@ -427,7 +393,6 @@ mod tests {
     }
 
     fn alive(pid: &str) -> bool {
-        // Un zombi que nadie ha recogido ya no hace nada.
         fs::read_to_string(format!("/proc/{pid}/stat"))
             .is_ok_and(|s| !s.rsplit(')').next().unwrap().starts_with(" Z"))
     }
@@ -477,7 +442,6 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(dest.join("mio")).unwrap(), "1");
 
-        // Aunque aparezca a mitad.
         let late = f.root.join("tarde");
         let repo = GithubRepo::parse(REPO).unwrap();
         let progress = |_, _| {
@@ -507,7 +471,6 @@ mod tests {
             let error = run(&f.cloner(), "ana/vacio", &f.root.join(dest)).await.unwrap_err();
             assert!(error.to_string().contains("está vacío"), "{error}");
         }
-        // Sin permiso para el protocolo, git ni lo intenta.
         let strict = Cloner { protocols: "https:ssh", ..f.cloner() };
         let error = run(&strict, REPO, &f.root.join("mia/a/x")).await.unwrap_err();
         assert!(error.to_string().contains("'file' not allowed"), "{error}");
