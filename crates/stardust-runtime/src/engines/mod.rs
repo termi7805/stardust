@@ -35,6 +35,8 @@ pub struct Launch {
     /// Copia mínima de la sesión: ruta relativa a `$HOME` y contenido.
     pub session: (&'static str, Vec<u8>),
     pub env: Vec<(&'static str, OsString)>,
+    /// El agente recibe una clave de API: no caduca, y si la filtra sirve hasta que se revoque.
+    pub long_lived_key: bool,
 }
 
 /// Prepara la herramienta. Falla con un motivo comprensible si no hay sesión.

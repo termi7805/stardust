@@ -28,6 +28,7 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
         input: format!("{}\n", json!({ "event": "user", "message": message })),
         session: (".gemini/antigravity-cli/antigravity-oauth-token", credentials(session)?),
         env: vec![("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true".into())],
+        long_lived_key: false,
     })
 }
 

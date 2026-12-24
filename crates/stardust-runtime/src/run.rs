@@ -34,6 +34,8 @@ use crate::{
 const MAX_JSON_LINE: usize = 1024 * 1024;
 /// Resumen para los sucesores.
 const MAX_SUMMARY: usize = 16 * 1024;
+const KEY_WARNING: &str = "⚠ el agente recibe una clave de API que no caduca. Si la filtrara, \
+                           serviría hasta que la revoques: mejor una con límite de gasto";
 const TAIL_LINES: usize = 20;
 const FLUSH_EVERY: Duration = Duration::from_millis(100);
 
@@ -155,6 +157,9 @@ async fn execute(
             let asking = may_ask.then(|| ask::instructions(prompt));
             let prompt = asking.as_deref().unwrap_or(prompt);
             let launch = engines::launch(tools, engine, prompt)?;
+            if launch.long_lived_key {
+                log.write(KEY_WARNING).await?;
+            }
             let path = tools.program(engine.backend).path.canonicalize()?;
             sandbox.agent(&path, &launch)?;
             let args = launch.args.into_iter().map(Into::into);

@@ -37,6 +37,7 @@ pub fn launch(session: &Path, home: &Path, model: Option<&str>, prompt: &str) ->
             ("DISABLE_AUTOUPDATER", "1".into()),
             ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
         ],
+        long_lived_key: false,
     })
 }
 

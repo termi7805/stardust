@@ -711,6 +711,13 @@ async fn every_engine_runs_in_the_sandbox() {
     for (backend, content, inside, answer) in [
         (
             Backend::Codex,
+            r#"{"OPENAI_API_KEY":"ACCESO"}"#,
+            "~/.codex/auth.json",
+            r#"{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"TEXTO"}}
+{"type":"turn.completed","usage":{}}"#,
+        ),
+        (
+            Backend::Codex,
             r#"{"tokens":{"access_token":"ACCESO","refresh_token":"RENOVAR"}}"#,
             "~/.codex/auth.json",
             r#"{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"TEXTO"}}
@@ -758,6 +765,8 @@ async fn every_engine_runs_in_the_sandbox() {
             let copy = read("sesion");
             assert!(copy.contains("ACCESO"), "{copy}");
             assert!(!copy.contains("RENOVAR") && !copy.contains("AJENA"), "{copy}");
+            assert_eq!(f.log().contains("clave de API"), content.contains("API_KEY"));
+            assert!(!f.log().contains("ACCESO"));
             assert!(!read("casa").contains(".claude"));
             assert_eq!(f.leftovers(), 0);
         }
