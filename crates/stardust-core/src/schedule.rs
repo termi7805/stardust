@@ -50,15 +50,9 @@ pub fn ready_nodes<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::WorkflowSpec;
 
     fn workflows(n: u32) -> Vec<Workflow> {
-        (1..=n)
-            .map(|i| {
-                let spec = WorkflowSpec::standard("Demo", "/r".into(), "main", "x", "true");
-                Workflow::new(WorkflowId(i), spec, 0).unwrap()
-            })
-            .collect()
+        (1..=n).map(|i| Workflow::new(WorkflowId(i), crate::test_spec(), 0).unwrap()).collect()
     }
 
     const ROOMY: Capacity =

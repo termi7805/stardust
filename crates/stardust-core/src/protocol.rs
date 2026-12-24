@@ -7,9 +7,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, NodeId, Workflow, WorkflowId, WorkflowSpec};
+use crate::{Backend, Event, NodeId, Workflow, WorkflowId, WorkflowSpec};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Longitud máxima de una línea; quien reciba una mayor debe cerrar la conexión.
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Líneas de log por petición.
@@ -85,8 +85,17 @@ pub enum Reply {
     Done,
     Created { workflow: WorkflowId },
     State { workflows: Vec<Workflow>, events: Vec<Event>, system: System },
+    Backends { backends: Vec<BackendInfo> },
+    Issue { title: String, body: String, url: String },
     Log { start: u64, total: u64, lines: Vec<String> },
     Diff { text: String, truncated: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendInfo {
+    pub backend: Backend,
+    /// Por qué no se puede usar (sin instalar, sin sesión…). `None` si está lista.
+    pub problem: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,7 +143,7 @@ mod tests {
 
     #[test]
     fn workflow_round_trips() {
-        let spec = WorkflowSpec::standard("Demo", "/r".into(), "main", "x", "true");
+        let spec = crate::test_spec();
         let workflow = Workflow::new(WorkflowId(1), spec, 0).unwrap();
         let json = serde_json::to_string(&ServerMessage::Workflow { workflow: workflow.clone() });
         let ServerMessage::Workflow { workflow: back } =

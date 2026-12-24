@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::spec::{NodeId, NodeKind, NodeSpec, SpecError, WorkflowSpec};
+use crate::spec::{Delivery, NodeId, NodeKind, NodeSpec, SpecError, WorkflowSpec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -23,6 +23,25 @@ pub enum NodeStatus {
     Checkpoint,
     Verified,
     Failed,
+}
+
+/// El acto que se espera de una persona.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionKind {
+    /// Responder las preguntas de un agente.
+    Decide,
+    /// Revisar el trabajo terminado y aprobarlo o rechazarlo.
+    Review,
+    /// Algo falló: corregir la causa o dar una directiva, y reintentar.
+    Repair,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attention {
+    pub kind: AttentionKind,
+    pub node: NodeId,
+    pub since: u64,
 }
 
 /// Siempre derivado de los nodos; nunca se guarda por separado.
@@ -80,6 +99,9 @@ pub struct Node {
     /// Texto que se entrega a los sucesores como contexto.
     pub summary: String,
     pub error: Option<String>,
+    /// Si no está vacío, el nodo falló porque necesita que una persona decida.
+    #[serde(default)]
+    pub questions: Vec<String>,
     /// Líneas de log del intento actual.
     pub log_lines: u64,
     /// Instrucciones humanas; se añaden al prompt del siguiente intento.
@@ -92,6 +114,9 @@ pub struct Workflow {
     pub spec: WorkflowHeader,
     pub nodes: Vec<Node>,
     pub created_at: u64,
+    /// Resultado de la entrega: el commit fusionado o la URL del pull request.
+    #[serde(default)]
+    pub delivered: Option<String>,
 }
 
 /// La parte del spec que no son nodos; estos viven en [`Workflow::nodes`].
@@ -100,6 +125,8 @@ pub struct WorkflowHeader {
     pub name: String,
     pub repo: std::path::PathBuf,
     pub base_branch: String,
+    #[serde(default)]
+    pub delivery: Delivery,
     pub edges: Vec<crate::spec::EdgeSpec>,
 }
 
@@ -137,7 +164,7 @@ pub enum TransitionError {
     Invalid { node: NodeId, status: NodeStatus, action: &'static str },
     StaleAttempt,
     DownstreamRunning(NodeId),
-    AlreadyMerged,
+    AlreadyDelivered,
 }
 
 impl fmt::Display for TransitionError {
@@ -149,7 +176,7 @@ impl fmt::Display for TransitionError {
             }
             Self::StaleAttempt => write!(f, "resultado de un intento anterior"),
             Self::DownstreamRunning(id) => write!(f, "{id} depende de este nodo y está en marcha"),
-            Self::AlreadyMerged => write!(f, "el workflow ya está fusionado"),
+            Self::AlreadyDelivered => write!(f, "el workflow ya está entregado"),
         }
     }
 }
@@ -177,6 +204,7 @@ impl Workflow {
                 commit: None,
                 summary: String::new(),
                 error: None,
+                questions: vec![],
                 log_lines: 0,
                 directives: vec![],
             })
@@ -185,9 +213,10 @@ impl Workflow {
             name: spec.name,
             repo: spec.repo,
             base_branch: spec.base_branch,
+            delivery: spec.delivery,
             edges: spec.edges,
         };
-        Ok(Self { id, spec, nodes, created_at: now })
+        Ok(Self { id, spec, nodes, created_at: now, delivered: None })
     }
 
     pub fn status(&self) -> WorkflowStatus {
@@ -225,8 +254,8 @@ impl Workflow {
             .filter(move |n| self.spec.edges.iter().any(|e| e.from == n.spec.id && e.to == *id))
     }
 
-    /// Un gate sin sucesores es la salida del workflow: aprobarlo fusiona en la base.
-    pub fn merges_on_approve(&self, id: &NodeId) -> bool {
+    /// Un gate sin sucesores es la salida del workflow: aprobarlo entrega el trabajo.
+    pub fn delivers_on_approve(&self, id: &NodeId) -> bool {
         self.node(id).is_ok_and(|n| n.spec.kind == NodeKind::Gate)
             && !self.spec.edges.iter().any(|e| e.from == *id)
     }
@@ -289,6 +318,31 @@ impl Workflow {
         Ok(())
     }
 
+    /// El agente se detuvo porque falta una decisión. Se responde con directiva y reintento.
+    pub fn ask(&mut self, id: &NodeId, attempt: u32, questions: Vec<String>, now: u64) -> Result {
+        let node = self.running_mut(id, attempt)?;
+        node.set_failed("necesita que decidas para continuar".into(), now);
+        node.questions = questions;
+        Ok(())
+    }
+
+    /// Lo que espera a una persona, si hay algo: primero lo que menos cuesta resolver.
+    pub fn attention(&self) -> Option<Attention> {
+        let kind = |n: &Node| match n.status {
+            NodeStatus::Checkpoint => Some(AttentionKind::Review),
+            NodeStatus::Failed if !n.questions.is_empty() => Some(AttentionKind::Decide),
+            NodeStatus::Failed => Some(AttentionKind::Repair),
+            _ => None,
+        };
+        self.nodes
+            .iter()
+            .filter_map(|n| {
+                let since = n.ended_at.or(n.started_at).unwrap_or(self.created_at);
+                Some(Attention { kind: kind(n)?, node: n.spec.id.clone(), since })
+            })
+            .min_by_key(|a| (a.kind, a.since))
+    }
+
     fn checkpoint_mut(&mut self, id: &NodeId, action: &'static str) -> Result<&mut Node> {
         let node = self.node_mut(id)?;
         if node.status != NodeStatus::Checkpoint {
@@ -297,7 +351,7 @@ impl Workflow {
         Ok(node)
     }
 
-    /// Registra la aprobación. Si [`Self::merges_on_approve`], llamar tras fusionar con éxito.
+    /// Registra la aprobación. Si [`Self::delivers_on_approve`], llamar tras entregar con éxito.
     /// Repetirla es un error: aprobar nunca reabre el gate.
     pub fn approve(&mut self, id: &NodeId, now: u64) -> Result {
         let node = self.checkpoint_mut(id, "aprobar")?;
@@ -321,10 +375,10 @@ impl Workflow {
                 action: "reintentar",
             });
         }
-        let merged =
-            |n: &Node| n.status == NodeStatus::Verified && self.merges_on_approve(&n.spec.id);
-        if self.nodes.iter().any(merged) {
-            return Err(TransitionError::AlreadyMerged);
+        let delivered =
+            |n: &Node| n.status == NodeStatus::Verified && self.delivers_on_approve(&n.spec.id);
+        if self.nodes.iter().any(delivered) {
+            return Err(TransitionError::AlreadyDelivered);
         }
         let affected = self.with_descendants(id);
         let running = |id: &&NodeId| self.node(id).is_ok_and(|n| n.status == NodeStatus::Running);
@@ -378,6 +432,7 @@ impl Node {
         self.commit = None;
         self.summary.clear();
         self.error = None;
+        self.questions.clear();
         self.log_lines = 0;
     }
 
@@ -403,8 +458,7 @@ mod tests {
     }
 
     fn workflow() -> Workflow {
-        let spec = WorkflowSpec::standard("Demo", "/repo".into(), "main", "haz algo", "true");
-        Workflow::new(WorkflowId(1), spec, 0).unwrap()
+        Workflow::new(WorkflowId(1), crate::test_spec(), 0).unwrap()
     }
 
     fn pass(wf: &mut Workflow, node: &str) {
@@ -424,7 +478,7 @@ mod tests {
         wf.approve(&id("gate"), 3).unwrap();
         assert_eq!(wf.status(), WorkflowStatus::Completed);
         assert!(wf.approve(&id("gate"), 4).is_err(), "aprobar dos veces no reabre el gate");
-        assert_eq!(wf.retry(&id("work")), Err(TransitionError::AlreadyMerged));
+        assert_eq!(wf.retry(&id("work")), Err(TransitionError::AlreadyDelivered));
     }
 
     #[test]
@@ -467,5 +521,31 @@ mod tests {
         wf.start(&id("plan"), 1).unwrap();
         assert_eq!(wf.recover(2), [id("plan")]);
         assert_eq!(wf.status(), WorkflowStatus::Fault);
+    }
+
+    #[test]
+    fn questions_are_answered_with_a_retry() {
+        let mut wf = workflow();
+        assert_eq!(wf.attention(), None);
+        let attempt = wf.start(&id("plan"), 1).unwrap();
+        wf.ask(&id("plan"), attempt, vec!["¿A o B?".into()], 2).unwrap();
+        let attention = wf.attention().unwrap();
+        assert_eq!((attention.kind, attention.since), (AttentionKind::Decide, 2));
+        wf.retry(&id("plan")).unwrap();
+        assert!(wf.node(&id("plan")).unwrap().questions.is_empty());
+        assert_eq!(wf.attention(), None);
+    }
+
+    #[test]
+    fn failures_and_gates_ask_for_different_acts() {
+        let mut wf = workflow();
+        let attempt = wf.start(&id("plan"), 1).unwrap();
+        wf.fail(&id("plan"), attempt, "timeout".into(), 2).unwrap();
+        assert_eq!(wf.attention().unwrap().kind, AttentionKind::Repair);
+        wf.retry(&id("plan")).unwrap();
+        for n in ["plan", "work", "verify", "gate"] {
+            pass(&mut wf, n);
+        }
+        assert_eq!(wf.attention().unwrap().kind, AttentionKind::Review);
     }
 }
