@@ -332,7 +332,11 @@ impl Backend for Fake {
     async fn backends(&self) -> Vec<BackendInfo> {
         self.backend_checks.set(self.backend_checks.get() + 1);
         sleep(Duration::from_millis(50)).await;
-        vec![BackendInfo { backend: Tool::Codex, problem: Some("sin sesión".into()) }]
+        vec![BackendInfo {
+            backend: Tool::Codex,
+            problem: Some("sin sesión".into()),
+            session_problem: None,
+        }]
     }
 
     async fn read_issue(&self, _: &Path, number: u64) -> Result<Issue> {

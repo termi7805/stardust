@@ -787,6 +787,20 @@ async fn availability_explains_what_is_missing() {
     let now = available_with(&f.tools).await;
     let agy = now.iter().find(|i| i.backend == Backend::Antigravity).unwrap();
     assert!(agy.problem.as_ref().unwrap().contains("llavero"));
+
+    // Una cuenta de OpenCode sin clave vale para jobs, pero no para sesiones.
+    let opencode = &f.tools.opencode;
+    fs::write(&opencode.path, "").unwrap();
+    fs::create_dir_all(opencode.session.parent().unwrap()).unwrap();
+    for (account, ready) in [
+        (r#"{"openai":{"type":"oauth","access":"x","refresh":"x","expires":0}}"#, false),
+        (r#"{"openai":{"type":"api","key":"x"}}"#, true),
+    ] {
+        fs::write(&opencode.session, account).unwrap();
+        let now = available_with(&f.tools).await;
+        let info = now.iter().find(|i| i.backend == Backend::Opencode).unwrap();
+        assert_eq!((info.problem.is_none(), info.session_problem.is_none()), (true, ready));
+    }
 }
 
 #[tokio::test]

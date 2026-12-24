@@ -177,6 +177,9 @@ pub struct BackendInfo {
     pub backend: Backend,
     /// Por qué no se puede usar (sin instalar, sin sesión…). `None` si está lista.
     pub problem: Option<String>,
+    /// Lo mismo para conversar en una sesión, que puede pedir más.
+    #[serde(default)]
+    pub session_problem: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

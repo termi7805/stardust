@@ -62,6 +62,20 @@ pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
     Ok(())
 }
 
+/// Comprueba que además sirve para una sesión.
+pub fn check_session(tools: &Tools, backend: Backend) -> Result<()> {
+    check(tools, backend)?;
+    if backend == Backend::Opencode {
+        let all = opencode::providers(&installed(tools, backend)?.session)?;
+        ensure!(
+            all.values().any(|account| account["type"] == "api"),
+            "las sesiones con OpenCode necesitan un proveedor con clave de API: las cuentas \
+             conectadas de otra forma solo sirven para jobs"
+        );
+    }
+    Ok(())
+}
+
 fn installed(tools: &Tools, backend: Backend) -> Result<&Program> {
     let program = tools.program(backend);
     ensure!(program.path.exists(), "{} no está instalado", backend.label());

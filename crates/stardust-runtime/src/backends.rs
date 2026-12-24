@@ -12,7 +12,10 @@ pub async fn available() -> Vec<BackendInfo> {
     match Tools::detect() {
         Ok(tools) => available_with(&tools).await,
         Err(error) => Backend::ALL
-            .map(|backend| BackendInfo { backend, problem: Some(format!("{error:#}")) })
+            .map(|backend| {
+                let problem = Some(format!("{error:#}"));
+                BackendInfo { backend, session_problem: problem.clone(), problem }
+            })
             .into(),
     }
 }
@@ -24,13 +27,16 @@ pub async fn available_with(tools: &Tools) -> Vec<BackendInfo> {
         let tools = tools.clone();
         // Prepararla comprueba lo mismo que al ejecutarla. La carpeta personal puede estar en un
         // disco de red que no responde.
-        let check =
-            spawn_blocking(move || engines::check(&tools, backend).map_err(|e| format!("{e:#}")));
-        let problem = match timeout(Duration::from_secs(2), check).await {
-            Ok(Ok(result)) => result.err(),
-            _ => Some("no se pudo comprobar a tiempo".into()),
+        let check = spawn_blocking(move || {
+            [engines::check, engines::check_session]
+                .map(|check| check(&tools, backend).err().map(|e| format!("{e:#}")))
+        });
+        let late = || Some("no se pudo comprobar a tiempo".to_owned());
+        let [problem, session_problem] = match timeout(Duration::from_secs(2), check).await {
+            Ok(Ok(problems)) => problems,
+            _ => [late(), late()],
         };
-        all.push(BackendInfo { backend, problem });
+        all.push(BackendInfo { backend, problem, session_problem });
     }
     all
 }

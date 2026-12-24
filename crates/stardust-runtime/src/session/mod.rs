@@ -278,7 +278,7 @@ impl Talk<'_> {
     /// Apunta lo que hace el agente.
     fn answered(&mut self, event: &SessionEvent) {
         match event {
-            SessionEvent::Text(text) if self.speaking => self.request.history.push_str(text),
+            SessionEvent::Text(text) if self.speaking => self.remember(text),
             SessionEvent::Text(text) if !text.trim().is_empty() => {
                 self.note(&format!("Agente: {}", text.trim_start()));
                 self.speaking = true;
@@ -289,10 +289,14 @@ impl Talk<'_> {
     }
 
     fn note(&mut self, part: &str) {
-        let history = &mut self.request.history;
         if std::mem::take(&mut self.speaking) {
-            history.push_str("\n\n");
+            self.remember("\n\n");
         }
+        self.remember(part);
+    }
+
+    fn remember(&mut self, part: &str) {
+        let history = &mut self.request.history;
         history.push_str(part);
         if history.len() > MAX_HISTORY {
             history.drain(..history.ceil_char_boundary(history.len() - MAX_HISTORY));
