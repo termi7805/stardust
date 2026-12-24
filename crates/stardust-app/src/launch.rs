@@ -2,41 +2,63 @@
 
 use std::{
     env,
-    os::unix::process::CommandExt,
+    fs::File,
+    io,
+    os::unix::{fs::FileExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
 
-/// Además de `XDG_*`.
-const ENVIRONMENT: [&str; 5] = ["HOME", "PATH", "USER", "LANG", "DBUS_SESSION_BUS_ADDRESS"];
+use rustix::fs::{MemfdFlags, memfd_create};
+
+/// Además de `XDG_*`. El agente de SSH es para subir la rama de un pull request; el sandbox no lo
+/// recibe.
+const ENVIRONMENT: [&str; 6] =
+    ["HOME", "PATH", "USER", "LANG", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"];
 
 /// Lanza el daemon que acompaña a este ejecutable, nunca el que haya en el `PATH`.
 #[derive(Default)]
 pub struct Launcher {
-    child: Option<Child>,
+    /// Con lo que escribe en stderr, para explicar por qué no arranca.
+    child: Option<(Child, File)>,
 }
 
 impl Launcher {
     pub fn launch(&mut self) -> Result<(), String> {
-        if let Some(child) = &mut self.child {
+        if let Some((child, errors)) = &mut self.child {
             match child.try_wait() {
                 Ok(None) => return Ok(()), // Aún está arrancando.
                 Ok(Some(status)) => {
+                    let reason = first_line(errors);
                     // Se avisa una vez; el siguiente intento lo vuelve a lanzar.
                     self.child = None;
-                    return Err(format!("stardustd se ha cerrado al arrancar ({status})"));
+                    return Err(format!(
+                        "stardustd se ha cerrado al arrancar ({status}): {reason}"
+                    ));
                 }
                 Err(e) => return Err(format!("no se puede vigilar stardustd: {e}")),
             }
         }
         let path = daemon_path()?;
+        let cannot = |e: io::Error| format!("no se puede arrancar {}: {e}", path.display());
+        let errors = File::from(
+            memfd_create("stardustd-stderr", MemfdFlags::CLOEXEC).map_err(|e| cannot(e.into()))?,
+        );
         let child = detached(&path)
             .stdout(Stdio::null())
+            .stderr(errors.try_clone().map_err(cannot)?)
             .spawn()
-            .map_err(|e| format!("no se puede arrancar {}: {e}", path.display()))?;
-        self.child = Some(child);
+            .map_err(cannot)?;
+        self.child = Some((child, errors));
         Ok(())
     }
+}
+
+fn first_line(errors: &File) -> String {
+    let mut buffer = [0; 1024];
+    let read = errors.read_at(&mut buffer, 0).unwrap_or(0);
+    let text = String::from_utf8_lossy(&buffer[..read]);
+    text.lines().next().unwrap_or("sin más detalles").to_owned()
 }
 
 /// Orden que sobrevive a esta ventana y no recibe nada de ella: ni la terminal, ni sus archivos

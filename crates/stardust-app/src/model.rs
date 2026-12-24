@@ -483,7 +483,10 @@ impl Model {
                     return;
                 }
                 diff.state = match result {
-                    Ok(Reply::Diff { text, truncated }) => DiffState::Ready {
+                    Ok(Reply::Diff { commit: compared, .. }) if compared != commit => {
+                        DiffState::Outdated
+                    }
+                    Ok(Reply::Diff { text, truncated, .. }) => DiffState::Ready {
                         text: Rc::new(RefCell::new(DiffText::parse(&text))),
                         truncated,
                     },
@@ -950,7 +953,8 @@ mod tests {
         model.open_diff();
         let [request] = &sent(rx)[..] else { panic!("se esperaba una petición") };
         assert!(matches!(request.command, Command::ReadDiff { .. }));
-        reply(model, request.id, Ok(Reply::Diff { text: "+x".into(), truncated }));
+        let commit = model.diff.as_ref().unwrap().commit.clone();
+        reply(model, request.id, Ok(Reply::Diff { commit, text: "+x".into(), truncated }));
     }
 
     #[test]
@@ -1001,8 +1005,21 @@ mod tests {
         let old = sent(&rx)[0].id;
         update(&mut model, at_gate("bbb2"));
         model.open_diff();
-        reply(&mut model, old, Ok(Reply::Diff { text: "+viejo".into(), truncated: false }));
+        let diff =
+            |text: &str| Reply::Diff { commit: "aaa1".into(), text: text.into(), truncated: false };
+        reply(&mut model, old, Ok(diff("+viejo")));
         assert!(matches!(model.diff.as_ref().unwrap().state, DiffState::Loading));
+        assert_eq!(model.approval(), Approval::NeedsDiff);
+    }
+
+    #[test]
+    fn a_diff_of_another_commit_cannot_be_approved() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        model.open_diff();
+        let id = sent(&rx)[0].id;
+        let diff = Reply::Diff { commit: "bbb2".into(), text: "+x".into(), truncated: false };
+        reply(&mut model, id, Ok(diff));
+        assert!(matches!(model.diff.as_ref().unwrap().state, DiffState::Outdated));
         assert_eq!(model.approval(), Approval::NeedsDiff);
     }
 

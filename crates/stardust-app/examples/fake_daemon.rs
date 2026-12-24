@@ -246,9 +246,11 @@ impl State {
                 });
             }
             Command::ReadDiff { workflow, node } => {
-                position(&self.workflows, workflow)?;
+                let ix = position(&self.workflows, workflow)?;
+                let shown = self.workflows[ix].node(&node).map_err(|e| e.to_string())?;
+                let commit = shown.commit.clone().unwrap_or_default();
                 let text = if node.as_str() == "firma" { big_diff() } else { DIFF.into() };
-                return Ok(Reply::Diff { text, truncated: self.truncated });
+                return Ok(Reply::Diff { commit, text, truncated: self.truncated });
             }
             Command::Shutdown => std::process::exit(0),
         }

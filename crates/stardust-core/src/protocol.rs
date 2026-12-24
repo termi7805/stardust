@@ -96,12 +96,33 @@ pub enum Command {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
     Done,
-    Created { workflow: WorkflowId },
-    State { workflows: Vec<Workflow>, events: Vec<Event>, system: System },
-    Backends { backends: Vec<BackendInfo> },
-    Issue { title: String, body: String, url: String },
-    Log { start: u64, total: u64, lines: Vec<String> },
-    Diff { text: String, truncated: bool },
+    Created {
+        workflow: WorkflowId,
+    },
+    State {
+        workflows: Vec<Workflow>,
+        events: Vec<Event>,
+        system: System,
+    },
+    Backends {
+        backends: Vec<BackendInfo>,
+    },
+    Issue {
+        title: String,
+        body: String,
+        url: String,
+    },
+    Log {
+        start: u64,
+        total: u64,
+        lines: Vec<String>,
+    },
+    /// `commit` es el que se comparó: aprobar otro distinto sería aprobar algo no visto.
+    Diff {
+        commit: String,
+        text: String,
+        truncated: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

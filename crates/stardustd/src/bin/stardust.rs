@@ -298,9 +298,9 @@ impl Client {
         }
     }
 
-    async fn diff(&mut self, workflow: WorkflowId, node: NodeId) -> Result<(String, bool)> {
+    async fn diff(&mut self, workflow: WorkflowId, node: NodeId) -> Result<(String, String, bool)> {
         match self.request(Command::ReadDiff { workflow, node }).await? {
-            Reply::Diff { text, truncated } => Ok((text, truncated)),
+            Reply::Diff { commit, text, truncated } => Ok((commit, text, truncated)),
             _ => bail!("respuesta inesperada"),
         }
     }
@@ -412,7 +412,7 @@ async fn log(workflow: WorkflowId, node: NodeId) -> Result<()> {
 }
 
 async fn diff(workflow: WorkflowId, node: NodeId) -> Result<()> {
-    let (text, truncated) = Client::connect().await?.diff(workflow, node).await?;
+    let (_, text, truncated) = Client::connect().await?.diff(workflow, node).await?;
     print(&visible(&text))?;
     if truncated {
         eprintln!("\nstardust: el diff es demasiado grande y se ha cortado");
@@ -427,8 +427,8 @@ async fn approve(id: WorkflowId, node: NodeId, yes: bool) -> Result<()> {
     let gate = wf.node(&node)?;
     ensure!(gate.status == NodeStatus::Checkpoint, "{node} no está esperando aprobación");
     let commit = gate.commit.clone().context("el gate no tiene commit")?;
-    // Si el gate cambia entre ambas lecturas, el daemon rechazará `commit` por obsoleto.
-    let (text, truncated) = client.diff(id, node.clone()).await?;
+    let (compared, text, truncated) = client.diff(id, node.clone()).await?;
+    ensure!(compared == commit, "el gate ha cambiado mientras se leía; repite la orden");
 
     let mut out = format!(
         "{id} {}\ncommit {}\n{} ficheros, +{} -{}\n",

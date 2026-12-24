@@ -705,7 +705,11 @@ impl<B: Backend> Engine<B> {
                 diff.map(|(text, cut)| {
                     // `from_utf8_lossy` en el runtime puede alargar el texto por encima del tope.
                     let end = text.floor_char_boundary(MAX_RAW_BYTES);
-                    Reply::Diff { text: text[..end].to_owned(), truncated: cut || end < text.len() }
+                    Reply::Diff {
+                        commit,
+                        text: text[..end].to_owned(),
+                        truncated: cut || end < text.len(),
+                    }
                 })
                 .map_err(|e| format!("{e:#}")),
             );
