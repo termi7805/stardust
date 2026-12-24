@@ -48,6 +48,8 @@ pub enum Outcome {
     Done(String),
     /// El agente (`may_ask`) no puede seguir sin que una persona decida.
     Asks(Vec<String>),
+    /// La orden terminó por sí misma con un código distinto de 0.
+    Failed { code: i32, tail: String },
 }
 
 #[derive(Clone, Debug)]

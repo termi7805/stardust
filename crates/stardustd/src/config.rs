@@ -3,6 +3,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     str::FromStr,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -18,6 +19,8 @@ pub struct Config {
     /// Consumo esperado de un nodo; el tope real es `limits.memory_mb`.
     pub per_node_mb: u64,
     pub limits: Limits,
+    /// Tiempo máximo de cada operación de git.
+    pub git_limit: Duration,
 }
 
 impl Config {
@@ -35,6 +38,7 @@ impl Config {
                 timeout_secs: 3600,
                 max_log_bytes: 16 * 1024 * 1024,
             },
+            git_limit: Duration::from_secs(300),
         }
     }
 
@@ -66,6 +70,21 @@ fn set<T: FromStr + PartialEq + Default>(target: &mut T, name: &str) -> Result<(
     match value.to_str().and_then(|v| v.parse().ok()) {
         Some(v) if v != T::default() => *target = v,
         _ => bail!("{name} debe ser un entero mayor que 0"),
+    }
+    Ok(())
+}
+
+/// Cierra los descriptores que haya filtrado quien lanzó el daemon: los heredarían los agentes, y
+/// con ellos podrían leer o escribir fuera del sandbox. Hay que llamarla antes de abrir nada.
+pub fn close_inherited_fds() -> Result<()> {
+    let open: Vec<i32> = fs::read_dir("/proc/self/fd")
+        .context("no se puede leer /proc/self/fd")?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|fd| *fd > 2)
+        .collect();
+    for fd in open {
+        // El del propio listado ya está cerrado: su error no importa.
+        let _ = nix::unistd::close(fd);
     }
     Ok(())
 }

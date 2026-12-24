@@ -1,5 +1,5 @@
 use anyhow::Result;
-use stardustd::Config;
+use stardustd::{Config, close_inherited_fds};
 use tokio::{
     signal::unix::{SignalKind, signal},
     task::LocalSet,
@@ -7,6 +7,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 fn main() -> Result<()> {
+    close_inherited_fds()?;
     let config = Config::from_env()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

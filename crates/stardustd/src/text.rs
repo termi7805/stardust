@@ -1,5 +1,7 @@
 //! Tratamiento de texto no fiable.
 
+use stardust_core::is_deceptive;
+
 /// Corta a `max` bytes sin partir caracteres.
 pub fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -8,15 +10,20 @@ pub fn clip(s: &str, max: usize) -> String {
     format!("{}…", &s[..s.floor_char_boundary(max)])
 }
 
+/// Como [`clip`], pero conserva el final.
+pub fn clip_start(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    format!("…{}", &s[s.ceil_char_boundary(s.len() - max)..])
+}
+
 /// Hace visibles los controles, el bidi y los caracteres invisibles, para que el texto no pueda
-/// mover el cursor ni aparentar otra cosa. Conserva saltos de línea y tabuladores.
+/// mover el cursor, ocultar nada ni aparentar otra cosa.
 pub fn visible(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        let hidden = matches!(c,
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
-        if hidden || (c.is_control() && c != '\n' && c != '\t') {
+        if is_deceptive(c) {
             out.extend(c.escape_unicode());
         } else {
             out.push(c);
@@ -38,6 +45,7 @@ mod tests {
     fn terminal_sequences_become_visible() {
         assert_eq!(visible("a\x1b[2Jb\r\u{9b}c"), "a\\u{1b}[2Jb\\u{d}\\u{9b}c");
         assert_eq!(visible("x\u{202e}y\u{200b}"), "x\\u{202e}y\\u{200b}");
+        assert_eq!(visible("a\u{2800}\u{fe01}\u{3164}"), "a\\u{2800}\\u{fe01}\\u{3164}");
         assert_eq!(visible("ñ\t日本\n"), "ñ\t日本\n");
         assert_eq!(visible_line("a\nb"), "a b");
     }
@@ -46,5 +54,7 @@ mod tests {
     fn clip_respects_characters() {
         assert_eq!(clip("ñññ", 3), "ñ…");
         assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip_start("ñññ", 3), "…ñ");
+        assert_eq!(clip_start("abc", 3), "abc");
     }
 }

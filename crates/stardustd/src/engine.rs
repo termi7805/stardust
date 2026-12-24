@@ -1,5 +1,7 @@
 use std::{
+    cmp::{Ordering, Reverse},
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    fs,
     future::Future,
     path::PathBuf,
     rc::Rc,
@@ -9,12 +11,14 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use stardust_core::{
-    Capacity, DiffStat, Event, EventKind, NodeId, NodeKind, NodeStatus, StepStatus, ToolStep,
-    Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
-    protocol::{Command, MAX_LINE_BYTES, MAX_LOG_LINES, Reply, ServerMessage, System},
+    Capacity, Delivery, Event, EventKind, NodeId, NodeKind, NodeStatus, StepStatus, ToolStep,
+    Workflow, WorkflowId, WorkflowSpec, WorkflowStatus, is_deceptive,
+    protocol::{
+        BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, Reply, ServerMessage, System,
+    },
     ready_nodes,
 };
-use stardust_runtime::run::{Job as RunJob, RunEvent, RunRequest};
+use stardust_runtime::{github::PullRequest, run::RunEvent};
 use tokio::{
     sync::mpsc,
     task::spawn_local,
@@ -25,10 +29,12 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     backend::{Backend, Target},
     config::Config,
+    delivery,
+    execute::{Batch, Finish, Task, Work, execute, limited},
     prompt,
     server::{Outbox, Responder, encode},
-    store::{Record, Store},
-    text::clip,
+    store::{Record, Saved, Segment, Store},
+    text::{clip, visible_line},
 };
 
 const NOTIFY_DELAY: Duration = Duration::from_millis(100);
@@ -39,6 +45,10 @@ const TICK: Duration = Duration::from_secs(5);
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(30);
 /// Lo que tarda en notarse en `MemAvailable` un nodo recién lanzado.
 const WARMUP_MS: u64 = 20_000;
+/// Lecturas de git que alguien está esperando.
+const READ_LIMIT: Duration = Duration::from_secs(30);
+const GITHUB_LIMIT: Duration = Duration::from_secs(180);
+const BACKENDS_CACHE: Duration = Duration::from_secs(60);
 
 const MAX_SPEC_BYTES: usize = 256 * 1024;
 const MAX_PROMPT_BYTES: usize = 32 * 1024;
@@ -50,13 +60,18 @@ const MAX_ACTIVE_WORKFLOWS: usize = 100;
 const MAX_LOADED_COMPLETED: usize = 100;
 const MAX_SUMMARY_BYTES: usize = 16 * 1024;
 const MAX_STEPS: usize = 200;
-const RECENT_EVENTS: usize = 200;
+/// Un agente no puede desalojar del historial los eventos de los demás.
+const MAX_TOOL_EVENTS: u32 = 500;
+const MAX_QUESTIONS: usize = 10;
+const MAX_QUESTION_BYTES: usize = 1000;
+const MAX_ISSUE_BYTES: usize = 24 * 1024;
+pub const RECENT_EVENTS: usize = 200;
 /// JSON puede sextuplicar el tamaño al escapar controles: así un diff o un log siempre caben.
 const MAX_RAW_BYTES: usize = MAX_LINE_BYTES / 7;
 const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
 const MAX_STATE_BYTES: usize = MAX_LINE_BYTES * 3 / 4;
 
-type Key = (WorkflowId, NodeId);
+pub type Key = (WorkflowId, NodeId);
 
 pub enum Msg {
     Request {
@@ -77,30 +92,39 @@ pub enum Msg {
     Progress {
         key: Key,
         attempt: u32,
-        event: RunEvent,
+        batch: Batch,
     },
     Finished {
         key: Key,
         attempt: u32,
-        result: Result<Outcome>,
+        result: Result<Finish>,
     },
-    Merged {
+    Delivered {
         key: Key,
         respond: Responder,
         result: Result<String>,
     },
-}
-
-pub struct Outcome {
-    base: String,
-    commit: String,
-    diff: DiffStat,
-    summary: String,
+    Backends {
+        result: Result<Vec<BackendInfo>>,
+    },
 }
 
 struct Job {
     attempt: u32,
     cancel: CancellationToken,
+    path: PathBuf,
+    tool_events: u32,
+}
+
+/// Lo aprobado, tal como sale del equipo.
+struct Shipment {
+    target: Target,
+    delivery: Delivery,
+    base: String,
+    commit: String,
+    branch: String,
+    title: String,
+    body: String,
 }
 
 /// Único dueño del estado. El trabajo lento va en tareas aparte que responden con [`Msg`].
@@ -120,8 +144,10 @@ pub struct Engine<B> {
     /// Tareas vivas. Tras cancelar, el nodo ya figura como fallido pero su tarea sigue aquí
     /// hasta que muere el último proceso; mientras tanto no se relanza.
     jobs: HashMap<Key, Job>,
-    merging: HashSet<WorkflowId>,
+    delivering: HashSet<WorkflowId>,
     pinning: HashSet<WorkflowId>,
+    backends: Option<(Instant, Vec<BackendInfo>)>,
+    backends_waiting: Vec<Responder>,
 
     subscribers: Vec<Outbox>,
     /// Pendiente de avisar y de guardar, respectivamente.
@@ -141,14 +167,12 @@ impl<B: Backend> Engine<B> {
         config: Config,
         backend: Rc<B>,
         store: Store,
+        saved: Saved,
         tx: mpsc::Sender<Msg>,
-    ) -> Result<Self> {
+    ) -> Self {
+        let Saved { records, events, running, next_workflow, next_event, warnings } = saved;
         let mut records: BTreeMap<_, _> =
-            store.records()?.into_iter().map(|r| (r.workflow.id, r)).collect();
-        let next_workflow = records.keys().last().map_or(1, |id| id.0 + 1);
-        let recent: VecDeque<_> = store.events(RECENT_EVENTS)?.into();
-        let next_event = recent.back().map_or(1, |e| e.seq + 1);
-        let running = store.running()?;
+            records.into_iter().map(|r| (r.workflow.id, r)).collect();
 
         let completed: Vec<_> = records
             .values()
@@ -167,12 +191,14 @@ impl<B: Backend> Engine<B> {
             records,
             next_workflow,
             next_event,
-            recent,
+            recent: events.into(),
             running,
             stopping: false,
             jobs: HashMap::new(),
-            merging: HashSet::new(),
+            delivering: HashSet::new(),
             pinning: HashSet::new(),
+            backends: None,
+            backends_waiting: vec![],
             subscribers: vec![],
             changed: HashSet::new(),
             unsaved: HashSet::new(),
@@ -183,12 +209,16 @@ impl<B: Backend> Engine<B> {
             save_at: None,
             tick_at: None,
         };
+        for warning in warnings {
+            eprintln!("stardustd: {warning}");
+            engine.event(None, None, EventKind::Fault, &warning);
+        }
         let ids: Vec<_> = engine.records.keys().copied().collect();
         for id in ids {
             engine.fail_running(id);
             engine.clean_up(id);
         }
-        Ok(engine)
+        engine
     }
 
     pub async fn run(mut self, mut rx: mpsc::Receiver<Msg>, stop: CancellationToken) {
@@ -216,7 +246,7 @@ impl<B: Backend> Engine<B> {
         }
         self.settle();
         let limit = Instant::now() + SHUTDOWN_LIMIT;
-        while !self.jobs.is_empty() || !self.merging.is_empty() {
+        while !self.jobs.is_empty() || !self.delivering.is_empty() {
             match timeout_at(limit, rx.recv()).await {
                 Ok(Some(msg)) => self.handle(msg),
                 _ => {
@@ -270,9 +300,16 @@ impl<B: Backend> Engine<B> {
                 respond.send(created.map(|workflow| Reply::Created { workflow }));
             }
             Msg::Pinned { workflow, result } => self.pinned(workflow, result),
-            Msg::Progress { key, attempt, event } => self.progress(&key, attempt, event),
+            Msg::Progress { key, attempt, batch } => self.progress(&key, attempt, batch),
             Msg::Finished { key, attempt, result } => self.finished(key, attempt, result),
-            Msg::Merged { key, respond, result } => self.merged(key, respond, result),
+            Msg::Delivered { key, respond, result } => self.delivered(key, respond, result),
+            Msg::Backends { result } => {
+                let result = result.map_err(|e| format!("{e:#}"));
+                for respond in self.backends_waiting.drain(..) {
+                    respond.send(result.clone().map(|backends| Reply::Backends { backends }));
+                }
+                self.backends = result.ok().map(|b| (Instant::now(), b));
+            }
         }
     }
 
@@ -301,6 +338,9 @@ impl<B: Backend> Engine<B> {
                 return self.read_log(respond, workflow, node, start, count);
             }
             Command::ReadDiff { workflow, node } => return self.read_diff(respond, workflow, node),
+            Command::Backends => return self.list_backends(respond),
+            Command::ReadIssue { repo, number } => return self.read_issue(respond, repo, number),
+            Command::Answer { workflow, node, text } => self.answer(workflow, node, text),
             Command::Reject { workflow, node, reason } => self.reject(workflow, node, reason),
             Command::Retry { workflow, node } => self.retry(workflow, node),
             Command::Cancel { workflow } => self.cancel(workflow),
@@ -329,14 +369,55 @@ impl<B: Backend> Engine<B> {
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let target = Target { repo: spec.repo.clone(), base: spec.base_branch.clone() };
-            let result = guard(async move {
-                let repo =
-                    target.repo.canonicalize().context("no se puede abrir el repositorio")?;
+            let result = guard(limited(READ_LIMIT, "abrir el repositorio", async move {
+                let repo = target.repo.canonicalize().context("no se puede abrir el repositorio")?;
                 backend.head(&Target { repo: repo.clone(), ..target }).await?;
                 Ok(repo)
-            });
+            }));
             let result = result.await;
             let _ = tx.send(Msg::Checked { respond, spec, result }).await;
+        });
+    }
+
+    fn list_backends(&mut self, respond: Responder) {
+        if let Some((at, backends)) = &self.backends
+            && at.elapsed() < BACKENDS_CACHE
+        {
+            return respond.send(Ok(Reply::Backends { backends: backends.clone() }));
+        }
+        self.backends_waiting.push(respond);
+        // Una sola comprobación en curso, la pidan cuantos la pidan.
+        if self.backends_waiting.len() > 1 {
+            return;
+        }
+        let (backend, tx) = (self.backend.clone(), self.tx.clone());
+        spawn_local(async move {
+            let work = async move { Ok(backend.backends().await) };
+            let result = guard(limited(READ_LIMIT, "comprobar las herramientas", work)).await;
+            let _ = tx.send(Msg::Backends { result }).await;
+        });
+    }
+
+    fn read_issue(&self, respond: Responder, repo: PathBuf, number: u64) {
+        let backend = self.backend.clone();
+        spawn_local(async move {
+            let work = async {
+                if !repo.is_absolute() {
+                    bail!("la ruta del repositorio debe ser absoluta");
+                }
+                let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
+                backend.read_issue(&repo, number).await
+            };
+            let issue = limited(READ_LIMIT, "leer la issue", work).await;
+            respond.send(
+                issue
+                    .map(|i| Reply::Issue {
+                        title: clip(&i.title, 300),
+                        body: clip(&i.body, MAX_ISSUE_BYTES),
+                        url: clip(&i.url, 500),
+                    })
+                    .map_err(|e| format!("{e:#}")),
+            );
         });
     }
 
@@ -353,7 +434,14 @@ impl<B: Backend> Engine<B> {
         let workflow = Workflow::new(id, spec, now_ms())?;
         self.next_workflow += 1;
         let name = workflow.spec.name.clone();
-        self.records.insert(id, Record { workflow, base: None, node_bases: BTreeMap::new() });
+        let record = Record {
+            workflow,
+            base: None,
+            node_bases: BTreeMap::new(),
+            logs: BTreeMap::new(),
+            asked: BTreeMap::new(),
+        };
+        self.records.insert(id, record);
         self.event(Some(id), None, EventKind::Spawn, &format!("workflow creado: {name}"));
         self.touch(id);
         Ok(id)
@@ -363,28 +451,28 @@ impl<B: Backend> Engine<B> {
         match self.try_approve(id, &node, seen) {
             Err(e) => respond.send(Err(format!("{e:#}"))),
             Ok(None) => respond.send(Ok(Reply::Done)),
-            Ok(Some((target, message))) => {
-                self.merging.insert(id);
+            Ok(Some(shipment)) => {
+                self.delivering.insert(id);
                 let (backend, tx) = (self.backend.clone(), self.tx.clone());
-                let commit = seen.to_owned();
+                let limit = self.config.git_limit;
                 spawn_local(async move {
-                    let result =
-                        guard(async move { backend.merge(&target, &commit, &message).await }).await;
-                    let _ = tx.send(Msg::Merged { key: (id, node), respond, result }).await;
+                    let result = guard(async move { ship(&*backend, shipment, limit).await }).await;
+                    let _ = tx.send(Msg::Delivered { key: (id, node), respond, result }).await;
                 });
             }
         }
     }
 
-    /// Devuelve lo necesario para fusionar, o `None` si bastaba con registrar la aprobación.
+    /// Devuelve lo que hay que entregar, o `None` si bastaba con registrar la aprobación.
     fn try_approve(
         &mut self,
         id: WorkflowId,
         node: &NodeId,
         seen: &str,
-    ) -> Result<Option<(Target, String)>> {
-        self.ensure_not_merging(id)?;
-        let wf = &mut self.record(id)?.workflow;
+    ) -> Result<Option<Shipment>> {
+        self.ensure_not_delivering(id)?;
+        let record = self.record(id)?;
+        let wf = &mut record.workflow;
         let gate = wf.node(node)?;
         if gate.status != NodeStatus::Checkpoint {
             bail!("{node} no está esperando aprobación");
@@ -392,9 +480,22 @@ impl<B: Backend> Engine<B> {
         if gate.commit.as_deref() != Some(seen) {
             bail!("el contenido de {node} ha cambiado desde que lo revisaste; vuelve a revisarlo");
         }
-        if wf.merges_on_approve(node) {
-            let message = format!("Merge {id}: {}", wf.spec.name);
-            return Ok(Some((target(wf), message)));
+        if wf.delivers_on_approve(node) {
+            let (title, body) = match wf.spec.delivery {
+                Delivery::Merge => {
+                    (format!("Merge {id}: {}", visible_line(&wf.spec.name)), String::new())
+                }
+                Delivery::PullRequest => (delivery::title(wf), delivery::body(wf, node)),
+            };
+            return Ok(Some(Shipment {
+                target: target(wf),
+                delivery: wf.spec.delivery,
+                base: record.base.clone().context("el workflow no tiene commit de partida")?,
+                commit: seen.to_owned(),
+                branch: delivery::branch(id, &wf.spec.name),
+                title,
+                body,
+            }));
         }
         wf.approve(node, now_ms())?;
         self.event(Some(id), Some(node), EventKind::Gate, "aprobado");
@@ -402,21 +503,27 @@ impl<B: Backend> Engine<B> {
         Ok(None)
     }
 
-    fn merged(&mut self, (id, node): Key, respond: Responder, result: Result<String>) {
-        self.merging.remove(&id);
-        let result = result.and_then(|commit| {
-            self.record(id)?.workflow.approve(&node, now_ms())?;
-            Ok(commit)
+    fn delivered(&mut self, (id, node): Key, respond: Responder, result: Result<String>) {
+        self.delivering.remove(&id);
+        let result = result.and_then(|what| {
+            let wf = &mut self.record(id)?.workflow;
+            wf.approve(&node, now_ms())?;
+            let what = clip(&visible_line(&what), 500);
+            wf.delivered = Some(what.clone());
+            Ok(match wf.spec.delivery {
+                Delivery::Merge => format!("fusionado en {}: {what}", wf.spec.base_branch),
+                Delivery::PullRequest => format!("pull request abierto: {what}"),
+            })
         });
         match result {
-            Ok(commit) => {
-                self.event(Some(id), Some(&node), EventKind::Merged, &format!("fusión {commit}"));
+            Ok(text) => {
+                self.event(Some(id), Some(&node), EventKind::Merged, &text);
                 self.touch(id);
                 self.clean_up(id);
                 respond.send(Ok(Reply::Done));
             }
             Err(e) => {
-                let text = clip(&format!("no se pudo fusionar: {e:#}"), MAX_TEXT_BYTES);
+                let text = clip(&format!("no se pudo entregar: {e:#}"), MAX_TEXT_BYTES);
                 self.event(Some(id), Some(&node), EventKind::Fault, &text);
                 self.touch(id);
                 respond.send(Err(text));
@@ -426,7 +533,7 @@ impl<B: Backend> Engine<B> {
 
     fn reject(&mut self, id: WorkflowId, node: NodeId, reason: String) -> Result<()> {
         check_text(&reason)?;
-        self.ensure_not_merging(id)?;
+        self.ensure_not_delivering(id)?;
         self.record(id)?.workflow.reject(&node, reason.clone(), now_ms())?;
         self.event(Some(id), Some(&node), EventKind::Gate, &format!("rechazado: {reason}"));
         self.touch(id);
@@ -434,7 +541,33 @@ impl<B: Backend> Engine<B> {
     }
 
     fn retry(&mut self, id: WorkflowId, node: NodeId) -> Result<()> {
-        self.ensure_not_merging(id)?;
+        self.requeue(id, &node)?;
+        self.event(Some(id), Some(&node), EventKind::Retry, "de nuevo en cola");
+        Ok(())
+    }
+
+    /// Responder y reintentar son un solo paso: la segunda respuesta ya no encuentra preguntas.
+    fn answer(&mut self, id: WorkflowId, node: NodeId, text: String) -> Result<()> {
+        check_text(&text)?;
+        let n = self.record(id)?.workflow.node(&node)?;
+        if n.status != NodeStatus::Failed || n.questions.is_empty() {
+            bail!("{node} no tiene preguntas pendientes");
+        }
+        let questions = n.questions.clone();
+        self.requeue(id, &node)?;
+        let record = self.record(id)?;
+        let asked = record.asked.entry(node.clone()).or_default();
+        asked.push(questions);
+        keep_last(asked, MAX_DIRECTIVES);
+        let directives = &mut record.workflow.node_mut(&node)?.directives;
+        directives.push(format!("Respuesta a tus preguntas: {text}"));
+        keep_last(directives, MAX_DIRECTIVES);
+        self.event(Some(id), Some(&node), EventKind::Directive, &format!("respuesta: {text}"));
+        Ok(())
+    }
+
+    fn requeue(&mut self, id: WorkflowId, node: &NodeId) -> Result<()> {
+        self.ensure_not_delivering(id)?;
         let record = self.record(id)?;
         // El motivo del rechazo se borra al reintentar: antes pasa a ser una instrucción. Un
         // gate fallido que conserva su commit lo rechazó una persona; si no, falló al prepararse.
@@ -446,17 +579,17 @@ impl<B: Backend> Engine<B> {
             .filter(|n| n.commit.is_some())
             .filter_map(|n| Some((n.spec.id.clone(), n.error.clone()?)))
             .collect();
-        let affected = record.workflow.retry(&node)?;
-        let target = record.workflow.node_mut(&node)?;
+        let affected = record.workflow.retry(node)?;
+        let target = record.workflow.node_mut(node)?;
         if matches!(target.spec.kind, NodeKind::Agent { .. }) {
             for (_, reason) in rejections.into_iter().filter(|(gate, _)| affected.contains(gate)) {
                 target.directives.push(format!("La revisión anterior se rechazó: {reason}"));
             }
-            let excess = target.directives.len().saturating_sub(MAX_DIRECTIVES);
-            target.directives.drain(..excess);
+            keep_last(&mut target.directives, MAX_DIRECTIVES);
         }
         for n in &affected {
             record.node_bases.remove(n);
+            record.logs.remove(n);
         }
         // Sin resultados que dependan de ella, la base se vuelve a tomar de la rama.
         let untouched = |n: &stardust_core::Node| {
@@ -465,13 +598,12 @@ impl<B: Backend> Engine<B> {
         if record.workflow.nodes.iter().all(untouched) {
             record.base = None;
         }
-        self.event(Some(id), Some(&node), EventKind::Retry, "de nuevo en cola");
         self.touch(id);
         Ok(())
     }
 
     fn cancel(&mut self, id: WorkflowId) -> Result<()> {
-        self.ensure_not_merging(id)?;
+        self.ensure_not_delivering(id)?;
         let wf = &mut self.record(id)?.workflow;
         // Lo que está listo pero sin hueco también se para; si no, arrancaría a continuación.
         let ready: Vec<_> =
@@ -526,20 +658,23 @@ impl<B: Backend> Engine<B> {
         start: u64,
         count: u32,
     ) {
-        let found = self
-            .record(id)
-            .and_then(|r| Ok(r.workflow.node(&node).map(|n| (n.attempt, n.log_lines))?));
-        let (attempt, total) = match found {
+        let found = self.record(id).and_then(|r| {
+            let n = r.workflow.node(&node)?;
+            let segments = r.logs.get(&node).cloned();
+            Ok((n.attempt, n.log_lines, segments))
+        });
+        let (attempt, total, segments) = match found {
             Ok(found) => found,
             Err(e) => return respond.send(Err(format!("{e:#}"))),
         };
-        if start >= total {
-            return respond.send(Ok(Reply::Log { start, total, lines: vec![] }));
-        }
-        let path = self.log_path(id, &node, attempt);
+        // Los intentos anteriores a la versión 2 no anotaban sus trozos.
+        let segments = segments.unwrap_or_else(|| {
+            let path = self.logs().join(format!("{}.log", run_name(id, &node, attempt)));
+            vec![Segment { title: None, path, lines: total }]
+        });
         let backend = self.backend.clone();
         spawn_local(async move {
-            let lines = backend.read_log(&path, start, count.min(MAX_LOG_LINES)).await;
+            let lines = read_segments(&*backend, segments, start, count.min(MAX_LOG_LINES)).await;
             respond.send(
                 lines
                     .map(|lines| Reply::Log { start, total, lines: fit_lines(lines) })
@@ -566,7 +701,8 @@ impl<B: Backend> Engine<B> {
         };
         let backend = self.backend.clone();
         spawn_local(async move {
-            let diff = backend.diff(&target, &base, &commit, MAX_RAW_BYTES).await;
+            let diff = backend.diff(&target, &base, &commit, MAX_RAW_BYTES);
+            let diff = limited(READ_LIMIT, "leer el diff", diff).await;
             respond.send(
                 diff.map(|(text, cut)| {
                     // `from_utf8_lossy` en el runtime puede alargar el texto por encima del tope.
@@ -604,14 +740,16 @@ impl<B: Backend> Engine<B> {
             per_node_mb,
         };
         for key in ready_nodes(self.records.values().map(|r| &r.workflow), capacity) {
-            if self.jobs.contains_key(&key) {
+            // Un nodo cancelado que aún no ha muerto conserva el worktree que comparte su cadena.
+            let path = self.worktree(&self.records[&key.0].workflow, &key.1);
+            if self.jobs.contains_key(&key) || self.jobs.values().any(|job| job.path == path) {
                 continue;
             }
             if self.records[&key.0].base.is_none() {
                 self.pin(key.0);
                 continue;
             }
-            active += usize::from(self.launch(key));
+            active += usize::from(self.launch(key, path));
         }
         let waiting = |r: &Record| {
             let wf = &r.workflow;
@@ -635,7 +773,8 @@ impl<B: Backend> Engine<B> {
         let target = target(&self.records[&id].workflow);
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
-            let result = guard(async move { backend.head(&target).await }).await;
+            let head = async move { backend.head(&target).await };
+            let result = guard(limited(READ_LIMIT, "leer la rama base", head)).await;
             let _ = tx.send(Msg::Pinned { workflow: id, result }).await;
         });
     }
@@ -663,102 +802,131 @@ impl<B: Backend> Engine<B> {
     }
 
     /// Devuelve si el nodo ocupa hueco.
-    fn launch(&mut self, key: Key) -> bool {
+    fn launch(&mut self, key: Key, path: PathBuf) -> bool {
         let (id, node) = &key;
+        let (logs, own_path) = (self.logs(), self.worktrees(*id).join(node.as_str()));
         let record = self.records.get_mut(id).expect("ready_nodes solo da workflows existentes");
         let wf = &mut record.workflow;
         let Ok(attempt) = wf.start(node, now_ms()) else { return false };
+        record.logs.insert(node.clone(), vec![]);
         let n = wf.node(node).expect("acaba de iniciarse");
-        let run = match &n.spec.kind {
-            NodeKind::Agent { prompt, model } => {
-                Some(RunJob::Agent { prompt: prompt::build(wf, n, prompt), model: model.clone() })
-            }
-            NodeKind::Command { run } => Some(RunJob::Command { run: run.clone() }),
-            NodeKind::Gate => None,
+        let asked = record.asked.get(node).map_or(&[][..], Vec::as_slice);
+        let (work, what) = match &n.spec.kind {
+            NodeKind::Agent { prompt, engine, may_ask } => (
+                Work::Agent {
+                    prompt: prompt::build(wf, n, prompt, asked),
+                    engine: engine.clone(),
+                    may_ask: *may_ask,
+                    read_only: prompt::is_read_only(n),
+                },
+                format!(
+                    "iniciado con {} {}",
+                    engine.backend.label(),
+                    engine.model.as_deref().unwrap_or("(modelo predeterminado)")
+                ),
+            ),
+            NodeKind::Command { run, fix } => (
+                Work::Command {
+                    run: run.clone(),
+                    fix: fix.clone().map(|fix| (fix, prompt::fix(wf, n, run))),
+                },
+                "iniciado".to_owned(),
+            ),
+            NodeKind::Gate => (Work::Gate, "preparando la revisión".to_owned()),
         };
-        let is_gate = run.is_none();
+        let is_gate = matches!(work, Work::Gate);
         let base = record.base.clone().expect("la base se fija antes de lanzar");
         let mut parents: Vec<_> = wf.upstream(node).filter_map(|n| n.commit.clone()).collect();
         if parents.is_empty() {
             parents.push(base.clone());
         }
-        let message = format!("{id} {node}: {}", n.spec.name);
-        let target = target(wf);
-        let path = self.worktrees(*id).join(node.as_str());
         let task = Task {
+            target: target(wf),
             branch: branch(*id, node),
+            reuse: chain_head(wf, node) != node,
+            stale: (own_path != path && own_path.exists()).then_some(own_path),
             parents,
             base,
-            message,
-            request: run.map(|job| RunRequest {
-                name: format!("wf{}-{node}-{attempt}", id.0),
-                job,
-                worktree: path.clone(),
-                repo: target.repo.clone(),
-                log_path: self.log_path(*id, node, attempt),
-                limits: self.config.limits,
-            }),
-            path,
-            target,
+            name: n.spec.name.clone(),
+            message: format!("{id} {node}: {}", visible_line(&n.spec.name)),
+            work,
+            run_name: run_name(*id, node, attempt),
+            logs,
+            limits: self.config.limits,
+            git_limit: self.config.git_limit,
+            path: path.clone(),
         };
-        let what = if is_gate { "preparando la revisión" } else { "iniciado" };
         self.event(Some(*id), Some(node), EventKind::Started, &format!("{what} ({attempt})"));
         self.touch(*id);
 
         let cancel = CancellationToken::new();
-        self.jobs.insert(key.clone(), Job { attempt, cancel: cancel.clone() });
+        let job = Job { attempt, cancel: cancel.clone(), path, tool_events: 0 };
+        self.jobs.insert(key.clone(), job);
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
-            let progress = (key.clone(), tx.clone());
-            let result = guard(execute(backend, task, attempt, progress, cancel)).await;
+            let work = execute(backend, task, attempt, key.clone(), tx.clone(), cancel);
+            let result = guard(work).await;
             let _ = tx.send(Msg::Finished { key, attempt, result }).await;
         });
         !is_gate
     }
 
-    fn progress(&mut self, key: &Key, attempt: u32, event: RunEvent) {
+    fn progress(&mut self, key: &Key, attempt: u32, batch: Batch) {
         let now = now_ms();
-        let Ok(record) = self.record(key.0) else { return };
+        let Some(record) = self.records.get_mut(&key.0) else { return };
         // Un intento cancelado puede seguir emitiendo hasta que muere.
         let Ok(node) = record.workflow.running_mut(&key.1, attempt) else { return };
-        let mut message = None;
-        match event {
-            RunEvent::StepStarted { id, tool, detail } => {
-                let (tool, detail) = (clip(&tool, 64), clip(&detail, 200));
-                message = Some(format!("{tool}: {detail}"));
-                if node.steps.len() >= MAX_STEPS {
-                    node.steps.remove(0);
-                }
-                node.steps.push(ToolStep {
-                    id: clip(&id, 100),
-                    tool,
-                    detail,
-                    status: StepStatus::Running,
-                    started_at: now,
-                    ended_at: None,
-                });
-            }
-            RunEvent::StepEnded { id, status } => {
-                let id = clip(&id, 100);
-                if let Some(step) = node.steps.iter_mut().rev().find(|s| s.id == id) {
-                    step.status = status;
-                    step.ended_at = Some(now);
-                }
-            }
-            RunEvent::Usage { tokens, cost_usd } => {
-                node.tokens = tokens;
-                // JSON no admite NaN ni infinito: harían ilegible la instantánea.
-                node.cost_usd = if cost_usd.is_finite() { cost_usd } else { 0. };
-            }
-            RunEvent::LogLines(lines) => node.log_lines = lines,
+        let segments = record.logs.entry(key.1.clone()).or_default();
+        segments.extend(batch.segment);
+        if let Some((lines, last)) = batch.log_lines.zip(segments.last_mut()) {
+            last.lines = lines;
         }
-        if let Some(message) = message {
-            self.event(Some(key.0), Some(&key.1), EventKind::Tool, &message);
+        node.log_lines = segments.iter().map(|s| s.lines + u64::from(s.title.is_some())).sum();
+        if let Some((tokens, cost_usd)) = batch.usage {
+            (node.tokens, node.cost_usd) = (tokens, cost_usd);
+        }
+        let mut messages = vec![];
+        for step in batch.steps {
+            match step {
+                RunEvent::StepStarted { id, tool, detail } => {
+                    messages.push(format!("{tool}: {detail}"));
+                    if node.steps.len() >= MAX_STEPS {
+                        node.steps.remove(0);
+                    }
+                    node.steps.push(ToolStep {
+                        id,
+                        tool,
+                        detail,
+                        status: StepStatus::Running,
+                        started_at: now,
+                        ended_at: None,
+                    });
+                }
+                RunEvent::StepEnded { id, status } => {
+                    if let Some(step) = node.steps.iter_mut().rev().find(|s| s.id == id) {
+                        (step.status, step.ended_at) = (status, Some(now));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if batch.omitted {
+            messages.push("demasiadas llamadas seguidas: algunas no se muestran".into());
+        }
+        for message in messages {
+            let Some(job) = self.jobs.get_mut(key) else { break };
+            job.tool_events += 1;
+            let message = match job.tool_events.cmp(&MAX_TOOL_EVENTS) {
+                Ordering::Less => &message,
+                Ordering::Equal => "demasiadas llamadas: las siguientes solo salen en el nodo",
+                Ordering::Greater => break,
+            };
+            self.event(Some(key.0), Some(&key.1), EventKind::Tool, message);
         }
         self.touch_softly(key.0);
     }
 
-    fn finished(&mut self, key: Key, attempt: u32, result: Result<Outcome>) {
+    fn finished(&mut self, key: Key, attempt: u32, result: Result<Finish>) {
         self.jobs.remove(&key);
         // Aunque el resultado se descarte, ha quedado un hueco libre.
         self.urgent = true;
@@ -769,23 +937,46 @@ impl<B: Backend> Engine<B> {
         let now = now_ms();
         let Ok(record) = self.record(id) else { return };
         let wf = &mut record.workflow;
-        let (kind, text) = match result {
-            Ok(out) => {
-                let summary = clip(&out.summary, MAX_SUMMARY_BYTES);
-                let _ = wf.finish(&node, attempt, out.commit, out.diff, summary, now);
-                record.node_bases.insert(node.clone(), out.base);
-                if wf.node(&node).is_ok_and(|n| n.status == NodeStatus::Checkpoint) {
+        let result = match result {
+            Ok(Finish::Asks(questions)) => {
+                let questions: Vec<_> = questions
+                    .iter()
+                    .filter(|q| !q.trim().is_empty())
+                    .take(MAX_QUESTIONS)
+                    .map(|q| clip(q, MAX_QUESTION_BYTES))
+                    .collect();
+                if questions.is_empty() {
+                    Err(anyhow!("el agente se detuvo a preguntar, pero sin preguntas"))
+                } else {
+                    let more = match questions.len() {
+                        1 => String::new(),
+                        n => format!(" (y {} más)", n - 1),
+                    };
+                    let text = format!("necesita que decidas: {}{more}", clip(&questions[0], 300));
+                    let _ = wf.ask(&node, attempt, questions, now);
+                    Ok((EventKind::Gate, text))
+                }
+            }
+            Ok(Finish::Done { base, commit, diff, summary }) => {
+                let summary = clip(&summary, MAX_SUMMARY_BYTES);
+                let _ = wf.finish(&node, attempt, commit, diff, summary, now);
+                let review = wf.node(&node).is_ok_and(|n| n.status == NodeStatus::Checkpoint);
+                record.node_bases.insert(node.clone(), base);
+                Ok(if review {
                     (EventKind::Gate, "esperando aprobación".to_owned())
                 } else {
                     (EventKind::Handoff, "terminado".to_owned())
-                }
+                })
             }
-            Err(e) => {
-                let error = clip(&format!("{e:#}"), MAX_TEXT_BYTES);
-                let _ = wf.fail(&node, attempt, error.clone(), now);
-                (EventKind::Fault, error)
-            }
+            Err(e) => Err(e),
         };
+        let (kind, text) = result.unwrap_or_else(|e| {
+            let error = clip(&format!("{e:#}"), MAX_TEXT_BYTES);
+            if let Ok(record) = self.record(id) {
+                let _ = record.workflow.fail(&node, attempt, error.clone(), now);
+            }
+            (EventKind::Fault, error)
+        });
         self.event(Some(id), Some(&node), kind, &text);
         self.touch(id);
     }
@@ -801,39 +992,40 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    /// Tras fusionar, elimina los worktrees cuyo trabajo ya está en la rama base: los gates de
-    /// salida y sus antecesores. Las ramas laterales sin fusionar se conservan.
+    /// Tras la entrega, elimina los worktrees y ramas cuyo trabajo ya ha salido: los gates de
+    /// salida y sus antecesores. Las ramas laterales sin entregar se conservan.
     fn clean_up(&self, id: WorkflowId) {
         let wf = &self.records[&id].workflow;
-        if wf.status() != WorkflowStatus::Completed || !self.worktrees(id).exists() {
+        let root = self.worktrees(id);
+        if wf.status() != WorkflowStatus::Completed || !root.exists() {
             return;
         }
-        let mut merged: Vec<&NodeId> =
-            wf.nodes.iter().map(|n| &n.spec.id).filter(|n| wf.merges_on_approve(n)).collect();
-        let mut next = 0;
-        while next < merged.len() {
-            for n in wf.upstream(merged[next]) {
-                if !merged.contains(&&n.spec.id) {
-                    merged.push(&n.spec.id);
-                }
-            }
-            next += 1;
-        }
-        let root = self.worktrees(id);
-        let doomed: Vec<_> = merged
-            .into_iter()
-            .map(|n| (root.join(n.as_str()), branch(id, n)))
-            .filter(|(path, _)| path.exists())
+        let gates: Vec<_> =
+            wf.nodes.iter().filter(|n| wf.delivers_on_approve(&n.spec.id)).collect();
+        let mut shipped: Vec<&NodeId> = gates
+            .iter()
+            .flat_map(|g| prompt::ancestors(wf, &g.spec.id))
+            .chain(gates.iter().copied())
+            .map(|n| &n.spec.id)
             .collect();
+        shipped.sort_unstable();
+        shipped.dedup();
+        // Primero los dueños de un worktree: puede estar en la rama de cualquiera de su cadena, y
+        // git no borra una rama en uso.
+        shipped.sort_by_key(|n| chain_head(wf, n) != *n);
+        let doomed: Vec<_> =
+            shipped.into_iter().map(|n| (root.join(n.as_str()), branch(id, n))).collect();
         let (backend, target) = (self.backend.clone(), target(wf));
+        let limit = self.config.git_limit;
         spawn_local(async move {
             for (path, branch) in doomed {
-                if let Err(e) = backend.remove(&target, &path, &branch).await {
-                    eprintln!("stardustd: no se pudo eliminar {}: {e:#}", path.display());
+                let work = backend.remove(&target, &path, &branch);
+                if let Err(e) = limited(limit, "eliminar el worktree", work).await {
+                    eprintln!("stardustd: {}: {e:#}", path.display());
                 }
             }
             // Falla, a propósito, si queda algo dentro.
-            let _ = std::fs::remove_dir(root);
+            let _ = fs::remove_dir(root);
         });
     }
 
@@ -843,9 +1035,9 @@ impl<B: Backend> Engine<B> {
         self.records.get_mut(&id).ok_or_else(|| anyhow!("no existe {id}"))
     }
 
-    fn ensure_not_merging(&self, id: WorkflowId) -> Result<()> {
-        if self.merging.contains(&id) {
-            bail!("ya hay una fusión de {id} en curso");
+    fn ensure_not_delivering(&self, id: WorkflowId) -> Result<()> {
+        if self.delivering.contains(&id) {
+            bail!("ya hay una entrega de {id} en curso");
         }
         Ok(())
     }
@@ -854,8 +1046,13 @@ impl<B: Backend> Engine<B> {
         self.config.data_dir.join("worktrees").join(format!("wf-{}", id.0))
     }
 
-    fn log_path(&self, id: WorkflowId, node: &NodeId, attempt: u32) -> PathBuf {
-        self.config.data_dir.join("logs").join(format!("wf{}-{node}-{attempt}.log", id.0))
+    /// Un worktree por cadena de nodos: el de su primer nodo.
+    fn worktree(&self, wf: &Workflow, node: &NodeId) -> PathBuf {
+        self.worktrees(wf.id).join(chain_head(wf, node).as_str())
+    }
+
+    fn logs(&self) -> PathBuf {
+        self.config.data_dir.join("logs")
     }
 
     fn touch(&mut self, id: WorkflowId) {
@@ -877,7 +1074,7 @@ impl<B: Backend> Engine<B> {
             workflow: wf,
             node: node.cloned(),
             kind,
-            message: clip(msg, 500),
+            message: clip(&visible_line(&clip(msg, 500)), 1000),
         };
         self.next_event += 1;
         self.broadcast(|| ServerMessage::Event { event: event.clone() });
@@ -954,7 +1151,7 @@ impl<B: Backend> Engine<B> {
     fn state(&self) -> Reply {
         let events: Vec<_> = self.recent.iter().cloned().collect();
         let mut order: Vec<_> = self.records.values().map(|r| &r.workflow).collect();
-        order.sort_by_key(|w| (w.status() == WorkflowStatus::Completed, std::cmp::Reverse(w.id)));
+        order.sort_by_key(|w| (w.status() == WorkflowStatus::Completed, Reverse(w.id)));
         let mut left = MAX_STATE_BYTES.saturating_sub(json_len(&events));
         let mut workflows = vec![];
         for wf in order {
@@ -970,46 +1167,82 @@ impl<B: Backend> Engine<B> {
     }
 }
 
-struct Task {
-    target: Target,
-    path: PathBuf,
-    branch: String,
-    parents: Vec<String>,
-    /// Base del workflow, para el resumen del diff de un gate.
-    base: String,
-    message: String,
-    /// `None` en un gate: solo se integran los predecesores.
-    request: Option<RunRequest>,
+async fn ship<B: Backend>(backend: &B, s: Shipment, git_limit: Duration) -> Result<String> {
+    match s.delivery {
+        Delivery::Merge => {
+            let merge = backend.merge(&s.target, &s.base, &s.commit, &s.title);
+            limited(git_limit, "fusionar", merge).await
+        }
+        Delivery::PullRequest => {
+            let request = PullRequest {
+                commit: &s.commit,
+                branch: &s.branch,
+                base: &s.target.base,
+                title: &s.title,
+                body: &s.body,
+            };
+            let open = backend.open_pull_request(&s.target, request);
+            limited(GITHUB_LIMIT, "abrir el pull request", open).await
+        }
+    }
 }
 
-async fn execute<B: Backend>(
-    backend: Rc<B>,
-    task: Task,
-    attempt: u32,
-    (key, tx): (Key, mpsc::Sender<Msg>),
-    cancel: CancellationToken,
-) -> Result<Outcome> {
-    let Task { target, path, branch, parents, base, message, request } = task;
-    let ensure_active = || if cancel.is_cancelled() { bail!("cancelado") } else { Ok(()) };
-    ensure_active()?;
-    let worktree = backend.prepare(&target, &path, &branch, &parents).await?;
-    let Some(request) = request else {
-        let commit = worktree.base;
-        let diff = backend.diff_stat(&target, &base, &commit).await?;
-        return Ok(Outcome { base, commit, diff, summary: String::new() });
-    };
-    ensure_active()?;
-    let (events, mut received) = mpsc::channel(64);
-    let forward = async {
-        while let Some(event) = received.recv().await {
-            let _ = tx.send(Msg::Progress { key: key.clone(), attempt, event }).await;
+/// Lee un log formado por varios ficheros como si fuera uno.
+async fn read_segments<B: Backend>(
+    backend: &B,
+    segments: Vec<Segment>,
+    start: u64,
+    count: u32,
+) -> Result<Vec<String>> {
+    let (mut skip, count) = (start, count as usize);
+    let mut lines = vec![];
+    for s in segments {
+        if let Some(title) = s.title {
+            if skip == 0 && lines.len() < count {
+                lines.push(format!("── {title} ──"));
+            }
+            skip = skip.saturating_sub(1);
         }
-    };
-    let (summary, ()) = tokio::join!(backend.run(request, events, cancel.clone()), forward);
-    let summary = summary?;
-    ensure_active()?;
-    let done = backend.commit(&target, &worktree, &message).await?;
-    Ok(Outcome { base: worktree.base, commit: done.commit, diff: done.diff, summary })
+        if skip >= s.lines {
+            skip -= s.lines;
+            continue;
+        }
+        let want = (count - lines.len()).min((s.lines - skip) as usize);
+        if want == 0 {
+            break;
+        }
+        let found = backend.read_log(&s.path, skip, want as u32).await?;
+        let short = found.len() < want;
+        lines.extend(found);
+        skip = 0;
+        // Lo que falte aún se está escribiendo: seguir descolocaría las líneas.
+        if short {
+            break;
+        }
+    }
+    Ok(lines)
+}
+
+/// Primer nodo de la cadena en la que cada uno es el único sucesor de su único predecesor. Toda
+/// la cadena comparte worktree: nunca hay dos de sus nodos a la vez.
+fn chain_head<'a>(wf: &'a Workflow, node: &'a NodeId) -> &'a NodeId {
+    let mut head = node;
+    loop {
+        let mut incoming = wf.spec.edges.iter().filter(|e| e.to == *head);
+        let (Some(edge), None) = (incoming.next(), incoming.next()) else { return head };
+        if wf.spec.edges.iter().filter(|e| e.from == edge.from).count() != 1 {
+            return head;
+        }
+        head = &edge.from;
+    }
+}
+
+fn run_name(id: WorkflowId, node: &NodeId, attempt: u32) -> String {
+    format!("wf{}-{node}-{attempt}", id.0)
+}
+
+fn keep_last<T>(items: &mut Vec<T>, max: usize) {
+    items.drain(..items.len().saturating_sub(max));
 }
 
 /// Convierte un pánico en error: si no, el nodo quedaría en marcha para siempre.
@@ -1039,22 +1272,18 @@ fn check_text(text: &str) -> Result<()> {
 fn check_limits(spec: &WorkflowSpec) -> Result<()> {
     spec.validate()?;
     for node in &spec.nodes {
-        let (text, model) = match &node.kind {
-            NodeKind::Agent { prompt, model } => (prompt, model.as_deref()),
-            NodeKind::Command { run } => (run, None),
+        let text = match &node.kind {
+            NodeKind::Agent { prompt, .. } => prompt,
+            NodeKind::Command { run, .. } => {
+                if run.chars().any(is_deceptive) {
+                    bail!("la orden de {} contiene caracteres invisibles", node.id);
+                }
+                run
+            }
             NodeKind::Gate => continue,
         };
-        if text.len() > MAX_PROMPT_BYTES || text.contains('\0') {
-            bail!("el texto de {} supera {MAX_PROMPT_BYTES} bytes o no es válido", node.id);
-        }
-        // Acaba como argumento de `claude`: no puede parecer una opción.
-        let safe = |m: &str| {
-            (1..=100).contains(&m.len())
-                && !m.starts_with('-')
-                && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:@/[]".contains(&b))
-        };
-        if !model.is_none_or(safe) {
-            bail!("modelo no válido en {}", node.id);
+        if text.len() > MAX_PROMPT_BYTES {
+            bail!("el texto de {} supera {MAX_PROMPT_BYTES} bytes", node.id);
         }
     }
     if json_len(spec) > MAX_SPEC_BYTES {
@@ -1079,6 +1308,7 @@ fn fit(wf: &Workflow) -> (Workflow, usize) {
     if len > MAX_STATE_BYTES / 2 {
         for n in &mut copy.nodes {
             n.summary = clip(&n.summary, 500);
+            n.questions.iter_mut().for_each(|q| *q = clip(q, 200));
             n.error = n.error.as_deref().map(|e| clip(e, 500));
         }
         len = json_len(&copy);
