@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
-use stardust_core::{Backend, Engine};
+use stardust_core::{Backend, Engine, Usage};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
@@ -84,6 +84,8 @@ pub enum SessionEvent {
         id: String,
         failed: bool,
     },
+    /// Lo que cuenta de lo gastado en la cuenta. Sustituye a lo anterior.
+    Usage(Usage),
     /// El agente espera a la persona. `cost_usd` es el total de la sesión.
     TurnEnded {
         cost_usd: f64,

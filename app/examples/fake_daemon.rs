@@ -249,6 +249,7 @@ impl State {
                     name: name.into(),
                     label: label.into(),
                     older,
+                    access: stardust_core::Access::Unknown,
                 };
                 let models = [
                     ("gpt-6.3-astra", "GPT-6.3-Astra", false),

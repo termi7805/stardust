@@ -13,9 +13,10 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
-    AttentionKind, Backend as Tool, Conversation, Delivery, DiffStat, EdgeSpec, Engine, Engines,
-    Entry, EventKind, FixLoop, GithubRepo, Job, Node, NodeKind, NodeSpec, NodeStatus, Place, Role,
-    Session, SessionId, SessionStatus, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
+    Access, AttentionKind, Backend as Tool, Conversation, Delivery, DiffStat, EdgeSpec, Engine,
+    Engines, Entry, EventKind, FixLoop, GithubRepo, Job, Node, NodeKind, NodeSpec, NodeStatus,
+    Place, Role, Session, SessionId, SessionStatus, Workflow, WorkflowId, WorkflowSpec,
+    WorkflowStatus,
     protocol::{
         self, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, Request, ServerMessage,
     },
@@ -344,7 +345,12 @@ impl Backend for Fake {
         self.model_reads.set(self.model_reads.get() + 1);
         sleep(Duration::from_millis(50)).await;
         ensure!(backend == Tool::Codex, "sin sesión");
-        Ok(vec![ModelInfo { name: "gpt".into(), label: "GPT".into(), older: false }])
+        Ok(vec![ModelInfo {
+            name: "gpt".into(),
+            label: "GPT".into(),
+            older: false,
+            access: Access::Unknown,
+        }])
     }
 
     async fn branches(&self, _: &Path) -> Result<Vec<Branch>> {

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Backend, Conversation, Delivery, Engine, Event, NodeId, Place, Project, ProjectId, Session,
-    SessionId, Update, Workflow, WorkflowId, WorkflowSpec,
+    Access, Backend, Conversation, Delivery, Engine, Event, NodeId, Place, Project, ProjectId,
+    Session, SessionId, Update, Workflow, WorkflowId, WorkflowSpec,
 };
 
 pub const VERSION: u32 = 6;
@@ -237,6 +237,8 @@ pub struct ModelInfo {
     pub label: String,
     /// Hay otro más reciente de la misma familia.
     pub older: bool,
+    #[serde(default)]
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

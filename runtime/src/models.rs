@@ -1,34 +1,19 @@
 //! Qué modelos ofrece cada herramienta con la cuenta de la persona. Se lo dice ella misma, en su
 //! sandbox y sin gastar cuota.
 
-use std::{
-    collections::HashSet,
-    ffi::OsString,
-    process::Stdio,
-    sync::atomic::{AtomicU32, Ordering},
-    time::Duration,
-};
+use std::collections::HashSet;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use stardust_core::{Backend, Engine, protocol::ModelInfo};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt},
-    time::timeout,
-};
+use stardust_core::{Access, Backend, Engine, protocol::ModelInfo};
 
 use crate::{
     Tools,
     engines::{self, Launch},
-    run::describe_exit,
-    sandbox::{Quota, Sandbox},
+    query::ask,
     text,
 };
 
-const LIMIT: Duration = Duration::from_secs(25);
-const QUOTA: Quota = Quota { memory_mb: 2048, max_tasks: 256, timeout_secs: LIMIT.as_secs() };
-/// Codex y OpenCode cuentan mucho más que el nombre de cada modelo.
-const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
 const MAX_MODELS: usize = 500;
 
 pub async fn list(backend: Backend) -> Result<Vec<ModelInfo>> {
@@ -38,38 +23,7 @@ pub async fn list(backend: Backend) -> Result<Vec<ModelInfo>> {
 /// Como [`list`], con los programas indicados.
 pub async fn list_with(tools: &Tools, backend: Backend) -> Result<Vec<ModelInfo>> {
     let name = backend.label();
-    let launch = prepare(tools, backend)?;
-    let path = tools.program(backend).path.canonicalize()?;
-    // La unidad de una lectura anterior puede tardar en desaparecer.
-    static READS: AtomicU32 = AtomicU32::new(0);
-    let number = READS.fetch_add(1, Ordering::Relaxed);
-    let unit = format!("modelos-{}-{number}", std::process::id());
-    let mut sandbox = Sandbox::new(tools, &unit, QUOTA)?;
-    sandbox.developer()?;
-    sandbox.agent(&path, &launch)?;
-    sandbox.args(["--chdir".as_ref(), tools.home.as_os_str()]);
-    let program: Vec<OsString> =
-        [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect();
-    let mut running =
-        sandbox.spawn(&program, Stdio::null(), Stdio::piped(), Stdio::piped()).await?;
-    let stdout = running.child.stdout.take().expect("stdout es una tubería");
-    let stderr = running.child.stderr.take().expect("stderr es una tubería");
-    let result = timeout(LIMIT, async {
-        let (output, errors) = tokio::join!(read(stdout), read(stderr));
-        let errors = errors?;
-        let reason = errors.lines().rfind(|line| !line.trim().is_empty()).unwrap_or_default();
-        let reason = text::one_line(reason, 300);
-        let code = running.wait().await.with_context(|| reason.clone())?;
-        anyhow::Ok((output?, reason, code))
-    })
-    .await;
-    running.finish().await?;
-    let (output, reason, code) = result
-        .ok()
-        .with_context(|| format!("{name} no ha dado su lista de modelos a tiempo"))??;
-    if code != Some(0) {
-        bail!("{name} no ha dado su lista de modelos: terminó {} {reason}", describe_exit(code));
-    }
+    let output = ask(tools, backend, prepare(tools, backend)?, |_| false).await?;
     let mut models = match backend {
         Backend::Codex => codex(&output)?,
         Backend::Opencode => {
@@ -89,13 +43,6 @@ pub async fn list_with(tools: &Tools, backend: Backend) -> Result<Vec<ModelInfo>
     }
     ensure!(!models.is_empty(), "{name} no ofrece ningún modelo");
     Ok(models)
-}
-
-/// Lo leído hasta el final, que no puede pasar de `MAX_OUTPUT`.
-async fn read(from: impl AsyncRead + Unpin) -> Result<String> {
-    let mut bytes = vec![];
-    from.take(MAX_OUTPUT).read_to_end(&mut bytes).await?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn prepare(tools: &Tools, backend: Backend) -> Result<Launch> {
@@ -148,7 +95,7 @@ fn codex(output: &str) -> Result<Vec<ModelInfo>> {
         let name = model["slug"].as_str()?;
         let label = model["display_name"].as_str().unwrap_or(name);
         let older = !model["upgrade"].is_null() || !seen.insert(family(label));
-        Some(ModelInfo { name: name.into(), label: label.into(), older })
+        Some(ModelInfo { name: name.into(), label: label.into(), older, access: Access::Unknown })
     });
     Ok(models.collect())
 }
@@ -191,7 +138,7 @@ fn opencode(output: &str) -> Result<Vec<ModelInfo>> {
         let label = label(name, card);
         let family = card["family"].as_str().map_or_else(|| family(&label), Into::into);
         let older = !seen.insert((provider, family)) || behind;
-        ModelInfo { name: name.clone(), label, older }
+        ModelInfo { name: name.clone(), label, older, access: Access::Unknown }
     });
     Ok(models.collect())
 }
@@ -207,7 +154,12 @@ fn antigravity(output: &str) -> Vec<ModelInfo> {
     let models = output.lines().filter_map(|line| line.split_once('\t'));
     let models = models.map(|(name, label)| {
         let (name, label) = (name.trim(), label.trim());
-        ModelInfo { name: name.into(), label: versioned(name, label), older: false }
+        ModelInfo {
+            name: name.into(),
+            label: versioned(name, label),
+            older: false,
+            access: Access::Unknown,
+        }
     });
     models.collect()
 }

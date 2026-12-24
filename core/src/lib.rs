@@ -8,6 +8,7 @@ mod session;
 mod spec;
 mod template;
 mod text;
+mod usage;
 mod workflow;
 
 pub use github::GithubRepo;
@@ -20,6 +21,7 @@ pub use spec::{
 };
 pub use template::{Engines, Job};
 pub use text::is_deceptive;
+pub use usage::{Access, Billing, Usage, UsageWindow};
 pub use workflow::{
     Attention, AttentionKind, DiffStat, Event, EventKind, Node, NodeStatus, StepStatus, ToolStep,
     TransitionError, Workflow, WorkflowId, WorkflowStatus,

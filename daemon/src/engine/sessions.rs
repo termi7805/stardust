@@ -501,6 +501,8 @@ impl<B: Backend> Engine<B> {
                     }
                     continue;
                 }
+                // Pendiente de mostrarse: ver `Usage`.
+                SessionEvent::Usage(_) => continue,
                 SessionEvent::Text(text) => match updates.last_mut() {
                     Some(Update::Text { text: all }) => {
                         all.push_str(&text);

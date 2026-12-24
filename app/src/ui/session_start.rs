@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
     SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, svg,
 };
-use stardust_core::{Backend, Engine, Place, Project, ProjectId, protocol::ModelInfo};
+use stardust_core::{Access, Backend, Engine, Place, Project, ProjectId, protocol::ModelInfo};
 
 use super::{
     Confirm, Dismiss,
@@ -297,6 +297,7 @@ impl SessionStart {
             name: (*name).into(),
             label: (*label).into(),
             older,
+            access: Access::Unknown,
         };
         let mut all = vec![model(&("Predeterminado", ""), false)];
         if backend == Backend::Claude {
