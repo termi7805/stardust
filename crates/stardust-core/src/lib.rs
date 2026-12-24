@@ -4,6 +4,7 @@ pub mod protocol;
 mod schedule;
 mod spec;
 mod template;
+mod text;
 mod workflow;
 
 pub use schedule::{Capacity, ready_nodes};
@@ -12,6 +13,7 @@ pub use spec::{
     WorkflowSpec,
 };
 pub use template::{Engines, Job};
+pub use text::is_deceptive;
 pub use workflow::{
     Attention, AttentionKind, DiffStat, Event, EventKind, Node, NodeStatus, StepStatus, ToolStep,
     TransitionError, Workflow, WorkflowId, WorkflowStatus,
