@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, Entity, Focusable, FontWeight, Window, div, prelude::*, px, svg};
-use stardust_core::Engine;
+use stardust_core::{Backend, Engine};
 
 use super::{
     act,
@@ -24,6 +24,8 @@ pub struct SessionStart {
     model: Entity<Model>,
     input: Entity<TextInput>,
     repo: Entity<TextInput>,
+    backend: Backend,
+    model_name: Entity<TextInput>,
     recent: Vec<String>,
     /// Se está escribiendo la ruta de otro repositorio.
     other: bool,
@@ -34,6 +36,9 @@ impl SessionStart {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::STATUS, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
+            if changes.intersects(Changes::STATUS) && model.read(cx).backends.is_none() {
+                act(&model, cx, Model::read_backends);
+            }
             if !changes.intersects(Changes::SESSIONS) {
                 return;
             }
@@ -49,7 +54,7 @@ impl SessionStart {
             cx.notify();
         })
         .detach();
-        let Settings { recent, repo: last, .. } = Settings::load();
+        let Settings { recent, repo: last, engine } = Settings::load();
         let recent = if recent.is_empty() && !last.is_empty() { vec![last] } else { recent };
         let repo = cx.new(|cx| {
             let mut input = TextInput::new("~/proyectos/mi-repo", 1, cx);
@@ -57,7 +62,22 @@ impl SessionStart {
             input
         });
         let input = cx.new(|cx| TextInput::new("¿Qué quieres hacer?", 4, cx));
-        Self { model, input, repo, other: recent.is_empty(), recent, error: None }
+        let model_name = cx.new(|cx| {
+            let mut input = TextInput::new("modelo predeterminado", 1, cx);
+            input.set_text(engine.model.unwrap_or_default(), cx);
+            input
+        });
+        let backend = engine.backend;
+        Self {
+            model,
+            input,
+            repo,
+            backend,
+            model_name,
+            other: recent.is_empty(),
+            recent,
+            error: None,
+        }
     }
 
     /// Sin repositorio aún, lo primero es elegirlo.
@@ -74,22 +94,68 @@ impl SessionStart {
             return;
         }
         let repo = expand_home(self.repo.read(cx).text().trim());
-        self.error = repo_error(&repo).map(|e| format!("Repositorio: {e}"));
+        let name = self.model_name.read(cx).text().trim().to_owned();
+        let engine = Engine::new(self.backend, Some(name.as_str()).filter(|n| !n.is_empty()));
+        self.error = if let Some(problem) = self.problem(self.backend, cx) {
+            Some(problem)
+        } else if !engine.valid() {
+            Some("Modelo: el nombre no es válido".into())
+        } else {
+            repo_error(&repo).map(|e| format!("Repositorio: {e}"))
+        };
         if self.error.is_none() {
             let path = repo.display().to_string();
             self.recent.retain(|r| *r != path);
             self.recent.insert(0, path);
             self.recent.truncate(MAX_RECENT);
             self.other = false;
-            let settings = Settings { recent: self.recent.clone(), ..Settings::load() };
+            let settings = Settings {
+                recent: self.recent.clone(),
+                engine: engine.clone(),
+                ..Settings::load()
+            };
             act(&self.model, cx, |m| {
                 if let Err(e) = settings.save() {
                     m.fail(format!("No se ha podido recordar el repositorio: {e}"));
                 }
-                m.start_session(repo, Engine::default(), text)
+                m.start_session(repo, engine, text)
             });
         }
         cx.notify();
+    }
+
+    /// Por qué no se puede usar. Mientras no se sepa, decide el daemon.
+    fn problem(&self, backend: Backend, cx: &Context<Self>) -> Option<String> {
+        let backends = self.model.read(cx).backends.as_ref()?;
+        let problem = backends.iter().find(|b| b.backend == backend)?.problem.as_ref()?;
+        let label = backend.label();
+        Some(if problem.starts_with(label) {
+            problem.clone()
+        } else {
+            format!("{label}: {problem}")
+        })
+    }
+
+    fn agents(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let chips = Backend::ALL.map(|backend| {
+            let problem = self.problem(backend, cx);
+            let look = if self.backend == backend { Look::Outline } else { Look::Ghost };
+            button(backend.label(), backend.label(), look, problem.is_none()).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    // Al que no está listo no se cambia, pero se cuenta qué le falta.
+                    this.error = problem.clone();
+                    if problem.is_none() && this.backend != backend {
+                        this.backend = backend;
+                        // Los nombres de modelo no valen de uno a otro.
+                        this.model_name.update(cx, |input, cx| input.set_text("", cx));
+                        window.focus(&this.input.focus_handle(cx), cx);
+                    }
+                    cx.notify();
+                },
+            ))
+        });
+        let model = div().w(px(200.)).child(self.model_name.clone());
+        div().flex().items_center().gap_1().children(chips).child(model.ml_2())
     }
 
     fn repositories(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -177,12 +243,15 @@ impl Render for SessionStart {
                     .text_size(px(22.))
                     .line_height(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Nueva sesión con Claude Code"),
+                    .child("Nueva sesión"),
             )
+            .child(self.agents(cx))
             .child(
                 composer(self.input.clone(), self.repositories(cx), send)
                     .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx))),
             )
-            .children(self.error.clone().map(|e| div().text_color(COLOR_SEMANTIC_FAULT).child(e)))
+            .children(self.error.clone().map(|e| {
+                div().max_w(px(700.)).text_center().text_color(COLOR_SEMANTIC_FAULT).child(e)
+            }))
     }
 }

@@ -3,6 +3,7 @@
 use std::{env, fs, io, os::unix::fs::OpenOptionsExt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
+use stardust_core::Engine;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -10,6 +11,8 @@ pub struct Settings {
     pub repo: String,
     /// Repositorios de las últimas sesiones, el más reciente primero.
     pub recent: Vec<String>,
+    /// Agente y modelo de la última sesión.
+    pub engine: Engine,
 }
 
 /// `$XDG_STATE_HOME/stardust/app.json`, o su sitio por defecto.

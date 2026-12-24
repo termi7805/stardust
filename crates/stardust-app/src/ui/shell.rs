@@ -119,7 +119,10 @@ impl Root {
 
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
-        act(&self.model, cx, |m| m.show(View::NewSession));
+        act(&self.model, cx, |m| {
+            m.read_backends();
+            m.show(View::NewSession)
+        });
         self.start.update(cx, |start, cx| start.focus(window, cx));
     }
 

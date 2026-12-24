@@ -196,6 +196,9 @@ impl<B: Backend> Engine<B> {
             if self.sessions.chats.len() >= MAX_SESSIONS {
                 bail!("hay demasiadas sesiones abiertas: cierra alguna");
             }
+            if !engine.valid() {
+                bail!("modelo no válido");
+            }
             if !stardust_runtime::session::supports(engine.backend) {
                 bail!("las sesiones con {} aún no están disponibles", engine.backend.label());
             }

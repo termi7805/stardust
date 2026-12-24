@@ -128,6 +128,11 @@ impl Engine {
     pub fn new(backend: Backend, model: Option<&str>) -> Self {
         Self { backend, model: model.map(Into::into) }
     }
+
+    /// El modelo acaba en los argumentos de la herramienta.
+    pub fn valid(&self) -> bool {
+        self.model.as_deref().is_none_or(valid_model)
+    }
 }
 
 /// Qué ocurre al aprobar el último gate.

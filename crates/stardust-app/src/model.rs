@@ -15,7 +15,7 @@ use std::{
 use stardust_core::{
     Attention, Conversation, Delivery, Engine, Entry, Event, FixLoop, Node, NodeId, NodeKind,
     NodeStatus, Session, SessionId, SessionStatus, Update, Workflow, WorkflowId, WorkflowStatus,
-    protocol::{Command, Reply, ServerMessage, System},
+    protocol::{BackendInfo, Command, Reply, ServerMessage, System},
 };
 
 use crate::{
@@ -192,6 +192,7 @@ enum Pending {
     /// Solo se cuenta si falla.
     Quiet,
     OpenSession,
+    Backends,
     Conversation {
         session: SessionId,
     },
@@ -219,6 +220,8 @@ pub struct Model {
     pub system: Option<System>,
     /// Ordenadas por id.
     pub sessions: Vec<Session>,
+    /// Qué agentes se pueden usar. `None` mientras no se sepa.
+    pub backends: Option<Vec<BackendInfo>>,
     pub open: Option<Open>,
     /// Se está abriendo una sesión, o por qué no se pudo.
     pub starting: Create,
@@ -256,6 +259,7 @@ impl Model {
             sessions: vec![],
             open: None,
             starting: Create::Idle,
+            backends: None,
             unsent: None,
             view: View::Home,
             active: None,
@@ -612,6 +616,17 @@ impl Model {
                 };
                 self.changes |= Changes::SESSIONS;
             }
+            Pending::Backends => match result {
+                Ok(Reply::Backends { mut backends }) => {
+                    for problem in backends.iter_mut().filter_map(|b| b.problem.as_mut()) {
+                        *problem = clean(problem, LINE_CHARS);
+                    }
+                    self.backends = Some(backends);
+                    self.changes |= Changes::SESSIONS;
+                }
+                Ok(_) => self.fail("respuesta inesperada de stardustd".into()),
+                Err(e) => self.fail(format!("No se sabe qué agentes están listos: {e}")),
+            },
             Pending::Conversation { session } => {
                 let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
                 match result {
@@ -745,6 +760,15 @@ impl Model {
         let pending = Pending::SessionDiff { session: id, commit: commit.clone() };
         if self.request(Command::ReadSessionDiff { session: id }, pending).is_ok() {
             self.open.as_mut().expect("está abierta").reading = Some(commit);
+        }
+    }
+
+    /// Pregunta qué agentes están listos: puede cambiar entre una sesión y la siguiente.
+    pub fn read_backends(&mut self) {
+        if self.online()
+            && let Err(e) = self.request(Command::Backends, Pending::Backends)
+        {
+            self.fail(e);
         }
     }
 
