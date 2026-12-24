@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, FontWeight, MouseButton, StyleRefinement,
-    Subscription, Task, Window, div, prelude::*, px,
+    Subscription, Task, Window, div, prelude::*, px, svg,
 };
+use stardust_core::SessionStatus;
 
 use super::{
     Dismiss, FocusNext, FocusPrevious, NewSession, OpenPalette, ShowGraph, ShowHome, ShowWork,
@@ -331,19 +332,7 @@ impl Render for TopBar {
             .bg(COLOR_SURFACE_CHROME)
             .border_b_1()
             .border_color(COLOR_BORDER_SUBTLE)
-            .child(
-                div()
-                    .size(px(22.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(RADIUS_BADGE))
-                    .border_1()
-                    .border_color(COLOR_BORDER_STRONG)
-                    .bg(COLOR_SURFACE_ELEVATED)
-                    .child(dot(COLOR_ACCENT_CERENKOV)),
-            )
+            .child(svg().path("dust").size(px(20.)).flex_none().text_color(COLOR_ACCENT_CERENKOV))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Stardust"))
             .child(
                 div().flex_1().flex().justify_center().min_w_0().child(
@@ -388,17 +377,19 @@ struct StatusBar {
 
 impl StatusBar {
     fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::SYSTEM | Changes::MEMORY, cx);
+        watch(&model, Changes::SYSTEM | Changes::MEMORY | Changes::SESSIONS, cx);
         Self { model }
     }
 }
 
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let system = self.model.read(cx).system.map(|s| {
+        let model = self.model.read(cx);
+        let talking = model.sessions.iter().filter(|s| s.status == SessionStatus::Working).count();
+        let system = model.system.map(|s| {
             let free = text::gigabytes(s.available_mb);
             let ram = format!("RAM libre {free} de {}", text::gigabytes(s.total_mb));
-            (format!("Agentes activos {} de {}", s.running_nodes, s.max_running), ram)
+            (format!("Agentes trabajando: {}", s.running_nodes as usize + talking), ram)
         });
         div()
             .size_full()
