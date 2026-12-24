@@ -13,25 +13,26 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use stardust_core::{Backend, Engine, StepStatus, protocol::MAX_LOG_LINES};
+use stardust_core::{Engine, StepStatus, protocol::MAX_LOG_LINES};
 use tokio::{
     fs::File,
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter},
     net::unix::pipe,
-    process::Child,
     sync::mpsc,
-    time::{MissedTickBehavior, interval, sleep},
+    time::{Instant, MissedTickBehavior, interval, sleep},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    claude,
-    sandbox::{self, Tools},
+    engines::{self, Stream},
+    sandbox::{Quota, Running, SCRIPT, Sandbox, Tools},
     text::{self, Line, Lines},
 };
 
-/// Un evento de Claude puede incluir un archivo entero.
-const MAX_JSON_LINE: usize = 8 * 1024 * 1024;
+/// Los eventos más largos se omiten: interpretarlos ocupa memoria y el único hilo del daemon.
+const MAX_JSON_LINE: usize = 1024 * 1024;
+/// Resumen para los sucesores.
+const MAX_SUMMARY: usize = 16 * 1024;
 const TAIL_LINES: usize = 20;
 const FLUSH_EVERY: Duration = Duration::from_millis(100);
 
@@ -41,13 +42,16 @@ pub enum Job {
     Command { run: String },
 }
 
-/// Cómo termina bien una ejecución.
+/// Cómo termina una ejecución que llegó hasta el final.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Resumen que recibirán los sucesores.
     Done(String),
     /// El agente (`may_ask`) no puede seguir sin que una persona decida.
     Asks(Vec<String>),
+    /// La orden ([`Job::Command`]) terminó por sí misma con un código distinto de 0. Los demás
+    /// fallos (sandbox, tiempo, memoria, cancelación, agentes) son errores.
+    Failed { code: i32, tail: String },
 }
 
 #[derive(Clone, Debug)]
@@ -109,14 +113,18 @@ pub async fn run_with(
 ) -> Result<Outcome> {
     let mut log = Log::create(&request.log_path, request.limits.max_log_bytes).await?;
     let result = execute(tools, &request, &mut log, &events, &cancel).await;
-    if let Err(error) = &result {
+    let problem = match &result {
         // El resto del mensaje son líneas que ya están en el log.
-        let error = format!("{error:#}");
-        log.write(&format!("✗ {}", error.lines().next().unwrap_or_default())).await?;
+        Err(error) => format!("{error:#}").lines().next().map(str::to_owned),
+        Ok(Outcome::Failed { code, .. }) => Some(format!("la orden terminó con código {code}")),
+        Ok(_) => None,
+    };
+    if let Some(problem) = problem {
+        log.write(&format!("✗ {problem}")).await?;
     }
     log.flush().await?;
     let _ = events.try_send(RunEvent::LogLines(log.lines));
-    result.map(Outcome::Done)
+    result
 }
 
 async fn execute(
@@ -125,70 +133,69 @@ async fn execute(
     log: &mut Log,
     events: &mpsc::Sender<RunEvent>,
     cancel: &CancellationToken,
-) -> Result<String> {
+) -> Result<Outcome> {
     if cancel.is_cancelled() {
         bail!("cancelado");
     }
-    let (program, prompt, credentials): (Vec<OsString>, _, _) = match &request.job {
-        Job::Command { run } => (vec!["/bin/sh".into(), "-c".into(), run.into()], None, None),
-        Job::Agent { prompt, engine, may_ask: _ } => {
-            if engine.backend != Backend::Claude {
-                bail!("{} aún no está disponible", engine.backend.label());
-            }
-            let claude = tools.claude.canonicalize().context("no se encuentra Claude Code")?;
-            let args = claude::args(engine.model.as_deref()).into_iter().map(Into::into);
-            let credentials = claude::credentials(&tools.credentials, &tools.runtime_dir)?;
-            ([claude.into()].into_iter().chain(args).collect(), Some(prompt), Some(credentials))
-        }
-    };
-    let credentials_path = credentials.as_ref().map(|f| f.path());
-    // `_configs` debe vivir tanto como el proceso.
-    let (mut command, _configs) =
-        sandbox::command(tools, request, credentials_path, &program).await?;
-
+    let Limits { memory_mb, max_tasks, timeout_secs, .. } = request.limits;
+    let quota = Quota { memory_mb, max_tasks, timeout_secs };
+    let mut sandbox = Sandbox::new(tools, &request.name, quota)?;
+    sandbox.developer()?;
     // Una orden usa la misma tubería para stdout y stderr, y así conserva el orden.
     let (reader, writer) = std::io::pipe()?;
-    if prompt.is_some() {
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(writer);
-    } else {
-        command.stdin(Stdio::null()).stdout(writer.try_clone()?).stderr(writer);
-    }
     let plain = pipe::Receiver::from_owned_fd(OwnedFd::from(reader))?;
-
-    let (mut child, guard) = sandbox::spawn(command, &request.name).await?;
-    let limit = Duration::from_secs(request.limits.timeout_secs);
+    let (program, agent, stdin, stdout): (Vec<OsString>, _, _, Stdio) = match &request.job {
+        Job::Command { run } => {
+            sandbox.file(run.as_bytes(), Path::new(SCRIPT))?;
+            let stdout = writer.try_clone()?.into();
+            (vec!["/bin/sh".into(), SCRIPT.into()], None, Stdio::null(), stdout)
+        }
+        Job::Agent { prompt, engine, may_ask: _ } => {
+            let launch = engines::launch(tools, engine, prompt)?;
+            let path = tools.program(engine.backend).path.canonicalize()?;
+            sandbox.agent(&path, &launch)?;
+            let args = launch.args.into_iter().map(Into::into);
+            let program = [path.into()].into_iter().chain(args).collect();
+            let agent = Agent { input: launch.input, stream: Stream::new(engine.backend) };
+            (program, Some(agent), Stdio::piped(), Stdio::piped())
+        }
+    };
+    sandbox.worktree(&request.repo, &request.worktree, true).await?;
+    let mut running = sandbox.spawn(&program, stdin, stdout, writer.into()).await?;
+    let limit = Duration::from_secs(timeout_secs);
     let result = tokio::select! {
         biased;
         () = cancel.cancelled() => Err(anyhow::anyhow!("cancelado")),
         () = sleep(limit) => Err(anyhow::anyhow!("tiempo máximo agotado ({} s)", limit.as_secs())),
-        result = drive(&mut child, plain, prompt.map(String::as_str), log, events) => result,
+        result = drive(&mut running, plain, agent, log, events) => result,
     };
-    // Primero el proceso inicial, para que no pueda crear la unidad después de detenerla.
-    // `start_kill` falla si ya había terminado.
-    let _ = child.start_kill();
-    child.wait().await.context("no se pudo detener el proceso")?;
-    guard.finish().await?;
+    running.finish().await?;
     result
+}
+
+struct Agent {
+    input: String,
+    stream: Stream,
 }
 
 /// Lee la salida hasta que termina el proceso. Siempre drena, aunque el log esté lleno.
 async fn drive(
-    child: &mut Child,
+    running: &mut Running,
     mut plain: pipe::Receiver,
-    prompt: Option<&str>,
+    agent: Option<Agent>,
     log: &mut Log,
     events: &mpsc::Sender<RunEvent>,
-) -> Result<String> {
-    let mut agent = prompt.map(|_| claude::Stream::default());
-    let mut json: Pin<Box<dyn AsyncRead + Send>> = match child.stdout.take() {
+) -> Result<Outcome> {
+    let (input, mut agent) = agent.map(|a| (a.input, a.stream)).unzip();
+    let mut json: Pin<Box<dyn AsyncRead + Send>> = match running.child.stdout.take() {
         Some(stdout) => Box::pin(stdout),
         None => Box::pin(tokio::io::empty()),
     };
-    let stdin = child.stdin.take();
-    let send_prompt = async {
-        if let (Some(mut stdin), Some(prompt)) = (stdin, prompt) {
-            // Si Claude cierra antes la entrada, el motivo estará en su salida.
-            let _ = stdin.write_all(prompt.as_bytes()).await;
+    let stdin = running.child.stdin.take();
+    let send_input = async {
+        if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            // Si la herramienta cierra antes la entrada, el motivo estará en su salida.
+            let _ = stdin.write_all(input.as_bytes()).await;
             let _ = stdin.shutdown().await;
         }
     };
@@ -200,6 +207,7 @@ async fn drive(
         let mut ticker = interval(FLUSH_EVERY);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut reported = 0;
+        let mut busy = Duration::ZERO;
         let mut lines = vec![];
         while plain_open || json_open {
             tokio::select! {
@@ -224,17 +232,23 @@ async fn drive(
                         json_lines.finish(&mut lines);
                     }
                     for line in lines.drain(..) {
-                        let (mut text, mut new) = (String::new(), vec![]);
-                        match (line, &mut agent) {
-                            (Line::Text(line), Some(agent)) => agent.line(&line, &mut text, &mut new),
-                            _ => text.push_str("[evento demasiado largo, omitido]"),
-                        }
+                        let started = Instant::now();
+                        let (text, new) = match (line, &mut agent) {
+                            (Line::Text(line), Some(agent)) => agent.line(&line),
+                            _ => ("[evento demasiado largo, omitido]".into(), vec![]),
+                        };
+                        busy += started.elapsed();
                         if !text.is_empty() {
                             log.write(text.trim_end_matches('\n')).await?;
                         }
                         for event in new {
                             let _ = events.send(event).await;
                         }
+                    }
+                    // Como mucho un cuarto del hilo del daemon para cada agente.
+                    if busy > Duration::from_millis(1) {
+                        sleep(busy * 3).await;
+                        busy = Duration::ZERO;
                     }
                 }
                 _ = ticker.tick() => {
@@ -248,21 +262,28 @@ async fn drive(
         }
         anyhow::Ok(())
     };
-    let ((), pumped) = tokio::join!(send_prompt, pump);
+    let ((), pumped) = tokio::join!(send_input, pump);
     pumped?;
     log.flush().await?;
-    let status = child.wait().await?;
     let tail = log.tail();
-    match agent {
-        Some(agent) => agent.outcome(status.code(), &tail),
-        None if status.success() => Ok(tail),
-        None => bail!("la orden terminó {}\n{tail}", describe_exit(status.code())),
+    let code = running.wait().await.with_context(|| tail.clone())?;
+    match (agent, code) {
+        (Some(agent), code) => {
+            let summary = agent.outcome(code, &tail)?;
+            Ok(Outcome::Done(text::truncate(text::clean(&summary), MAX_SUMMARY)))
+        }
+        (None, Some(0)) => Ok(Outcome::Done(tail)),
+        (None, Some(code)) if code != KILLED => Ok(Outcome::Failed { code, tail }),
+        (None, code) => bail!("la orden terminó {}\n{tail}", describe_exit(code)),
     }
 }
 
+/// 128 + SIGKILL.
+const KILLED: i32 = 137;
+
 pub(crate) fn describe_exit(code: Option<i32>) -> String {
     match code {
-        Some(137) => "a la fuerza (código 137): seguramente superó el límite de memoria".into(),
+        Some(KILLED) => "a la fuerza (código 137): seguramente superó el límite de memoria".into(),
         Some(code) => format!("con código {code}"),
         // El límite de memoria mata a toda la unidad, incluido `bwrap`.
         None => "a la fuerza: seguramente superó el límite de memoria".into(),

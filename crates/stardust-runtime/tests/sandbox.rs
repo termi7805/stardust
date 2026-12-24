@@ -15,9 +15,9 @@ use std::{
 
 use stardust_core::StepStatus;
 use stardust_runtime::{
-    Tools,
+    Program, Tools, cleanup_stale,
     git::Repo,
-    run::{Job, Limits, RunEvent, RunRequest, read_log, run_with},
+    run::{Job, Limits, Outcome, RunEvent, RunRequest, read_log, run_with},
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -73,8 +73,8 @@ impl Fixture {
         };
         let mut tools = Tools::detect().unwrap();
         // Ni el Claude ni las credenciales reales intervienen en las pruebas.
-        tools.claude = base.join("claude-falso");
-        tools.credentials = base.join("credenciales.json");
+        tools.claude =
+            Program { path: base.join("claude-falso"), session: base.join("credenciales.json") };
         tools.runtime_dir = base.join("run");
         fs::create_dir(&tools.runtime_dir).unwrap();
         Self { _dir: dir, tools, request }
@@ -91,18 +91,27 @@ impl Fixture {
             may_ask: false,
         })
         .await;
-        fs::write(&f.tools.claude, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&f.tools.claude, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&f.tools.claude.path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&f.tools.claude.path, fs::Permissions::from_mode(0o755)).unwrap();
         let oauth = r#"{"accessToken":"FALSO","refreshToken":"RENOVAR"}"#;
-        fs::write(&f.tools.credentials, format!(r#"{{"claudeAiOauth":{oauth}}}"#)).unwrap();
+        fs::write(&f.tools.claude.session, format!(r#"{{"claudeAiOauth":{oauth}}}"#)).unwrap();
         f
     }
 
+    /// El resumen de una ejecución que termina bien.
     async fn run(&self) -> (Result<String, String>, Vec<RunEvent>) {
-        self.run_with(CancellationToken::new()).await
+        let (result, events) = self.run_with(CancellationToken::new()).await;
+        let summary = result.map(|outcome| match outcome {
+            Outcome::Done(text) => text,
+            other => panic!("{other:?}"),
+        });
+        (summary, events)
     }
 
-    async fn run_with(&self, cancel: CancellationToken) -> (Result<String, String>, Vec<RunEvent>) {
+    async fn run_with(
+        &self,
+        cancel: CancellationToken,
+    ) -> (Result<Outcome, String>, Vec<RunEvent>) {
         let (tx, mut rx) = mpsc::channel(64);
         let collect = async {
             let mut events = vec![];
@@ -114,6 +123,11 @@ impl Fixture {
         let (result, events) =
             tokio::join!(run_with(&self.tools, self.request.clone(), tx, cancel), collect);
         (result.map_err(|e| format!("{e:#}")), events)
+    }
+
+    /// Ficheros privados que quedan.
+    fn leftovers(&self) -> usize {
+        fs::read_dir(self.tools.runtime_dir.join("stardust-sandbox")).unwrap().count()
     }
 
     fn log(&self) -> String {
@@ -250,7 +264,7 @@ git status --porcelain; git log --format=%s; git diff | grep '^[+-][^+-]'
     );
     assert_eq!(fs::read_to_string(worktree.join("a.txt")).unwrap(), "nuevo\n");
     assert_eq!(fs::read_to_string(repo.join(".env")).unwrap(), "CANARIO");
-    assert_eq!(fs::read_dir(&f.tools.runtime_dir).unwrap().count(), 0);
+    assert_eq!(f.leftovers(), 0);
 }
 
 /// La red es compartida, pero no los sockets abstractos (X11 los usa).
@@ -274,12 +288,12 @@ async fn reports_exit_codes_and_cleans_output() {
     let run = "printf '\\033[31mrojo\\033[0m\\n'; echo error >&2; printf 'mal\\377\\342\\200\\256\\n'; exit 7";
     let (result, events) = {
         let f = Fixture::command(run).await;
-        let out = f.run().await;
+        let out = f.run_with(CancellationToken::new()).await;
         assert!(f.log().starts_with("rojo\nerror\nmal\u{fffd}⟨U+202E⟩\n"), "{}", f.log());
         out
     };
-    let error = result.unwrap_err();
-    assert!(error.contains("código 7") && error.contains("error\nmal"), "{error}");
+    let tail = "rojo\nerror\nmal\u{fffd}⟨U+202E⟩".to_owned();
+    assert_eq!(result.unwrap(), Outcome::Failed { code: 7, tail });
     assert_eq!(events.last(), Some(&RunEvent::LogLines(4)));
 }
 
@@ -422,7 +436,7 @@ async fn agent_gets_prompt_and_private_config() {
     assert!(credentials.contains("FALSO") && !credentials.contains("RENOVAR"));
     assert_eq!(read("escritura"), "no\n", "la credencial es de solo lectura");
     assert!(f.log().contains("▶ Bash: ls\n") && !f.log().contains("FALSO"));
-    let left = fs::read_dir(&f.tools.runtime_dir).unwrap().count();
+    let left = f.leftovers();
     assert_eq!(left, 0, "la copia temporal se borra");
 }
 
@@ -455,8 +469,11 @@ async fn agent_failures_are_clear() {
     assert!(f.run().await.0.unwrap_err().contains("sin cuota"));
 
     let f = Fixture::agent("touch SE_EJECUTÓ").await;
-    fs::write(&f.tools.credentials, r#"{"claudeAiOauth":{"accessToken":"FALSO","expiresAt":1}}"#)
-        .unwrap();
+    fs::write(
+        &f.tools.claude.session,
+        r#"{"claudeAiOauth":{"accessToken":"FALSO","expiresAt":1}}"#,
+    )
+    .unwrap();
     assert!(f.run().await.0.unwrap_err().contains("caducado"));
     assert!(!f.request.worktree.join("SE_EJECUTÓ").exists());
 }
@@ -476,4 +493,128 @@ async fn read_log_is_bounded() {
     assert_eq!(lines[1..], ["dos", "", "cuatro"]);
     assert_eq!(read_log(&path, 0, 1).await.unwrap(), ["cero"]);
     assert!(read_log(&path, 99, 5).await.unwrap().is_empty());
+}
+
+/// Solo cuenta como fallo de la orden lo que `bwrap` dice que terminó por sí mismo.
+#[tokio::test]
+async fn only_the_command_can_fail_by_itself() {
+    let outcome = async |f: &Fixture| f.run_with(CancellationToken::new()).await.0;
+    let f =
+        Fixture::command("echo '{\"exit-code\": 0}'; echo '{\"exit-code\": 0}' >&2; exit 3").await;
+    assert!(matches!(outcome(&f).await, Ok(Outcome::Failed { code: 3, .. })));
+    let error = outcome(&Fixture::command("kill -9 $$").await).await.unwrap_err();
+    assert!(error.contains("137"), "{error}");
+    let mut f = Fixture::command("true").await;
+    f.tools.bwrap = "/usr/bin/false".into();
+    let error = outcome(&f).await.unwrap_err();
+    assert!(error.contains("sandbox"), "{error}");
+}
+
+/// Ni descriptores, ni entorno, ni argumentos del daemon llegan al agente.
+#[tokio::test]
+async fn inherits_nothing_from_the_daemon() {
+    let mut canary =
+        tempfile::NamedTempFile::with_prefix_in("CANARIO", env!("CARGO_TARGET_TMPDIR")).unwrap();
+    std::io::Write::write_all(&mut canary, b"SECRETO").unwrap();
+    rustix::io::fcntl_setfd(canary.as_file(), rustix::io::FdFlags::empty()).unwrap();
+    let f = Fixture::command(
+        r#"ls -l /proc/self/fd | grep -E ' ([3-9]|[0-9]{2,}) ->' | grep -v /proc/
+for fd in /proc/[0-9]*/fd/*; do readlink "$fd" | grep CANARIO; done 2>/dev/null
+echo "fds de 1: $(ls /proc/1/fd 2>/dev/null | tr '\n' ' ')"
+echo "entorno de 1: $(tr '\0' '\n' < /proc/1/environ | cut -d= -f1 | sort | tr '\n' ' ')"
+tr '\0' ' ' < /proc/1/cmdline"#,
+    )
+    .await;
+    let out = f.run().await.0.unwrap();
+    assert!(!out.contains("CANARIO") && !out.contains("CARGO") && !out.contains("->"), "{out}");
+    assert!(!out.contains(f.request.repo.to_str().unwrap()), "{out}");
+    println!("{out}");
+    let env = out.lines().find_map(|l| l.strip_prefix("entorno de 1: ")).unwrap();
+    let known = ["INVOCATION_ID", "XDG_RUNTIME_DIR"];
+    assert!(env.split_whitespace().all(|key| known.contains(&key)), "{env}");
+}
+
+/// La orden puede llevar datos privados y `/proc/*/cmdline` lo lee cualquier usuario.
+#[tokio::test]
+async fn commands_are_not_visible_in_arguments() {
+    let mark = format!("PRIVADO{}", std::process::id());
+    let f = Fixture::command(&format!("touch listo; sleep 2; : {mark}")).await;
+    let look = async {
+        wait_for("arranque", || f.request.worktree.join("listo").exists()).await;
+        alive(&mark)
+    };
+    let ((result, _), seen) = tokio::join!(f.run(), look);
+    assert_eq!((result.unwrap().as_str(), seen), ("", 0));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[tokio::test]
+async fn kernel_keyring_is_blocked_in_every_abi() {
+    let f = Fixture::command(
+        r#"cat > /tmp/k.py <<'E'
+import ctypes, mmap, os
+libc = ctypes.CDLL(None, use_errno=True)
+for number in (248, 249, 250, 321, 425):
+    for abi in (0, 0x40000000):
+        ctypes.set_errno(0)
+        libc.syscall(number | abi, 0, 0, 0, 0, 0)
+        print(ctypes.get_errno(), end=' ')
+print()
+# getpid con la ABI de 32 bits: int 0x80.
+code = mmap.mmap(-1, 4096, prot=7)
+code.write(bytes.fromhex('b814000000cd80c3'))
+if os.fork() == 0:
+    ctypes.CFUNCTYPE(ctypes.c_int)(ctypes.addressof(ctypes.c_char.from_buffer(code)))()
+    os._exit(0)
+print('señal', os.wait()[1] & 127)
+E
+python3 /tmp/k.py"#,
+    )
+    .await;
+    // 1 es EPERM y 31, SIGSYS.
+    assert_eq!(f.run().await.0.unwrap(), format!("{}\nseñal 31", "1 ".repeat(10)));
+}
+
+#[tokio::test]
+async fn stale_secrets_are_removed_at_startup() {
+    let f = Fixture::command("true").await;
+    f.run().await.0.unwrap();
+    let dir = f.tools.runtime_dir.join("stardust-sandbox");
+    assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    fs::write(dir.join("stardust-viejo"), "SECRETO").unwrap();
+    cleanup_stale(&f.tools).unwrap();
+    assert_eq!(f.leftovers(), 0);
+    // Un directorio que otros pueden leer no se usa.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(f.run().await.0.is_err());
+}
+
+/// Un agente que inunda la salida no puede acaparar el único hilo del daemon.
+#[tokio::test]
+async fn huge_events_do_not_stall_the_daemon() {
+    let f = Fixture::agent(
+        r#"python3 - <<'E'
+print('{"x": "' + 'x' * (3 << 20) + '"}')
+for _ in range(12): print('[' + '0,' * 400000 + '0]')
+print('{"type":"result","subtype":"success","result":"fin"}')
+E"#,
+    )
+    .await;
+    let start = Instant::now();
+    let mut late = Duration::ZERO;
+    let heartbeat = async {
+        loop {
+            let tick = Instant::now();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            late += tick.elapsed().saturating_sub(Duration::from_millis(3));
+        }
+    };
+    let result = tokio::select! {
+        (result, _) = f.run() => result,
+        () = heartbeat => unreachable!(),
+    };
+    assert_eq!(result.unwrap(), "fin");
+    assert!(f.log().contains("[evento demasiado largo, omitido]"));
+    let total = start.elapsed();
+    assert!(late < total / 2, "bloqueado {late:?} de {total:?}");
 }

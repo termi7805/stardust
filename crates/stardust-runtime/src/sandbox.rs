@@ -22,19 +22,31 @@ use anyhow::{Context, Result, bail, ensure};
 use landlock::{CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetStatus, Scope};
 use rustix::io::FdFlags;
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
+use stardust_core::Backend;
 use tempfile::NamedTempFile;
 use tokio::{net::unix::pipe, process::Child, runtime::Handle, sync::oneshot};
+
+use crate::engines::Launch;
 
 /// Programas y rutas del equipo. Se pueden cambiar para las pruebas.
 #[derive(Clone, Debug)]
 pub struct Tools {
-    pub claude: PathBuf,
-    pub credentials: PathBuf,
+    pub claude: Program,
+    pub codex: Program,
+    pub opencode: Program,
+    pub antigravity: Program,
     pub bwrap: PathBuf,
     pub systemd_run: PathBuf,
     pub home: PathBuf,
-    /// Directorio privado en memoria para la credencial temporal.
+    /// Directorio privado en memoria para los ficheros temporales con secretos.
     pub runtime_dir: PathBuf,
+}
+
+/// Una herramienta de agente y el fichero donde guarda la sesión del usuario.
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub path: PathBuf,
+    pub session: PathBuf,
 }
 
 impl Tools {
@@ -46,19 +58,48 @@ impl Tools {
                 .with_context(|| format!("falta la variable {key}"))
         };
         let home = dir("HOME")?.canonicalize()?;
-        let config = dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| home.join(".claude"));
-        let claude = [home.join(".local/bin/claude"), "/usr/local/bin/claude".into()]
-            .into_iter()
-            .find(|p| p.exists())
-            .unwrap_or_else(|| "/usr/bin/claude".into());
+        let mut places = vec![home.join(".local/bin"), "/usr/local/bin".into(), "/usr/bin".into()];
+        places.extend([home.join(".opencode/bin"), home.join(".bun/bin")]);
+        // Lo instalado con npm está en la versión de node que use el usuario.
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        places.extend(std::env::split_paths(&inherited).filter(|p| p.is_absolute()));
+        let program = |name: &str, session: PathBuf| Program {
+            path: places
+                .iter()
+                .map(|dir| dir.join(name))
+                .find(|p| p.exists())
+                .unwrap_or_else(|| Path::new("/usr/bin").join(name)),
+            session,
+        };
+        let folder = |key: &str, default: &str| dir(key).unwrap_or_else(|_| home.join(default));
         Ok(Self {
-            claude,
-            credentials: config.join(".credentials.json"),
+            claude: program(
+                "claude",
+                folder("CLAUDE_CONFIG_DIR", ".claude").join(".credentials.json"),
+            ),
+            codex: program("codex", folder("CODEX_HOME", ".codex").join("auth.json")),
+            opencode: program(
+                "opencode",
+                folder("XDG_DATA_HOME", ".local/share").join("opencode/auth.json"),
+            ),
+            antigravity: program(
+                "agy",
+                home.join(".gemini/antigravity-cli/antigravity-oauth-token"),
+            ),
             bwrap: "/usr/bin/bwrap".into(),
             systemd_run: "/usr/bin/systemd-run".into(),
             home,
             runtime_dir: dir("XDG_RUNTIME_DIR")?,
         })
+    }
+
+    pub(crate) fn program(&self, backend: Backend) -> &Program {
+        match backend {
+            Backend::Claude => &self.claude,
+            Backend::Codex => &self.codex,
+            Backend::Opencode => &self.opencode,
+            Backend::Antigravity => &self.antigravity,
+        }
     }
 }
 
@@ -250,6 +291,25 @@ impl Sandbox {
         Ok(())
     }
 
+    /// Herramienta de agente con su sesión, que solo ve ella.
+    pub fn agent(&mut self, program: &Path, launch: &Launch) -> Result<()> {
+        self.bind("--ro-bind", program);
+        let (target, content) = &launch.session;
+        let target = self.tools.home.join(target);
+        let parent = target.parent().context("ruta de sesión no válida")?;
+        self.args([
+            OsStr::new("--perms"),
+            OsStr::new("0700"),
+            OsStr::new("--dir"),
+            parent.as_os_str(),
+        ]);
+        self.file(content, &target)?;
+        for (key, value) in &launch.env {
+            self.env(key, value);
+        }
+        Ok(())
+    }
+
     /// Monta el worktree y, en solo lectura, el historial del que depende. Del repositorio
     /// original nunca se ven los archivos de su checkout ni su configuración.
     pub async fn worktree(&mut self, repo: &Path, worktree: &Path, writable: bool) -> Result<()> {
@@ -380,17 +440,21 @@ pub struct Running {
 }
 
 impl Running {
-    /// Espera a que termine y devuelve su código de salida según `bwrap`. `None` si no llegó a
-    /// ejecutarse o lo mataron desde fuera, por ejemplo por superar la memoria.
+    /// Espera a que termine y devuelve su código de salida según `bwrap`. `None` si lo
+    /// mataron desde fuera, por ejemplo por superar la memoria; si el programa no llegó a
+    /// ejecutarse, es un error.
     pub async fn wait(&mut self) -> Result<Option<i32>> {
-        self.child.wait().await?;
+        let status = self.child.wait().await?;
         // bwrap ya ha escrito todo; no se espera al cierre por si otro proceso heredó la tubería.
         let mut json = vec![0; 4096];
         let len = self.status.try_read(&mut json).unwrap_or(0);
-        Ok(json[..len]
+        let code = json[..len]
             .split(|b| *b == b'\n')
             .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
-            .find_map(|status| status["exit-code"].as_i64()?.try_into().ok()))
+            .find_map(|status| status["exit-code"].as_i64()?.try_into().ok());
+        // Matarlo desde fuera es la única forma de que `bwrap` termine sin código ni informe.
+        ensure!(code.is_some() || status.code().is_none(), "no se pudo arrancar el sandbox");
+        Ok(code)
     }
 
     /// Mata lo que quede y no vuelve hasta que no hay ningún proceso.

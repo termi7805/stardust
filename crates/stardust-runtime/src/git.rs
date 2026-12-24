@@ -352,7 +352,8 @@ impl Repo {
         sandbox.env("BASE", base);
         sandbox.env("MAX_FILE", MAX_FILE.to_string());
         sandbox.env("MAX_TOTAL", MAX_TOTAL.to_string());
-        let mut config: Vec<&str> = CONFIG.iter().copied().chain(["core.sparseCheckout=false"]).collect();
+        let mut config: Vec<&str> =
+            CONFIG.iter().copied().chain(["core.sparseCheckout=false"]).collect();
         // Los patrones que el usuario ignora en todos sus repositorios.
         if let Some(excludes) = self.user_excludes().await {
             sandbox.file(&excludes, Path::new("/run/stardust/excludes"))?;
@@ -543,7 +544,17 @@ impl Repo {
             return Ok(Committed { commit: base, diff: DiffStat::default() });
         }
         // Segunda barrera: con un gitlink en la base, git entraría en ese directorio.
-        let changes = self.git(&["diff-tree", "-r", "--raw", "--no-renames", "--ignore-submodules=none", &base, &tree]).await?;
+        let changes = self
+            .git(&[
+                "diff-tree",
+                "-r",
+                "--raw",
+                "--no-renames",
+                "--ignore-submodules=none",
+                &base,
+                &tree,
+            ])
+            .await?;
         ensure!(
             !changes.lines().any(|line| line.split(' ').nth(1) == Some("160000")),
             "los cambios incluyen un repositorio anidado o un submódulo: no se puede guardar"
@@ -582,7 +593,10 @@ impl Repo {
                 drop(stdin);
                 let out = child.wait_with_output().await?;
                 let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-                anyhow::Ok((tree, Some(Output { code: out.status.code(), stdout: String::new(), stderr })))
+                anyhow::Ok((
+                    tree,
+                    Some(Output { code: out.status.code(), stdout: String::new(), stderr }),
+                ))
             };
             let (received, stderr) = tokio::join!(receive, read_capped(stderr, 1 << 20));
             let (tree, imported) = received?;
@@ -599,6 +613,7 @@ impl Repo {
             MAX_FILE >> 20,
             MAX_TOTAL >> 20
         );
+        let stderr = String::from_utf8_lossy(&stderr).into_owned();
         Output { code, stdout: String::new(), stderr }.ok("guardar los cambios del worktree")?;
         if let Some(imported) = imported {
             imported.ok("importar los cambios del worktree")?;
