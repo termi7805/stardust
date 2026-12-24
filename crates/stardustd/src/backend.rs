@@ -7,11 +7,15 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use stardust_core::{DiffStat, protocol::BackendInfo};
+use stardust_core::{
+    DiffStat,
+    protocol::{BackendInfo, ModelInfo},
+};
 use stardust_runtime::{
     Tools, backends,
     git::{Committed, Repo, Worktree},
     github::{self, Issue, PullRequest},
+    models,
     run::{self, Outcome, RunEvent, RunRequest},
     session::{self, Input, SessionEvent, SessionRequest},
 };
@@ -91,6 +95,7 @@ pub trait Backend: 'static {
     async fn remove(&self, target: &Target, path: &Path, branch: &str) -> Result<()>;
     async fn read_log(&self, path: &Path, start: u64, count: u32) -> Result<Vec<String>>;
     async fn backends(&self) -> Vec<BackendInfo>;
+    async fn models(&self, backend: stardust_core::Backend) -> Result<Vec<ModelInfo>>;
     async fn read_issue(&self, repo: &Path, number: u64) -> Result<Issue>;
     fn memory(&self) -> Memory;
 }
@@ -248,6 +253,10 @@ impl Backend for RealBackend {
 
     async fn backends(&self) -> Vec<BackendInfo> {
         backends::available().await
+    }
+
+    async fn models(&self, backend: stardust_core::Backend) -> Result<Vec<ModelInfo>> {
+        models::list(backend).await
     }
 
     async fn read_issue(&self, repo: &Path, number: u64) -> Result<Issue> {

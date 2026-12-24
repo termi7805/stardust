@@ -5,6 +5,7 @@ pub mod backends;
 mod engines;
 pub mod git;
 pub mod github;
+pub mod models;
 pub mod run;
 mod sandbox;
 pub mod session;

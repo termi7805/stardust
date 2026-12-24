@@ -13,9 +13,10 @@ use std::{
 };
 
 use stardust_core::{
-    Attention, Conversation, Delivery, Engine, Entry, Event, FixLoop, Node, NodeId, NodeKind,
-    NodeStatus, Session, SessionId, SessionStatus, Update, Workflow, WorkflowId, WorkflowStatus,
-    protocol::{BackendInfo, Command, Reply, ServerMessage, System},
+    Attention, Backend, Conversation, Delivery, Engine, Entry, Event, FixLoop, Node, NodeId,
+    NodeKind, NodeStatus, Session, SessionId, SessionStatus, Update, Workflow, WorkflowId,
+    WorkflowStatus,
+    protocol::{BackendInfo, Command, ModelInfo, Reply, ServerMessage, System},
 };
 
 use crate::{
@@ -193,6 +194,9 @@ enum Pending {
     Quiet,
     OpenSession,
     Backends,
+    Models {
+        backend: Backend,
+    },
     Conversation {
         session: SessionId,
     },
@@ -206,6 +210,13 @@ enum Pending {
     },
     /// Orden sin más seguimiento; el texto se muestra si se acepta.
     Action(String),
+}
+
+/// Los modelos de un agente, que los dice su herramienta.
+pub enum Offer {
+    Reading,
+    Ready(Vec<ModelInfo>),
+    Failed(String),
 }
 
 pub struct Model {
@@ -222,6 +233,8 @@ pub struct Model {
     pub sessions: Vec<Session>,
     /// Qué agentes se pueden usar. `None` mientras no se sepa.
     pub backends: Option<Vec<BackendInfo>>,
+    /// Los de cada agente por el que se ha preguntado.
+    pub models: HashMap<Backend, Offer>,
     pub open: Option<Open>,
     /// Se está abriendo una sesión, o por qué no se pudo.
     pub starting: Create,
@@ -260,6 +273,7 @@ impl Model {
             open: None,
             starting: Create::Idle,
             backends: None,
+            models: HashMap::new(),
             unsent: None,
             view: View::Home,
             active: None,
@@ -627,6 +641,20 @@ impl Model {
                 Ok(_) => self.fail("respuesta inesperada de stardustd".into()),
                 Err(e) => self.fail(format!("No se sabe qué agentes están listos: {e}")),
             },
+            Pending::Models { backend } => {
+                let offer = match result {
+                    Ok(Reply::Models { mut models }) => {
+                        for model in &mut models {
+                            model.label = clean(&model.label, LINE_CHARS);
+                        }
+                        Offer::Ready(models)
+                    }
+                    Ok(_) => Offer::Failed("respuesta inesperada de stardustd".into()),
+                    Err(e) => Offer::Failed(clean(&e, LINE_CHARS)),
+                };
+                self.models.insert(backend, offer);
+                self.changes |= Changes::SESSIONS;
+            }
             Pending::Conversation { session } => {
                 let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
                 match result {
@@ -770,6 +798,21 @@ impl Model {
         {
             self.fail(e);
         }
+    }
+
+    /// Pide los modelos de un agente. Mientras llegan, sigue valiendo la lista que hubiera.
+    pub fn read_models(&mut self, backend: Backend) {
+        let asked = |p: &Pending| matches!(p, Pending::Models { backend: b } if *b == backend);
+        if !self.online() || self.pending.values().any(asked) {
+            return;
+        }
+        let offer = match self.request(Command::Models { backend }, Pending::Models { backend }) {
+            Ok(_) if matches!(self.models.get(&backend), Some(Offer::Ready(_))) => return,
+            Ok(_) => Offer::Reading,
+            Err(e) => Offer::Failed(e),
+        };
+        self.models.insert(backend, offer);
+        self.changes |= Changes::SESSIONS;
     }
 
     pub fn start_session(&mut self, repo: PathBuf, engine: Engine, text: String) {

@@ -28,7 +28,10 @@ use std::{
 use stardust_core::{
     Backend, Delivery, DiffStat, EdgeSpec, Engine, Engines, Event, EventKind, Job, NodeId,
     NodeKind, NodeSpec, NodeStatus, Role, StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec,
-    protocol::{BackendInfo, Command, Reply, Request, ServerMessage, System, VERSION, socket_path},
+    protocol::{
+        BackendInfo, Command, ModelInfo, Reply, Request, ServerMessage, System, VERSION,
+        socket_path,
+    },
 };
 
 /// El job en marcha y el que espera revisión.
@@ -240,6 +243,20 @@ impl State {
                 ];
                 return Ok(Reply::Backends { backends: backends.map(info).into() });
             }
+            Command::Models { backend: Backend::Codex } => {
+                let model = |(name, label, older): (&str, &str, _)| ModelInfo {
+                    name: name.into(),
+                    label: label.into(),
+                    older,
+                };
+                let models = [
+                    ("gpt-6.3-astra", "GPT-6.3-Astra", false),
+                    ("gpt-6.2-sol", "GPT-6.2-Sol", false),
+                    ("gpt-6-astra", "GPT-6-Astra", true),
+                ];
+                return Ok(Reply::Models { models: models.map(model).into() });
+            }
+            Command::Models { .. } => return Err("no está instalado".into()),
             Command::ReadIssue { number: 404, .. } => return Err("no existe la issue 404".into()),
             Command::ReadIssue { number, .. } => {
                 return Ok(Reply::Issue {

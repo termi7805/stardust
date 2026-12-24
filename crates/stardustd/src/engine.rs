@@ -12,9 +12,12 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use stardust_core::{
-    Capacity, Delivery, Event, EventKind, NodeId, NodeKind, NodeStatus, StepStatus, ToolStep,
-    Workflow, WorkflowId, WorkflowSpec, WorkflowStatus, is_deceptive,
-    protocol::{BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, Reply, ServerMessage, System},
+    Backend as Tool, Capacity, Delivery, Event, EventKind, NodeId, NodeKind, NodeStatus,
+    StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus, is_deceptive,
+    protocol::{
+        BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply, ServerMessage,
+        System,
+    },
     ready_nodes,
 };
 use stardust_runtime::{github::PullRequest, run::RunEvent};
@@ -51,8 +54,12 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(30);
 const WARMUP_MS: u64 = 20_000;
 /// Lecturas de git que alguien está esperando.
 const READ_LIMIT: Duration = Duration::from_secs(30);
+/// Más que lo que espera el runtime, que así puede limpiar.
+const MODELS_LIMIT: Duration = Duration::from_secs(60);
 const GITHUB_LIMIT: Duration = Duration::from_secs(180);
 const BACKENDS_CACHE: Duration = Duration::from_secs(60);
+/// Pedir los modelos arranca la herramienta, y cambian muy de vez en cuando.
+const MODELS_CACHE: Duration = Duration::from_secs(60 * 60);
 
 const MAX_SPEC_BYTES: usize = 256 * 1024;
 const MAX_PROMPT_BYTES: usize = 32 * 1024;
@@ -113,6 +120,10 @@ pub enum Msg {
     Backends {
         result: Result<Vec<BackendInfo>>,
     },
+    Models {
+        backend: Tool,
+        result: Result<Vec<ModelInfo>>,
+    },
     Session(SessionMsg),
     /// Se ha borrado lo que tenía en disco un workflow descartado, salvo `left`.
     Wiped {
@@ -163,6 +174,8 @@ pub struct Engine<B> {
     discarding: HashMap<WorkflowId, Vec<Responder>>,
     backends: Option<(Instant, Vec<BackendInfo>)>,
     backends_waiting: Vec<Responder>,
+    models: HashMap<Tool, (Instant, Vec<ModelInfo>)>,
+    models_waiting: HashMap<Tool, Vec<Responder>>,
 
     subscribers: Vec<Outbox>,
     /// Pendiente de avisar y de guardar, respectivamente.
@@ -225,6 +238,8 @@ impl<B: Backend> Engine<B> {
             discarding: HashMap::new(),
             backends: None,
             backends_waiting: vec![],
+            models: HashMap::new(),
+            models_waiting: HashMap::new(),
             subscribers: vec![],
             changed: HashSet::new(),
             unsaved: HashSet::new(),
@@ -347,6 +362,16 @@ impl<B: Backend> Engine<B> {
                 }
                 self.backends = result.ok().map(|b| (Instant::now(), b));
             }
+            Msg::Models { backend, result } => {
+                let result = result.map_err(|e| format!("{e:#}"));
+                for respond in self.models_waiting.remove(&backend).unwrap_or_default() {
+                    respond.send(result.clone().map(|models| Reply::Models { models }));
+                }
+                // Un fallo no se guarda: la próxima vez se vuelve a intentar.
+                if let Ok(models) = result {
+                    self.models.insert(backend, (Instant::now(), models));
+                }
+            }
             Msg::Session(msg) => self.session_msg(msg),
             Msg::Wiped { workflow, left } => self.discarded(workflow, &left),
         }
@@ -379,6 +404,7 @@ impl<B: Backend> Engine<B> {
             Command::ReadDiff { workflow, node } => return self.read_diff(respond, workflow, node),
             Command::Discard { workflow } => return self.discard(respond, workflow),
             Command::Backends => return self.list_backends(respond),
+            Command::Models { backend } => return self.list_models(respond, backend),
             Command::ReadIssue { repo, number } => return self.read_issue(respond, repo, number),
             Command::OpenSession { repo, engine, text } => {
                 return self.open_session(respond, repo, engine, text);
@@ -450,6 +476,25 @@ impl<B: Backend> Engine<B> {
             let work = async move { Ok(backend.backends().await) };
             let result = guard(limited(READ_LIMIT, "comprobar las herramientas", work)).await;
             let _ = tx.send(Msg::Backends { result }).await;
+        });
+    }
+
+    fn list_models(&mut self, respond: Responder, tool: Tool) {
+        if let Some((at, models)) = self.models.get(&tool)
+            && at.elapsed() < MODELS_CACHE
+        {
+            return respond.send(Ok(Reply::Models { models: models.clone() }));
+        }
+        let waiting = self.models_waiting.entry(tool).or_default();
+        waiting.push(respond);
+        if waiting.len() > 1 {
+            return;
+        }
+        let (backend, tx) = (self.backend.clone(), self.tx.clone());
+        spawn_local(async move {
+            let work = async move { backend.models(tool).await };
+            let result = guard(limited(MODELS_LIMIT, "leer los modelos", work)).await;
+            let _ = tx.send(Msg::Models { backend: tool, result }).await;
         });
     }
 

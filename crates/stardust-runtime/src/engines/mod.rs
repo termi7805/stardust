@@ -66,14 +66,19 @@ pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
 pub fn check_session(tools: &Tools, backend: Backend) -> Result<()> {
     check(tools, backend)?;
     if backend == Backend::Opencode {
-        let all = opencode::providers(&installed(tools, backend)?.session)?;
         ensure!(
-            all.values().any(|account| account["type"] == "api"),
+            !key_providers(tools)?.is_empty(),
             "las sesiones con OpenCode necesitan un proveedor con clave de API: las cuentas \
              conectadas de otra forma solo sirven para jobs"
         );
     }
     Ok(())
+}
+
+/// Proveedores de OpenCode conectados con clave de API, los únicos que admite una sesión.
+pub(crate) fn key_providers(tools: &Tools) -> Result<HashSet<String>> {
+    let all = opencode::providers(&installed(tools, Backend::Opencode)?.session)?;
+    Ok(all.into_iter().filter(|(_, a)| a["type"] == "api").map(|(provider, _)| provider).collect())
 }
 
 fn installed(tools: &Tools, backend: Backend) -> Result<&Program> {

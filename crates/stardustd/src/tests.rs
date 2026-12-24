@@ -11,12 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use stardust_core::{
     AttentionKind, Backend as Tool, Delivery, DiffStat, EdgeSpec, Engine, Engines, Entry,
     EventKind, FixLoop, Job, Node, NodeKind, NodeSpec, NodeStatus, Role, Session, SessionId,
     SessionStatus, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
-    protocol::{self, BackendInfo, Command, Reply, Request, ServerMessage},
+    protocol::{self, BackendInfo, Command, ModelInfo, Reply, Request, ServerMessage},
 };
 use stardust_runtime::{
     git::{Committed, Worktree},
@@ -77,6 +77,7 @@ struct Fake {
     no_memory: Cell<bool>,
     cleanups: Cell<u32>,
     backend_checks: Cell<u32>,
+    model_reads: Cell<u32>,
     github_hangs: Cell<bool>,
     /// Lo que ha recibido cada agente de una sesión.
     said: RefCell<Vec<(String, String)>>,
@@ -327,6 +328,13 @@ impl Backend for Fake {
         }
         let logs = self.logs.borrow();
         Ok(logs[path].iter().skip(start as usize).take(count as usize).cloned().collect())
+    }
+
+    async fn models(&self, backend: Tool) -> Result<Vec<ModelInfo>> {
+        self.model_reads.set(self.model_reads.get() + 1);
+        sleep(Duration::from_millis(50)).await;
+        ensure!(backend == Tool::Codex, "sin sesión");
+        Ok(vec![ModelInfo { name: "gpt".into(), label: "GPT".into(), older: false }])
     }
 
     async fn backends(&self) -> Vec<BackendInfo> {
@@ -1262,6 +1270,27 @@ fn event_flood_is_bounded() {
         let Ok(Reply::State { events, .. }) = c.call(Command::Subscribe).await else { panic!() };
         assert!(events.iter().any(|e| e.kind == EventKind::Spawn));
         assert!(events.iter().any(|e| e.message.contains("demasiadas llamadas")));
+    });
+}
+
+#[test]
+fn models_are_read_once_unless_they_fail() {
+    local(async {
+        let d = Daemon::new(Fake::default()).await;
+        let mut c = d.client().await;
+        c.send(1, Command::Models { backend: Tool::Codex }).await;
+        c.send(2, Command::Models { backend: Tool::Codex }).await;
+        for _ in 0..2 {
+            let Ok(Reply::Models { models }) = c.reply().await.1 else { panic!() };
+            assert_eq!(models[0].name, "gpt");
+        }
+        c.call(Command::Models { backend: Tool::Codex }).await.unwrap();
+        assert_eq!(d.fake.model_reads.get(), 1);
+        for reads in [2, 3] {
+            let result = c.call(Command::Models { backend: Tool::Opencode }).await;
+            assert_eq!(result.unwrap_err(), "sin sesión");
+            assert_eq!(d.fake.model_reads.get(), reads);
+        }
     });
 }
 

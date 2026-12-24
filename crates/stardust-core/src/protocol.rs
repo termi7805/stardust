@@ -81,6 +81,10 @@ pub enum Command {
     },
     /// Qué herramientas de agente se pueden usar en este equipo.
     Backends,
+    /// Qué modelos ofrece una herramienta con la cuenta de la persona. Puede tardar segundos.
+    Models {
+        backend: Backend,
+    },
     /// Lee una issue de GitHub con `gh` para rellenar una tarea. Su texto no es de confianza.
     ReadIssue {
         repo: PathBuf,
@@ -154,6 +158,9 @@ pub enum Reply {
     Backends {
         backends: Vec<BackendInfo>,
     },
+    Models {
+        models: Vec<ModelInfo>,
+    },
     Issue {
         title: String,
         body: String,
@@ -180,6 +187,15 @@ pub struct BackendInfo {
     /// Lo mismo para conversar en una sesión, que puede pedir más.
     #[serde(default)]
     pub session_problem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// Como lo entiende la herramienta.
+    pub name: String,
+    pub label: String,
+    /// Hay otro más reciente de la misma familia.
+    pub older: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
