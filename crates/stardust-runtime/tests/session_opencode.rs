@@ -30,10 +30,12 @@ case "$*" in *--continue*) ;; *) rm -f "$db";; esac
 [ -e "$db" ] || echo "ses_$$$(date +%N)" > "$db"
 id=$(head -n 1 "$db")
 echo "{\"type\":\"step_start\",\"sessionID\":\"$id\",\"part\":{}}"
-printf '%s\n' "$message" | tail -n 1 >> "$db"
+# En un relevo, antes va lo hablado.
+last=$(printf '%s\n' "$message" | tail -n 1)
+echo "$last" >> "$db"
 paid="{\"type\":\"step_finish\",\"sessionID\":\"$id\",\"part\":{\"cost\":0.5}}"
 tool="{\"type\":\"tool_use\",\"sessionID\":\"$id\",\"part\":{\"partID\":\"p\",\"tool\":\"shell\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"ls\"}}}}"
-case "$message" in
+case "$last" in
   *muere*) echo "$paid"; kill -9 $$;;
   *lento*) echo "$paid"; echo "$tool"; setsid sleep MARCA & sleep MARCA;;
   *limite*) echo "{\"type\":\"error\",\"sessionID\":\"$id\",\"error\":{\"message\":\"rate limit\",\"status\":429}}"; exit 1;;
