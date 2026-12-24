@@ -121,6 +121,11 @@ impl Stream {
             return;
         };
         match message["type"].as_str() {
+            Some("system") if message["subtype"] == "init" => {
+                if let Some(model) = message["model"].as_str() {
+                    log.push_str(&format!("modelo: {}\n", text::one_line(model, 100)));
+                }
+            }
             Some("assistant") => self.assistant(&message["message"], log, events),
             Some("user") => {
                 for block in message["message"]["content"].as_array().into_iter().flatten() {
@@ -248,7 +253,7 @@ mod tests {
         let (mut log, mut events) = (String::new(), vec![]);
         let usage = json!({"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 999});
         for line in [
-            json!({"type": "system", "subtype": "init"}),
+            json!({"type": "system", "subtype": "init", "model": "claude-x"}),
             json!({"type": "assistant", "message": {"id": "m1", "usage": usage, "content": [
                 {"type": "text", "text": "Voy"}]}}),
             json!({"type": "assistant", "message": {"id": "m1", "usage": usage, "content": [
@@ -264,7 +269,7 @@ mod tests {
             stream.line(line.to_string().as_bytes(), &mut log, &mut events);
         }
         stream.line(b"no es json", &mut log, &mut events);
-        assert_eq!(log, "Voy\n▶ Bash: cargo test\n  ✗ falló\nno es json\n");
+        assert_eq!(log, "modelo: claude-x\nVoy\n▶ Bash: cargo test\n  ✗ falló\nno es json\n");
         let used = |tokens, cost_usd| RunEvent::Usage { tokens, cost_usd };
         let id = || "t1".to_owned();
         assert_eq!(

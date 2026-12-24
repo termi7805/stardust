@@ -27,7 +27,7 @@ Uso: stardust <orden>
 
   list                               workflows y sus nodos
   new <spec.json>                    crea un workflow desde un fichero
-  run --repo R --base B --name N --task T --verify CMD
+  run --repo R --base B --name N --task T --verify CMD [--model M]
                                      planificar → implementar → verificar → aprobar
   approve WF NODO [--yes]            revisa y aprueba (si es la salida, fusiona)
   reject WF NODO MOTIVO
@@ -102,8 +102,8 @@ fn node_id(s: &str) -> Result<NodeId> {
 }
 
 fn standard_spec(flags: &[&str]) -> Result<WorkflowSpec> {
-    let names = ["--repo", "--base", "--name", "--task", "--verify"];
-    let mut values = [None; 5];
+    let names = ["--repo", "--base", "--name", "--task", "--verify", "--model"];
+    let mut values = [None; 6];
     for pair in flags.chunks(2) {
         let i = names.iter().position(|n| *n == pair[0]);
         let i = i.with_context(|| format!("opción desconocida: {}", pair[0]))?;
@@ -111,7 +111,8 @@ fn standard_spec(flags: &[&str]) -> Result<WorkflowSpec> {
     }
     let get = |i: usize| values[i].with_context(|| format!("falta {}", names[i]));
     let repo = PathBuf::from(get(0)?).canonicalize().context("no se puede abrir --repo")?;
-    Ok(WorkflowSpec::standard(get(2)?, repo, get(1)?, get(3)?, get(4)?))
+    let spec = WorkflowSpec::standard(get(2)?, repo, get(1)?, get(3)?, get(4)?);
+    Ok(spec.with_model(values[5]))
 }
 
 /// Todo texto que venga del daemon debe pasar antes por `visible` o `visible_line`.
