@@ -32,6 +32,9 @@ pub struct Memory {
 
 /// Todo lo que el motor necesita del sistema. Los futuros se ejecutan en un `LocalSet`.
 pub trait Backend: 'static {
+    /// Borra las credenciales temporales de un daemon que murió de golpe. Se llama una vez, con
+    /// el bloqueo de instancia única tomado y antes de lanzar nada.
+    fn cleanup_stale(&self) -> Result<()>;
     /// Comprueba el repositorio y devuelve la cabeza de la rama base.
     async fn head(&self, target: &Target) -> Result<String>;
     async fn prepare(
@@ -112,6 +115,11 @@ async fn open(target: &Target) -> Result<Repo> {
 }
 
 impl Backend for RealBackend {
+    // PENDIENTE de integrar feat/backends: `stardust_runtime::cleanup_stale(&Tools::detect()?)`.
+    fn cleanup_stale(&self) -> Result<()> {
+        Ok(())
+    }
+
     async fn head(&self, target: &Target) -> Result<String> {
         open(target).await?.head_of(&target.base).await
     }

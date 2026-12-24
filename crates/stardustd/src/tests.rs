@@ -72,6 +72,7 @@ struct Fake {
     logs: RefCell<HashMap<PathBuf, Vec<String>>>,
     huge_log: Cell<bool>,
     no_memory: Cell<bool>,
+    cleanups: Cell<u32>,
     backend_checks: Cell<u32>,
     github_hangs: Cell<bool>,
 }
@@ -167,6 +168,12 @@ impl Fake {
 }
 
 impl Backend for Fake {
+    fn cleanup_stale(&self) -> Result<()> {
+        assert!(self.busy.borrow().is_empty());
+        self.cleanups.set(self.cleanups.get() + 1);
+        bail!("no debe impedir el arranque")
+    }
+
     async fn head(&self, target: &Target) -> Result<String> {
         if target.base == "missing" {
             bail!("no existe la rama");
@@ -858,6 +865,8 @@ fn second_instance_is_refused() {
         d.client().await;
         let error = start(d.dir.path(), &d.fake).1.await.unwrap().unwrap_err();
         assert!(error.to_string().contains("otro stardustd"));
+        // Las credenciales en uso son de la primera instancia.
+        assert_eq!(d.fake.cleanups.get(), 1);
         d.client().await;
     });
 }
@@ -1116,7 +1125,7 @@ fn hung_git_can_be_cancelled_and_expires() {
         let begin = Instant::now();
         d.stop.cancel();
         (&mut d.task).await.unwrap().unwrap();
-        assert!(begin.elapsed() < Duration::from_secs(1), "no retrasa el apagado");
+        assert!(begin.elapsed() < Duration::from_secs(3), "apenas retrasa el apagado");
     });
 }
 

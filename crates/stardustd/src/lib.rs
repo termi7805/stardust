@@ -34,6 +34,9 @@ async fn serve<B: backend::Backend>(
 ) -> Result<()> {
     let socket = server::Socket::bind(&config.runtime_dir)?;
     let (store, saved) = store::Store::open(&config.data_dir, engine::RECENT_EVENTS)?;
+    if let Err(e) = backend.cleanup_stale() {
+        eprintln!("stardustd: no se pudieron borrar credenciales temporales antiguas: {e:#}");
+    }
     let (tx, rx) = mpsc::channel(256);
     let engine = engine::Engine::new(config, backend, store, saved, tx.clone());
     let closing = CancellationToken::new();

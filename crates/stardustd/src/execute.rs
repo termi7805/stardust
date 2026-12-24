@@ -8,7 +8,7 @@ use stardust_core::{DiffStat, FixLoop, StepStatus};
 use stardust_runtime::run::{Job, Limits, Outcome, RunEvent, RunRequest};
 use tokio::{
     sync::mpsc,
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -22,6 +22,7 @@ use crate::{
 
 /// Los avisos de una ejecución se agrupan. Un agente que inunde de eventos solo gasta su ración.
 const RELAY_EVERY: Duration = Duration::from_millis(200);
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
 const MAX_STEPS_PER_BATCH: usize = 20;
 const MAX_FIX_SUMMARY_BYTES: usize = 2 * 1024;
 const TAIL_LINES: u32 = 200;
@@ -145,12 +146,18 @@ struct Git<'a> {
 }
 
 impl Git<'_> {
+    /// Al cancelar se le deja terminar un momento: cortarla a medias puede dejar procesos sueltos
+    /// si el daemon sale justo después.
     async fn run<T>(self, work: impl Future<Output = Result<T>>) -> Result<T> {
-        tokio::select! {
-            biased;
-            () = self.cancel.cancelled() => Err(anyhow!("cancelado")),
+        let expired = async {
+            self.cancel.cancelled().await;
+            sleep(CANCEL_GRACE).await;
+        };
+        let result = tokio::select! {
             result = limited(self.limit, self.action, work) => result,
-        }
+            () = expired => Err(anyhow!("cancelado")),
+        };
+        if self.cancel.is_cancelled() { Err(anyhow!("cancelado")) } else { result }
     }
 }
 
