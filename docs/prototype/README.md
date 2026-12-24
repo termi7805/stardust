@@ -5,7 +5,7 @@ Interactive HTML prototype defining the visual identity (**Void Starlight · Dee
 ## Files
 
 - [`index.html`](./index.html) — Self-contained interactive prototype (open directly in any modern browser).
-- [`stardust.tokens.json`](./stardust.tokens.json) — Canonical color, surface, border, typography, and layout design tokens.
+- [`app/tokens.json`](../../app/tokens.json) — Canonical color, surface, border, typography, and layout design tokens.
 
 ## Aesthetic Direction: Void Starlight · Deep Cerenkov
 

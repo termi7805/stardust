@@ -4,7 +4,7 @@ use std::{env, fmt::Write, fs, os::unix::fs::symlink, path::Path};
 
 use serde_json::Value;
 
-const TOKENS: &str = "../../docs/prototype/stardust.tokens.json";
+const TOKENS: &str = "tokens.json";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

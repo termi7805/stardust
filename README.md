@@ -19,12 +19,19 @@ target/release/stardust backends                # agentes disponibles
 
 Requiere `git`, `bwrap`, `pasta` (paquete `passt`), `iproute2`, `util-linux` y systemd de usuario; `gh` con sesión para issues y pull requests. Antes de usarlo con un repositorio importante, lee los [riesgos aceptados](./docs/security.md#riesgos-aceptados-en-el-prototipo). Decisiones de arquitectura: [`docs/adr`](./docs/adr).
 
+| Carpeta | Qué es |
+|---|---|
+| `app/` | La ventana (GPUI) y sus tokens de diseño |
+| `daemon/` | `stardustd`, que guarda el estado y dirige el trabajo, y la terminal `stardust` |
+| `runtime/` | Git, sandbox, GitHub y las herramientas de agente |
+| `core/` | Dominio y protocolo, sin E/S |
+
 ## Visual Identity & Design Prototype
 
 Project Stardust uses the **Void Starlight · Deep Cerenkov** aesthetic: restrained deep-void monochrome surfaces, specular top-edge catchlights, semantic-colored workflow nodes, and a surgical Cerenkov blue (`#69b4ff`) spark for active execution.
 
 - **Interactive Prototype (`v0.1-alpha`):** [`docs/prototype/index.html`](./docs/prototype/index.html)
-- **Design Tokens:** [`docs/prototype/stardust.tokens.json`](./docs/prototype/stardust.tokens.json)
+- **Design Tokens:** [`app/tokens.json`](./app/tokens.json)
 - **Prototype Reference & Anchors:** [`docs/prototype/README.md`](./docs/prototype/README.md)
 
 ### Core Multi-Workflow Views
