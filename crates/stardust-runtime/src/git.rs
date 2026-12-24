@@ -8,21 +8,30 @@
 //!   agente no puede activar filtros ni drivers de merge definidos por el usuario (tampoco LFS:
 //!   sus archivos se tratan como punteros), ocultar un archivo del diff con `-diff` ni evitar
 //!   un conflicto con `merge=union`. Sigue vigente `.git/info/attributes`, que es del usuario.
+//! - Todo git que lee el worktree de un agente corre en el sandbox ([`Repo::contained`]); fuera
+//!   solo se opera con commits.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use stardust_core::DiffStat;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
+    time::timeout,
 };
 
-use crate::text;
+use crate::{
+    sandbox::{Quota, Running, Sandbox, Tools},
+    text,
+};
 
 const CONFIG: &[&str] = &[
     "core.hooksPath=/dev/null",
@@ -34,7 +43,51 @@ const CONFIG: &[&str] = &[
     // Sin procesos de mantenimiento en segundo plano.
     "gc.auto=0",
     "maintenance.auto=false",
+    // Los archivos grandes se tratan como binarios, sin cargarlos en memoria.
+    "core.bigFileThreshold=10m",
 ];
+
+/// Ningún git debe tardar tanto; protege de contenido pensado para colgarlo.
+const TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_OUTPUT: u64 = 64 << 20;
+
+/// Límites de git cuando lee el worktree de un agente.
+const QUOTA: Quota = Quota { memory_mb: 1024, max_tasks: 64, timeout_secs: 120 };
+
+/// Tamaño aparente de lo nuevo o cambiado: por archivo y en total. Un archivo disperso apenas
+/// ocupa disco, pero lo ocuparía al extraerlo.
+const MAX_FILE: u64 = 100 << 20;
+const MAX_TOTAL: u64 = 300 << 20;
+
+/// Corre dentro del sandbox: índice y objetos nuevos van a memoria y salen como un pack por
+/// stdout, precedidos por el árbol. El repositorio está en solo lectura.
+const COMMIT_SCRIPT: &str = r#"
+set -eu
+cp -- "$GIT_DIR/index" /tmp/index
+mkdir -p /tmp/objects/info
+echo /base-objects > /tmp/objects/info/alternates
+export GIT_INDEX_FILE=/tmp/index GIT_OBJECT_DIRECTORY=/tmp/objects
+git ls-files -z --others --modified --exclude-standard > /tmp/files
+# Los borrados no tienen tamaño y hacen fallar a stat.
+xargs -0 -r stat -c %s -- < /tmp/files > /tmp/sizes 2> /dev/null || :
+awk -v file="$MAX_FILE" -v total="$MAX_TOTAL" \
+    '$1 > file { exit 1 } { sum += $1 } sum > total { exit 1 }' /tmp/sizes || exit 90
+git add --all -- .
+tree=$(git write-tree)
+echo "$tree"
+git rev-list --objects --no-object-names "$tree" --not "$BASE" > /tmp/list
+git pack-objects --quiet --stdout --window=0 < /tmp/list
+"#;
+
+/// También dentro del sandbox, con el worktree escribible. Los ignorados se conservan según el
+/// `.gitignore` del commit de destino, no según el que dejó el agente.
+const REUSE_SCRIPT: &str = r#"
+set -eu
+cp -- "$GIT_DIR/index" /tmp/index
+export GIT_INDEX_FILE=/tmp/index
+git read-tree --reset -u "$BASE"
+git clean -ffdq
+"#;
 
 #[derive(Clone, Debug)]
 pub struct Repo {
@@ -86,7 +139,6 @@ fn command() -> Command {
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
         .kill_on_drop(true)
         .arg("--no-pager");
     for entry in CONFIG {
@@ -96,12 +148,65 @@ fn command() -> Command {
 }
 
 async fn output(cmd: &mut Command) -> Result<Output> {
-    let out = cmd.output().await.context("no se pudo ejecutar git")?;
-    Ok(Output {
-        code: out.status.code(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+    feed(cmd, &[]).await
+}
+
+/// Ejecuta git con esta entrada, con tiempo y salida acotados. Al soltar el futuro, git muere.
+async fn feed(cmd: &mut Command, input: &[u8]) -> Result<Output> {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().context("no se pudo ejecutar git")?;
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (mut stdin, stdout, stderr) =
+        (stdin.context("git")?, stdout.context("git")?, stderr.context("git")?);
+    let work = async {
+        let send = async {
+            // Si git no lee su entrada, el motivo estará en su salida.
+            let _ = stdin.write_all(input).await;
+            drop(stdin);
+        };
+        let ((), stdout, stderr) =
+            tokio::join!(send, read_capped(stdout, MAX_OUTPUT), read_capped(stderr, 1 << 20));
+        anyhow::Ok(Output {
+            stdout: String::from_utf8_lossy(&stdout?).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr?).into_owned(),
+            code: child.wait().await?.code(),
+        })
+    };
+    timeout(TIMEOUT, work).await.context("git tardó demasiado")?
+}
+
+async fn read_capped(stream: impl AsyncRead + Unpin, max: u64) -> Result<Vec<u8>> {
+    let mut bytes = vec![];
+    stream.take(max + 1).read_to_end(&mut bytes).await?;
+    ensure!(bytes.len() as u64 <= max, "la salida de git es demasiado grande");
+    Ok(bytes)
+}
+
+/// Rechaza lo que git no debe ni mirar: repositorios anidados, en los que ejecutaría lo que diga
+/// su configuración, y tuberías o dispositivos, que lo colgarían. Trabaja con bytes y sin seguir
+/// enlaces.
+fn check_contents(root: &Path) -> Result<()> {
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .with_context(|| format!("no se puede leer {:?}", dir.display()))?;
+        for entry in entries {
+            let (entry, top) = (entry?, dir == root);
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            if entry.file_name().as_bytes().eq_ignore_ascii_case(b".git") {
+                let ours = top && entry.file_name() == ".git" && kind.is_file();
+                ensure!(ours, "hay un repositorio de git anidado en {dir:?}: no se puede guardar");
+            } else if kind.is_dir() {
+                pending.push(path);
+            } else {
+                ensure!(
+                    kind.is_file() || kind.is_symlink(),
+                    "{path:?} es una tubería, un socket o un dispositivo: no se puede guardar"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Rutas absolutas de `--git-common-dir`, `--git-dir` y la raíz del checkout (o la propia ruta en
@@ -214,8 +319,111 @@ impl Repo {
             empty_tree: String::new(),
         };
         repo.empty_tree = repo.git(&["hash-object", "-t", "tree", "/dev/null"]).await?;
+        ensure!(
+            !repo.common.join("objects/info/alternates").exists(),
+            "el repositorio toma objetos de otro (clone --shared o --reference): no se admite; \
+             ejecuta `git repack -ad` y borra .git/objects/info/alternates"
+        );
         repo.head_of(base_branch).await?;
         Ok(repo)
+    }
+
+    /// Lanza un script que lee el contenido del worktree, y por eso siempre en el sandbox: sin
+    /// red, sin `$HOME` y con límites.
+    async fn contained(
+        &self,
+        path: &Path,
+        git_dir: &Path,
+        base: &str,
+        writable: bool,
+        script: &str,
+    ) -> Result<Running> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let tools = Tools::detect()?;
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("git-{}-{count}", std::process::id());
+        let mut sandbox = Sandbox::new(&tools, &name, QUOTA)?;
+        sandbox.worktree(&self.root, path, writable).await?;
+        let objects = self.common.join("objects");
+        sandbox.args([OsStr::new("--ro-bind"), objects.as_os_str(), OsStr::new("/base-objects")]);
+        sandbox.env("GIT_DIR", git_dir);
+        sandbox.env("GIT_WORK_TREE", path);
+        sandbox.env("GIT_ATTR_SOURCE", &self.empty_tree);
+        sandbox.env("BASE", base);
+        sandbox.env("MAX_FILE", MAX_FILE.to_string());
+        sandbox.env("MAX_TOTAL", MAX_TOTAL.to_string());
+        let mut config: Vec<&str> = CONFIG.iter().copied().chain(["core.sparseCheckout=false"]).collect();
+        // Los patrones que el usuario ignora en todos sus repositorios.
+        if let Some(excludes) = self.user_excludes().await {
+            sandbox.file(&excludes, Path::new("/run/stardust/excludes"))?;
+            config.push("core.excludesFile=/run/stardust/excludes");
+        }
+        sandbox.env("GIT_CONFIG_COUNT", config.len().to_string());
+        for (i, entry) in config.iter().enumerate() {
+            let (key, value) = entry.split_once('=').context("configuración")?;
+            sandbox.env(&format!("GIT_CONFIG_KEY_{i}"), key);
+            sandbox.env(&format!("GIT_CONFIG_VALUE_{i}"), value);
+        }
+        let program = ["/bin/sh", "-c", script].map(OsString::from);
+        sandbox.spawn(&program, Stdio::null(), Stdio::piped(), Stdio::piped()).await
+    }
+
+    async fn user_excludes(&self) -> Option<Vec<u8>> {
+        let configured = self.git(&["config", "--type=path", "core.excludesFile"]).await.ok();
+        let path = match configured {
+            Some(path) => PathBuf::from(path),
+            None => match std::env::var_os("XDG_CONFIG_HOME") {
+                Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+                _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
+            }
+            .join("git/ignore"),
+        };
+        std::fs::read(path).ok()
+    }
+
+    /// Comprueba que la rama no existe o que la creó este mismo daemon y nadie la ha movido, y
+    /// devuelve su commit. La prueba es una referencia propia, ligada a la carpeta de worktrees.
+    async fn own_branch(&self, path: &Path, branch: &str) -> Result<Option<String>> {
+        let read = async |name: &str| -> Result<Option<String>> {
+            let out = self.try_git(&["rev-parse", "--verify", "--quiet", name]).await?;
+            Ok((out.code == Some(0)).then(|| out.stdout.trim().to_owned()))
+        };
+        let Some(tip) = read(&format!("refs/heads/{branch}")).await? else { return Ok(None) };
+        ensure!(
+            read(&self.mark_of(path, branch).await?).await?.as_ref() == Some(&tip),
+            "la rama {branch} ya existe y no es de este Stardust, o tiene commits ajenos: \
+             renómbrala o bórrala"
+        );
+        Ok(Some(tip))
+    }
+
+    async fn mark_of(&self, path: &Path, branch: &str) -> Result<String> {
+        let owner = path.parent().context("ruta de worktree no válida")?;
+        let mut cmd = self.command_in(&self.common, None);
+        cmd.args(["hash-object", "--stdin"]);
+        let hash = feed(&mut cmd, owner.as_os_str().as_bytes()).await?.ok("calcular un hash")?;
+        Ok(format!("refs/stardust/{hash}/{branch}"))
+    }
+
+    /// Mueve a la vez la rama y su marca de propiedad. Un valor `None` significa que no existe.
+    async fn set_branch(
+        &self,
+        path: &Path,
+        branch: &str,
+        new: Option<&str>,
+        old: Option<&str>,
+    ) -> Result<()> {
+        let zero = "0".repeat(self.empty_tree.len());
+        let mark = self.mark_of(path, branch).await?;
+        let input = format!(
+            "update refs/heads/{branch} {new} {old}\nupdate {mark} {new}\n",
+            new = new.unwrap_or(&zero),
+            old = old.unwrap_or(&zero),
+        );
+        let mut cmd = self.command_in(&self.common, None);
+        cmd.args(["update-ref", "--stdin"]);
+        feed(&mut cmd, input.as_bytes()).await?.ok(&format!("actualizar la rama {branch}"))?;
+        Ok(())
     }
 
     fn command_in(&self, git_dir: &Path, work_tree: Option<&Path>) -> Command {
@@ -270,8 +478,11 @@ impl Repo {
             }
         }
         let mut cmd = self.command_in(&self.common, None);
-        cmd.args(["worktree", "add", "--quiet", "--no-track", "-b", branch]).arg(&path).arg(&base);
-        if let Err(error) = output(&mut cmd).await?.ok("crear el worktree") {
+        self.set_branch(&path, branch, Some(&base), None).await?;
+        cmd.args(["-c", "core.sparseCheckout=false", "worktree", "add", "--quiet"]);
+        cmd.arg(&path).arg(branch);
+        let added = output(&mut cmd).await.and_then(|out| out.ok("crear el worktree"));
+        if let Err(error) = added {
             let _ = self.remove(&path, branch).await;
             return Err(error);
         }
@@ -279,55 +490,131 @@ impl Repo {
     }
 
     /// Reutiliza el worktree del único predecesor para el nodo siguiente: rama nueva en `parent`,
-    /// sin cambios sueltos pero con los archivos ignorados (`node_modules`…) ya instalados.
+    /// sin cambios sueltos pero con los archivos ignorados (`node_modules`…) ya instalados. Las
+    /// ramas de los demás nodos no se tocan. Si el contenido no es de fiar, lo crea de nuevo.
     pub async fn reuse(&self, path: &Path, branch: &str, parent: &str) -> Result<Worktree> {
-        self.prepare(path, branch, &[parent.to_owned()]).await
+        check_name(branch)?;
+        ensure!(branch != self.base_branch, "la rama de un nodo no puede ser la rama base");
+        let path = normalize(path)?;
+        let base = self.resolve(parent).await?;
+        let old = self.own_branch(&path, branch).await?;
+        if let Some((_, other)) = self.checkout_of(branch).await? {
+            ensure!(other == path, "la rama {branch} está en uso en {}", other.display());
+        }
+        let cleaned = match git_dir_of(&self.common, &path)? {
+            Some(git_dir) => self.clean(&path, &git_dir, &base).await.map(|()| git_dir),
+            None => Err(anyhow::anyhow!("no hay worktree que reutilizar")),
+        };
+        let Ok(git_dir) = cleaned else {
+            return self.prepare(&path, branch, &[base]).await;
+        };
+        self.set_branch(&path, branch, Some(&base), old.as_deref()).await?;
+        let full = format!("refs/heads/{branch}");
+        self.git_at(&git_dir, &["symbolic-ref", "HEAD", &full]).await?;
+        self.git_at(&git_dir, &["read-tree", &base]).await?;
+        Ok(Worktree { path, branch: branch.into(), base })
+    }
+
+    async fn clean(&self, path: &Path, git_dir: &Path, base: &str) -> Result<()> {
+        check_worktree(path).await?;
+        let mut running = self.contained(path, git_dir, base, true, REUSE_SCRIPT).await?;
+        let code = timeout(TIMEOUT, running.wait()).await;
+        running.finish().await?;
+        ensure!(code?? == Some(0), "no se pudo limpiar el worktree");
+        Ok(())
+    }
+
+    /// Git sobre un worktree sin leer su contenido.
+    async fn git_at(&self, git_dir: &Path, args: &[&str]) -> Result<String> {
+        output(self.command_in(git_dir, None).args(args)).await?.ok(args[0])
     }
 
     /// Guarda los cambios del nodo. Sin cambios devuelve el commit de partida.
     pub async fn commit(&self, worktree: &Worktree, message: &str) -> Result<Committed> {
         let path = normalize(&worktree.path)?;
-        let is_dir = path.symlink_metadata().is_ok_and(|m| m.is_dir());
-        ensure!(is_dir, "el worktree {} ya no es un directorio", path.display());
+        check_name(&worktree.branch)?;
         let git_dir =
             git_dir_of(&self.common, &path)?.context("el worktree no pertenece al repositorio")?;
         let base = self.resolve(&worktree.base).await?;
-        let git = async |args: &[&str]| {
-            output(self.command_in(&git_dir, Some(&path)).args(args)).await?.ok(args[0])
-        };
+        check_worktree(&path).await?;
 
-        // git entra en los repositorios anidados con la configuración de estos, que puede
-        // ejecutar programas. Hay que detectarlos antes de `git add`.
-        let untracked = git(&["ls-files", "-z", "--others", "--exclude-standard"]).await?;
-        let index = git(&["ls-files", "-z", "--stage"]).await?;
-        let submodules = index
-            .split('\0')
-            .filter(|entry| entry.starts_with("160000 "))
-            .filter_map(|entry| Some(entry.split_once('\t')?.1))
-            .filter(|entry| exists(&path.join(entry).join(".git")));
-        if let Some(nested) =
-            untracked.split('\0').filter(|f| f.ends_with('/')).chain(submodules).next()
-        {
-            bail!("hay un repositorio de git anidado en {:?}: no se puede guardar", nested);
-        }
-
-        git(&["add", "--all", "--", "."]).await?;
-        let tree = git(&["write-tree"]).await?;
+        let tree = self.import_tree(&path, &git_dir, &base).await?;
         if tree == self.git(&["rev-parse", "--verify", &format!("{base}^{{tree}}")]).await? {
             return Ok(Committed { commit: base, diff: DiffStat::default() });
         }
+        // Segunda barrera: con un gitlink en la base, git entraría en ese directorio.
+        let changes = self.git(&["diff-tree", "-r", "--raw", "--no-renames", "--ignore-submodules=none", &base, &tree]).await?;
+        ensure!(
+            !changes.lines().any(|line| line.split(' ').nth(1) == Some("160000")),
+            "los cambios incluyen un repositorio anidado o un submódulo: no se puede guardar"
+        );
         let commit = self.commit_tree(&tree, &[&base], message).await?;
-        let branch = format!("refs/heads/{}", worktree.branch);
-        check_name(&worktree.branch)?;
-        self.git(&["update-ref", &branch, &commit, &base]).await?;
+        self.set_branch(&path, &worktree.branch, Some(&commit), Some(&base)).await?;
+        self.git_at(&git_dir, &["read-tree", &commit]).await?;
         let diff = self.diff_stat(&base, &commit).await?;
         Ok(Committed { commit, diff })
+    }
+
+    /// Calcula el árbol del worktree en el sandbox e importa sus objetos, comprobándolos como si
+    /// llegaran de un remoto.
+    async fn import_tree(&self, path: &Path, git_dir: &Path, base: &str) -> Result<String> {
+        let mut running = self.contained(path, git_dir, base, false, COMMIT_SCRIPT).await?;
+        let stdout = running.child.stdout.take().context("git sin salida")?;
+        let stderr = running.child.stderr.take().context("git sin salida")?;
+        let mut import = self.command_in(&self.common, None);
+        import.args(["index-pack", "--stdin", "--strict"]);
+        import.arg(format!("--max-input-size={}", 2 * MAX_TOTAL));
+        import.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+
+        let work = async {
+            let receive = async {
+                let mut stdout = BufReader::new(stdout);
+                let mut tree = String::new();
+                (&mut stdout).take(100).read_line(&mut tree).await?;
+                let tree = tree.trim_end().to_owned();
+                if stdout.fill_buf().await?.is_empty() {
+                    return Ok((tree, None));
+                }
+                let mut child = import.spawn().context("no se pudo ejecutar git")?;
+                let mut stdin = child.stdin.take().context("git sin entrada")?;
+                // Si index-pack lo rechaza, el motivo está en su salida de error.
+                let _ = tokio::io::copy_buf(&mut stdout, &mut stdin).await;
+                drop(stdin);
+                let out = child.wait_with_output().await?;
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                anyhow::Ok((tree, Some(Output { code: out.status.code(), stdout: String::new(), stderr })))
+            };
+            let (received, stderr) = tokio::join!(receive, read_capped(stderr, 1 << 20));
+            let (tree, imported) = received?;
+            anyhow::Ok((tree, imported, stderr?, running.wait().await?))
+        };
+        let limit = Duration::from_secs(QUOTA.timeout_secs);
+        let result = timeout(limit, work).await.context("git tardó demasiado en leer el worktree");
+        running.finish().await?;
+        let (tree, imported, stderr, code) = result??;
+        ensure!(
+            code != Some(90),
+            "hay archivos nuevos de más de {} MiB, o más de {} MiB en total: bórralos o añádelos \
+             a .gitignore",
+            MAX_FILE >> 20,
+            MAX_TOTAL >> 20
+        );
+        Output { code, stdout: String::new(), stderr }.ok("guardar los cambios del worktree")?;
+        if let Some(imported) = imported {
+            imported.ok("importar los cambios del worktree")?;
+        }
+        ensure!(
+            tree.len() == base.len() && tree.bytes().all(|b| b.is_ascii_hexdigit()),
+            "git devolvió un árbol no válido"
+        );
+        Ok(tree)
     }
 
     fn diff_command(&self, format: &str, from: &str, to: &str) -> Command {
         let mut cmd = self.command_in(&self.common, None);
         cmd.args(["diff-tree", "-r", "-M", "--no-ext-diff", "--no-textconv", "--no-color"]);
-        cmd.args(["--submodule=short", format, from, to]);
+        // Sin esto, `ignore = all` en .gitmodules ocultaría cambios a quien revisa.
+        cmd.args(["--submodule=short", "--ignore-submodules=none", format, from, to]);
         cmd
     }
 
@@ -353,7 +640,8 @@ impl Repo {
         let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let mut bytes = vec![];
         let stdout = child.stdout.take().context("git sin salida")?;
-        stdout.take(max_bytes as u64 + 1).read_to_end(&mut bytes).await?;
+        let read = async { stdout.take(max_bytes as u64 + 1).read_to_end(&mut bytes).await };
+        timeout(TIMEOUT, read).await.context("git tardó demasiado")??;
         let mut cut = bytes.len() > max_bytes;
         if cut {
             child.kill().await?;
@@ -373,14 +661,28 @@ impl Repo {
     ///
     /// El merge se calcula sin tocar ningún checkout; después la rama solo avanza, así que un
     /// fallo en cualquier punto deja todo como estaba.
+    ///
+    /// `expected_base` es el commit de la base con el que empezó el workflow y se mostró el diff.
+    /// Si ya no está en la rama, `commit` traería de vuelta lo que el usuario retiró.
     pub async fn merge_into_base(
         &self,
         base_branch: &str,
         commit: &str,
         message: &str,
+        expected_base: &str,
     ) -> Result<String> {
         let commit = self.resolve(commit).await?;
         let head = self.head_of(base_branch).await?;
+        let expected = self.resolve(expected_base).await?;
+        ensure!(
+            self.is_ancestor(&expected, &head).await?,
+            "la rama {base_branch} ya no contiene el commit del que partió el workflow ({expected}): \
+             fusionar recuperaría commits retirados"
+        );
+        ensure!(
+            self.is_ancestor(&expected, &commit).await?,
+            "el commit {commit} no parte de la base del workflow"
+        );
         let checkout = self.checkout_of(base_branch).await?;
         if let Some((git_dir, path)) = &checkout {
             self.ensure_clean(git_dir, path).await?;
@@ -416,6 +718,12 @@ impl Repo {
             "el worktree {} contiene el repositorio",
             path.display()
         );
+        let tip = self.own_branch(&path, branch).await?;
+        if tip.is_some()
+            && let Some((_, other)) = self.checkout_of(branch).await?
+        {
+            ensure!(other == path, "la rama {branch} está en uso en {}", other.display());
+        }
         let registered = git_dir_of(&self.common, &path)?.is_some();
         if exists(&path) {
             let empty = std::fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none());
@@ -432,9 +740,8 @@ impl Repo {
             cmd.args(["worktree", "remove", "--force", "--force"]).arg(&path);
             output(&mut cmd).await?.ok("eliminar el worktree")?;
         }
-        let full = format!("refs/heads/{branch}");
-        if self.try_git(&["show-ref", "--verify", "--quiet", &full]).await?.code == Some(0) {
-            self.git(&["branch", "--quiet", "-D", "--", branch]).await?;
+        if tip.is_some() {
+            self.set_branch(&path, branch, None, tip.as_deref()).await?;
         }
         Ok(())
     }
@@ -552,19 +859,15 @@ impl Repo {
                 cmd.env(format!("GIT_{who}_EMAIL"), "stardust@localhost");
             }
         }
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().context("no se pudo ejecutar git")?;
-        let mut stdin = child.stdin.take().context("git sin entrada")?;
-        stdin.write_all(message.as_bytes()).await?;
-        drop(stdin);
-        let out = child.wait_with_output().await?;
-        Output {
-            code: out.status.code(),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        }
-        .ok("crear el commit")
+        feed(&mut cmd, message.as_bytes()).await?.ok("crear el commit")
     }
+}
+
+async fn check_worktree(path: &Path) -> Result<()> {
+    let is_dir = path.symlink_metadata().is_ok_and(|m| m.is_dir());
+    ensure!(is_dir, "el worktree {} ya no es un directorio", path.display());
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || check_contents(&path)).await?
 }
 
 /// Borra un árbol hostil: `rm` y `chmod -R` no siguen enlaces y aguantan cualquier profundidad.

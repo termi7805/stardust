@@ -1,21 +1,29 @@
-//! `systemd-run` (límites) + `bwrap` (aislamiento) + Landlock (sockets abstractos).
+//! `systemd-run` (límites) + `bwrap` (aislamiento) + Landlock (sockets abstractos) + seccomp.
 
 use std::{
     ffi::{OsStr, OsString},
-    io::Write,
+    fs::DirBuilder,
+    io::{ErrorKind, Seek, Write},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, PermissionsExt},
+        },
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     thread,
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use landlock::{CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetStatus, Scope};
+use rustix::io::FdFlags;
+use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
 use tempfile::NamedTempFile;
-use tokio::{process::Child, runtime::Handle, sync::oneshot};
-
-use crate::run::RunRequest;
+use tokio::{net::unix::pipe, process::Child, runtime::Handle, sync::oneshot};
 
 /// Programas y rutas del equipo. Se pueden cambiar para las pruebas.
 #[derive(Clone, Debug)]
@@ -93,171 +101,317 @@ fn unit(name: &str) -> String {
 const GIT_PARTS: &[&str] =
     &["HEAD", "objects", "refs", "packed-refs", "reftable", "shallow", "info"];
 
-/// Fichero temporal 0600 que se borra al soltarlo.
-pub fn private_file(dir: &Path) -> Result<NamedTempFile> {
-    tempfile::Builder::new()
-        .prefix("stardust-")
-        .tempfile_in(dir)
-        .context("no se pudieron preparar los ficheros privados del sandbox")
+/// Donde el sandbox ve la orden que ejecuta: en los argumentos la leería cualquier usuario.
+pub const SCRIPT: &str = "/run/stardust/orden";
+
+/// Directorio 0700 propio para los ficheros temporales con secretos.
+fn private_dir(tools: &Tools) -> Result<PathBuf> {
+    let dir = tools.runtime_dir.join("stardust-sandbox");
+    match DirBuilder::new().mode(0o700).create(&dir) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e)?,
+        _ => {}
+    }
+    let meta = dir.symlink_metadata()?;
+    ensure!(
+        meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+        "{} debe ser un directorio privado",
+        dir.display()
+    );
+    Ok(dir)
 }
 
-/// Orden completa y ficheros que deben existir mientras corre. `credentials` solo se monta en los
-/// agentes.
-pub async fn command(
-    tools: &Tools,
-    request: &RunRequest,
-    credentials: Option<&Path>,
-    program: &[OsString],
-) -> Result<(Command, Vec<NamedTempFile>)> {
-    let valid = (1..=150).contains(&request.name.len())
-        && request.name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
-    ensure!(valid, "nombre de intento no válido: {:?}", request.name);
-    ensure!(
-        tools.bwrap.is_file(),
-        "falta bubblewrap ({}): sin sandbox no se ejecuta nada",
-        tools.bwrap.display()
-    );
-    ensure!(
-        tools.systemd_run.is_file(),
-        "falta systemd-run ({}): sin límites no se ejecuta nada",
-        tools.systemd_run.display()
-    );
-
-    let home = &tools.home;
-    let repo = request.repo.canonicalize().context("no se puede abrir el repositorio")?;
-    let common = crate::git::common_dir(&repo).await?;
-    let worktree = request.worktree.canonicalize().context("no se puede abrir el worktree")?;
-    let git_dir = crate::git::git_dir_of(&common, &worktree)?
-        .context("el worktree no pertenece al repositorio")?;
-    let link = worktree.join(".git");
-    ensure!(
-        link.symlink_metadata().is_ok_and(|m| m.is_file()),
-        "el archivo .git del worktree no es válido"
-    );
-    for (path, name) in [(&repo, "repositorio"), (&common, "repositorio"), (&worktree, "worktree")]
-    {
-        ensure!(!home.starts_with(path), "el {name} no puede contener la carpeta personal");
-        ensure!(!tools.runtime_dir.starts_with(path), "el {name} contiene XDG_RUNTIME_DIR");
+/// Borra los ficheros privados que dejó un daemon muerto de golpe. Hay que llamarla al arrancar,
+/// antes de lanzar nada.
+pub fn cleanup_stale(tools: &Tools) -> Result<()> {
+    for entry in std::fs::read_dir(private_dir(tools)?)? {
+        std::fs::remove_file(entry?.path())?;
     }
-    ensure!(
-        !repo.starts_with(&worktree) && !common.starts_with(&worktree),
-        "el worktree no puede contener el repositorio"
-    );
+    Ok(())
+}
 
-    let mut cmd = Command::new(&tools.systemd_run);
-    cmd.args(["--user", "--scope", "--quiet", "--collect"])
-        .arg(format!("--unit={}", unit(&request.name)))
-        // Sin esto la descripción sería la orden entera, visible en el journal.
-        .arg(format!("--description=Stardust {}", request.name))
-        .arg(format!("--property=MemoryMax={}M", request.limits.memory_mb))
-        .arg("--property=MemorySwapMax=0")
-        .arg(format!("--property=TasksMax={}", request.limits.max_tasks))
-        .arg("--property=KillSignal=SIGKILL")
-        // Respaldo por si el daemon muere sin poder limpiar.
-        .arg(format!("--property=RuntimeMaxSec={}", request.limits.timeout_secs.saturating_add(60)))
-        .arg("--")
-        .arg(&tools.bwrap)
-        .args(["--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc"])
-        .args(["--unshare-uts", "--unshare-cgroup", "--die-with-parent", "--new-session"])
-        .args(["--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"]);
-    for dir in ["bin", "sbin", "lib", "lib32", "lib64", "libx32"] {
-        let path = Path::new("/").join(dir);
-        if let Ok(target) = path.read_link() {
-            cmd.arg("--symlink").arg(target).arg(path);
-        } else if path.is_dir() {
-            cmd.arg("--ro-bind").arg(&path).arg(&path);
+#[derive(Clone, Copy, Debug)]
+pub struct Quota {
+    pub memory_mb: u64,
+    pub max_tasks: u32,
+    pub timeout_secs: u64,
+}
+
+/// Un sandbox por montar. Empieza sin red, sin `$HOME` y con el sistema en solo lectura.
+pub struct Sandbox {
+    tools: Tools,
+    unit: String,
+    quota: Quota,
+    args: Vec<OsString>,
+    /// Deben existir mientras corre el proceso.
+    files: Vec<NamedTempFile>,
+    network: bool,
+}
+
+impl Sandbox {
+    pub fn new(tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
+        let valid = (1..=150).contains(&name.len())
+            && name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
+        ensure!(valid, "nombre de intento no válido: {name:?}");
+        ensure!(
+            tools.bwrap.is_file(),
+            "falta bubblewrap ({}): sin sandbox no se ejecuta nada",
+            tools.bwrap.display()
+        );
+        ensure!(
+            tools.systemd_run.is_file(),
+            "falta systemd-run ({}): sin límites no se ejecuta nada",
+            tools.systemd_run.display()
+        );
+        let mut new = Self {
+            tools: tools.clone(),
+            unit: unit(name),
+            quota,
+            args: vec![],
+            files: vec![],
+            network: false,
+        };
+        new.args(["--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc"]);
+        new.args(["--unshare-uts", "--unshare-cgroup", "--die-with-parent", "--new-session"]);
+        new.args(["--clearenv", "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"]);
+        for dir in ["bin", "sbin", "lib", "lib32", "lib64", "libx32"] {
+            let path = Path::new("/").join(dir);
+            if let Ok(target) = path.read_link() {
+                new.args([OsStr::new("--symlink"), target.as_os_str(), path.as_os_str()]);
+            } else if path.is_dir() {
+                new.bind("--ro-bind", &path);
+            }
         }
-    }
-    // Suele ser un enlace a /run, que no existe dentro.
-    if let Ok(resolv) = Path::new("/etc/resolv.conf").canonicalize()
-        && !resolv.starts_with("/etc")
-    {
-        cmd.arg("--ro-bind").arg(&resolv).arg(&resolv);
-    }
-    cmd.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp"]);
-    cmd.arg("--tmpfs").arg(home);
-    for tool in HOME_TOOLS {
-        let path = home.join(tool);
-        cmd.arg("--ro-bind-try").arg(&path).arg(&path);
-    }
-    // Permite compilar con lo ya descargado; lo nuevo va a una capa temporal.
-    let registry = home.join(".cargo/registry");
-    if registry.is_dir() {
-        cmd.arg("--overlay-src").arg(&registry).arg("--tmp-overlay").arg(&registry);
-    }
-    // Del repositorio original solo se ve el historial, nunca los archivos de su checkout.
-    let mut hidden = vec![&common];
-    if !repo.starts_with(&common) {
-        hidden.insert(0, &repo);
-    }
-    for path in &hidden {
-        cmd.arg("--tmpfs").arg(path);
-    }
-    for part in GIT_PARTS {
-        let path = common.join(part);
-        cmd.arg("--ro-bind-try").arg(&path).arg(&path);
-    }
-    cmd.arg("--ro-bind").arg(&git_dir).arg(&git_dir);
-    let mut configs = vec![];
-    for path in
-        [common.join("config"), common.join("config.worktree"), git_dir.join("config.worktree")]
-    {
-        if path.exists() {
-            let mut file = private_file(&tools.runtime_dir)?;
-            file.write_all(crate::git::safe_config(&path).await?.as_bytes())?;
-            cmd.arg("--ro-bind").arg(file.path()).arg(&path);
-            configs.push(file);
+        new.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp"]);
+        for (key, value) in [
+            ("PATH", "/usr/bin:/bin"),
+            ("LANG", "C.UTF-8"),
+            ("TERM", "dumb"),
+            ("TMPDIR", "/tmp"),
+            ("SHELL", "/bin/sh"),
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+        ] {
+            new.env(key, value);
         }
+        Ok(new)
     }
-    if let Some(credentials) = credentials {
-        let claude = tools.claude.canonicalize().context("no se encuentra Claude Code")?;
-        let config = home.join(".claude");
-        cmd.arg("--ro-bind").arg(&claude).arg(&claude);
-        cmd.args(["--perms", "0700", "--dir"]).arg(&config);
-        cmd.arg("--ro-bind").arg(credentials).arg(config.join(".credentials.json"));
-    }
-    cmd.arg("--bind").arg(&worktree).arg(&worktree);
-    cmd.arg("--ro-bind").arg(&link).arg(&link);
-    for path in hidden {
-        cmd.arg("--remount-ro").arg(path);
-    }
-    cmd.args(["--remount-ro", "/", "--chdir"]).arg(&worktree).arg("--clearenv");
 
-    let user = std::env::var_os("USER").unwrap_or_else(|| "stardust".into());
-    let path = path_variable(home)?;
-    let mut env: Vec<(&str, &OsStr)> = vec![
-        ("HOME", home.as_os_str()),
-        ("PATH", &path),
-        ("USER", &user),
-        ("LOGNAME", &user),
-        ("SHELL", OsStr::new("/bin/sh")),
-        ("LANG", OsStr::new("C.UTF-8")),
-        ("TERM", OsStr::new("dumb")),
-        ("TMPDIR", OsStr::new("/tmp")),
-        ("GIT_OPTIONAL_LOCKS", OsStr::new("0")),
-        ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
-    ];
-    let config = home.join(".claude");
-    if credentials.is_some() {
-        env.push(("CLAUDE_CONFIG_DIR", config.as_os_str()));
-        env.extend(crate::claude::ENV.iter().map(|(k, v)| (*k, OsStr::new(*v))));
+    pub fn args<A: AsRef<OsStr>>(&mut self, args: impl IntoIterator<Item = A>) {
+        self.args.extend(args.into_iter().map(|a| a.as_ref().to_owned()));
     }
-    for (key, value) in env {
-        cmd.arg("--setenv").arg(key).arg(value);
+
+    pub fn env(&mut self, key: &str, value: impl AsRef<OsStr>) {
+        self.args([OsStr::new("--setenv"), OsStr::new(key), value.as_ref()]);
     }
-    cmd.arg("--").args(program);
-    Ok((cmd, configs))
+
+    /// Monta `path` en la misma ruta.
+    pub fn bind(&mut self, kind: &str, path: &Path) {
+        self.args([OsStr::new(kind), path.as_os_str(), path.as_os_str()]);
+    }
+
+    /// Fichero de solo lectura con este contenido. Fuera es un temporal 0600 que se borra al
+    /// terminar.
+    pub fn file(&mut self, content: &[u8], target: &Path) -> Result<()> {
+        let mut file = tempfile::Builder::new()
+            .prefix("stardust-")
+            .tempfile_in(private_dir(&self.tools)?)
+            .context("no se pudieron preparar los ficheros privados del sandbox")?;
+        file.write_all(content)?;
+        self.args([OsStr::new("--ro-bind"), file.path().as_os_str(), target.as_os_str()]);
+        self.files.push(file);
+        Ok(())
+    }
+
+    /// Red del equipo y `$HOME` vacío con las herramientas de desarrollo en solo lectura.
+    pub fn developer(&mut self) -> Result<()> {
+        self.network = true;
+        // Suele ser un enlace a /run, que no existe dentro.
+        if let Ok(resolv) = Path::new("/etc/resolv.conf").canonicalize()
+            && !resolv.starts_with("/etc")
+        {
+            self.bind("--ro-bind", &resolv);
+        }
+        let home = self.tools.home.clone();
+        self.args([OsStr::new("--tmpfs"), home.as_os_str()]);
+        for tool in HOME_TOOLS {
+            self.bind("--ro-bind-try", &home.join(tool));
+        }
+        // Permite compilar con lo ya descargado; lo nuevo va a una capa temporal.
+        let registry = home.join(".cargo/registry");
+        if registry.is_dir() {
+            self.args([OsStr::new("--overlay-src"), registry.as_os_str()]);
+            self.args([OsStr::new("--tmp-overlay"), registry.as_os_str()]);
+        }
+        let user = std::env::var_os("USER").unwrap_or_else(|| "stardust".into());
+        self.env("HOME", &home);
+        self.env("PATH", path_variable(&home)?);
+        self.env("USER", &user);
+        self.env("LOGNAME", &user);
+        Ok(())
+    }
+
+    /// Monta el worktree y, en solo lectura, el historial del que depende. Del repositorio
+    /// original nunca se ven los archivos de su checkout ni su configuración.
+    pub async fn worktree(&mut self, repo: &Path, worktree: &Path, writable: bool) -> Result<()> {
+        let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
+        let common = crate::git::common_dir(&repo).await?;
+        let worktree = worktree.canonicalize().context("no se puede abrir el worktree")?;
+        let git_dir = crate::git::git_dir_of(&common, &worktree)?
+            .context("el worktree no pertenece al repositorio")?;
+        let link = worktree.join(".git");
+        ensure!(
+            link.symlink_metadata().is_ok_and(|m| m.is_file()),
+            "el archivo .git del worktree no es válido"
+        );
+        for (path, name) in
+            [(&repo, "repositorio"), (&common, "repositorio"), (&worktree, "worktree")]
+        {
+            ensure!(
+                !self.tools.home.starts_with(path),
+                "el {name} no puede contener la carpeta personal"
+            );
+            ensure!(
+                !self.tools.runtime_dir.starts_with(path),
+                "el {name} contiene XDG_RUNTIME_DIR"
+            );
+        }
+        ensure!(
+            !repo.starts_with(&worktree) && !common.starts_with(&worktree),
+            "el worktree no puede contener el repositorio"
+        );
+
+        let mut hidden = vec![&common];
+        if !repo.starts_with(&common) {
+            hidden.insert(0, &repo);
+        }
+        for path in &hidden {
+            self.args([OsStr::new("--tmpfs"), path.as_os_str()]);
+        }
+        for part in GIT_PARTS {
+            self.bind("--ro-bind-try", &common.join(part));
+        }
+        self.bind("--ro-bind", &git_dir);
+        for path in
+            [common.join("config"), common.join("config.worktree"), git_dir.join("config.worktree")]
+        {
+            if path.exists() {
+                self.file(crate::git::safe_config(&path).await?.as_bytes(), &path)?;
+            }
+        }
+        self.bind(if writable { "--bind" } else { "--ro-bind" }, &worktree);
+        self.bind("--ro-bind", &link);
+        for path in hidden {
+            self.args([OsStr::new("--remount-ro"), path.as_os_str()]);
+        }
+        self.args([OsStr::new("--chdir"), worktree.as_os_str()]);
+        Ok(())
+    }
+
+    /// Lanza `program`. La entrada y las salidas las decide quien llama; no recibe ningún otro
+    /// descriptor del daemon ni nada de su entorno.
+    pub async fn spawn(
+        mut self,
+        program: &[OsString],
+        stdin: Stdio,
+        stdout: Stdio,
+        stderr: Stdio,
+    ) -> Result<Running> {
+        if !self.network {
+            self.args(["--unshare-net"]);
+        }
+        self.args(["--remount-ro", "/"]);
+
+        // Las opciones van por descriptor: en los argumentos, las rutas del equipo se leerían en
+        // /proc, dentro y fuera del sandbox. bwrap cierra ambos antes de ejecutar el programa.
+        let (status, status_writer) = std::io::pipe()?;
+        self.args([OsStr::new("--json-status-fd"), status_writer.as_raw_fd().to_string().as_ref()]);
+        let mut options = tempfile::tempfile_in(private_dir(&self.tools)?)?;
+        for arg in &self.args {
+            options.write_all(arg.as_bytes())?;
+            options.write_all(b"\0")?;
+        }
+        options.rewind()?;
+        let status = pipe::Receiver::from_owned_fd(status.into())?;
+
+        let mut command = Command::new(&self.tools.systemd_run);
+        clean_env(&mut command);
+        let Quota { memory_mb, max_tasks, timeout_secs } = self.quota;
+        command
+            .args(["--user", "--scope", "--quiet", "--collect"])
+            .arg(format!("--unit={}", self.unit))
+            .arg(format!("--description=Stardust {}", self.unit))
+            .arg(format!("--property=MemoryMax={memory_mb}M"))
+            .arg("--property=MemorySwapMax=0")
+            .arg(format!("--property=TasksMax={max_tasks}"))
+            .arg("--property=KillSignal=SIGKILL")
+            // Respaldo por si el daemon muere sin poder limpiar.
+            .arg(format!("--property=RuntimeMaxSec={}", timeout_secs.saturating_add(60)))
+            .arg("--")
+            .arg(&self.tools.bwrap)
+            .arg("--args")
+            .arg(options.as_raw_fd().to_string())
+            .arg("--")
+            .args(program)
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(stderr);
+        let (child, guard) =
+            spawn(command, self.unit, vec![options.into(), status_writer.into()]).await?;
+        Ok(Running { child, guard, status, _files: self.files })
+    }
+}
+
+/// systemd necesita saber dónde está su socket; nada más del daemon debe acabar en
+/// `/proc/1/environ` del sandbox.
+fn clean_env(command: &mut Command) {
+    command.env_clear();
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        command.env("XDG_RUNTIME_DIR", dir);
+    }
+}
+
+/// Un proceso en marcha en su sandbox. Al soltarlo muere todo el árbol.
+pub struct Running {
+    // El orden importa: el proceso debe morir antes de que `guard` detenga la unidad.
+    pub child: Child,
+    guard: Guard,
+    status: pipe::Receiver,
+    _files: Vec<NamedTempFile>,
+}
+
+impl Running {
+    /// Espera a que termine y devuelve su código de salida según `bwrap`. `None` si no llegó a
+    /// ejecutarse o lo mataron desde fuera, por ejemplo por superar la memoria.
+    pub async fn wait(&mut self) -> Result<Option<i32>> {
+        self.child.wait().await?;
+        // bwrap ya ha escrito todo; no se espera al cierre por si otro proceso heredó la tubería.
+        let mut json = vec![0; 4096];
+        let len = self.status.try_read(&mut json).unwrap_or(0);
+        Ok(json[..len]
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+            .find_map(|status| status["exit-code"].as_i64()?.try_into().ok()))
+    }
+
+    /// Mata lo que quede y no vuelve hasta que no hay ningún proceso.
+    pub async fn finish(mut self) -> Result<()> {
+        // Primero el proceso inicial, para que no pueda crear la unidad después de detenerla.
+        // `start_kill` falla si ya había terminado.
+        let _ = self.child.start_kill();
+        self.child.wait().await.context("no se pudo detener el proceso")?;
+        self.guard.finish().await
+    }
 }
 
 /// Mantiene viva la unidad. Al soltarlo, por cualquier motivo, un hilo mata todo el árbol.
-pub struct Guard {
+struct Guard {
     stop: mpsc::Sender<()>,
     done: oneshot::Receiver<Result<()>>,
 }
 
 impl Guard {
     /// Detiene la unidad y espera hasta que no queda ningún proceso.
-    pub async fn finish(self) -> Result<()> {
+    async fn finish(self) -> Result<()> {
         drop(self.stop);
         self.done.await.context("el hilo del sandbox terminó de forma inesperada")?
     }
@@ -265,20 +419,30 @@ impl Guard {
 
 /// Lanza la orden desde un hilo propio que vive tanto como ella, porque Landlock se hereda del
 /// hilo que lanza y `--die-with-parent` mata a `bwrap` cuando ese hilo termina.
-pub async fn spawn(command: Command, name: &str) -> Result<(Child, Guard)> {
+///
+/// `inherit` son los únicos descriptores, además de 0-2, que recibe.
+async fn spawn(command: Command, unit: String, inherit: Vec<OwnedFd>) -> Result<(Child, Guard)> {
     let handle = Handle::current();
-    let unit = unit(name);
     let (child_tx, child_rx) = oneshot::channel();
     let (stop, stopped) = mpsc::channel::<()>();
     let (done_tx, done) = oneshot::channel();
     thread::Builder::new().name("stardust-sandbox".into()).spawn(move || {
         let runtime = handle.enter();
         let child = restrict().and_then(|()| {
+            // De uno en uno: marcar los descriptores afecta a todo el proceso.
+            static SPAWNING: Mutex<()> = Mutex::new(());
+            let _lock = SPAWNING.lock();
+            // El daemon puede haber heredado descriptores abiertos de quien lo lanzó.
+            close_fds::set_fds_cloexec(3, &[]);
+            for fd in &inherit {
+                rustix::io::fcntl_setfd(fd, FdFlags::empty())?;
+            }
             tokio::process::Command::from(command)
                 .kill_on_drop(true)
                 .spawn()
                 .context("no se pudo arrancar el sandbox")
         });
+        drop(inherit);
         drop(runtime);
         let started = child.is_ok();
         // Si ya nadie espera, el proceso se suelta y muere aquí mismo.
@@ -292,9 +456,10 @@ pub async fn spawn(command: Command, name: &str) -> Result<(Child, Guard)> {
     Ok((child, Guard { stop, done }))
 }
 
-/// La red es compartida, y con ella los sockets abstractos del equipo. El de X11 suele aceptar
-/// al usuario local sin más: sin esta barrera un agente podría controlar el escritorio.
+/// Restricciones que hereda todo lo que lance este hilo.
 fn restrict() -> Result<()> {
+    // La red es compartida, y con ella los sockets abstractos del equipo. El de X11 suele aceptar
+    // al usuario local sin más: sin esta barrera un agente podría controlar el escritorio.
     let status = Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
         .scope(Scope::AbstractUnixSocket)
@@ -302,13 +467,38 @@ fn restrict() -> Result<()> {
         .and_then(|r| r.restrict_self())
         .context("el kernel no permite aislar los sockets abstractos (hace falta Linux 6.12)")?;
     ensure!(status.ruleset == RulesetStatus::FullyEnforced, "Landlock no está activo");
-    Ok(())
+    seccompiler::apply_filter(&syscall_filter()?).context("no se pudo aplicar seccomp")
+}
+
+/// Niega el llavero del kernel, que no entiende de namespaces, y llamadas con mucha superficie de
+/// ataque que ninguna herramienta de desarrollo necesita. El filtro mata a los programas de otra
+/// arquitectura (32 bits), cuyos números de llamada son distintos.
+fn syscall_filter() -> Result<BpfProgram> {
+    /// La ABI x32 usa los mismos números con este bit y la misma arquitectura.
+    const X32: i64 = 0x4000_0000;
+    let denied = [
+        libc::SYS_keyctl,
+        libc::SYS_add_key,
+        libc::SYS_request_key,
+        libc::SYS_bpf,
+        libc::SYS_perf_event_open,
+        libc::SYS_userfaultfd,
+        libc::SYS_io_uring_setup,
+        libc::SYS_io_uring_enter,
+        libc::SYS_io_uring_register,
+    ];
+    let rules = denied.into_iter().flat_map(|n| [(n, vec![]), (n | X32, vec![])]).collect();
+    let deny = SeccompAction::Errno(libc::EPERM as u32);
+    let arch = std::env::consts::ARCH.try_into()?;
+    Ok(SeccompFilter::new(rules, SeccompAction::Allow, deny, arch)?.try_into()?)
 }
 
 /// Quien llama ya ha matado el proceso inicial, así que la unidad no puede aparecer después.
 fn stop_unit(unit: &str) -> Result<()> {
     let systemctl = |args: &[&str]| {
-        Command::new("/usr/bin/systemctl")
+        let mut command = Command::new("/usr/bin/systemctl");
+        clean_env(&mut command);
+        command
             .arg("--user")
             .args(args)
             .args(["--", unit])
