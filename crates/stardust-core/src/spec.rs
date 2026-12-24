@@ -59,16 +59,86 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeKind {
-    /// Claude Code en modo no interactivo.
+    /// Un agente de línea de órdenes en modo no interactivo.
     Agent {
         prompt: String,
         #[serde(default)]
-        model: Option<String>,
+        engine: Engine,
+        /// Puede detenerse y hacer preguntas a la persona en vez de dar un resultado.
+        #[serde(default)]
+        may_ask: bool,
     },
     /// Orden de shell, por ejemplo la suite de tests.
-    Command { run: String },
-    /// Aprobación humana. Si no tiene sucesores, aprobarla fusiona en la rama base.
+    Command {
+        run: String,
+        #[serde(default)]
+        fix: Option<FixLoop>,
+    },
+    /// Aprobación humana. Si no tiene sucesores, aprobarla entrega el trabajo ([`Delivery`]).
     Gate,
+}
+
+/// Si la orden falla, un agente corrige la causa y se repite, hasta `max_attempts` veces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixLoop {
+    pub max_attempts: u8,
+    #[serde(default)]
+    pub engine: Engine,
+}
+
+/// La herramienta que ejecuta un agente. Todas corren en el mismo sandbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    /// `claude -p`
+    #[default]
+    Claude,
+    /// `codex exec`
+    Codex,
+    /// `opencode run`
+    Opencode,
+    /// Antigravity: `agy --print`
+    Antigravity,
+}
+
+impl Backend {
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Opencode, Self::Antigravity];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Opencode => "OpenCode",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+}
+
+/// Qué herramienta y qué modelo usa un agente. El modelo se pasa tal cual, sin traducirlo entre
+/// herramientas; `None` deja el predeterminado de cada una.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Engine {
+    #[serde(default)]
+    pub backend: Backend,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl Engine {
+    pub fn new(backend: Backend, model: Option<&str>) -> Self {
+        Self { backend, model: model.map(Into::into) }
+    }
+}
+
+/// Qué ocurre al aprobar el último gate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    /// Fusión local en la rama base.
+    #[default]
+    Merge,
+    /// Sube una rama y abre un pull request en borrador contra la rama base.
+    PullRequest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +163,8 @@ pub struct WorkflowSpec {
     /// Ruta absoluta del repositorio.
     pub repo: PathBuf,
     pub base_branch: String,
+    #[serde(default)]
+    pub delivery: Delivery,
     pub nodes: Vec<NodeSpec>,
     pub edges: Vec<EdgeSpec>,
 }
@@ -109,6 +181,8 @@ pub enum SpecError {
     DuplicateEdge(NodeId, NodeId),
     Cycle,
     EmptyWork(NodeId),
+    TooManyFixes(NodeId),
+    BadModel(String),
 }
 
 impl fmt::Display for SpecError {
@@ -124,14 +198,25 @@ impl fmt::Display for SpecError {
             Self::DuplicateEdge(a, b) => write!(f, "enlace repetido: {a} → {b}"),
             Self::Cycle => write!(f, "el grafo tiene un ciclo"),
             Self::EmptyWork(id) => write!(f, "el nodo {id} no tiene prompt ni orden"),
+            Self::TooManyFixes(id) => write!(f, "{id}: como mucho {MAX_FIXES} correcciones"),
+            Self::BadModel(m) => write!(f, "modelo no válido: {m:?}"),
         }
     }
 }
 
 impl std::error::Error for SpecError {}
 
+const MAX_FIXES: u8 = 5;
+
 fn valid_name(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control)
+}
+
+/// Acaba como argumento de una herramienta: no puede parecer una opción.
+fn valid_model(s: &str) -> bool {
+    (1..=120).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:@#[]".contains(&b))
 }
 
 /// Subconjunto conservador de `git check-ref-format`; impide opciones (`-x`) y revspecs.
@@ -165,9 +250,22 @@ impl WorkflowSpec {
             if !ids.insert(&node.id) {
                 return Err(SpecError::DuplicateNode(node.id.clone()));
             }
+            let engine = match &node.kind {
+                NodeKind::Agent { engine, .. } => Some(engine),
+                NodeKind::Command { fix, .. } => fix.as_ref().map(|f| &f.engine),
+                NodeKind::Gate => None,
+            };
+            if let Some(model) = engine.and_then(|e| e.model.as_ref())
+                && !valid_model(model)
+            {
+                return Err(SpecError::BadModel(model.clone()));
+            }
             let work = match &node.kind {
                 NodeKind::Agent { prompt, .. } => prompt,
-                NodeKind::Command { run } => run,
+                NodeKind::Command { fix: Some(fix), .. } if fix.max_attempts > MAX_FIXES => {
+                    return Err(SpecError::TooManyFixes(node.id.clone()));
+                }
+                NodeKind::Command { run, .. } => run,
                 NodeKind::Gate => continue,
             };
             if work.trim().is_empty() {
@@ -200,79 +298,6 @@ impl WorkflowSpec {
         }
         Ok(())
     }
-
-    /// Fija el modelo de todos los agentes; `None` deja el predeterminado de Claude Code.
-    pub fn with_model(mut self, choice: Option<&str>) -> Self {
-        for node in &mut self.nodes {
-            if let NodeKind::Agent { model, .. } = &mut node.kind {
-                *model = choice.map(Into::into);
-            }
-        }
-        self
-    }
-
-    /// Flujo por defecto: planificar → implementar → verificar → aprobar.
-    pub fn standard(
-        name: &str,
-        repo: PathBuf,
-        base_branch: &str,
-        task: &str,
-        verify: &str,
-    ) -> Self {
-        let node = |id: &str, name: &str, role, kind| NodeSpec {
-            id: id.try_into().expect("id constante"),
-            name: name.into(),
-            role,
-            kind,
-        };
-        let edge = |from: &str, to: &str, label: &str| EdgeSpec {
-            from: from.try_into().expect("id constante"),
-            to: to.try_into().expect("id constante"),
-            label: label.into(),
-        };
-        Self {
-            name: name.into(),
-            repo,
-            base_branch: base_branch.into(),
-            nodes: vec![
-                node(
-                    "plan",
-                    "Planner",
-                    Role::Planner,
-                    NodeKind::Agent {
-                        prompt: format!(
-                            "Analiza el repositorio y prepara un plan breve y concreto para esta \
-                             tarea. No modifiques ningún archivo; responde solo con el plan.\n\n{task}"
-                        ),
-                        model: None,
-                    },
-                ),
-                node(
-                    "work",
-                    "Worker",
-                    Role::Backend,
-                    NodeKind::Agent {
-                        prompt: format!(
-                            "Implementa esta tarea siguiendo el plan recibido.\n\n{task}"
-                        ),
-                        model: None,
-                    },
-                ),
-                node(
-                    "verify",
-                    "Verifier",
-                    Role::Verifier,
-                    NodeKind::Command { run: verify.into() },
-                ),
-                node("gate", "Release Gate", Role::Gate, NodeKind::Gate),
-            ],
-            edges: vec![
-                edge("plan", "work", "plan"),
-                edge("work", "verify", "build"),
-                edge("verify", "gate", "qa-report"),
-            ],
-        }
-    }
 }
 
 #[cfg(test)]
@@ -280,11 +305,11 @@ mod tests {
     use super::*;
 
     fn spec() -> WorkflowSpec {
-        WorkflowSpec::standard("Demo", "/repo".into(), "main", "haz algo", "true")
+        crate::test_spec()
     }
 
     #[test]
-    fn standard_spec_is_valid() {
+    fn linear_spec_is_valid() {
         assert_eq!(spec().validate(), Ok(()));
     }
 
@@ -323,5 +348,15 @@ mod tests {
             with(edge("plan", "work")),
             Err(SpecError::DuplicateEdge(id("plan"), id("work")))
         );
+    }
+
+    #[test]
+    fn models_cannot_become_options() {
+        for (model, ok) in [("opus", true), ("anthropic/claude-x#high", true), ("--yolo", false)] {
+            let mut spec = spec();
+            let NodeKind::Agent { engine, .. } = &mut spec.nodes[0].kind else { panic!() };
+            *engine = Engine::new(Backend::Opencode, Some(model));
+            assert_eq!(spec.validate().is_ok(), ok, "{model}");
+        }
     }
 }
