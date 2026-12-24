@@ -1,4 +1,6 @@
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
+};
 
 use super::{NewProject, NewSession, act, watch, welcome::sky, widgets::*};
 use crate::{
@@ -71,36 +73,34 @@ fn tile(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
         .cursor_pointer()
 }
 
+fn action(
+    id: &'static str,
+    (icon, color): (&'static str, Rgba),
+    label: &'static str,
+    look: Look,
+) -> Stateful<Div> {
+    button(id, "", look, true)
+        .h(px(38.))
+        .px_4()
+        .aria_label(label)
+        .child(glyph(icon, 16., color))
+        .child(label)
+}
+
 impl Render for Home {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let project = |p| self.project(p, model.sessions_of(Some(p.id)).count());
-        let mut tiles: Vec<_> = model.projects.iter().map(project).collect();
-        let none = tiles.is_empty();
-        tiles.push(
-            tile("add")
-                .items_center()
-                .border_dashed()
-                .border_color(COLOR_BORDER_STRONG)
-                .text_color(COLOR_TEXT_MUTED)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(glyph("plus", 15., COLOR_TEXT_MUTED))
-                        .child(t!(nav.new_project)),
-                )
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(NewProject), cx))
-                .into_any_element(),
-        );
-        let start = button("start", "", Look::Solid(COLOR_ACCENT_CERENKOV), true)
-            .h(px(38.))
-            .px_4()
-            .aria_label(t!(nav.new_session))
-            .child(glyph("plus", 16., COLOR_TEXT_ON_ACCENT))
-            .child(t!(nav.new_session))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(NewSession), cx));
+        let tiles: Vec<_> = model.projects.iter().map(project).collect();
+        let start = action(
+            "start",
+            ("plus", COLOR_TEXT_ON_ACCENT),
+            t!(nav.new_session),
+            Look::Solid(COLOR_ACCENT_CERENKOV),
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(NewSession), cx));
+        let add = action("add", ("folder", COLOR_ACCENT_CERENKOV), t!(nav.new_project), Look::Soft)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(NewProject), cx));
         div().relative().size_full().overflow_hidden().children(sky()).child(
             div().id("home").size_full().overflow_y_scroll().child(
                 div()
@@ -120,24 +120,19 @@ impl Render for Home {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t!(home.title)),
                     )
-                    .child(start)
-                    .child(
-                        div()
-                            .mt_12()
-                            .w(px(CARD_W * 3. + GAP * 2.))
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .when(!none, |d| d.child(heading(t!(nav.projects))))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .when(none, |d| d.justify_center())
-                                    .gap(px(GAP))
-                                    .children(tiles),
-                            ),
-                    ),
+                    .child(div().flex().gap_3().child(start).child(add))
+                    .when(!tiles.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .mt_12()
+                                .w(px(CARD_W * 3. + GAP * 2.))
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(heading(t!(nav.projects)))
+                                .child(div().flex().flex_wrap().gap(px(GAP)).children(tiles)),
+                        )
+                    }),
             ),
         )
     }
