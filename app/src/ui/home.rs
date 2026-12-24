@@ -5,6 +5,7 @@ use gpui::{
 use super::{NewProject, NewSession, act, watch, welcome::sky, widgets::*};
 use crate::{
     model::{Changes, Model, View},
+    text::now_ms,
     theme::*,
 };
 use stardust_core::Project;
@@ -15,12 +16,43 @@ const GAP: f32 = 12.;
 
 pub struct Home {
     model: Entity<Model>,
+    greeting: usize,
+    shown: bool,
+}
+
+fn greeting(ix: usize) -> &'static str {
+    let all = [
+        t!(home.greeting_1),
+        t!(home.greeting_2),
+        t!(home.greeting_3),
+        t!(home.greeting_4),
+        t!(home.greeting_5),
+        t!(home.greeting_6),
+        t!(home.greeting_7),
+        t!(home.greeting_8),
+        t!(home.greeting_9),
+        t!(home.greeting_10),
+        t!(home.greeting_11),
+        t!(home.greeting_12),
+    ];
+    all[ix % all.len()]
 }
 
 impl Home {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::PROJECTS | Changes::SESSIONS, cx);
-        Self { model }
+        cx.subscribe(&model, |this, model, changes, cx| {
+            if changes.intersects(Changes::VIEW) {
+                let shown = model.read(cx).view == View::Home;
+                if shown && !this.shown {
+                    this.greeting = this.greeting.wrapping_add(1);
+                    cx.notify();
+                }
+                this.shown = shown;
+            }
+        })
+        .detach();
+        Self { model, greeting: now_ms() as usize, shown: false }
     }
 
     fn project(&self, project: &Project, open: usize) -> AnyElement {
@@ -118,7 +150,7 @@ impl Render for Home {
                             .text_size(px(26.))
                             .line_height(px(34.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(t!(home.title)),
+                            .child(greeting(self.greeting)),
                     )
                     .child(div().flex().gap_3().child(start).child(add))
                     .when(!tiles.is_empty(), |d| {

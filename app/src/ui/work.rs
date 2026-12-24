@@ -14,12 +14,10 @@ use super::{
     widgets::*,
 };
 use crate::{
-    model::{Changes, Model, Tab, current, ended_at, github_url, rejected, stopped},
+    model::{Changes, Model, Tab, current, github_url, rejected, stopped},
     text::{self, explain, first_line, short_commit},
     theme::*,
 };
-
-const MAX_DONE: usize = 30;
 
 pub struct Work {
     model: Entity<Model>,
@@ -28,7 +26,8 @@ pub struct Work {
 
 impl Work {
     pub fn new(model: Entity<Model>, answers: Answers, cx: &mut Context<Self>) -> Self {
-        let mask = Changes::JOBS | Changes::STATUS | Changes::SYSTEM | Changes::CLOCK;
+        let mask =
+            Changes::JOBS | Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::CLOCK;
         watch(&model, mask, cx);
         Self { model, answers }
     }
@@ -199,54 +198,16 @@ impl Work {
             )
     }
 
-    fn done(&self, wf: &Job, cx: &App) -> Stateful<Div> {
-        let (model, id) = (self.model.clone(), wf.id);
-        div()
-            .id(("done", id.0))
-            .tab_index(0)
-            .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
-            .h(px(42.))
-            .px_4()
-            .flex()
-            .items_center()
-            .gap_3()
-            .rounded(px(RADIUS_PANEL_CONTROL))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .cursor_pointer()
-            .hover(|s| s.bg(veil(0.05)))
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_job(id)))
-            .child(glyph("check", 16., COLOR_SEMANTIC_VERIFIED))
-            .child(title(wf).text_size(TEXT).font_weight(FontWeight::NORMAL))
-            .child(muted().flex_none().child(target(wf)))
-            .children(delivered(wf, false))
-            .child(numbers().child(cost(wf)))
-            .child(muted().w(px(96.)).flex_none().text_right().child(text::ago(ended_at(wf))))
-            .children(match discard_confirmation(&self.model, wf, cx) {
-                Some(confirmation) => vec![confirmation.into_any_element()],
-                None => vec![discard_button(&self.model, wf, cx)],
-            })
-    }
-
-    fn sessions(&self, model: &Model) -> Div {
-        let block = |name, color, status: fn(&Session) -> bool| {
-            let found: Vec<_> = model.sessions.iter().rev().filter(|s| status(s)).collect();
-            (!found.is_empty()).then(|| {
-                div().flex().flex_col().gap_2p5().child(section(name, found.len(), color)).child(
-                    div().children(found.into_iter().map(|s| session_row(&self.model, model, s))),
-                )
-            })
-        };
-        let waiting = |s: &Session| s.status.waiting() && !s.archived;
-        let working = |s: &Session| !s.status.waiting();
-        let archived = |s: &Session| s.archived;
-        div()
-            .flex()
-            .flex_col()
-            .gap_8()
-            .children(block(t!(session.your_turn), COLOR_SEMANTIC_CHECKPOINT, waiting))
-            .children(block(t!(job.running), COLOR_SEMANTIC_RUNNING, working))
-            .children(block(t!(work.archived), COLOR_SYNTAX_COMMENT, archived))
+    fn waiting(&self, model: &Model, session: &Session) -> Stateful<Div> {
+        let (target, id) = (self.model.clone(), session.id);
+        session_row(&self.model, model, session).child(
+            icon_button(("attend", id.0), "check", t!(work.set_aside), Look::Ghost, true).on_click(
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    act(&target, cx, |m| m.attend(id));
+                },
+            ),
+        )
     }
 
     fn calm(&self, cx: &App) -> Div {
@@ -369,28 +330,25 @@ impl Render for Work {
                 .overflow_y_scroll()
                 .child(content.mx_auto().w_full().max_w(px(1000.)).px_6().py_6())
         };
-        if model.jobs.is_empty() {
-            let ready = model.online() && model.system.is_some();
-            let content = match ready {
-                true if model.sessions.is_empty() => self.first_time(),
-                true => self.sessions(model),
-                false => self.calm(cx),
-            };
-            return page(content);
+        let ready = model.online() && model.system.is_some();
+        if ready && model.jobs.is_empty() && model.sessions.is_empty() {
+            return page(self.first_time());
         }
+        let count = model.pending();
+        let waiting: Vec<_> = model.pending_sessions().map(|s| self.waiting(model, s)).collect();
+        let talking = model.sessions.iter().rev().filter(|s| !s.status.waiting());
+        let talking: Vec<_> = talking.map(|s| session_row(&self.model, model, s)).collect();
         let groups = model.groups();
         let running: Vec<_> = groups.running.iter().map(|w| self.running(w)).collect();
-        let total = groups.done.len();
-        let hidden = total.saturating_sub(MAX_DONE);
-        let done: Vec<_> = groups.done.iter().take(MAX_DONE).map(|w| self.done(w, cx)).collect();
         let needs: Vec<_> = groups.needs.into_iter().map(|(w, a)| (w.clone(), a)).collect();
-        let count = needs.len();
         let mut cards = vec![];
         for (ix, (wf, attention)) in needs.iter().enumerate() {
             let card = self.needs(wf, attention, ix == 0, cx);
             cards.push(div().id(("needs", wf.id.0)).child(card));
         }
         let block = || div().flex().flex_col().gap_2p5();
+        let list = |rows: Vec<_>| (!rows.is_empty()).then(|| card().p_1().children(rows));
+        let working = running.len() + talking.len();
         page(
             div()
                 .flex()
@@ -400,20 +358,15 @@ impl Render for Work {
                     block()
                         .child(section(t!(nav.needs_you), count, COLOR_SEMANTIC_CHECKPOINT))
                         .when(count == 0, |d| d.child(self.calm(cx)))
-                        .children(cards),
+                        .children(cards)
+                        .children(list(waiting)),
                 )
-                .when(!running.is_empty(), |d| {
-                    let title = section(t!(job.running), running.len(), COLOR_SEMANTIC_RUNNING);
-                    d.child(block().child(title).children(running))
-                })
-                .when(total > 0, |d| {
-                    let title = section(t!(nav.finished), total, COLOR_SEMANTIC_VERIFIED);
-                    let more = t!(work.hidden, n = hidden);
+                .when(working > 0, |d| {
                     d.child(
                         block()
-                            .child(title)
-                            .child(div().children(done))
-                            .when(hidden > 0, |d| d.child(muted().px_4().child(more))),
+                            .child(section(t!(job.running), working, COLOR_SEMANTIC_RUNNING))
+                            .children(running)
+                            .children(list(talking)),
                     )
                 }),
         )

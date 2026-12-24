@@ -20,6 +20,7 @@ pub struct SettingsView {
     leaving: Option<(Backend, bool)>,
     language: Language,
     off_path: bool,
+    notifies: bool,
 }
 
 fn line(icon: AnyElement, name: &str, detail: String) -> Div {
@@ -51,8 +52,9 @@ impl SettingsView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::JOBS;
         watch(&model, mask, cx);
-        let Settings { language, .. } = Settings::load();
-        Self { model, confirming: false, leaving: None, language, off_path: false }
+        let Settings { language, notifications_off, .. } = Settings::load();
+        let notifies = !notifications_off;
+        Self { model, confirming: false, leaving: None, language, off_path: false, notifies }
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
@@ -114,6 +116,19 @@ impl SettingsView {
         card().p_2().flex().gap_1().children(options.map(|(language, label)| {
             tab(("language", language as usize), label, self.language == language)
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(language, cx)))
+        }))
+    }
+
+    fn notifications(&self, cx: &mut Context<Self>) -> Div {
+        let options = [(true, t!(settings.notify_on)), (false, t!(settings.notify_off))];
+        card().p_2().flex().gap_1().children(options.map(|(on, label)| {
+            tab(("notify", on as usize), label, self.notifies == on).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.notifies = on;
+                    this.save(Settings { notifications_off: !on, ..Settings::load() }, cx);
+                    cx.notify();
+                },
+            ))
         }))
     }
 
@@ -252,6 +267,7 @@ impl Render for SettingsView {
         let accounts = Backend::ALL.map(|b| self.account(b, cx)).into();
         let service = self.service(cx);
         let languages = self.languages(cx);
+        let notifications = self.notifications(cx);
         let path = self.off_path.then(|| self.path_notice(cx));
         let section = |name: &'static str, note: &'static str, body: Div| {
             div()
@@ -281,6 +297,11 @@ impl Render for SettingsView {
                 )
                 .children(path)
                 .child(section(t!(settings.language), t!(settings.language_note), languages))
+                .child(section(
+                    t!(settings.notifications),
+                    t!(settings.notifications_note),
+                    notifications,
+                ))
                 .child(section(t!(settings.accounts), t!(settings.accounts_note), lines(accounts)))
                 .child(section(
                     t!(settings.service),

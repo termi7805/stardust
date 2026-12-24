@@ -1,16 +1,17 @@
 use std::{
     cell::RefCell,
     cmp::Reverse,
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     ops::{BitOr, BitOrAssign, Range},
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 use stardust_core::{
-    Attention, Backend, Conversation, DeliveryKind, Engine, Entry, Event, Failure, FixLoop, Job,
-    JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project, ProjectDefaults,
-    ProjectId, Session, SessionId, SessionStatus, Subject, Update, Worktree, WorktreeId,
+    Attention, AttentionKind, Backend, Conversation, DeliveryKind, Engine, Entry, Event, Failure,
+    FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project,
+    ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update, Worktree,
+    WorktreeId,
     protocol::{BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, ServerMessage, System},
 };
 
@@ -47,6 +48,8 @@ impl Changes {
     pub const SESSIONS: Self = Self(1 << 11);
     pub const PROJECTS: Self = Self(1 << 13);
     pub const TALK: Self = Self(1 << 12);
+    pub const ATTENDED: Self = Self(1 << 14);
+    pub const ALERTS: Self = Self(1 << 15);
 
     pub fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -97,6 +100,29 @@ pub struct Groups<'a> {
     pub needs: Vec<(&'a Job, Attention)>,
     pub running: Vec<&'a Job>,
     pub done: Vec<&'a Job>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Session(SessionId),
+    Job(JobId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Turn,
+    Failed,
+    Limit,
+    Decide,
+    Review,
+    Finished,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alert {
+    pub target: Target,
+    pub title: String,
+    pub reason: Reason,
 }
 
 pub enum DiffState {
@@ -220,6 +246,8 @@ pub struct Model {
     pub notice: Option<Notice>,
     pub confirming: Option<JobId>,
     discarding: Vec<JobId>,
+    pub attended: BTreeSet<SessionId>,
+    pub alerts: Vec<Alert>,
 }
 
 impl Model {
@@ -258,6 +286,8 @@ impl Model {
             notice: None,
             confirming: None,
             discarding: vec![],
+            attended: BTreeSet::new(),
+            alerts: vec![],
         }
     }
 
@@ -312,6 +342,68 @@ impl Model {
 
     pub fn archived_of(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Session> {
         self.sessions_in(project).filter(|s| s.archived)
+    }
+
+    pub fn pending_sessions(&self) -> impl Iterator<Item = &Session> {
+        let pending =
+            |s: &&Session| s.status.waiting() && !s.archived && !self.attended.contains(&s.id);
+        self.sessions.iter().rev().filter(pending)
+    }
+
+    pub fn pending(&self) -> usize {
+        self.groups().needs.len() + self.pending_sessions().count()
+    }
+
+    pub fn attend(&mut self, session: SessionId) {
+        if self.attended.insert(session) {
+            self.changes |= Changes::ATTENDED | Changes::SESSIONS;
+        }
+    }
+
+    fn unattend(&mut self, gone: impl Fn(&Self, SessionId) -> bool) {
+        let old = self.attended.len();
+        let mut attended = std::mem::take(&mut self.attended);
+        attended.retain(|id| !gone(self, *id));
+        self.attended = attended;
+        if self.attended.len() != old {
+            self.changes |= Changes::ATTENDED | Changes::SESSIONS;
+        }
+    }
+
+    fn alert(&mut self, target: Target, title: &str, reason: Reason) {
+        self.alerts.push(Alert { target, title: title.to_owned(), reason });
+        self.changes |= Changes::ALERTS;
+    }
+
+    fn session_alert(&mut self, new: &Session) {
+        let worked = |s: &Session| s.status == SessionStatus::Working;
+        if !self.session(new.id).is_some_and(worked) {
+            return;
+        }
+        let reason = match new.status {
+            SessionStatus::Working | SessionStatus::Stopped => return,
+            SessionStatus::Done => Reason::Turn,
+            SessionStatus::Failed => Reason::Failed,
+            SessionStatus::Limit => Reason::Limit,
+        };
+        self.alert(Target::Session(new.id), &new.title, reason);
+    }
+
+    fn job_alert(&mut self, new: &Job) {
+        let Some(old) = self.job(new.id) else { return };
+        let asks = |job: &Job| job.attention().map(|a| (a.node, a.kind));
+        let (before, now) = (asks(old), asks(new));
+        let finished = |job: &Job| job.status() == JobStatus::Completed;
+        let reason = match &now {
+            Some(_) if now == before => return,
+            Some((node, _)) if new.node(node).is_ok_and(|n| stopped(n) || rejected(n)) => return,
+            Some((_, AttentionKind::Decide)) => Reason::Decide,
+            Some((_, AttentionKind::Review)) => Reason::Review,
+            Some((_, AttentionKind::Repair)) => Reason::Failed,
+            None if finished(new) && !finished(old) => Reason::Finished,
+            None => return,
+        };
+        self.alert(Target::Job(new.id), &new.spec.name, reason);
     }
 
     pub fn worktrees_of(&self, repo: &Path) -> impl Iterator<Item = &Worktree> {
@@ -444,6 +536,7 @@ impl Model {
                     self.worktrees.sort_by_key(|w| w.id);
                     self.sessions = sessions.into_iter().map(clean_session).collect();
                     self.changes |= Changes::SESSIONS;
+                    self.unattend(|m, id| m.session(id).is_none_or(|s| !s.status.waiting()));
                     self.reopen();
                     self.jobs = jobs.into_iter().map(sanitized).collect();
                     self.jobs.sort_by_key(|w| w.id);
@@ -463,7 +556,9 @@ impl Model {
                 }
             }
             ServerMessage::Job { job } => {
-                self.put_job(sanitized(job));
+                let job = sanitized(job);
+                self.job_alert(&job);
+                self.put_job(job);
                 self.reconcile();
             }
             ServerMessage::Discarded { job } => {
@@ -488,6 +583,10 @@ impl Model {
             }
             ServerMessage::Session { session } => {
                 let session = clean_session(session);
+                self.session_alert(&session);
+                if !session.status.waiting() {
+                    self.unattend(|_, id| id == session.id);
+                }
                 match self.sessions.binary_search_by_key(&session.id, |s| s.id) {
                     Ok(ix) => self.sessions[ix] = session,
                     Err(ix) => self.sessions.insert(ix, session),
@@ -499,6 +598,7 @@ impl Model {
                 let worktree = self.session(session).and_then(|s| self.worktree(s.worktree));
                 let project = worktree.and_then(|w| self.project_of(&w.repo));
                 self.sessions.retain(|s| s.id != session);
+                self.unattend(|_, id| id == session);
                 self.changes |= Changes::SESSIONS;
                 if self.view == View::Session(session) {
                     self.show(project.map_or(View::NewSession, View::Project));
@@ -506,6 +606,12 @@ impl Model {
             }
             ServerMessage::Worktree { worktree } => {
                 let worktree = clean_worktree(worktree);
+                let known = self.worktree(worktree.id).map(|w| w.deliveries.len());
+                if known.is_some_and(|n| n < worktree.deliveries.len()) {
+                    let here = |s: &&Session| s.worktree == worktree.id && s.status.waiting();
+                    let done: Vec<_> = self.sessions.iter().filter(here).map(|s| s.id).collect();
+                    done.into_iter().for_each(|id| self.attend(id));
+                }
                 match self.worktrees.binary_search_by_key(&worktree.id, |w| w.id) {
                     Ok(ix) => self.worktrees[ix] = worktree,
                     Err(ix) => self.worktrees.insert(ix, worktree),
@@ -1849,6 +1955,46 @@ mod tests {
         assert_eq!(model.view, View::Project(id), "al borrarla se vuelve a su proyecto");
         send(&mut model, ServerMessage::ProjectRemoved { project: id });
         assert_eq!(model.view, View::Home);
+    }
+
+    #[test]
+    fn a_session_is_pending_until_it_is_answered_delivered_or_set_aside() {
+        let (mut model, _rx) = model(failed(Problem::Stopped));
+        let status = |model: &mut Model, status| {
+            let session = Session { status, ..session() };
+            model.receive(Incoming::Message(ServerMessage::Session { session }));
+        };
+        let pending = |model: &Model| model.pending_sessions().count();
+        let id = SessionId(3);
+        status(&mut model, SessionStatus::Done);
+        assert!(model.alerts.is_empty(), "lo que ya estaba no avisa");
+        assert_eq!((pending(&model), model.pending()), (1, 2));
+
+        model.take_changes();
+        model.attend(id);
+        assert!(model.take_changes().intersects(Changes::ATTENDED));
+        assert_eq!(pending(&model), 0);
+        status(&mut model, SessionStatus::Working);
+        assert!(model.attended.is_empty() && pending(&model) == 0);
+        status(&mut model, SessionStatus::Failed);
+        assert_eq!(pending(&model), 1);
+        let [alert] = &model.alerts[..] else { panic!("un solo aviso") };
+        assert_eq!((alert.target, alert.reason), (Target::Session(id), Reason::Failed));
+
+        status(&mut model, SessionStatus::Working);
+        status(&mut model, SessionStatus::Stopped);
+        assert_eq!(model.alerts.len(), 1, "si lo detienes tú, no te avisa");
+    }
+
+    #[test]
+    fn a_job_alerts_once_when_it_starts_needing_a_person() {
+        let (mut model, _rx) = model(Job::new(JobId(1), job("/r"), 0).unwrap());
+        update(&mut model, asking());
+        update(&mut model, asking());
+        let reasons = |model: &Model| model.alerts.iter().map(|a| a.reason).collect::<Vec<_>>();
+        assert_eq!(reasons(&model), [Reason::Decide]);
+        update(&mut model, failed(Problem::Stopped));
+        assert_eq!(model.alerts.len(), 1, "detenerlo no avisa");
     }
 
     #[test]

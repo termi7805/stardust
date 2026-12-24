@@ -271,7 +271,7 @@ The agents work with it: if you do not want them to have access to your account,
         needs_you = "Needs you";
         finished = "Finished";
         home = "Home";
-        work = "Work";
+        work = "Pending";
         sessions = "Sessions";
         search = "Search";
         search_label = "Search for a project, a session or an action";
@@ -285,7 +285,18 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     home {
-        title = "What shall we build today?";
+        greeting_1 = "What shall we build today?";
+        greeting_2 = "Where do we start?";
+        greeting_3 = "What's on your mind?";
+        greeting_4 = "Which idea do we put into orbit?";
+        greeting_5 = "Tell me what's up today";
+        greeting_6 = "Which bug are we chasing today?";
+        greeting_7 = "Every great project began with one commit";
+        greeting_8 = "What shall we leave better than we found it?";
+        greeting_9 = "You bring the idea, they bring the hands";
+        greeting_10 = "Shall we pick up where you left off?";
+        greeting_11 = "What do you feel like making?";
+        greeting_12 = "Stars started out as dust too";
     }
 
     job_view {
@@ -304,7 +315,7 @@ The agents work with it: if you do not want them to have access to your account,
         stop = "Stop the job";
         see_phases = "View the phases";
         graph = "Graph";
-        back = "Back to Work";
+        back = "Back to Pending";
         summary = "Summary";
         activity = "Activity";
         log = "Log";
@@ -345,7 +356,7 @@ The agents work with it: if you do not want them to have access to your account,
 
     palette {
         home = "Go to Home";
-        work = "Go to Work";
+        work = "Go to Pending";
         events = "Show or hide events";
         graph = "View the job graph";
         project = "Project";
@@ -432,7 +443,20 @@ The agents work with it: if you do not want them to have access to your account,
         of(used, total) = "{used} of {total}";
     }
 
+    notify {
+        turn = "It has finished: your turn";
+        failed = "It has failed";
+        limit = "It has reached its usage limit";
+        decide = "It needs you to decide something";
+        review = "It is ready for your review";
+        finished = "It has finished";
+    }
+
     settings {
+        notifications = "Notifications";
+        notifications_note = "Tells you on the desktop when an agent finishes or needs you and you are not in the app.";
+        notify_on = "On";
+        notify_off = "Off";
         off_path = "The stardust command is not on your PATH";
         off_path_note = "Add it to use Stardust from any terminal.";
         add_path = "Add it";
@@ -580,6 +604,7 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     work {
+        set_aside = "Remove from Pending";
         needs_decision(phase) = "“{phase}” cannot go on until you decide.";
         see_context = "View the context";
         ready(files, delivery) = "Ready, with {files}. If you approve, {delivery}.";
@@ -591,7 +616,6 @@ The agents work with it: if you do not want them to have access to your account,
         failed_attempt(phase, n) = "“{phase}” failed on attempt {n}.";
         queued = "waiting for its turn";
         phases_done(done, total) = "{done} of {total} phases done";
-        archived = "Archived";
         offline_note = "Something may need you and not show up until the connection is back.";
         nothing = "Nothing needs you";
         nothing_note = "Whatever you have to decide, review or repair will show up here.";
@@ -607,7 +631,6 @@ The agents work with it: if you do not want them to have access to your account,
         pull_request_open(n, branch) = "PR #{n} open against {branch}";
         open_github = "Open on GitHub";
         merged(branch, commit) = "Merged into {branch} · {commit}";
-        hidden(n) = "And {n} more: find them with Ctrl K.";
         changed_files(n) = match n { 1 => "{n} changed file", _ => "{n} changed files" };
         pull_request(n) = "PR #{n}";
     }

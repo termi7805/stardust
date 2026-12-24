@@ -47,7 +47,8 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
             theme::init(cx);
             ui::init(cx);
             let model = cx.new(|_| Model::new(link));
-            let listener = model.clone();
+            ui::watch_alerts(&model, cx);
+            let (listener, alerted) = (model.clone(), model.clone());
             cx.spawn(async move |cx| listen(listener, incoming, cx).await).detach();
             let clock = model.clone();
             cx.spawn(async move |cx| tick(clock, cx).await).detach();
@@ -70,8 +71,9 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
                 on_open(window, cx);
                 root
             });
-            cx.spawn(async move |cx| {
-                if let Err(e) = window.await {
+            cx.spawn(async move |cx| match window.await {
+                Ok(window) => cx.update(|cx| ui::answer_alerts(&alerted, window, cx)),
+                Err(e) => {
                     eprintln!("{}: {e:#}", t!(app.no_window));
                     cx.update(|cx| cx.quit());
                 }

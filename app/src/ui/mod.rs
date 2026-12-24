@@ -11,6 +11,7 @@ mod input;
 mod job;
 mod log_view;
 mod monitor;
+mod notify;
 mod palette;
 mod phases;
 mod project;
@@ -30,6 +31,7 @@ use stardust_core::Backend;
 
 use crate::model::{Changes, Model};
 
+pub use notify::{answer as answer_alerts, watch as watch_alerts};
 pub use shell::Root;
 
 impl EventEmitter<Changes> for Model {}

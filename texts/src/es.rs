@@ -271,7 +271,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         needs_you = "Te necesita";
         finished = "Terminados";
         home = "Home";
-        work = "Trabajo";
+        work = "Pendientes";
         sessions = "Sesiones";
         search = "Buscar";
         search_label = "Buscar un proyecto, una sesión o una acción";
@@ -285,7 +285,18 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     home {
-        title = "¿Qué construimos hoy?";
+        greeting_1 = "¿Qué construimos hoy?";
+        greeting_2 = "¿Por dónde empezamos?";
+        greeting_3 = "¿Qué tienes en mente?";
+        greeting_4 = "¿Qué idea ponemos en órbita?";
+        greeting_5 = "Cuéntame qué toca hoy";
+        greeting_6 = "¿Qué bug perseguimos hoy?";
+        greeting_7 = "Todo gran proyecto empezó con un commit";
+        greeting_8 = "¿Qué dejamos mejor de lo que estaba?";
+        greeting_9 = "Tú pones la idea, ellos las manos";
+        greeting_10 = "¿Seguimos donde lo dejaste?";
+        greeting_11 = "¿Qué te apetece crear?";
+        greeting_12 = "Las estrellas también empezaron siendo polvo";
     }
 
     job_view {
@@ -304,7 +315,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         stop = "Detener el job";
         see_phases = "Ver las fases";
         graph = "Grafo";
-        back = "Volver a Trabajo";
+        back = "Volver a Pendientes";
         summary = "Resumen";
         activity = "Actividad";
         log = "Log";
@@ -345,7 +356,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
 
     palette {
         home = "Ir a Home";
-        work = "Ir a Trabajo";
+        work = "Ir a Pendientes";
         events = "Mostrar u ocultar los eventos";
         graph = "Ver el grafo del job";
         project = "Proyecto";
@@ -432,7 +443,20 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         of(used, total) = "{used} de {total}";
     }
 
+    notify {
+        turn = "Ha terminado: te toca";
+        failed = "Ha fallado";
+        limit = "Ha llegado al límite de uso";
+        decide = "Necesita que decidas algo";
+        review = "Está listo para que lo revises";
+        finished = "Ha terminado";
+    }
+
     settings {
+        notifications = "Notificaciones";
+        notifications_note = "Te avisa en el escritorio cuando un agente termina o te necesita y no estás en la app.";
+        notify_on = "Activadas";
+        notify_off = "Desactivadas";
         off_path = "El comando stardust no está en tu PATH";
         off_path_note = "Añádelo para usar Stardust desde cualquier terminal.";
         add_path = "Añadir";
@@ -580,6 +604,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     work {
+        set_aside = "Quitar de Pendientes";
         needs_decision(phase) = "«{phase}» no puede seguir sin que decidas.";
         see_context = "Ver el contexto";
         ready(files, delivery) = "Listo, con {files}. Si lo apruebas, {delivery}.";
@@ -591,7 +616,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         failed_attempt(phase, n) = "«{phase}» ha fallado en el intento {n}.";
         queued = "espera su turno";
         phases_done(done, total) = "{done} de {total} fases hechas";
-        archived = "Archivadas";
         offline_note = "Puede que algo te necesite y no se vea hasta que vuelva la conexión.";
         nothing = "Nada te necesita";
         nothing_note = "Aquí aparecerá lo que tengas que decidir, revisar o reparar.";
@@ -607,7 +631,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         pull_request_open(n, branch) = "PR #{n} abierto contra {branch}";
         open_github = "Abrir en GitHub";
         merged(branch, commit) = "Fusionado en {branch} · {commit}";
-        hidden(n) = "Y {n} más: búscalos con Ctrl K.";
         changed_files(n) = match n { 1 => "{n} archivo cambiado", _ => "{n} archivos cambiados" };
         pull_request(n) = "PR #{n}";
     }

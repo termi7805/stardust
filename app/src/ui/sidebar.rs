@@ -12,6 +12,7 @@ const MAX_DONE: usize = 12;
 
 pub struct Sidebar {
     model: Entity<Model>,
+    archived: bool,
 }
 
 fn section(name: &'static str) -> Div {
@@ -45,7 +46,7 @@ fn place(
 impl Sidebar {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::JOBS | Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW, cx);
-        Self { model }
+        Self { model, archived: false }
     }
 
     fn session(&self, session: &Session, active: bool) -> Stateful<Div> {
@@ -105,6 +106,11 @@ impl Render for Sidebar {
             .sessions_of(None)
             .map(|s| self.session(s, model.view == View::Session(s.id)))
             .collect();
+        let archived: Vec<_> = model
+            .archived_of(None)
+            .map(|s| self.session(s, model.view == View::Session(s.id)))
+            .collect();
+        let pending = model.pending();
         let projects: Vec<_> = model.projects.iter().map(|p| self.project(p, model)).collect();
         let add = icon_button("new-project", "plus", t!(nav.new_project), Look::Ghost, true)
             .size(px(24.))
@@ -119,12 +125,11 @@ impl Render for Sidebar {
         let open = matches!(model.view, View::Job(_) | View::Graph);
         let active = |wf: &Job| open && model.active == Some(wf.id);
         let groups = model.groups();
-        let needs = groups.needs.iter().map(|(w, _)| (*w, job_color(w))).collect();
         let running = groups.running.iter().map(|w| (*w, job_color(w))).collect();
         let done = groups.done.iter().take(MAX_DONE);
         let done = done.map(|w| (*w, COLOR_SEMANTIC_VERIFIED)).collect();
-        let sections: [(&str, Vec<(&Job, Rgba)>); 3] =
-            [(t!(nav.needs_you), needs), (t!(job.running), running), (t!(nav.finished), done)];
+        let sections: [(&str, Vec<(&Job, Rgba)>); 2] =
+            [(t!(job.running), running), (t!(nav.finished), done)];
         let sections = sections.into_iter().filter(|(_, jobs)| !jobs.is_empty());
         div()
             .size_full()
@@ -153,13 +158,20 @@ impl Render for Sidebar {
                         model.view == View::NewSession,
                         NewSession,
                     ))
-                    .child(place(
-                        ("work", "work"),
-                        t!(nav.work),
-                        "Ctrl T",
-                        model.view == View::Work,
-                        ShowWork,
-                    )),
+                    .child(
+                        place(
+                            ("work", "work"),
+                            t!(nav.work),
+                            if pending > 0 { "" } else { "Ctrl T" },
+                            model.view == View::Work,
+                            ShowWork,
+                        )
+                        .when(pending > 0, |d| {
+                            d.child(
+                                badge(pending.to_string(), COLOR_ACCENT_CERENKOV).text_size(SMALL),
+                            )
+                        }),
+                    ),
             )
             .child(
                 div()
@@ -171,8 +183,26 @@ impl Render for Sidebar {
                     .flex_col()
                     .gap_5()
                     .child(div().flex().flex_col().gap_0p5().child(title).children(projects))
-                    .when(!sessions.is_empty(), |d| {
-                        d.child(section(t!(nav.sessions)).children(sessions))
+                    .when(!sessions.is_empty() || !archived.is_empty(), |d| {
+                        let toggle = (!archived.is_empty()).then(|| {
+                            let icon = if self.archived { "chevron-up" } else { "chevron" };
+                            row("archived", false)
+                                .text_size(SMALL)
+                                .text_color(COLOR_TEXT_MUTED)
+                                .child(t!(project.archived, n = archived.len()))
+                                .child(glyph(icon, 12., COLOR_TEXT_MUTED))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.archived = !this.archived;
+                                    cx.notify();
+                                }))
+                        });
+                        let shown = archived.into_iter().filter(|_| self.archived);
+                        d.child(
+                            section(t!(nav.sessions))
+                                .children(sessions)
+                                .children(toggle)
+                                .children(shown),
+                        )
                     })
                     .children(sections.map(|(name, jobs)| {
                         section(name).children(
