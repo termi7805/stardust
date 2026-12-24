@@ -53,7 +53,7 @@ def say(what, path, size):
 
 def clean_build(profile):
     size, newest = scan(profile)
-    if not (old(newest) or size > MAX_GB * 1e9) or in_use(profile):
+    if size < 1e6 or not (old(newest) or size > MAX_GB * 1e9) or in_use(profile):
         return False
     held = []
     try:
@@ -63,7 +63,11 @@ def clean_build(profile):
                 fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
         say("compilación", profile, size)
         if not DRY:
-            shutil.rmtree(profile)
+            for child in profile.iterdir():
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                elif child.name not in LOCKS:
+                    child.unlink()
         return False
     except BlockingIOError:
         print(f"Se está compilando en {profile}: lo dejo")
