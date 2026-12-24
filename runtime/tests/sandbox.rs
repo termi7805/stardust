@@ -542,7 +542,7 @@ async fn agent_failures_are_clear() {
 
     let f = Fixture::agent("touch SE_EJECUTÓ").await;
     fs::remove_file(f.account("claude/.claude/.credentials.json")).unwrap();
-    assert!(f.run().await.0.unwrap_err().contains("falta iniciar sesión"));
+    assert!(f.run().await.0.unwrap_err().contains("inicia sesión en"));
     assert!(!f.request.worktree.join("SE_EJECUTÓ").exists());
 }
 
@@ -770,7 +770,7 @@ async fn availability_explains_what_is_missing() {
     let now = available_with(&f.tools).await;
     let agy = now.iter().find(|i| i.backend == Backend::Antigravity).unwrap();
     let problem = said(agy.problem.clone().unwrap().into());
-    assert!(problem.contains("falta iniciar sesión") && problem.ends_with(" login agy`"));
+    assert!(problem.contains("inicia sesión en") && problem.ends_with(" login agy`"));
 
     let opencode = &f.tools.opencode;
     fs::write(&opencode.path, "").unwrap();
@@ -875,5 +875,5 @@ async fn the_real_claude_uses_its_own_folder() {
     assert!(text.contains(r#""loggedIn": false"#), "usa otra cuenta: {text}");
     assert!(text.contains(f.account("claude/.claude").to_str().unwrap()), "{text}");
     f.tools.claude = real;
-    assert!(f.run().await.0.unwrap_err().contains("falta iniciar sesión"));
+    assert!(f.run().await.0.unwrap_err().contains("inicia sesión en"));
 }

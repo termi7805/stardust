@@ -249,11 +249,8 @@ impl Work {
 
     fn calm(&self, cx: &App) -> Div {
         let model = self.model.read(cx);
-        let paused = model.system.is_some_and(|s| !s.running);
         let (name, color, text, detail) = if !model.online() {
             ("alert", COLOR_SEMANTIC_FAULT, t!(service.offline), t!(work.offline_note))
-        } else if paused {
-            ("pause", COLOR_SEMANTIC_CHECKPOINT, t!(work.nothing_but_paused), t!(work.paused_note))
         } else {
             ("check", COLOR_SEMANTIC_VERIFIED, t!(work.nothing), t!(work.nothing_note))
         };

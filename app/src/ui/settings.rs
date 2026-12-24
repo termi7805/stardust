@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     client::Status,
+    launch,
     model::{Changes, Model},
     settings::{Language, Settings},
     text::{explain, live},
@@ -21,6 +22,7 @@ pub struct SettingsView {
     model: Entity<Model>,
     confirming: bool,
     language: Language,
+    off_path: bool,
 }
 
 fn line(icon: AnyElement, name: &str, detail: String) -> Div {
@@ -52,11 +54,13 @@ impl SettingsView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::JOBS;
         watch(&model, mask, cx);
-        Self { model, confirming: false, language: Settings::load().language }
+        let Settings { language, .. } = Settings::load();
+        Self { model, confirming: false, language, off_path: false }
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.confirming = false;
+        self.off_path = !Settings::load().path_notice_closed && !launch::on_path();
         act(&self.model, cx, Model::read_backends);
         cx.notify();
     }
@@ -64,10 +68,43 @@ impl SettingsView {
     fn choose(&mut self, language: Language, cx: &mut Context<Self>) {
         self.language = language;
         language.apply();
-        if let Err(e) = (Settings { language, ..Settings::load() }).save() {
+        self.save(Settings { language, ..Settings::load() }, cx);
+        cx.refresh_windows();
+    }
+
+    fn save(&self, settings: Settings, cx: &mut Context<Self>) {
+        if let Err(e) = settings.save() {
             act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
         }
-        cx.refresh_windows();
+    }
+
+    fn path_notice(&self, cx: &mut Context<Self>) -> Div {
+        let icon = glyph("terminal", 18., COLOR_SEMANTIC_CHECKPOINT).into_any_element();
+        card().child(
+            line(icon, t!(settings.off_path), t!(settings.off_path_note).to_owned())
+                .child(button("add-path", t!(settings.add_path), Look::Soft, true).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Err(e) = launch::add_to_path() {
+                            act(&this.model, cx, |m| m.fail(e));
+                        }
+                        this.off_path = !launch::on_path();
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    button("close-path", "", Look::Ghost, true)
+                        .aria_label(t!(common.close))
+                        .child(glyph("close", 14., COLOR_TEXT_MUTED))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.off_path = false;
+                            this.save(
+                                Settings { path_notice_closed: true, ..Settings::load() },
+                                cx,
+                            );
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     fn languages(&self, cx: &mut Context<Self>) -> Div {
@@ -176,6 +213,7 @@ impl Render for SettingsView {
         let accounts = Backend::ALL.map(|b| self.account(b, cx)).into();
         let service = self.service(cx);
         let languages = self.languages(cx);
+        let path = self.off_path.then(|| self.path_notice(cx));
         let section = |name: &'static str, note: &'static str, body: Div| {
             div()
                 .flex()
@@ -202,6 +240,7 @@ impl Render for SettingsView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t!(nav.settings)),
                 )
+                .children(path)
                 .child(section(t!(settings.language), t!(settings.language_note), languages))
                 .child(section(t!(settings.accounts), t!(settings.accounts_note), lines(accounts)))
                 .child(section(

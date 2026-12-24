@@ -26,7 +26,6 @@ pub struct Picked(pub Option<Box<dyn Action>>);
 
 enum Target {
     Action(Box<dyn Action>),
-    ToggleRunning,
     Project(ProjectId),
     Session(SessionId),
     Job(JobId),
@@ -87,7 +86,6 @@ impl Palette {
         let mut action = None;
         match &self.items[item].target {
             Target::Action(a) => action = Some(a.boxed_clone()),
-            Target::ToggleRunning => act(&self.model, cx, Model::toggle_running),
             Target::Project(id) => act(&self.model, cx, |m| m.show(View::Project(*id))),
             Target::Session(id) => act(&self.model, cx, |m| m.open_session(*id)),
             Target::Job(id) => act(&self.model, cx, |m| m.open_job(*id)),
@@ -105,7 +103,6 @@ fn items(model: &Model) -> Vec<Item> {
         color: COLOR_TEXT_MUTED,
         target: Target::Action(action),
     };
-    let running = model.system.is_some_and(|s| s.running);
     let mut items = vec![
         action("plus", t!(nav.new_session), "Ctrl N", Box::new(NewSession)),
         action("folder", t!(nav.new_project), "", Box::new(NewProject)),
@@ -116,16 +113,6 @@ fn items(model: &Model) -> Vec<Item> {
     ];
     if model.active.is_some() {
         items.push(action("graph", t!(palette.graph), "Ctrl G", Box::new(ShowGraph)));
-    }
-    if model.online() {
-        let label = if running { t!(palette.pause) } else { t!(nav.resume) };
-        items.push(Item {
-            label: label.into(),
-            hint: "",
-            icon: Some(if running { "pause" } else { "play" }),
-            color: COLOR_TEXT_MUTED,
-            target: Target::ToggleRunning,
-        });
     }
     items.extend(model.projects.iter().map(|p| Item {
         label: p.name.clone(),

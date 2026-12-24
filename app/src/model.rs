@@ -1227,13 +1227,6 @@ impl Model {
         }
     }
 
-    pub fn toggle_running(&mut self) {
-        let Some(system) = self.system else { return };
-        let running = !system.running;
-        let done = if running { live!(toast.running) } else { live!(toast.paused) };
-        self.action(Command::SetRunning { running }, done);
-    }
-
     pub fn read_log(&mut self, visible: Range<u64>) {
         if !self.online() {
             return;
@@ -1380,7 +1373,7 @@ mod tests {
     use super::*;
 
     const SYSTEM: System =
-        System { running: true, running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
+        System { running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
 
     fn gate() -> NodeKey {
         (JobId(1), "aprobacion".try_into().unwrap())

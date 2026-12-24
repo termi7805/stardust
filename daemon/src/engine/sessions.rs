@@ -219,7 +219,6 @@ impl<B: Backend> Engine<B> {
 
     fn can_open(&self, engine: &Tool, text: &str) -> Result<()> {
         check_message(text)?;
-        self.not_paused()?;
         self.room_for_agent()?;
         self.room_for_session()?;
         if !engine.valid() {
@@ -235,13 +234,6 @@ impl<B: Backend> Engine<B> {
         let active = self.sessions.chats.values().filter(|c| !c.record.session.archived);
         if active.count() >= MAX_SESSIONS {
             bail!(Problem::TooManySessions);
-        }
-        Ok(())
-    }
-
-    fn not_paused(&self) -> Result<()> {
-        if !self.running {
-            bail!(Problem::Paused);
         }
         Ok(())
     }
@@ -320,7 +312,6 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn say(&mut self, id: SessionId, text: String) -> Result<()> {
         check_message(&text)?;
-        self.not_paused()?;
         let session = &self.chat(id)?.record.session;
         session.idle()?;
         let (worktree, archived) = (session.worktree, session.archived);

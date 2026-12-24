@@ -50,7 +50,6 @@ Uso: stardust <orden>
                                      las suyas (con --api-key, usa una clave de API)
   logout claude|codex|agy            la borra
   events                             últimos eventos y los que vayan llegando
-  pause | resume                     detiene o reanuda el lanzamiento de nodos
   shutdown                           apaga el daemon
 ";
         done = "hecho";
@@ -109,9 +108,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     cli_list {
-        running = "en marcha";
-        paused = "en pausa";
-        summary(state, running, max, free, total) = "{state} · {running}/{max} nodos · {free} de {total} MB libres";
+        summary(running, max, free, total) = "{running}/{max} nodos · {free} de {total} MB libres";
         delivered(what) = "entregado: {what}";
         needs_you = "Te necesitan:";
         decide = "decidir";
@@ -165,6 +162,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     launch {
+        cannot_link(error) = "no se ha podido añadir el comando stardust: {error}";
+        linked_outside = "Se ha añadido en ~/.local/bin, pero esa carpeta no está en tu PATH";
         closed_early(status, reason) = "stardustd se ha cerrado al arrancar ({status}): {reason}";
         cannot_watch(error) = "no se puede vigilar stardustd: {error}";
         cannot_start(path, error) = "no se puede arrancar {path}: {error}";
@@ -269,7 +268,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         projects = "Proyectos";
         search_hint = "Buscar un proyecto, una sesión o una acción…";
         settings = "Ajustes";
-        resume = "Reanudar";
         needs_you = "Te necesita";
         finished = "Terminados";
         home = "Home";
@@ -277,7 +275,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         sessions = "Sesiones";
         search = "Buscar";
         search_label = "Buscar un proyecto, una sesión o una acción";
-        pause = "Pausar";
     }
 
     home {
@@ -344,7 +341,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         work = "Ir a Trabajo";
         events = "Mostrar u ocultar los eventos";
         graph = "Ver el grafo del job";
-        pause = "Poner en pausa";
         project = "Proyecto";
         session = "Sesión";
         job = "Job";
@@ -371,7 +367,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         outdated_banner = "La app se ha actualizado, pero el servicio sigue siendo el anterior. Al reiniciarlo se detienen los agentes que estén trabajando; las conversaciones se conservan.";
         connecting_banner = "Conectando con stardustd…";
         offline_banner(reason) = "Sin conexión: {reason}. Reintentando; lo que ves puede estar anticuado.";
-        paused = "En pausa";
         online = "Conectado";
         connecting_short = "Conectando";
         needs_restart = "Falta reiniciar";
@@ -383,6 +378,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     settings {
+        off_path = "El comando stardust no está en tu PATH";
+        off_path_note = "Añádelo para usar Stardust desde cualquier terminal.";
+        add_path = "Añadir";
         accounts = "Cuentas de los agentes";
         accounts_note = "Se abre en una terminal el programa oficial de cada agente, que guarda la sesión: Stardust no la lee. Para usar una clave de API, ejecuta stardust login claude --api-key (o codex, o agy).";
         service = "Servicio en segundo plano";
@@ -540,8 +538,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         phases_done(done, total) = "{done} de {total} fases hechas";
         archived = "Archivadas";
         offline_note = "Puede que algo te necesite y no se vea hasta que vuelva la conexión.";
-        nothing_but_paused = "Nada te necesita, pero todo está en pausa";
-        paused_note = "No empezará ninguna fase hasta que lo reanudes en la barra superior.";
         nothing = "Nada te necesita";
         nothing_note = "Aquí aparecerá lo que tengas que decidir, revisar o reparar.";
         first_title = "Empieza tu primera sesión";
@@ -652,8 +648,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         requeued = "La fase vuelve a la cola";
         job_stopped = "Job detenido";
         directive_saved = "Instrucción guardada para el siguiente intento";
-        running = "En marcha";
-        paused = "En pausa: lo que está en marcha termina, pero no empieza nada nuevo";
         cloned(project) = "Repositorio clonado: ya tienes el proyecto «{project}»";
         clone_cancelled = "Clonación cancelada";
         not_cloned(error) = "No se ha clonado el repositorio: {error}";
@@ -741,7 +735,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         no_sessions(tool) = "las sesiones con {tool} aún no están disponibles";
         too_many_sessions = "hay demasiadas sesiones abiertas: archiva alguna";
         too_many_archived = "hay demasiadas sesiones archivadas: borra alguna";
-        paused = "Stardust está en pausa: reanúdalo en la barra superior para enviar";
         no_memory(free, needed) = "no hay memoria para otro agente: quedan {free} MB libres y hacen falta {needed}. Cierra alguna sesión u otro programa";
         agent_closing = "el agente se está cerrando: inténtalo de nuevo en un momento";
         agent_starting = "el agente aún está arrancando";
@@ -774,7 +767,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         not_a_socket(path) = "{path} no es un socket";
         already_running = "ya hay otro stardustd en marcha";
         no_account = "esta herramienta no usa una cuenta propia";
-        signed_out(tool, command) = "falta iniciar sesión en {tool} para Stardust. Se hace una vez y con su propio programa, en una terminal: `{command}`";
+        signed_out(tool, command) = "inicia sesión en {tool}: `{command}`";
         opencode_signed_out = "falta iniciar sesión en OpenCode: `opencode auth login`";
         opencode_keys = "OpenCode usa las claves de API que le pongas con `opencode auth login`";
         session_expired(tool) = "la sesión de {tool} falta o ha caducado: vuelve a iniciarla desde Stardust, en el menú de agentes";

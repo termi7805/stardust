@@ -120,7 +120,6 @@ fn problem(problem: &Problem) -> String {
         Problem::NoSessions { tool } => t!(problem.no_sessions, tool = tool.label()),
         Problem::TooManySessions => t!(problem.too_many_sessions).into(),
         Problem::TooManyArchived => t!(problem.too_many_archived).into(),
-        Problem::Paused => t!(problem.paused).into(),
         Problem::NoMemory { free, needed } => t!(problem.no_memory, free = free, needed = needed),
         Problem::AgentClosing => t!(problem.agent_closing).into(),
         Problem::AgentStarting => t!(problem.agent_starting).into(),

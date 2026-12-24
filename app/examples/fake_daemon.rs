@@ -201,11 +201,6 @@ impl State {
                 self.jobs.remove(ix);
                 self.broadcast(&ServerMessage::Discarded { job });
             }
-            Command::SetRunning { running } => {
-                self.system.running = running;
-                let system = self.system;
-                self.broadcast(&ServerMessage::System { system });
-            }
             Command::Directive { job, node, text } => {
                 let ix = position(&self.jobs, job)?;
                 let target = self.jobs[ix].node_mut(&node).map_err(|e| e.to_string())?;
@@ -346,13 +341,7 @@ impl State {
         let mut state = Self {
             jobs: vec![],
             events: vec![],
-            system: System {
-                running: true,
-                running_nodes: 1,
-                max_running: 3,
-                available_mb: 3174,
-                total_mb: 7782,
-            },
+            system: System { running_nodes: 1, max_running: 3, available_mb: 3174, total_mb: 7782 },
             clients: vec![],
             truncated: false,
         };

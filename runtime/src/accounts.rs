@@ -143,20 +143,12 @@ pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
     };
     ensure!(
         layout.sessions.iter().any(used),
-        Problem::SignedOut {
-            tool: backend,
-            command: format!("{} login {}", command().display(), name(backend))
-        }
+        Problem::SignedOut { tool: backend, command: format!("stardust login {}", name(backend)) }
     );
     let source = folder.join(layout.mounted);
     prepare(&source, layout)?;
     let Layout { target, own, fixed, .. } = layout;
     Ok(Account::Session(Mount { source, target, own, fixed }))
-}
-
-fn command() -> PathBuf {
-    let beside = std::env::current_exe().ok().map(|exe| exe.with_file_name("stardust"));
-    beside.filter(|path| path.is_file()).unwrap_or_else(|| "stardust".into())
 }
 
 pub fn name(backend: Backend) -> &'static str {
@@ -325,7 +317,7 @@ mod tests {
             (Backend::Antigravity, "HOME", ".gemini/antigravity-cli/antigravity-oauth-token"),
         ] {
             let error = said(open(&tools, backend).err().unwrap());
-            assert!(error.contains(&format!("login {}`", name(backend))), "{error}");
+            assert!(error.ends_with(&format!(": `stardust login {}`", name(backend))), "{error}");
             let login = login(&tools, backend, &[]).unwrap();
             let home = login.get_envs().find(|(k, _)| *k == variable).unwrap().1.unwrap();
             assert!(Path::new(home).starts_with(dir.path()));

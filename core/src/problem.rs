@@ -193,7 +193,6 @@ pub enum Problem {
     NoSessions { tool: Backend },
     TooManySessions,
     TooManyArchived,
-    Paused,
     NoMemory { free: u64, needed: u64 },
     AgentClosing,
     AgentStarting,

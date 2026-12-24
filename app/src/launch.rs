@@ -1,8 +1,12 @@
 use std::{
     env,
-    fs::File,
+    ffi::OsStr,
+    fs::{self, File},
     io,
-    os::unix::{fs::FileExt, process::CommandExt},
+    os::unix::{
+        fs::{FileExt, PermissionsExt, symlink},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
@@ -101,6 +105,27 @@ pub fn account(order: &'static str, tool: &'static str) -> Result<(), Live> {
     Err(live!(launch.no_terminal))
 }
 
+pub fn on_path() -> bool {
+    env::var_os("PATH").is_some_and(|dirs| found("stardust", &dirs))
+}
+
+fn found(name: &str, dirs: &OsStr) -> bool {
+    env::split_paths(dirs).any(|dir| {
+        let file = dir.join(name).metadata();
+        file.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+pub fn add_to_path() -> Result<(), Live> {
+    let cannot = |e: io::Error| live!(launch.cannot_link, error = e);
+    let stardust = beside("stardust")?;
+    let bin = env::home_dir().ok_or_else(|| cannot(io::ErrorKind::NotFound.into()))?;
+    let bin = bin.join(".local/bin");
+    fs::create_dir_all(&bin).map_err(cannot)?;
+    symlink(stardust, bin.join("stardust")).map_err(cannot)?;
+    if on_path() { Ok(()) } else { Err(live!(launch.linked_outside)) }
+}
+
 fn daemon_path() -> Result<PathBuf, Live> {
     beside("stardustd")
 }
@@ -116,6 +141,21 @@ mod tests {
     use std::os::fd::AsRawFd;
 
     use super::*;
+
+    #[test]
+    fn only_a_runnable_program_counts_as_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = env::join_paths([Path::new("/no-existe"), dir.path()]).unwrap();
+        let program = dir.path().join("programa");
+        assert!(!found("stardust", &dirs));
+        fs::write(&program, "").unwrap();
+        symlink(&program, dir.path().join("stardust")).unwrap();
+        assert!(!found("stardust", &dirs));
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(found("stardust", &dirs));
+        fs::remove_file(&program).unwrap();
+        assert!(!found("stardust", &dirs));
+    }
 
     #[test]
     fn the_daemon_inherits_neither_files_nor_secrets() {

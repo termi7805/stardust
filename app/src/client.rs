@@ -296,7 +296,7 @@ mod tests {
     use super::*;
 
     const SYSTEM: System =
-        System { running: true, running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
+        System { running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
 
     fn socket() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -359,7 +359,7 @@ mod tests {
             Incoming::Message(ServerMessage::System { system: SYSTEM })
         ));
 
-        link.send(7, Command::SetRunning { running: false }).unwrap();
+        link.send(7, Command::Subscribe).unwrap();
         let request = receive(&mut reader);
         assert_eq!(request.id, 7);
         send(&mut stream, &ServerMessage::Reply { id: 7, result: Ok(Reply::Done) });

@@ -34,6 +34,7 @@ pub struct Settings {
     pub recent: Vec<String>,
     pub engine: Engine,
     pub window: Frame,
+    pub path_notice_closed: bool,
 }
 
 fn path() -> Option<PathBuf> {

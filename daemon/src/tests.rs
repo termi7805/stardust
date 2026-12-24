@@ -897,22 +897,17 @@ fn restart_recovers_state() {
         let mut c = d.client().await;
         c.call(Command::Create { spec: d.spec() }).await.unwrap();
         c.until_node("work", NodeStatus::Running).await;
-        c.call(Command::SetRunning { running: false }).await.unwrap();
         d.restart().await;
 
         let mut c = d.client().await;
-        let Ok(Reply::State { jobs, events, system, .. }) = c.call(Command::Subscribe).await else {
+        let Ok(Reply::State { jobs, events, .. }) = c.call(Command::Subscribe).await else {
             panic!()
         };
-        assert!(!system.running, "la pausa sobrevive al reinicio");
         assert_eq!(node(&jobs[0], "plan").status, NodeStatus::Verified);
         assert_eq!(node(&jobs[0], "work").status, NodeStatus::Failed);
         assert!(events.windows(2).all(|w| w[1].seq == w[0].seq + 1), "sin huecos");
         d.fake.hold.borrow_mut().clear();
         c.call(retry("work")).await.unwrap();
-        sleep(Duration::from_millis(50)).await;
-        assert_eq!(node(&c.job().await, "work").status, NodeStatus::Queued, "en pausa");
-        c.call(Command::SetRunning { running: true }).await.unwrap();
         c.until_status(JobStatus::Checkpoint).await;
         c.call(Command::Create { spec: d.spec() }).await.unwrap();
         assert!(d.dir.path().join("data/worktrees/wf-1").exists());
@@ -2010,7 +2005,7 @@ async fn a_session_can_start_from_another_branch() {
 }
 
 #[tokio::test]
-async fn sessions_share_memory_and_obey_the_pause() {
+async fn sessions_share_memory() {
     LocalSet::new()
         .run_until(async {
             let daemon = Daemon::new(Fake::default()).await;
@@ -2026,14 +2021,8 @@ async fn sessions_share_memory_and_obey_the_pause() {
             let error = client.call(open()).await.unwrap_err();
             assert!(error.contains("no hay memoria"), "{error}");
             daemon.fake.memory_mb.set(0);
-
-            client.call(Command::SetRunning { running: false }).await.unwrap();
-            let error = client.call(open()).await.unwrap_err();
-            assert!(error.contains("en pausa"), "{error}");
             client.call(Command::Interrupt { session: first }).await.unwrap();
             client.turn(first).await;
-            assert!(client.call(say(first, "sigue")).await.unwrap_err().contains("en pausa"));
-            client.call(Command::SetRunning { running: true }).await.unwrap();
             client.call(say(first, "sigue")).await.unwrap();
             client.turn(first).await;
             assert_eq!(client.sessions().await.len(), 1);

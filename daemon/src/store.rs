@@ -60,7 +60,6 @@ pub struct Saved {
     pub worktrees: Vec<Worktree>,
     pub projects: Vec<Project>,
     pub events: Vec<Event>,
-    pub running: bool,
     pub next_job: u32,
     pub next_session: u32,
     pub next_worktree: u32,
@@ -92,7 +91,6 @@ impl Store {
         records: impl Iterator<Item = &'a Record>,
         discarded: &[JobId],
         events: &[Event],
-        running: bool,
     ) -> Result<()> {
         let tx = self.db.transaction()?;
         for r in records {
@@ -114,11 +112,6 @@ impl Store {
         if let Some(last) = events.last() {
             let oldest = last.seq.saturating_sub(MAX_EVENTS) as i64;
             tx.prepare_cached("DELETE FROM events WHERE seq <= ?")?.execute([oldest])?;
-        }
-        if running {
-            tx.execute("DELETE FROM settings WHERE key = 'paused'", [])?;
-        } else {
-            tx.execute("INSERT OR REPLACE INTO settings VALUES ('paused', '1')", [])?;
         }
         Ok(tx.commit()?)
     }
@@ -333,7 +326,6 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
               UNION ALL SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_worktree')",
     )?;
     let next_event = next("SELECT 1 + coalesce(max(seq), 0) FROM events")?;
-    let paused = next("SELECT count(*) FROM settings WHERE key = 'paused'")? > 0;
     tx.pragma_update(None, "user_version", SCHEMA)?;
     tx.commit()?;
     let saved = Saved {
@@ -342,7 +334,6 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
         worktrees,
         projects,
         events,
-        running: !paused,
         next_job: next_job as u32,
         next_session: next_session as u32,
         next_worktree: next_worktree as u32,
@@ -426,10 +417,10 @@ mod tests {
             notice: stardust_core::Notice::Finished,
         };
         let events: Vec<_> = (1..=MAX_EVENTS + 10).map(event).collect();
-        open(dir.path()).0.save(std::iter::empty(), &[], &events, false).unwrap();
+        open(dir.path()).0.save(std::iter::empty(), &[], &events).unwrap();
         let saved = open(dir.path()).1;
         assert_eq!((saved.events.len() as u64, saved.events[0].seq), (MAX_EVENTS, 11));
-        assert_eq!((saved.running, saved.next_event), (false, MAX_EVENTS + 11));
+        assert_eq!(saved.next_event, MAX_EVENTS + 11);
     }
 
     const V1: &str = r#"{"workflow":{"id":4,"spec":{"name":"Demo","repo":"/r","base_branch":"main","edges":[{"from":"plan","to":"gate","label":""}]},"nodes":[{"id":"plan","name":"Planner","role":"planner","kind":{"type":"agent","prompt":"x","model":"sonnet"},"status":"verified","attempt":1,"started_at":1,"ended_at":2,"steps":[],"tokens":0,"cost_usd":0.0,"diff":{"files":0,"added":0,"removed":0},"commit":"c1","summary":"","error":"detenido por ti","log_lines":3,"directives":[]},{"id":"gate","name":"Gate","role":"gate","kind":{"type":"gate"},"status":"checkpoint","attempt":1,"started_at":1,"ended_at":null,"steps":[],"tokens":0,"cost_usd":0.0,"diff":{"files":0,"added":0,"removed":0},"commit":"c1","summary":"","error":null,"log_lines":0,"directives":[]}],"created_at":0},"base":"b","node_bases":{"plan":"b"}}"#;

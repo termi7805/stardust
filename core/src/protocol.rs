@@ -8,7 +8,7 @@ use crate::{
     WorktreeId,
 };
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -32,7 +32,6 @@ pub enum Command {
     Retry { job: JobId, node: NodeId },
     Cancel { job: JobId },
     Discard { job: JobId },
-    SetRunning { running: bool },
     Directive { job: JobId, node: NodeId, text: String },
     Answer { job: JobId, node: NodeId, text: String },
     Backends,
@@ -143,7 +142,6 @@ pub enum CloneStage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct System {
-    pub running: bool,
     pub running_nodes: u32,
     pub max_running: u32,
     pub available_mb: u64,

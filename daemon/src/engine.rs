@@ -134,7 +134,6 @@ pub struct Engine<B> {
     next_job: u32,
     next_event: u64,
     recent: VecDeque<Event>,
-    running: bool,
     stopping: bool,
 
     runs: HashMap<Key, Run>,
@@ -172,7 +171,6 @@ impl<B: Backend> Engine<B> {
             worktrees,
             projects,
             events,
-            running,
             next_job,
             next_session,
             next_worktree,
@@ -203,7 +201,6 @@ impl<B: Backend> Engine<B> {
             next_job,
             next_event,
             recent: events.into(),
-            running,
             stopping: false,
             runs: HashMap::new(),
             delivering: HashSet::new(),
@@ -429,15 +426,6 @@ impl<B: Backend> Engine<B> {
             Command::Retry { job, node } => self.retry(job, node),
             Command::Cancel { job } => self.cancel(job),
             Command::Directive { job, node, text } => self.directive(job, node, text),
-            Command::SetRunning { running } => {
-                if self.running != running {
-                    self.running = running;
-                    let notice = if running { Notice::Running } else { Notice::Paused };
-                    self.event(Subject::System, EventKind::System, notice);
-                    self.urgent = true;
-                }
-                Ok(())
-            }
             Command::Shutdown => {
                 self.stopping = true;
                 Ok(())
@@ -872,7 +860,7 @@ impl<B: Backend> Engine<B> {
 
     fn schedule(&mut self) {
         self.waiting_memory = false;
-        if !self.running || self.stopping {
+        if self.stopping {
             return;
         }
         let mut active = self.running_agents().count();
@@ -1270,7 +1258,7 @@ impl<B: Backend> Engine<B> {
         }
         let records = self.unsaved.iter().filter_map(|id| self.records.get(id));
         let discards = &self.unsaved_discards;
-        match self.store.save(records, discards, &self.unsaved_events, self.running) {
+        match self.store.save(records, discards, &self.unsaved_events) {
             Ok(()) => {
                 self.unsaved.clear();
                 self.unsaved_discards.clear();
@@ -1317,7 +1305,6 @@ impl<B: Backend> Engine<B> {
             .filter(|n| n.status == NodeStatus::Running && n.spec.kind != NodeKind::Gate)
             .count();
         System {
-            running: self.running,
             running_nodes: running_nodes as u32,
             max_running: self.config.max_running as u32,
             available_mb: memory.available_mb,

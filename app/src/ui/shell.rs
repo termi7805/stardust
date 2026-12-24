@@ -356,20 +356,12 @@ impl TopBar {
 impl Render for TopBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
-        let online = model.online();
-        let running = model.system.is_some_and(|s| s.running);
-        let (run_icon, run_color, run_label) = if running {
-            ("pause", COLOR_TEXT_MUTED, t!(job.running))
-        } else {
-            ("play", COLOR_SEMANTIC_CHECKPOINT, t!(service.paused))
-        };
         let (color, connection) = match model.status {
             Status::Online => (COLOR_SEMANTIC_VERIFIED, t!(service.online)),
             Status::Connecting => (COLOR_SEMANTIC_CHECKPOINT, t!(service.connecting_short)),
             Status::Outdated => (COLOR_SEMANTIC_CHECKPOINT, t!(service.needs_restart)),
             Status::Offline(_) => (COLOR_SEMANTIC_FAULT, t!(service.offline)),
         };
-        let toggle = self.model.clone();
         div()
             .size_full()
             .px_4()
@@ -394,13 +386,6 @@ impl Render for TopBar {
                             window.dispatch_action(Box::new(OpenPalette), cx)
                         }),
                 ),
-            )
-            .child(
-                button("running", "", Look::Soft, online)
-                    .aria_label(if running { t!(nav.pause) } else { t!(nav.resume) })
-                    .child(glyph(run_icon, 15., run_color))
-                    .child(run_label)
-                    .on_click(move |_, _, cx| act(&toggle, cx, Model::toggle_running)),
             )
             .child(
                 div()

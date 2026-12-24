@@ -76,8 +76,6 @@ async fn run(args: &[&str]) -> Result<()> {
         }
         ["retry", wf, node] => Command::Retry { job: job(wf)?, node: node_id(node)? },
         ["cancel", wf] => Command::Cancel { job: job(wf)? },
-        ["pause"] => Command::SetRunning { running: false },
-        ["resume"] => Command::SetRunning { running: true },
         ["shutdown"] => {
             Client::open().await?.0.request(Command::Shutdown).await?;
             return print_line(t!(cli.done));
@@ -417,10 +415,8 @@ impl Client {
 
 async fn list() -> Result<()> {
     let (jobs, _, system) = Client::connect().await?.state().await?;
-    let state = if system.running { t!(cli_list.running) } else { t!(cli_list.paused) };
     let mut out = t!(
         cli_list.summary,
-        state = state,
         running = system.running_nodes,
         max = system.max_running,
         free = system.available_mb,
