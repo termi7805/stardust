@@ -249,20 +249,14 @@ fn meminfo_is_parsed() {
 fn repositories_do_not_block_each_other() {
     let dir = tempfile::tempdir().unwrap();
     let path = |p: &str| dir.path().join(p);
-    let git = |args: &[&str]| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
-        cmd.args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"]).arg(dir.path()).args(args);
-        assert!(cmd.output().unwrap().status.success(), "{args:?}");
-    };
-    git(&["init", "-q", "a"]);
-    git(&["init", "-q", "b"]);
-    git(&["-C", "a", "commit", "-q", "--allow-empty", "-m", "x"]);
-    git(&["-C", "a", "worktree", "add", "-q", "../w"]);
-    git(&["clone", "-q", "--bare", "a", "bare"]);
-    for sub in ["a/x/y", "w/x"] {
+    // Sin lanzar git: su `fork` heredaría un instante los bloqueos de otras pruebas.
+    let linked = "a/.git/worktrees/w";
+    for sub in ["a/x/y", linked, "b/.git", "w/x", "bare/objects"] {
         fs::create_dir_all(path(sub)).unwrap();
     }
+    fs::write(path(linked).join("commondir"), "../..\n").unwrap();
+    fs::write(path("w/.git"), format!("gitdir: {}\n", path(linked).display())).unwrap();
+    fs::write(path("bare/HEAD"), "ref: refs/heads/main\n").unwrap();
     std::os::unix::fs::symlink(path("a/x"), path("link")).unwrap();
     let backend = RealBackend::default();
     let lock = |p: &str| backend.lock(&Target { repo: path(p), base: "main".into() });

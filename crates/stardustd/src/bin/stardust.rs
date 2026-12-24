@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn discarding_says_what_is_lost() {
         let spec = Job {
-            name: "Uno\x1b".into(),
+            name: "Uno".into(),
             repo: "/".into(),
             base_branch: "main".into(),
             task: "t".into(),
@@ -699,9 +699,9 @@ mod tests {
         for part in ["en marcha: contexto", "stardust/wf-3/*", "no se ha entregado"] {
             assert!(text.contains(part), "{part}: {text}");
         }
-        assert!(!text.contains('\x1b'));
-        wf.delivered = Some("abc".into());
-        assert!(discard_summary(&wf).contains("no se toca: abc"));
+        wf.delivered = Some("abc\x1b".into());
+        let text = discard_summary(&wf);
+        assert!(text.contains("no se toca: abc") && !text.contains('\x1b'));
     }
 
     #[test]
