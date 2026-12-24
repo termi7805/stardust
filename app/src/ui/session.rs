@@ -12,7 +12,7 @@ use stardust_core::{
 use stardust_texts::t;
 
 use super::{
-    NewSession, act,
+    NewSession, accounts, act,
     input::{Hint, TextInput},
     shell::center_width,
     watch,
@@ -21,7 +21,7 @@ use super::{
 use crate::{
     diff::{DiffText, LineKind},
     model::{Changes, Model, Shown, github_url},
-    text::{self, LINE_CHARS, Live, clean, explain, told},
+    text::{self, LINE_CHARS, Live, clean, told},
     theme::*,
 };
 
@@ -629,7 +629,7 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
                     .into_any_element(),
             })
         }
-        Entry::Problem { failure } => body.child(fault(&explain(failure))),
+        Entry::Problem { failure } => body.child(accounts::failed(failure)),
     };
     let row = div().w_full().flex().justify_center().px_6();
     row.when(!follows_step, |d| d.pt_2())

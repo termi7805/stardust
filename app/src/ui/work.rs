@@ -5,7 +5,7 @@ use stardust_core::{Attention, AttentionKind, Job, Node, NodeStatus, Session};
 use stardust_texts::t;
 
 use super::{
-    NewSession, act,
+    NewSession, accounts, act,
     answer::Answers,
     discard::{discard_button, discard_confirmation},
     phases::*,
@@ -123,6 +123,8 @@ impl Work {
             buttons.clear();
         } else if attention.kind == AttentionKind::Repair {
             buttons.insert(0, discard_button(&self.model, wf, cx));
+            let ask = node.error.as_ref().and_then(accounts::sign_in);
+            buttons.extend(ask.map(IntoElement::into_any_element));
         }
         let form = self.answers.form(&key, &self.model, cx);
         panel()

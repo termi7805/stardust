@@ -365,6 +365,7 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     sign_in {
+        ask(tool) = "Sign in to {tool} to continue";
         needed = "Sign in once so its agents can work in Stardust.";
         title(tool) = "Sign in to {tool}";
         preparing = "Getting the sign-in ready…";

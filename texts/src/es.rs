@@ -365,6 +365,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     sign_in {
+        ask(tool) = "Inicia sesión en {tool} para continuar";
         needed = "Inicia sesión una vez para que sus agentes trabajen en Stardust.";
         title(tool) = "Iniciar sesión en {tool}";
         preparing = "Preparando el inicio de sesión…";

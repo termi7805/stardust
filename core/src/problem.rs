@@ -59,7 +59,14 @@ impl Failure {
     }
 
     pub fn needs_sign_in(&self) -> bool {
-        self.has(|p| matches!(p, Problem::SignedOut { .. } | Problem::SessionExpired { .. }))
+        self.signed_out().is_some()
+    }
+
+    pub fn signed_out(&self) -> Option<Backend> {
+        self.0.iter().find_map(|p| match p {
+            Problem::SignedOut { tool, .. } | Problem::SessionExpired { tool } => Some(*tool),
+            _ => None,
+        })
     }
 }
 

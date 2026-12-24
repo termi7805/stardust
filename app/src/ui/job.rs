@@ -6,7 +6,7 @@ use stardust_core::{Attention, AttentionKind, Job, JobId, Node, NodeKind, NodeSt
 use stardust_texts::t;
 
 use super::{
-    act,
+    accounts, act,
     answer::Answers,
     dag::Dag,
     diff_view::DiffView,
@@ -309,7 +309,7 @@ impl JobView {
         let asking = form.is_some();
         let block = || div().flex().flex_col().gap_1p5();
         let stopped = stopped(node);
-        let error = node.error.as_ref().filter(|_| !asking && !stopped).map(explain);
+        let error = node.error.as_ref().filter(|_| !asking && !stopped);
         let rejected = rejected(node);
         let running = node.status == NodeStatus::Running;
         let result = if running { t!(job_view.now) } else { t!(job_view.result) };
@@ -364,14 +364,15 @@ impl JobView {
                     } else {
                         t!(job_view.what_failed)
                     }))
-                    .child(
-                        boxed()
+                    .child(match e.needs_sign_in() {
+                        true => accounts::failed(e),
+                        false => boxed()
                             .bg(fade(COLOR_SEMANTIC_FAULT, 0.08))
                             .text_size(SMALL)
                             .font_family(mono())
                             .text_color(COLOR_SEMANTIC_FAULT)
-                            .child(e),
-                    )
+                            .child(explain(e)),
+                    })
             }))
             .when(stopped, |d| {
                 d.child(

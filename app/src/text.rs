@@ -21,7 +21,7 @@ impl Live {
 
 impl From<Failure> for Live {
     fn from(failure: Failure) -> Self {
-        Self::new(move || clean(&stardust_texts::failure(&failure), LINE_CHARS))
+        Self::new(move || clean(&worded(&failure), LINE_CHARS))
     }
 }
 
@@ -64,8 +64,15 @@ macro_rules! live {
 }
 pub(crate) use live;
 
+fn worded(failure: &Failure) -> String {
+    match failure.signed_out() {
+        Some(tool) => t!(sign_in.ask, tool = tool.label()),
+        None => stardust_texts::failure(failure),
+    }
+}
+
 pub fn explain(failure: &Failure) -> String {
-    clean_block(&stardust_texts::failure(failure), BLOCK_CHARS)
+    clean_block(&worded(failure), BLOCK_CHARS)
 }
 
 pub fn told(notice: &Notice) -> String {

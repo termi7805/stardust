@@ -1,14 +1,16 @@
 use std::time::Duration;
 
-use gpui::{App, AsyncApp, Entity};
-use stardust_core::Backend;
+use gpui::{App, AsyncApp, Div, Entity, Stateful, prelude::*};
+use stardust_core::{Backend, Failure};
+use stardust_texts::t;
 
-use super::act;
+use super::{OpenSignIn, act, widgets::*};
 use crate::{
     launch,
     model::Model,
     sign_in::{Output, Process},
-    text::live,
+    text::{explain, live},
+    theme::*,
 };
 
 const LOGOUT_LIMIT: Duration = Duration::from_secs(30);
@@ -20,6 +22,19 @@ pub fn tool(backend: Backend) -> Option<&'static str> {
         Backend::Antigravity => Some("agy"),
         Backend::Opencode => None,
     }
+}
+
+pub fn sign_in(failure: &Failure) -> Option<Stateful<Div>> {
+    let backend = failure.signed_out().filter(|backend| tool(*backend).is_some())?;
+    Some(
+        button("sign-in", t!(account.login), Look::Solid(COLOR_ACCENT_CERENKOV), true).on_click(
+            move |_, window, cx| window.dispatch_action(Box::new(OpenSignIn(backend)), cx),
+        ),
+    )
+}
+
+pub fn failed(failure: &Failure) -> Div {
+    fault(&explain(failure)).children(sign_in(failure))
 }
 
 pub async fn settled(
