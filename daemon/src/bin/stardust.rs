@@ -1,16 +1,16 @@
 //! Cliente de terminal de `stardustd`.
 
 use std::{
-    io::{self, BufRead, ErrorKind, Write},
+    io::{self, BufRead, ErrorKind, IsTerminal, Write},
     path::PathBuf,
     process::Stdio,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use stardust_core::{
-    AttentionKind, Backend, Delivery, Engine, Engines, Event, EventKind, Job, Node, NodeId,
-    NodeKind, NodeStatus, Workflow, WorkflowId, WorkflowStatus,
-    protocol::{self, Command, Reply, Request, ServerMessage},
+    AttentionKind, Backend, Delivery, Engine, Engines, Event, EventKind, GithubRepo, Job, Node,
+    NodeId, NodeKind, NodeStatus, Workflow, WorkflowId, WorkflowStatus,
+    protocol::{self, CloneStage, Command, Reply, Request, ServerMessage},
 };
 use stardust_runtime::{Tools, accounts};
 use stardustd::{
@@ -44,6 +44,8 @@ Uso: stardust <orden>
   discard WF [--yes]                 olvida el workflow y borra su trabajo sin entregar
   log WF NODO
   diff WF NODO
+  clone REPO [CARPETA] [--name N]    clona de GitHub (dueño/repo o su dirección) y crea
+                                     el proyecto; por defecto, en ./repo
   backends                           herramientas de agente disponibles
   login claude|codex|agy [opciones]  inicia sesión con el programa oficial; las opciones son
                                      las suyas (con --api-key, usa una clave de API)
@@ -91,6 +93,7 @@ async fn run(args: &[&str]) -> Result<()> {
             Command::Create { spec: serde_json::from_slice(&json).context("spec no válido")? }
         }
         ["run", flags @ ..] => return run_job(Flags::parse(flags)?).await,
+        ["clone", repo, rest @ ..] => return clone(clone_command(repo, rest)?).await,
         ["backends"] => return backends().await,
         ["login", tool, extra @ ..] => return login(account(tool)?, extra),
         ["logout", tool] => {
@@ -295,6 +298,73 @@ fn issue_task(title: &str, url: &str, body: &str) -> String {
         visible_line(url),
         visible(&body.replace("\r\n", "\n"))
     )
+}
+
+fn clone_command(source: &str, args: &[&str]) -> Result<Command> {
+    let (folder, name) = match args {
+        [] => (None, None),
+        ["--name", name] => (None, Some(*name)),
+        [folder] => (Some(*folder), None),
+        [folder, "--name", name] | ["--name", name, folder] => (Some(*folder), Some(*name)),
+        _ => bail!("uso: stardust clone REPO [CARPETA] [--name N]"),
+    };
+    ensure!(!folder.is_some_and(|f| f.starts_with('-')), "opción desconocida");
+    let repo = GithubRepo::parse(source).map_err(|e| anyhow!(e))?;
+    let dest = std::path::absolute(folder.unwrap_or(&repo.name))?;
+    let name = name.unwrap_or(&repo.name).to_owned();
+    Ok(Command::CloneProject { name, source: source.into(), dest })
+}
+
+/// Con Ctrl-C se cancela también en el daemon, que lo borra todo antes de contestar.
+async fn clone(command: Command) -> Result<()> {
+    let Command::CloneProject { dest, .. } = &command else { bail!("orden inesperada") };
+    let dest = dest.clone();
+    let mut client = Client::connect().await?;
+    client.state().await?;
+    let Client { mut reader, mut writer } = client;
+    let line = |id, command| -> Result<Vec<u8>> {
+        let mut line = serde_json::to_vec(&Request { id, command })?;
+        line.push(b'\n');
+        Ok(line)
+    };
+    writer.write_all(&line(2, command)?).await?;
+    let mut cancelled = false;
+    let show = io::stderr().is_terminal();
+    let result = loop {
+        let message = read_line(&mut reader);
+        tokio::pin!(message);
+        let message = loop {
+            tokio::select! {
+                message = &mut message => break message?.context("stardustd cerró la conexión")?,
+                _ = tokio::signal::ctrl_c(), if !cancelled => {
+                    cancelled = true;
+                    let cancel = Command::CancelClone { dest: dest.clone() };
+                    writer.write_all(&line(3, cancel)?).await?;
+                }
+            }
+        };
+        match serde_json::from_slice(&message)? {
+            ServerMessage::Cloning { dest: other, stage, percent } if show && other == dest => {
+                let stage = match stage {
+                    CloneStage::Downloading => "descargando",
+                    CloneStage::Unpacking => "desempaquetando",
+                    CloneStage::Writing => "escribiendo archivos",
+                };
+                eprint!("\r\x1b[K{stage}… {percent} %");
+            }
+            ServerMessage::Reply { id: 2, result } => break result,
+            _ => {}
+        }
+    };
+    if show {
+        eprint!("\r\x1b[K");
+    }
+    match result.map_err(|e| anyhow!(e))? {
+        Reply::ProjectCreated { project } => {
+            print(&format!("{project} en {}\n", visible_line(&dest.display().to_string())))
+        }
+        _ => bail!("respuesta inesperada"),
+    }
 }
 
 async fn backends() -> Result<()> {
@@ -697,6 +767,23 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
         assert!(Flags::parse(&base[2..]).is_err());
+    }
+
+    #[test]
+    fn a_clone_goes_to_a_folder_named_after_the_repository() {
+        let parse = |args: &[&str]| match clone_command("ana/x", args) {
+            Ok(Command::CloneProject { name, dest, .. }) => Some((name, dest)),
+            _ => None,
+        };
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(parse(&[]), Some(("x".into(), here.join("x"))));
+        let expected = Some(("N".into(), PathBuf::from("/a/b")));
+        assert_eq!(parse(&["/a/b", "--name", "N"]), expected);
+        assert_eq!(parse(&["--name", "N", "/a/b"]), expected);
+        for bad in [&["--nope"][..], &["a", "b"], &["a", "b", "c", "d"]] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
+        assert!(clone_command("https://gitlab.com/ana/x", &[]).is_err());
     }
 
     #[test]

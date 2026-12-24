@@ -14,9 +14,11 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
     AttentionKind, Backend as Tool, Conversation, Delivery, DiffStat, EdgeSpec, Engine, Engines,
-    Entry, EventKind, FixLoop, Job, Node, NodeKind, NodeSpec, NodeStatus, Place, Role, Session,
-    SessionId, SessionStatus, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
-    protocol::{self, BackendInfo, Branch, Command, ModelInfo, Reply, Request, ServerMessage},
+    Entry, EventKind, FixLoop, GithubRepo, Job, Node, NodeKind, NodeSpec, NodeStatus, Place, Role,
+    Session, SessionId, SessionStatus, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
+    protocol::{
+        self, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, Request, ServerMessage,
+    },
 };
 use stardust_runtime::{
     git::{Committed, Worktree},
@@ -81,6 +83,7 @@ struct Fake {
     backend_checks: Cell<u32>,
     model_reads: Cell<u32>,
     github_hangs: Cell<bool>,
+    cloned: RefCell<Vec<String>>,
     /// Lo que ha recibido cada agente de una sesión.
     said: RefCell<Vec<(String, String)>>,
     /// Con qué arranca cada agente: identificador y lo hablado.
@@ -363,6 +366,25 @@ impl Backend for Fake {
             pending::<()>().await;
         }
         Ok(Issue { title: format!("Issue {number}"), body: "x".repeat(100_000), url: "u".into() })
+    }
+
+    /// Deja un repositorio usable solo si el destino se llama «repo». Con `github_hangs` espera a
+    /// que la cancelen.
+    async fn clone_repo(
+        &self,
+        repo: &GithubRepo,
+        dest: &Path,
+        progress: &dyn Fn(CloneStage, u8),
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        progress(CloneStage::Downloading, 40);
+        self.cloned.borrow_mut().push(repo.url());
+        if self.github_hangs.get() {
+            cancel.cancelled().await;
+            bail!("clonación cancelada");
+        }
+        fs::create_dir_all(dest)?;
+        Ok(())
     }
 
     fn memory(&self) -> Memory {
@@ -1668,6 +1690,80 @@ async fn a_project_groups_sessions_and_outlives_them() {
             let again = client.call(create("Pagos", &repo)).await;
             let Ok(Reply::ProjectCreated { project: next }) = again else { panic!("{again:?}") };
             assert_ne!(next, project, "no repite el número");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_cloned_repository_becomes_a_project() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let clone = |source: &str, dest: &str| Command::CloneProject {
+                name: "Pagos".into(),
+                source: source.into(),
+                dest: daemon.dir.path().join(dest),
+            };
+            for bad in ["https://gitlab.com/ana/x", "--upload-pack=x/y", ""] {
+                assert!(client.call(clone(bad, "a/repo")).await.is_err(), "{bad}");
+            }
+            assert!(daemon.fake.cloned.borrow().is_empty());
+            client.sessions().await;
+            let created = client.call(clone("ana/x", "a/repo")).await;
+            let Ok(Reply::ProjectCreated { project }) = created else { panic!("{created:?}") };
+            assert_eq!(*daemon.fake.cloned.borrow(), ["https://github.com/ana/x.git"]);
+            let told = |m: &ServerMessage| {
+                matches!(m, ServerMessage::Cloning { percent: 40, dest, .. } if dest.ends_with("a/repo"))
+            };
+            assert!(client.seen.iter().any(told));
+            let known = |m: &ServerMessage| {
+                matches!(m, ServerMessage::Project { project: p } if p.id == project)
+            };
+            assert!(client.seen.iter().any(known));
+            // Ni se intenta: ya es de un proyecto.
+            let error = client.call(clone("ana/x", "a/repo")).await.unwrap_err();
+            assert!(error.contains("«Pagos»"), "{error}");
+            assert_eq!(daemon.fake.cloned.borrow().len(), 1);
+            // Mismas comprobaciones que una carpeta existente; lo clonado se conserva.
+            let error = client.call(clone("ana/x", "sin-rama")).await.unwrap_err();
+            assert!(error.contains("se ha clonado en") && error.contains("no existe la rama"));
+            assert!(daemon.dir.path().join("sin-rama").exists());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_clone_does_not_block_and_can_be_cancelled() {
+    LocalSet::new()
+        .run_until(async {
+            let mut daemon = Daemon::new(Fake::default()).await;
+            daemon.fake.github_hangs.set(true);
+            let mut client = daemon.client().await;
+            let dest = daemon.dir.path().join("a/repo");
+            let clone = Command::CloneProject {
+                name: "Pagos".into(),
+                source: "ana/x".into(),
+                dest: dest.clone(),
+            };
+            let cancel = Command::CancelClone { dest };
+            assert!(client.call(cancel.clone()).await.is_err());
+            client.send(7, clone.clone()).await;
+            // El motor sigue atendiendo.
+            let error = client.call(clone.clone()).await.unwrap_err();
+            assert!(error.contains("ya se está clonando"), "{error}");
+            client.send(8, cancel).await;
+            let mut replies = [client.reply().await, client.reply().await];
+            replies.sort_by_key(|(id, _)| *id);
+            assert_eq!(replies[0].1.as_ref().unwrap_err(), "clonación cancelada");
+            assert!(replies[1].1.is_ok());
+
+            // Apagar también la detiene.
+            client.send(9, clone).await;
+            while daemon.fake.cloned.borrow().len() < 2 {
+                sleep(Duration::from_millis(5)).await;
+            }
+            timeout(Duration::from_secs(5), daemon.restart()).await.unwrap();
         })
         .await;
 }

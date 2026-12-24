@@ -12,7 +12,7 @@ use crate::{
     SessionId, Update, Workflow, WorkflowId, WorkflowSpec,
 };
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// Longitud máxima de una línea; quien reciba una mayor debe cerrar la conexión.
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Líneas de log por petición.
@@ -105,6 +105,18 @@ pub enum Command {
     CreateProject {
         name: String,
         repo: PathBuf,
+    },
+    /// Clona un repositorio de GitHub en `dest`, que no debe existir o estar vacía, y crea su
+    /// proyecto. Responde al acabar; mientras, avisa con [`ServerMessage::Cloning`].
+    CloneProject {
+        name: String,
+        /// Lo que entiende [`crate::GithubRepo::parse`].
+        source: String,
+        dest: PathBuf,
+    },
+    /// Detiene la clonación en `dest` y borra lo descargado. Quien la pidió recibe un error.
+    CancelClone {
+        dest: PathBuf,
     },
     RenameProject {
         project: ProjectId,
@@ -235,6 +247,15 @@ pub struct Branch {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloneStage {
+    Downloading,
+    Unpacking,
+    /// Escribe los archivos de la rama principal.
+    Writing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct System {
     pub running: bool,
     pub running_nodes: u32,
@@ -266,6 +287,12 @@ pub enum ServerMessage {
     },
     ProjectRemoved {
         project: ProjectId,
+    },
+    /// Cómo va una clonación en marcha.
+    Cloning {
+        dest: PathBuf,
+        stage: CloneStage,
+        percent: u8,
     },
     Session {
         session: Session,

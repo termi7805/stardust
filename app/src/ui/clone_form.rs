@@ -1,0 +1,257 @@
+//! Lo que hace falta para clonar un repositorio de GitHub, y cómo va mientras se clona.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Window, div, prelude::*, px,
+    relative,
+};
+use stardust_core::{GithubRepo, protocol::CloneStage};
+
+use super::{
+    Confirm, act,
+    input::{Changed, TextInput},
+    session_start::expand_home,
+    watch,
+    widgets::*,
+};
+use crate::{
+    model::{Changes, Cloning, Create, Model},
+    theme::*,
+};
+
+pub struct CloneForm {
+    model: Entity<Model>,
+    source: Entity<TextInput>,
+    dest: Entity<TextInput>,
+    name: Entity<TextInput>,
+    /// Destino y nombre propuestos: cambian con el repositorio mientras nadie los toque.
+    proposed: (String, String),
+    pub error: Option<String>,
+    /// Se enseña el progreso en vez de los campos.
+    working: bool,
+}
+
+impl CloneForm {
+    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        watch(&model, Changes::PROJECTS | Changes::STATUS, cx);
+        let source = cx.new(|cx| TextInput::new("dueño/repositorio, o su dirección", 1, cx));
+        cx.subscribe(&source, |this, _, _: &Changed, cx| this.propose(cx)).detach();
+        Self {
+            model,
+            source,
+            dest: cx.new(|cx| TextInput::new("~/proyectos/mi-repo", 1, cx)),
+            name: cx.new(|cx| TextInput::new("Si lo dejas vacío, el del repositorio", 1, cx)),
+            proposed: Default::default(),
+            error: None,
+            working: false,
+        }
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        for input in [&self.source, &self.dest, &self.name] {
+            input.update(cx, |input, cx| input.set_text("", cx));
+        }
+        self.proposed = Default::default();
+    }
+
+    fn propose(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        let repo = GithubRepo::parse(self.source.read(cx).text());
+        let next = repo.map_or_else(
+            |_| Default::default(),
+            |repo| {
+                let last = self.model.read(cx).projects.last().map(|p| p.repo.as_path());
+                (short_path(&home_for(last).join(&repo.name)), repo.name)
+            },
+        );
+        let fields =
+            [(&self.dest, &self.proposed.0, &next.0), (&self.name, &self.proposed.1, &next.1)];
+        for (input, old, new) in fields {
+            let text = input.read(cx).text();
+            if (text.is_empty() || text == old) && text != new {
+                input.update(cx, |input, cx| input.set_text(new.clone(), cx));
+            }
+        }
+        self.proposed = next;
+        cx.notify();
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let source = self.source.read(cx).text().trim().to_owned();
+        if source.is_empty() || !model.online() || model.creating == Create::Sending {
+            return;
+        }
+        self.error = None;
+        match GithubRepo::parse(&source) {
+            Err(e) => self.error = Some(e.into()),
+            Ok(repo) => {
+                let or = |input: &Entity<TextInput>, default: String| {
+                    let text = input.read(cx).text().trim();
+                    if text.is_empty() { default } else { text.to_owned() }
+                };
+                let name = or(&self.name, repo.name);
+                let dest = expand_home(&or(&self.dest, self.proposed.0.clone()));
+                if dest.is_absolute() {
+                    act(&self.model, cx, |m| m.clone_project(name, source, dest));
+                } else {
+                    self.error = Some("escribe la ruta completa, desde / o ~/".into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn fields(&self, cx: &mut Context<Self>) -> Div {
+        let model = self.model.read(cx);
+        let ready = model.online() && !self.source.read(cx).text().trim().is_empty();
+        column()
+            .child(field("Repositorio", &self.source))
+            .child(field("Carpeta de destino", &self.dest))
+            .child(field("Nombre", &self.name))
+            .children(self.error.as_deref().map(fault))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(muted().flex_1().min_w_0().text_size(SMALL).line_height(px(17.)).child(
+                        "Los privados usan tu sesión de git, SSH o gh. Stardust no pide ni guarda \
+                         contraseñas.",
+                    ))
+                    .child(
+                        button(
+                            "clone",
+                            "Clonar y crear",
+                            Look::Solid(COLOR_ACCENT_CERENKOV),
+                            ready,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                    ),
+            )
+    }
+
+    fn working(&self, cloning: &Cloning, cx: &App) -> Div {
+        let (stage, percent) = match cloning.progress {
+            _ if cloning.cancelling => ("Cancelando…", None),
+            None => ("Conectando con GitHub…", None),
+            Some((CloneStage::Downloading, n)) => ("Descargando…", Some(n)),
+            Some((CloneStage::Unpacking, n)) => ("Desempaquetando…", Some(n)),
+            Some((CloneStage::Writing, n)) => ("Escribiendo los archivos…", Some(n)),
+        };
+        let source = self.source.read(cx).text().trim();
+        let title = GithubRepo::parse(source).map_or_else(|_| String::new(), |r| r.to_string());
+        let (model, enabled) = (self.model.clone(), !cloning.cancelling);
+        column()
+            .child(
+                card()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(sign("branch", COLOR_ACCENT_CERENKOV))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(format!("Clonando {title}")),
+                                    )
+                                    .child(
+                                        muted()
+                                            .truncate()
+                                            .text_size(SMALL)
+                                            .child(short_path(&cloning.dest)),
+                                    ),
+                            )
+                            .child(
+                                button("cancel-clone", "Cancelar", Look::Soft, enabled).on_click(
+                                    move |_, _, cx| act(&model, cx, |m| m.cancel_clone()),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div().h(px(4.)).rounded_full().bg(veil(0.1)).overflow_hidden().child(
+                            div()
+                                .h_full()
+                                .w(relative(f32::from(percent.unwrap_or(0)) / 100.))
+                                .rounded_full()
+                                .bg(COLOR_ACCENT_CERENKOV),
+                        ),
+                    )
+                    .child(
+                        muted()
+                            .flex()
+                            .justify_between()
+                            .text_size(SMALL)
+                            .child(stage)
+                            .children(percent.map(|n| format!("{n} %"))),
+                    ),
+            )
+            .child(
+                muted()
+                    .text_size(SMALL)
+                    .child("Puedes seguir con otra cosa: te avisaremos al terminar."),
+            )
+    }
+}
+
+/// Junto al último proyecto, que suele ser donde la persona los guarda.
+fn home_for(last: Option<&Path>) -> PathBuf {
+    let beside = last.and_then(Path::parent).filter(|p| p.parent().is_some());
+    beside.map_or_else(|| expand_home("~/proyectos"), Path::to_owned)
+}
+
+/// Columna de un formulario de esta página.
+pub(super) fn column() -> Div {
+    div().w_full().flex().flex_col().gap_4()
+}
+
+pub(super) fn field(label: &'static str, input: &Entity<TextInput>) -> Div {
+    div().flex().flex_col().gap_1p5().child(heading(label)).child(input.clone())
+}
+
+impl Focusable for CloneForm {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.source.focus_handle(cx)
+    }
+}
+
+impl Render for CloneForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let working = self.model.read(cx).cloning.is_some();
+        if std::mem::replace(&mut self.working, working) && !working {
+            // El campo dejó de existir con el foco puesto: vuelve listo para corregirlo.
+            window.focus(&self.source.focus_handle(cx), cx);
+        }
+        let content = match &self.model.read(cx).cloning {
+            Some(cloning) => self.working(cloning, cx),
+            None => self.fields(cx),
+        };
+        div()
+            .w_full()
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.start(cx)))
+            .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clone_goes_next_to_the_last_project() {
+        assert_eq!(home_for(Some(Path::new("/datos/repos/x"))), Path::new("/datos/repos"));
+        assert!(home_for(None).ends_with("proyectos"));
+        assert!(home_for(Some(Path::new("/x"))).ends_with("proyectos"), "no en la raíz");
+    }
+}

@@ -3,6 +3,7 @@
 pub mod accounts;
 mod ask;
 pub mod backends;
+pub mod clone;
 mod engines;
 pub mod git;
 pub mod github;

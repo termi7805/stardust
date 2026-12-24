@@ -8,7 +8,7 @@ use super::*;
 const MAX_PROJECTS: usize = 200;
 const MAX_NAME_CHARS: usize = 80;
 
-fn project_name(name: &str) -> Result<String> {
+pub(super) fn project_name(name: &str) -> Result<String> {
     let name = visible_line(name.trim());
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         bail!("el nombre del proyecto debe tener entre 1 y {MAX_NAME_CHARS} caracteres");
@@ -38,12 +38,7 @@ impl<B: Backend> Engine<B> {
         repo: Result<PathBuf>,
     ) {
         let created = repo.and_then(|repo| {
-            if let Some(same) = self.projects.values().find(|p| p.repo == repo) {
-                bail!("esa carpeta ya es del proyecto «{}»", same.name);
-            }
-            if self.projects.len() >= MAX_PROJECTS {
-                bail!("hay demasiados proyectos: quita alguno");
-            }
+            self.ensure_new_project(&repo)?;
             let project = self.store.add_project(name, repo, now_ms())?;
             let id = project.id;
             self.projects.insert(id, project.clone());
@@ -51,6 +46,16 @@ impl<B: Backend> Engine<B> {
             Ok(Reply::ProjectCreated { project: id })
         });
         respond.send(created.map_err(|e| format!("{e:#}")));
+    }
+
+    pub(super) fn ensure_new_project(&self, repo: &Path) -> Result<()> {
+        if let Some(same) = self.projects.values().find(|p| p.repo == repo) {
+            bail!("esa carpeta ya es del proyecto «{}»", same.name);
+        }
+        if self.projects.len() >= MAX_PROJECTS {
+            bail!("hay demasiados proyectos: quita alguno");
+        }
+        Ok(())
     }
 
     pub(super) fn rename_project(&mut self, id: ProjectId, name: &str) -> Result<()> {

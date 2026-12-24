@@ -15,7 +15,10 @@ scripts/setup-toolchain.sh                      # Rust, dentro del repositorio
 scripts/cargo build --release -p stardustd -p stardust-app
 target/release/stardust-app                     # arranca el daemon si hace falta
 target/release/stardust backends                # agentes disponibles
+target/release/stardust clone dueño/repo        # clona de GitHub y crea el proyecto
 ```
+
+Un proyecto nuevo sale de una carpeta del equipo o de GitHub. Al clonar se usa la autenticación que ya tenga `git` (SSH, su gestor de credenciales o `gh auth login`); Stardust nunca pide un token. Los archivos de Git LFS quedan como punteros hasta ejecutar `git lfs pull`.
 
 Requiere `git`, `bwrap`, `pasta` (paquete `passt`), `iproute2`, `util-linux` y systemd de usuario; `gh` con sesión para issues y pull requests. Cada herramienta necesita su propia sesión para Stardust: se inicia desde el menú de agentes o con `stardust login claude|codex|agy`, y admite `--api-key`. Antes de usarlo con un repositorio importante, lee los [riesgos aceptados](./docs/security.md#riesgos-aceptados-en-el-prototipo). Decisiones de arquitectura: [`docs/adr`](./docs/adr).
 

@@ -1,4 +1,4 @@
-//! Un proyecto: su página con sus sesiones, y el formulario para crearlo o cambiarle el nombre.
+//! Un proyecto: su página con sus sesiones, y los formularios para crearlo o cambiarle el nombre.
 
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*, px,
@@ -7,6 +7,7 @@ use stardust_core::{Project, ProjectId, Session, SessionStatus};
 
 use super::{
     Confirm, NewSession, act,
+    clone_form::{CloneForm, column, field},
     input::TextInput,
     session_start::{expand_home, repo_error},
     watch,
@@ -20,6 +21,9 @@ use crate::{
 
 pub struct ProjectView {
     model: Entity<Model>,
+    /// De dónde sale el que se está creando: de GitHub o de una carpeta.
+    from_github: bool,
+    clone: Entity<CloneForm>,
     /// Carpeta y nombre del que se está creando.
     path: Entity<TextInput>,
     name: Entity<TextInput>,
@@ -42,10 +46,15 @@ impl ProjectView {
                     for input in [&this.path, &this.name] {
                         input.update(cx, |input, cx| input.set_text("", cx));
                     }
+                    this.clone.update(cx, |clone, cx| clone.clear(cx));
                     act(&model, cx, |m| m.creating = Create::Idle);
                 }
                 Create::Failed(e) => {
-                    this.error = Some(e);
+                    if this.from_github {
+                        this.clone.update(cx, |clone, _| clone.error = Some(e));
+                    } else {
+                        this.error = Some(e);
+                    }
                     act(&model, cx, |m| m.creating = Create::Idle);
                 }
                 Create::Idle | Create::Sending => {}
@@ -53,6 +62,8 @@ impl ProjectView {
         })
         .detach();
         Self {
+            from_github: false,
+            clone: cx.new(|cx| CloneForm::new(model.clone(), cx)),
             model,
             path: cx.new(|cx| TextInput::new("~/proyectos/mi-repo", 1, cx)),
             name: cx.new(|cx| TextInput::new("Si lo dejas vacío, el de la carpeta", 1, cx)),
@@ -63,8 +74,47 @@ impl ProjectView {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
-        window.focus(&self.path.focus_handle(cx), cx);
+        let field = match self.from_github {
+            true => self.clone.focus_handle(cx),
+            false => self.path.focus_handle(cx),
+        };
+        window.focus(&field, cx);
         cx.notify();
+    }
+
+    fn choose(&mut self, from_github: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Lo que se está creando sigue a la vista hasta que acabe.
+        if self.model.read(cx).creating != Create::Sending {
+            self.from_github = from_github;
+            self.focus(window, cx);
+        }
+    }
+
+    fn sources(&self, cx: &mut Context<Self>) -> Div {
+        let enabled = self.model.read(cx).creating != Create::Sending;
+        let source = |id, icon, label: &'static str, from_github: bool| {
+            let active = self.from_github == from_github;
+            let color = if active { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED };
+            button(id, "", Look::Ghost, enabled || active)
+                .aria_label(label)
+                .flex_1()
+                .when(active, |b| b.bg(veil(0.11)).text_color(COLOR_TEXT_PRIMARY))
+                .child(glyph(icon, 15., color))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose(from_github, window, cx);
+                }))
+        };
+        div()
+            .w_full()
+            .mb_2()
+            .p_1()
+            .flex()
+            .gap_1()
+            .rounded(px(RADIUS_NODE_CARD))
+            .bg(veil(0.05))
+            .child(source("from-folder", "folder", "Carpeta de este equipo", false))
+            .child(source("from-github", "globe", "Clonar de GitHub", true))
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
@@ -104,16 +154,30 @@ impl ProjectView {
         }
     }
 
-    fn form(&self, cx: &mut Context<Self>) -> Div {
+    fn folder(&self, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
         let sending = model.creating == Create::Sending;
         let ready = model.online() && !sending && !self.path.read(cx).text().trim().is_empty();
-        let field = |label: &'static str, input: &Entity<TextInput>| {
-            div().flex().flex_col().gap_1p5().child(heading(label)).child(input.clone())
-        };
         let label = if sending { "Creando…" } else { "Crear proyecto" };
+        column()
+            .child(field("Carpeta del repositorio", &self.path))
+            .child(field("Nombre", &self.name))
+            .children(self.error.as_deref().map(fault))
+            .child(
+                div().flex().justify_end().child(
+                    button("create", label, Look::Solid(COLOR_ACCENT_CERENKOV), ready)
+                        .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                ),
+            )
+    }
+
+    fn form(&self, cx: &mut Context<Self>) -> Div {
+        let fields = match self.from_github {
+            true => self.clone.clone().into_any_element(),
+            false => self.folder(cx).into_any_element(),
+        };
         div()
-            .size_full()
+            .min_h_full()
             .p_6()
             .flex()
             .flex_col()
@@ -130,21 +194,8 @@ impl ProjectView {
                     .child("Nuevo proyecto"),
             )
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(440.))
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(field("Carpeta del repositorio", &self.path))
-                    .child(field("Nombre", &self.name))
-                    .children(self.error.as_deref().map(fault))
-                    .child(
-                        div().flex().justify_end().child(
-                            button("create", label, Look::Solid(COLOR_ACCENT_CERENKOV), ready)
-                                .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
-                        ),
-                    ),
+                // Con el mismo alto en los dos casos, elegir no mueve la página.
+                column().max_w(px(440.)).min_h(px(330.)).child(self.sources(cx)).child(fields),
             )
     }
 
