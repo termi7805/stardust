@@ -3,7 +3,7 @@
 use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
 use stardust_core::{Project, Session, Workflow};
 
-use super::{NewProject, NewSession, ShowHome, ShowWork, act, watch, widgets::*};
+use super::{NewProject, NewSession, ShowHome, ShowSettings, ShowWork, act, watch, widgets::*};
 use crate::{
     model::{Changes, Model, View},
     theme::*,
@@ -137,7 +137,7 @@ impl Render for Sidebar {
         div()
             .size_full()
             .px_2()
-            .pt_1()
+            .py_1()
             .flex()
             .flex_col()
             .gap_5()
@@ -186,5 +186,12 @@ impl Render for Sidebar {
                         )
                     })),
             )
+            .child(div().flex_none().child(place(
+                ("settings", "settings"),
+                "Ajustes",
+                "Ctrl ,",
+                model.view == View::Settings,
+                ShowSettings,
+            )))
     }
 }

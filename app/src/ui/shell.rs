@@ -6,11 +6,10 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, StyleRefinement,
     Subscription, Task, Window, div, prelude::*, px, svg,
 };
-use stardust_core::SessionStatus;
 
 use super::{
     Dismiss, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, ShowGraph, ShowHome,
-    ShowWork, ToggleEvents, act,
+    ShowSettings, ShowWork, ToggleEvents, act,
     answer::Answers,
     dock::Dock,
     home::Home,
@@ -19,6 +18,7 @@ use super::{
     project::ProjectView,
     session::SessionView,
     session_start::SessionStart,
+    settings::SettingsView,
     sidebar::Sidebar,
     watch,
     welcome::Welcome,
@@ -49,6 +49,7 @@ pub struct Root {
     session: Entity<SessionView>,
     project: Entity<ProjectView>,
     /// Se conserva al salir: volver no pierde lo escrito.
+    settings: Entity<SettingsView>,
     start: Entity<SessionStart>,
     palette: Option<(Entity<Palette>, Subscription)>,
     notice_timer: Task<()>,
@@ -87,6 +88,7 @@ impl Root {
             dock: cx.new(|cx| Dock::new(model.clone(), cx)),
             session: cx.new(|cx| SessionView::new(model.clone(), window, cx)),
             project: cx.new(|cx| ProjectView::new(model.clone(), cx)),
+            settings: cx.new(|cx| SettingsView::new(model.clone(), cx)),
             start,
             model,
             palette: None,
@@ -157,8 +159,16 @@ impl Root {
     }
 
     fn banner(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let outdated = self.model.read(cx).status == Status::Outdated;
         let (color, text) = match &self.model.read(cx).status {
             Status::Online => return None,
+            Status::Outdated => (
+                COLOR_SEMANTIC_CHECKPOINT,
+                "La app se ha actualizado, pero el servicio sigue siendo el anterior. Al \
+                 reiniciarlo se detienen los agentes que estén trabajando; las conversaciones se \
+                 conservan."
+                    .to_owned(),
+            ),
             Status::Connecting => (COLOR_ACCENT_CERENKOV, "Conectando con stardustd…".to_owned()),
             Status::Offline(reason) => (
                 COLOR_SEMANTIC_FAULT,
@@ -178,7 +188,14 @@ impl Root {
                 .rounded(px(RADIUS_PANEL_CONTROL))
                 .bg(fade(color, 0.12))
                 .child(dot(color))
-                .child(div().min_w_0().flex_1().child(text)),
+                .child(div().min_w_0().flex_1().child(text))
+                .children(outdated.then(|| {
+                    let model = self.model.clone();
+                    let look = Look::Solid(COLOR_ACCENT_CERENKOV);
+                    button("restart-service", "Reiniciar servicio", look, true)
+                        .flex_none()
+                        .on_click(move |_, _, cx| act(&model, cx, Model::restart_service))
+                })),
         )
     }
 
@@ -259,6 +276,7 @@ impl Render for Root {
             View::Project(_) | View::NewProject => {
                 self.project.clone().cached(fill()).into_any_element()
             }
+            View::Settings => self.settings.clone().cached(fill()).into_any_element(),
             View::NewSession => self.start.clone().cached(fill()).into_any_element(),
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone().into_any_element());
@@ -273,6 +291,11 @@ impl Render for Root {
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
             .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.show(View::Work, cx)))
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
+                this.close_palette(window, cx);
+                this.show(View::Settings, cx);
+                this.settings.update(cx, |settings, cx| settings.enter(cx));
+            }))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
             .on_action(cx.listener(|this, _: &ToggleEvents, _, cx| {
                 this.dock.update(cx, |dock, cx| dock.toggle(cx))
@@ -358,6 +381,7 @@ impl Render for TopBar {
         let (color, connection) = match model.status {
             Status::Online => (COLOR_SEMANTIC_VERIFIED, "Conectado"),
             Status::Connecting => (COLOR_SEMANTIC_CHECKPOINT, "Conectando"),
+            Status::Outdated => (COLOR_SEMANTIC_CHECKPOINT, "Falta reiniciar"),
             Status::Offline(_) => (COLOR_SEMANTIC_FAULT, "Sin conexión"),
         };
         let toggle = self.model.clone();
@@ -426,11 +450,11 @@ impl StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
-        let talking = model.sessions.iter().filter(|s| s.status == SessionStatus::Working).count();
+        let working = model.agents_working();
         let system = model.system.map(|s| {
             let free = text::gigabytes(s.available_mb);
             let ram = format!("RAM libre {free} de {}", text::gigabytes(s.total_mb));
-            (format!("Agentes trabajando: {}", s.running_nodes as usize + talking), ram)
+            (format!("Agentes trabajando: {}", working), ram)
         });
         div()
             .size_full()

@@ -100,6 +100,8 @@ pub enum View {
     /// La página de un proyecto, con sus sesiones.
     Project(ProjectId),
     NewProject,
+    /// Las cuentas de los agentes y el servicio.
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +391,17 @@ impl Model {
 
     pub fn anything_running(&self) -> bool {
         self.workflows.iter().flat_map(|w| &w.nodes).any(|n| n.status == NodeStatus::Running)
+    }
+
+    pub fn agents_working(&self) -> usize {
+        let talking = self.sessions.iter().filter(|s| s.status == SessionStatus::Working).count();
+        self.system.map_or(0, |s| s.running_nodes as usize) + talking
+    }
+
+    /// Por qué no se puede conversar con un agente, si se sabe.
+    pub fn problem(&self, backend: Backend) -> Option<&String> {
+        let backends = self.backends.as_ref()?;
+        backends.iter().find(|b| b.backend == backend)?.session_problem.as_ref()
     }
 
     pub fn groups(&self) -> Groups<'_> {
@@ -1085,7 +1098,8 @@ impl Model {
             | View::Work
             | View::Session(_)
             | View::NewSession
-            | View::Project(_) => {}
+            | View::Project(_)
+            | View::Settings => {}
             View::NewProject => self.show(View::Home),
             View::Graph => self.show(View::Job(Tab::Summary)),
             View::Job(_) => self.show(View::Work),
@@ -1253,6 +1267,18 @@ impl Model {
             Err(e) => self.fail(e),
         }
         self.changes |= Changes::WORKFLOWS;
+    }
+
+    /// Apaga el servicio; al faltar, la conexión arranca el que acompaña a esta app.
+    pub fn restart_service(&mut self) {
+        match self.status {
+            Status::Online => {
+                if let Err(e) = self.request(Command::Shutdown, Pending::Quiet) {
+                    self.fail(e);
+                }
+            }
+            _ => self.link.restart(),
+        }
     }
 
     pub fn toggle_running(&mut self) {

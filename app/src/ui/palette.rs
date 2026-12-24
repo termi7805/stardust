@@ -9,8 +9,8 @@ use gpui::{
 use stardust_core::{ProjectId, SessionId, WorkflowId};
 
 use super::{
-    Confirm, NewProject, NewSession, SelectDown, SelectUp, ShowGraph, ShowHome, ShowWork,
-    ToggleEvents, act,
+    Confirm, NewProject, NewSession, SelectDown, SelectUp, ShowGraph, ShowHome, ShowSettings,
+    ShowWork, ToggleEvents, act,
     input::{Changed, TextInput},
     widgets::*,
 };
@@ -115,6 +115,7 @@ fn items(model: &Model) -> Vec<Item> {
         action("folder", "Nuevo proyecto", "", Box::new(NewProject)),
         action("home", "Ir a Home", "Ctrl H", Box::new(ShowHome)),
         action("work", "Ir a Trabajo", "Ctrl T", Box::new(ShowWork)),
+        action("settings", "Ajustes", "Ctrl ,", Box::new(ShowSettings)),
         action("activity", "Mostrar u ocultar los eventos", "Ctrl J", Box::new(ToggleEvents)),
     ];
     if model.active.is_some() {

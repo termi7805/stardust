@@ -11,10 +11,11 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_channel::{Receiver, Sender};
@@ -26,6 +27,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_RETRY: Duration = Duration::from_millis(250);
 const MAX_RETRY: Duration = Duration::from_secs(10);
+/// Cada cuánto mira, mientras espera, si han pedido reiniciar el daemon.
+const STEP: Duration = Duration::from_millis(100);
 /// Si la UI o el daemon se atascan, se para aquí en vez de acumular memoria.
 const QUEUE: usize = 256;
 
@@ -35,6 +38,8 @@ pub enum Status {
     Online,
     /// Con el motivo, para mostrarlo.
     Offline(String),
+    /// El daemon es de otra versión: hay que reiniciarlo con [`Link::restart`].
+    Outdated,
 }
 
 #[derive(Debug)]
@@ -46,7 +51,10 @@ pub enum Incoming {
 
 /// Extremo de envío. Sobrevive a las reconexiones; sin conexión, enviar falla al momento.
 #[derive(Clone, Default)]
-pub struct Link(Arc<Mutex<Option<SyncSender<Vec<u8>>>>>);
+pub struct Link {
+    queue: Arc<Mutex<Option<SyncSender<Vec<u8>>>>>,
+    restart: Arc<AtomicBool>,
+}
 
 impl Link {
     pub fn send(&self, id: u64, command: Command) -> Result<(), String> {
@@ -55,13 +63,19 @@ impl Link {
             return Err("la petición es demasiado grande".into());
         }
         line.push(b'\n');
-        let queue = self.0.lock().unwrap();
+        let queue = self.queue.lock().unwrap();
         let queue = queue.as_ref().ok_or("sin conexión con stardustd")?;
         queue.try_send(line).map_err(|_| "stardustd no responde".into())
     }
 
+    /// Pide apagar el daemon de otra versión; al faltar, se arranca el de esta. Con el de la misma
+    /// versión basta con enviar `Shutdown`.
+    pub fn restart(&self) {
+        self.restart.store(true, Ordering::Relaxed);
+    }
+
     fn set(&self, queue: Option<SyncSender<Vec<u8>>>) {
-        *self.0.lock().unwrap() = queue;
+        *self.queue.lock().unwrap() = queue;
     }
 
     #[cfg(test)]
@@ -94,11 +108,12 @@ struct Failure {
     /// No hay nadie escuchando: tiene sentido arrancar el daemon.
     absent: bool,
     was_online: bool,
+    status: Option<Status>,
 }
 
 impl From<String> for Failure {
     fn from(reason: String) -> Self {
-        Self { reason, absent: false, was_online: false }
+        Self { reason, absent: false, was_online: false, status: None }
     }
 }
 
@@ -120,16 +135,23 @@ fn run(
         {
             failure.reason = e;
         }
-        if tx.send_blocking(Incoming::Status(Status::Offline(failure.reason))).is_err() {
+        if failure.status == Some(Status::Connecting) {
+            wait = MIN_RETRY;
+        }
+        let status = failure.status.unwrap_or(Status::Offline(failure.reason));
+        if tx.send_blocking(Incoming::Status(status)).is_err() {
             return;
         }
-        thread::sleep(wait);
+        let until = Instant::now() + wait;
+        while Instant::now() < until && !link.restart.load(Ordering::Relaxed) {
+            thread::sleep(STEP);
+        }
         wait = (wait * 2).min(MAX_RETRY);
     }
 }
 
 fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
-    let (mut reader, stream) = match connect(socket) {
+    let (mut reader, stream) = match connect(socket, link) {
         Ok(connection) => connection,
         Err(failure) => return failure,
     };
@@ -168,10 +190,10 @@ fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
     link.set(None);
     let _ = reader.get_ref().shutdown(std::net::Shutdown::Both);
     let _ = writer.join();
-    Failure { reason, absent: false, was_online }
+    Failure { reason, absent: false, was_online, status: None }
 }
 
-fn connect(socket: &Path) -> Result<(BufReader<UnixStream>, UnixStream), Failure> {
+fn connect(socket: &Path, link: &Link) -> Result<(BufReader<UnixStream>, UnixStream), Failure> {
     let uid = rustix::process::geteuid().as_raw();
     let io_failure = |e: io::Error| Failure {
         absent: matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused),
@@ -182,6 +204,7 @@ fn connect(socket: &Path) -> Result<(BufReader<UnixStream>, UnixStream), Failure
             _ => format!("no se puede usar el socket: {e}"),
         },
         was_online: false,
+        status: None,
     };
     let dir = socket.parent().unwrap_or(Path::new("/"));
     let meta = fs::symlink_metadata(dir).map_err(io_failure)?;
@@ -202,18 +225,41 @@ fn connect(socket: &Path) -> Result<(BufReader<UnixStream>, UnixStream), Failure
     let writer = stream.try_clone().map_err(io_failure)?;
     let mut reader = BufReader::new(stream);
     match read_message(&mut reader, &mut vec![]) {
-        Ok(ServerMessage::Hello { version: VERSION }) => {}
-        Ok(ServerMessage::Hello { version }) => {
-            let reason = format!(
-                "stardustd usa el protocolo {version} y esta app el {VERSION}: reinicia el daemon"
-            );
-            return Err(reason.into());
+        // Una petición de reinicio vieja no debe apagar luego otro daemon.
+        Ok(ServerMessage::Hello { version: VERSION }) => {
+            link.restart.store(false, Ordering::Relaxed);
+        }
+        Ok(ServerMessage::Hello { .. }) => {
+            let status = if link.restart.swap(false, Ordering::Relaxed) {
+                shut_down(reader, writer).map_err(io_failure)?;
+                Status::Connecting
+            } else {
+                Status::Outdated
+            };
+            return Err(Failure { status: Some(status), ..String::new().into() });
         }
         Ok(_) => return Err("stardustd no ha saludado al conectar".to_owned().into()),
         Err(e) => return Err(describe(&e).into()),
     }
     reader.get_ref().set_read_timeout(None).map_err(io_failure)?;
     Ok((reader, writer))
+}
+
+/// Apaga un daemon de otra versión, que solo tiene que entender esta orden, y espera a que cierre.
+fn shut_down(mut reader: BufReader<UnixStream>, mut writer: UnixStream) -> io::Result<()> {
+    let request = Request { id: SUBSCRIBE_ID, command: Command::Shutdown };
+    let mut line = serde_json::to_vec(&request)?;
+    line.push(b'\n');
+    writer.write_all(&line)?;
+    let until = Instant::now() + HELLO_TIMEOUT;
+    let mut rest = [0; 1024];
+    while Instant::now() < until {
+        match reader.read(&mut rest) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    Ok(())
 }
 
 fn describe(e: &io::Error) -> String {
@@ -335,13 +381,35 @@ mod tests {
     }
 
     #[test]
-    fn rejects_other_versions() {
+    fn another_version_is_replaced_only_when_asked() {
         let (_dir, path) = socket();
         let listener = UnixListener::bind(&path).unwrap();
-        let (_link, rx) = start(path, no_launch);
-        let (mut stream, _) = listener.accept().unwrap();
-        send(&mut stream, &ServerMessage::Hello { version: VERSION + 1 });
-        assert!(offline(&rx).contains("reinicia el daemon"));
+        let (launched, launches) = std::sync::mpsc::channel();
+        let (link, rx) = start(path.clone(), move || {
+            launched.send(()).unwrap();
+            Ok(())
+        });
+        let old = || {
+            let (mut stream, _) = listener.accept().unwrap();
+            send(&mut stream, &ServerMessage::Hello { version: VERSION + 1 });
+            stream
+        };
+        let status = || match rx.recv_blocking().unwrap() {
+            Incoming::Status(status) => status,
+            other => panic!("{other:?}"),
+        };
+        let mut untouched = old();
+        assert_eq!(status(), Status::Outdated);
+        assert_eq!(untouched.read(&mut [0; 8]).unwrap(), 0, "no se le pide nada");
+
+        link.restart();
+        let stream = old();
+        let request = receive(&mut BufReader::new(stream.try_clone().unwrap()));
+        assert!(matches!(request.command, Command::Shutdown));
+        drop(stream);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(status(), Status::Connecting);
+        launches.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Vistas. Todas leen del [`Model`] y ninguna guarda copias de su estado.
 
+mod accounts;
 mod answer;
 mod clone_form;
 mod dag;
@@ -15,6 +16,7 @@ mod phases;
 mod project;
 mod session;
 mod session_start;
+mod settings;
 mod shell;
 mod sidebar;
 mod welcome;
@@ -60,6 +62,7 @@ actions!(
         ShowHome,
         ShowWork,
         ShowGraph,
+        ShowSettings,
         ToggleEvents,
         FocusNext,
         FocusPrevious,
@@ -76,6 +79,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-n", NewSession, None),
         KeyBinding::new("ctrl-h", ShowHome, None),
         KeyBinding::new("ctrl-t", ShowWork, None),
+        KeyBinding::new("ctrl-,", ShowSettings, None),
         KeyBinding::new("ctrl-g", ShowGraph, None),
         KeyBinding::new("ctrl-j", ToggleEvents, None),
         KeyBinding::new("tab", FocusNext, None),

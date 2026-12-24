@@ -28,6 +28,8 @@ impl Launcher {
         if let Some((child, errors)) = &mut self.child {
             match child.try_wait() {
                 Ok(None) => return Ok(()), // Aún está arrancando.
+                // Se apagó porque se le pidió: se arranca otro sin más.
+                Ok(Some(status)) if status.success() => self.child = None,
                 Ok(Some(status)) => {
                     let reason = first_line(errors);
                     // Se avisa una vez; el siguiente intento lo vuelve a lanzar.
@@ -80,11 +82,11 @@ fn detached(path: &Path) -> Command {
     command
 }
 
-/// Abre una terminal con el inicio de sesión de una herramienta. Lo hace su programa oficial: aquí
+/// Abre una terminal para iniciar (`login`) o cerrar (`logout`) la sesión de un agente. Lo hace su programa oficial: aquí
 /// no se ve nada de lo que se escriba.
-pub fn login(tool: &'static str) -> Result<(), String> {
+pub fn account(order: &'static str, tool: &'static str) -> Result<(), String> {
     // Que se pueda leer cómo ha acabado antes de que se cierre la ventana.
-    const SCRIPT: &str = r#""$0" login "$1"; printf '\nPulsa Intro para cerrar. '; read -r _"#;
+    const SCRIPT: &str = r#""$0" "$1" "$2"; printf '\nPulsa Intro para cerrar. '; read -r _"#;
     let stardust = beside("stardust")?;
     for (terminal, run) in [
         ("x-terminal-emulator", "-e"),
@@ -97,7 +99,7 @@ pub fn login(tool: &'static str) -> Result<(), String> {
         ("xterm", "-e"),
     ] {
         let mut command = Command::new(terminal);
-        command.args([run, "/bin/sh", "-c", SCRIPT]).arg(&stardust).arg(tool);
+        command.args([run, "/bin/sh", "-c", SCRIPT]).arg(&stardust).args([order, tool]);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
         if let Ok(mut child) = command.spawn() {
             std::thread::spawn(move || child.wait());
