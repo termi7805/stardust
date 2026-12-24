@@ -712,3 +712,24 @@ async fn ignored_folders_may_contain_repositories() {
     assert!(repo.commit(&wt, "x").await.unwrap_err().to_string().contains("anidado"));
     assert!(!mark.exists());
 }
+
+#[tokio::test]
+async fn lists_branches_and_where_they_are_open() {
+    let f = Fixture::new();
+    for branch in ["libre", "stardust/sesion-1", "con ñ".replace(' ', "-").as_str()] {
+        git(&f.root, &["branch", branch]);
+    }
+    let (other, gone) = (f.path("otro"), f.path("borrado"));
+    git(&f.root, &["worktree", "add", "-q", "-b", "fuera", other.to_str().unwrap()]);
+    git(&f.root, &["worktree", "add", "-q", "-b", "perdida", gone.to_str().unwrap()]);
+    fs::remove_dir_all(&gone).unwrap();
+    // Da lo mismo preguntar desde el checkout principal que desde un worktree.
+    for from in [&f.root, &other] {
+        let mut found = Repo::branches(from).await.unwrap();
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        let found: Vec<_> = found.iter().map(|b| (b.name.as_str(), b.worktree.as_ref())).collect();
+        let expected =
+            [("fuera", Some(&other)), ("libre", None), ("main", Some(&f.root)), ("perdida", None)];
+        assert_eq!(found, expected);
+    }
+}

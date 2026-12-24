@@ -29,6 +29,7 @@ const MAX_RECENT: usize = 5;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
     Repo,
+    Branch,
     Agent,
 }
 
@@ -39,6 +40,8 @@ pub struct SessionStart {
     project: Option<ProjectId>,
     /// Carpeta elegida para una independiente.
     repo: String,
+    /// Rama elegida; si no, la activa en la carpeta.
+    base: Option<String>,
     /// La de otro, mientras se escribe.
     path: Entity<TextInput>,
     backend: Backend,
@@ -63,6 +66,9 @@ impl SessionStart {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::STATUS | Changes::PROJECTS, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
+            if changes.intersects(Changes::STATUS) {
+                this.read_branches(cx);
+            }
             if changes.intersects(Changes::STATUS) && model.read(cx).backends.is_none() {
                 act(&model, cx, Model::read_backends);
             }
@@ -75,7 +81,11 @@ impl SessionStart {
                     this.input.update(cx, |input, cx| input.set_text("", cx));
                     act(&model, cx, |m| m.starting = Create::Idle);
                 }
-                Create::Failed(e) => this.error = Some(e),
+                Create::Failed(e) => {
+                    this.error = Some(e);
+                    // Se cuenta una vez: si no, volvería con cualquier otro cambio.
+                    act(&model, cx, |m| m.starting = Create::Idle);
+                }
                 Create::Idle | Create::Sending => {}
             }
             cx.notify();
@@ -94,6 +104,7 @@ impl SessionStart {
             input,
             project,
             repo,
+            base: None,
             backend,
             model_name,
             typed,
@@ -119,11 +130,33 @@ impl SessionStart {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        (self.project, self.error) = (Some(project), None);
+        (self.project, self.base, self.error) = (Some(project), None, None);
+        self.read_branches(cx);
         self.close(window, cx);
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Dónde se abriría la sesión.
+    fn place(&self, cx: &Context<Self>) -> Option<Place> {
+        match self.project(cx) {
+            Some(project) => Some(Place::Project { project: project.id }),
+            None if self.repo.is_empty() => None,
+            None => Some(Place::Folder { repo: PathBuf::from(&self.repo) }),
+        }
+    }
+
+    fn read_branches(&self, cx: &mut Context<Self>) {
+        if let Some(place) = self.place(cx) {
+            act(&self.model, cx, |m| m.read_branches(place));
+        }
+    }
+
+    /// Al llegar a la página: las ramas pueden haber cambiado desde la última vez.
+    pub fn enter(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_branches(cx);
+        self.focus(window, cx);
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.focus_handle(cx), cx);
     }
 
@@ -134,6 +167,9 @@ impl SessionStart {
         self.menu = Some(menu);
         (self.shown, self.error) = (self.backend, None);
         self.older = self.offered(self.backend, cx).iter().any(|m| m.older && self.chosen(m));
+        if menu == Menu::Branch {
+            self.read_branches(cx);
+        }
         if menu == Menu::Agent {
             act(&self.model, cx, Model::read_backends);
             self.read_models(cx);
@@ -143,7 +179,7 @@ impl SessionStart {
         self.typing = false;
         let focus = match menu {
             Menu::Repo => self.path.focus_handle(cx),
-            Menu::Agent => self.menu_focus.clone(),
+            Menu::Branch | Menu::Agent => self.menu_focus.clone(),
         };
         window.focus(&focus, cx);
         cx.notify();
@@ -157,7 +193,8 @@ impl SessionStart {
     }
 
     fn choose_repo(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        (self.project, self.repo, self.error) = (None, path, None);
+        (self.project, self.repo, self.base, self.error) = (None, path, None, None);
+        self.read_branches(cx);
         self.path.update(cx, |input, cx| input.set_text("", cx));
         self.close(window, cx);
     }
@@ -180,6 +217,9 @@ impl SessionStart {
                 self.choose_model(name, window, cx);
             }
             return;
+        }
+        if self.menu == Some(Menu::Branch) {
+            return self.close(window, cx);
         }
         let typed = self.path.read(cx).text().trim().to_owned();
         if typed.is_empty() {
@@ -230,11 +270,12 @@ impl SessionStart {
                 engine: engine.clone(),
                 ..Settings::load()
             };
+            let base = self.base.clone();
             act(&self.model, cx, |m| {
                 if let Err(e) = settings.save() {
                     m.fail(format!("No se ha podido recordar el repositorio: {e}"));
                 }
-                m.start_session(place, engine, text)
+                m.start_session(place, base, engine, text)
             });
         }
         cx.notify();
@@ -386,6 +427,42 @@ impl SessionStart {
             .child(other)
     }
 
+    /// De qué rama parte la sesión. Las abiertas en otro worktree dicen en cuál.
+    fn branches(&self, cx: &mut Context<Self>) -> Div {
+        let small = || muted().px_2p5().text_size(SMALL);
+        let menu = menu(420.).track_focus(&self.menu_focus).p_1p5().flex().flex_col().gap_0p5();
+        let Some(found) = &self.model.read(cx).branches else { return menu };
+        let chosen = self.base.clone().or(found.current.clone());
+        let rows = found.list.iter().map(|branch| {
+            let name = branch.name.clone();
+            let chosen = chosen.as_ref() == Some(&name);
+            // Solo la carpeta: la ruta entera no cabe, y lo que la distingue es el final.
+            let place = branch.worktree.as_deref().and_then(Path::file_name);
+            let place = place.map(|p| p.to_string_lossy().into_owned());
+            option(SharedString::from(format!("branch-{name}")), chosen, true)
+                .flex_none()
+                .child(glyph("branch", 15., COLOR_TEXT_MUTED))
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .children(place.map(|p| {
+                    let p = div().max_w(px(190.)).truncate().text_size(SMALL).child(p);
+                    p.flex_none().text_color(COLOR_SYNTAX_COMMENT)
+                }))
+                .when(chosen, |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.base = Some(name.clone());
+                    this.close(window, cx);
+                }))
+        });
+        let list = div().id("branches").max_h(px(238.)).overflow_y_scroll().flex().flex_col();
+        menu.child(small().pt_1p5().pb_1().child("Partir de la rama"))
+            .children(found.note.clone().map(|n| small().pb_1p5().child(n)))
+            .child(list.gap_0p5().children(rows.collect::<Vec<_>>()))
+            .child(small().pt_1p5().pb_1().child(
+                "El agente trabaja en su propio worktree. La rama y los tuyos no cambian hasta \
+                 que fusionas.",
+            ))
+    }
+
     /// A la izquierda los agentes; a la derecha, los modelos del que se mira o lo que le falta.
     fn agents(&self, cx: &mut Context<Self>) -> Div {
         let agents = Backend::ALL.map(|backend| {
@@ -526,10 +603,14 @@ impl SessionStart {
         let open = self.menu == Some(which);
         let list = open.then(|| match which {
             Menu::Repo => self.repositories(cx),
+            Menu::Branch => self.branches(cx),
             Menu::Agent => self.agents(cx),
         });
         let (id, icon) = match which {
             Menu::Repo => ("pick-repo", glyph("folder", 15., COLOR_TEXT_MUTED).into_any_element()),
+            Menu::Branch => {
+                ("pick-branch", glyph("branch", 15., COLOR_TEXT_MUTED).into_any_element())
+            }
             Menu::Agent => ("pick-agent", logo(self.backend, 15.)),
         };
         let chip = button(id, "", Look::Ghost, true)
@@ -559,6 +640,9 @@ impl SessionStart {
             (_, Some(name)) if !name.is_empty() => name.to_owned(),
             _ => "Elige un proyecto".into(),
         };
+        let current = self.model.read(cx).branches.as_ref().and_then(|b| b.current.clone());
+        let branch = self.place(cx).map(|_| self.base.clone().or(current));
+        let branch = branch.map(|b| b.unwrap_or_else(|| "Rama".into()));
         let known = self.offered(self.backend, cx);
         let model = known.iter().find(|m| m.name == self.model_name);
         let model = model.map_or(self.model_name.as_str(), |m| &m.label);
@@ -573,6 +657,7 @@ impl SessionStart {
             .items_center()
             .gap_1()
             .child(self.picker(Menu::Repo, repo, cx).ml(px(-6.)))
+            .children(branch.map(|branch| self.picker(Menu::Branch, branch, cx)))
             .child(self.picker(Menu::Agent, agent, cx))
             .into_any_element()
     }

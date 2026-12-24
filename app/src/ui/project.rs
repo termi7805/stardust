@@ -163,6 +163,16 @@ impl ProjectView {
             .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
             .child(logo(session.engine.backend, 16.))
             .child(div().flex_1().min_w_0().truncate().child(session.title.clone()))
+            .child(
+                muted()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(SMALL)
+                    .child(glyph("branch", 13., COLOR_TEXT_MUTED))
+                    .child(session.base_branch.clone()),
+            )
             .children(changes.map(|c| muted().flex_none().text_size(SMALL).child(c)))
             .when(!quiet, |d| d.child(badge(state, color).text_size(SMALL)))
             .child(muted().flex_none().text_size(SMALL).child(text::ago(session.created_at)))

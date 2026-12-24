@@ -1,6 +1,7 @@
 //! Proyectos: se guardan en el momento, y quitar uno no borra nada de su carpeta.
 
 use stardust_core::{Place, Project, ProjectId};
+use stardust_runtime::git::OWN;
 
 use super::*;
 
@@ -24,7 +25,7 @@ impl<B: Backend> Engine<B> {
         };
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
-            let work = async move { Ok(open_repo(&*backend, &repo).await?.0) };
+            let work = async move { Ok(open_repo(&*backend, &repo, None).await?.0) };
             let result = guard(limited(READ_LIMIT, "abrir el repositorio", work)).await;
             let _ = tx.send(Msg::ProjectChecked { respond, name, result }).await;
         });
@@ -75,6 +76,24 @@ impl<B: Backend> Engine<B> {
         self.projects.get(&id).with_context(|| format!("no existe el proyecto {id}"))
     }
 
+    pub(super) fn read_branches(&self, respond: Responder, place: Place) {
+        let repo = match self.repo_of(place) {
+            Ok((_, repo)) => repo,
+            Err(e) => return respond.send(Err(format!("{e:#}"))),
+        };
+        let backend = self.backend.clone();
+        spawn_local(async move {
+            let work = async {
+                let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
+                let branches = backend.branches(&repo).await?;
+                // Sin rama activa, por ejemplo a mitad de un rebase, aún se puede elegir otra.
+                Ok(Reply::Branches { current: backend.current_branch(&repo).ok(), branches })
+            };
+            let reply = limited(READ_LIMIT, "leer las ramas", work).await;
+            respond.send(reply.map_err(|e| format!("{e:#}")));
+        });
+    }
+
     pub(super) fn repo_of(&self, place: Place) -> Result<(Option<ProjectId>, PathBuf)> {
         Ok(match place {
             Place::Project { project } => (Some(project), self.project(project)?.repo.clone()),
@@ -83,13 +102,18 @@ impl<B: Backend> Engine<B> {
     }
 }
 
-/// Ruta real del repositorio, su rama activa y la cabeza de esta.
+/// Ruta real del repositorio, la rama pedida o la activa, y la cabeza de esta.
 pub(super) async fn open_repo<B: Backend>(
     backend: &B,
     repo: &Path,
+    base: Option<String>,
 ) -> Result<(PathBuf, String, String)> {
     let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
-    let branch = backend.current_branch(&repo)?;
+    let branch = match base {
+        Some(base) if base.starts_with(OWN) => bail!("{base} es una rama de trabajo de Stardust"),
+        Some(base) => base,
+        None => backend.current_branch(&repo)?,
+    };
     let head = backend.head(&Target { repo: repo.clone(), base: branch.clone() }).await?;
     Ok((repo, branch, head))
 }

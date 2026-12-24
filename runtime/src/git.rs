@@ -12,7 +12,7 @@
 //!   solo se opera con commits.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -22,7 +22,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use stardust_core::DiffStat;
+use stardust_core::{DiffStat, protocol::Branch};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -113,6 +113,10 @@ find . -path ./.git -prune \
 git read-tree --reset -u "$BASE"
 git clean -ffdq
 "#;
+
+/// Prefijo de las ramas de trabajo de Stardust.
+pub const OWN: &str = "stardust/";
+const MAX_BRANCHES: usize = 300;
 
 #[derive(Clone, Debug)]
 pub struct Repo {
@@ -383,6 +387,39 @@ impl Repo {
         );
         repo.head_of(base_branch).await?;
         Ok(repo)
+    }
+
+    /// Las ramas locales de las que puede partir un trabajo y dónde está abierta cada una.
+    pub async fn branches(root: &Path) -> Result<Vec<Branch>> {
+        let (common, git_dir, root) = locate(root).await?;
+        let (base_branch, empty_tree) = (String::new(), String::new());
+        let repo = Self { root, common, git_dir, base_branch, empty_tree };
+        let list = repo.git(&["worktree", "list", "--porcelain", "-z"]).await?;
+        let mut places = HashMap::new();
+        for (i, entry) in list.split("\0\0").enumerate() {
+            let mut fields = entry.split('\0');
+            let Some(path) = fields.next().and_then(|f| f.strip_prefix("worktree ")) else {
+                continue;
+            };
+            let mut branch = None;
+            let mut gone = false;
+            for field in fields {
+                branch = field.strip_prefix("branch refs/heads/").or(branch);
+                gone |= field.starts_with("prunable");
+            }
+            // Para el principal, git deduce la ruta; la buena es la que se ha abierto.
+            let main = i == 0 && repo.git_dir == repo.common;
+            let path = if main { repo.root.clone() } else { path.into() };
+            if let Some(branch) = branch.filter(|_| !gone) {
+                places.insert(branch.to_owned(), path);
+            }
+        }
+        let format = "--format=%(refname:strip=2)";
+        let names =
+            repo.git(&["for-each-ref", "--sort=-committerdate", format, "refs/heads"]).await?;
+        let usable = names.lines().filter(|n| !n.starts_with(OWN) && check_name(n).is_ok());
+        let branch = |name: &str| Branch { name: name.into(), worktree: places.remove(name) };
+        Ok(usable.take(MAX_BRANCHES).map(branch).collect())
     }
 
     /// Lanza un script que lee el contenido del worktree, y por eso siempre en el sandbox: sin

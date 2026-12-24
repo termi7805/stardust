@@ -16,7 +16,7 @@ use stardust_core::{
     Attention, Backend, Conversation, Delivery, Engine, Entry, Event, FixLoop, Node, NodeId,
     NodeKind, NodeStatus, Place, Project, ProjectId, Session, SessionId, SessionStatus, Update,
     Workflow, WorkflowId, WorkflowStatus,
-    protocol::{BackendInfo, Command, ModelInfo, Reply, ServerMessage, System},
+    protocol::{BackendInfo, Branch, Command, ModelInfo, Reply, ServerMessage, System},
 };
 
 use crate::{
@@ -199,6 +199,9 @@ enum Pending {
     /// Solo se cuenta si falla.
     Quiet,
     CreateProject,
+    Branches {
+        place: Place,
+    },
     OpenSession,
     Backends,
     Models {
@@ -226,6 +229,15 @@ pub enum Offer {
     Failed(String),
 }
 
+/// Las ramas del sitio donde se abriría una sesión.
+pub struct Branches {
+    pub place: Place,
+    pub current: Option<String>,
+    pub list: Vec<Branch>,
+    /// Se están leyendo, o por qué no se pudo.
+    pub note: Option<String>,
+}
+
 pub struct Model {
     link: Link,
     next_id: u64,
@@ -244,6 +256,7 @@ pub struct Model {
     pub backends: Option<Vec<BackendInfo>>,
     /// Los de cada agente por el que se ha preguntado.
     pub models: HashMap<Backend, Offer>,
+    pub branches: Option<Branches>,
     pub open: Option<Open>,
     /// Se está abriendo una sesión, o por qué no se pudo.
     pub starting: Create,
@@ -287,6 +300,7 @@ impl Model {
             creating: Create::Idle,
             backends: None,
             models: HashMap::new(),
+            branches: None,
             unsent: None,
             view: View::Welcome,
             active: None,
@@ -690,6 +704,20 @@ impl Model {
                 };
                 self.changes |= Changes::PROJECTS;
             }
+            Pending::Branches { place } => {
+                let Some(shown) = self.branches.as_mut().filter(|b| b.place == place) else {
+                    return;
+                };
+                match result {
+                    Ok(Reply::Branches { current, branches }) => {
+                        // Sin limpiar: el nombre se devuelve tal cual, y git ya lo restringe.
+                        (shown.current, shown.list, shown.note) = (current, branches, None);
+                    }
+                    Ok(_) => shown.note = Some("respuesta inesperada de stardustd".into()),
+                    Err(e) => shown.note = Some(e),
+                }
+                self.changes |= Changes::SESSIONS;
+            }
             Pending::Backends => match result {
                 Ok(Reply::Backends { mut backends }) => {
                     for problem in backends.iter_mut().filter_map(|b| b.session_problem.as_mut()) {
@@ -875,6 +903,23 @@ impl Model {
         self.changes |= Changes::SESSIONS;
     }
 
+    /// Pide las ramas de un sitio. Mientras llegan, siguen valiendo las que hubiera de él.
+    pub fn read_branches(&mut self, place: Place) {
+        if !self.online() {
+            return;
+        }
+        if self.branches.as_ref().is_none_or(|b| b.place != place) {
+            let note = Some("Buscando las ramas…".into());
+            self.branches =
+                Some(Branches { place: place.clone(), current: None, list: vec![], note });
+        }
+        let command = Command::Branches { place: place.clone() };
+        if let Err(e) = self.request(command, Pending::Branches { place }) {
+            self.fail(e);
+        }
+        self.changes |= Changes::SESSIONS;
+    }
+
     pub fn create_project(&mut self, name: String, repo: PathBuf) {
         if self.creating == Create::Sending {
             return;
@@ -901,11 +946,17 @@ impl Model {
         self.action(Command::RemoveProject { project }, done);
     }
 
-    pub fn start_session(&mut self, place: Place, engine: Engine, text: String) {
+    pub fn start_session(
+        &mut self,
+        place: Place,
+        base: Option<String>,
+        engine: Engine,
+        text: String,
+    ) {
         if self.starting == Create::Sending {
             return;
         }
-        let command = Command::OpenSession { place, engine, text };
+        let command = Command::OpenSession { place, base, engine, text };
         self.starting = match self.request(command, Pending::OpenSession) {
             Ok(()) => Create::Sending,
             Err(e) => Create::Failed(e),
@@ -1217,6 +1268,7 @@ fn clean_project(mut project: Project) -> Project {
 
 fn clean_session(mut session: Session) -> Session {
     session.title = clean(&session.title, NAME_CHARS);
+    session.base_branch = clean(&session.base_branch, NAME_CHARS);
     for text in [&mut session.model, &mut session.delivered].into_iter().flatten() {
         *text = clean(text, LINE_CHARS);
     }
@@ -1677,6 +1729,8 @@ mod tests {
             project: None,
             repo: "/r".into(),
             base_branch: "main".into(),
+            branch: "stardust/sesion-3".into(),
+            worktree: "/w".into(),
             engine: Engine::default(),
             status: SessionStatus::Waiting,
             model: None,
@@ -1764,6 +1818,27 @@ mod tests {
         assert_eq!(model.view, View::Project(id), "al cerrarla se vuelve a su proyecto");
         send(&mut model, ServerMessage::ProjectRemoved { project: id });
         assert_eq!(model.view, View::Home);
+    }
+
+    #[test]
+    fn late_branches_of_another_place_are_ignored() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        let place = |path: &str| Place::Folder { repo: path.into() };
+        let reply = |name: &str| {
+            let branch = Branch { name: name.into(), worktree: None };
+            Ok(Reply::Branches { current: Some(name.into()), branches: vec![branch] })
+        };
+        model.read_branches(place("/uno"));
+        model.read_branches(place("/dos"));
+        let ids: Vec<_> = {
+            let mut ids: Vec<_> = model.pending.keys().copied().collect();
+            ids.sort();
+            ids[ids.len() - 2..].to_vec()
+        };
+        model.receive(Incoming::Message(ServerMessage::Reply { id: ids[1], result: reply("dos") }));
+        model.receive(Incoming::Message(ServerMessage::Reply { id: ids[0], result: reply("uno") }));
+        let found = model.branches.as_ref().unwrap();
+        assert_eq!((found.current.as_deref(), &found.note), (Some("dos"), &None));
     }
 
     #[test]

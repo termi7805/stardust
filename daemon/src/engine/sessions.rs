@@ -7,7 +7,7 @@ use stardust_core::{
     Conversation, DiffStat, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus, Update,
 };
 use stardust_runtime::{
-    git::Worktree,
+    git::{OWN, Worktree},
     session::{Input, SessionEvent, SessionRequest},
 };
 
@@ -165,7 +165,7 @@ fn session_target(session: &Session) -> Target {
 }
 
 fn session_branch(id: SessionId) -> String {
-    format!("stardust/sesion-{}", id.0)
+    format!("{OWN}sesion-{}", id.0)
 }
 
 /// La primera línea del primer mensaje, corta.
@@ -189,7 +189,7 @@ impl<B: Backend> Engine<B> {
     pub(super) fn open_session(
         &self,
         respond: Responder,
-        place: Place,
+        (place, base): (Place, Option<String>),
         engine: Tool,
         text: String,
     ) {
@@ -211,7 +211,7 @@ impl<B: Backend> Engine<B> {
         };
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
-            let work = async move { open_repo(&*backend, &repo).await };
+            let work = async move { open_repo(&*backend, &repo, base).await };
             let result = guard(limited(READ_LIMIT, "abrir el repositorio", work)).await;
             let msg = SessionMsg::Opened { respond, project, engine, text, result };
             let _ = tx.send(Msg::Session(msg)).await;
@@ -269,6 +269,10 @@ impl<B: Backend> Engine<B> {
         engine: Tool,
         text: String,
     ) -> SessionId {
+        // Si se perdió la base de datos, no reutiliza el número: borraría el trabajo de otra.
+        while self.session_worktree(SessionId(self.sessions.next)).exists() {
+            self.sessions.next += 1;
+        }
         let id = SessionId(self.sessions.next);
         self.sessions.next += 1;
         let session = Session {
@@ -278,6 +282,8 @@ impl<B: Backend> Engine<B> {
             project: project.filter(|p| self.projects.contains_key(p)),
             repo,
             base_branch,
+            branch: session_branch(id),
+            worktree: self.session_worktree(id),
             engine,
             status: SessionStatus::Waiting,
             model: None,
@@ -563,6 +569,15 @@ impl<B: Backend> Engine<B> {
         self.broadcast(|| ServerMessage::Session { session });
         self.sessions.unsaved.insert(id);
         self.urgent = true;
+    }
+
+    /// Las guardadas antes de que la sesión dijera dónde trabaja.
+    pub(super) fn place_sessions(&mut self) {
+        for id in self.sessions.chats.keys().copied().collect::<Vec<_>>() {
+            let worktree = self.session_worktree(id);
+            let session = self.sessions.chats.get_mut(&id).expect("existe").session();
+            (session.branch, session.worktree) = (session_branch(id), worktree);
+        }
     }
 
     /// Las de proyectos que ya no existen pasan a ser independientes.

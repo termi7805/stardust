@@ -285,7 +285,8 @@ impl State {
                 let text = if node.as_str() == "firma" { big_diff() } else { DIFF.into() };
                 return Ok(Reply::Diff { commit, text, truncated: self.truncated });
             }
-            Command::CreateProject { .. }
+            Command::Branches { .. }
+            | Command::CreateProject { .. }
             | Command::RenameProject { .. }
             | Command::RemoveProject { .. }
             | Command::OpenSession { .. }

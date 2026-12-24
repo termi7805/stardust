@@ -265,6 +265,7 @@ impl<B: Backend> Engine<B> {
         };
         // Por si el daemon murió justo al quitar un proyecto.
         engine.release_sessions();
+        engine.place_sessions();
         for warning in warnings {
             eprintln!("stardustd: {warning}");
             engine.event(None, None, EventKind::Fault, &warning);
@@ -426,8 +427,9 @@ impl<B: Backend> Engine<B> {
             Command::CreateProject { name, repo } => {
                 return self.create_project(respond, name, repo);
             }
-            Command::OpenSession { place, engine, text } => {
-                return self.open_session(respond, place, engine, text);
+            Command::Branches { place } => return self.read_branches(respond, place),
+            Command::OpenSession { place, base, engine, text } => {
+                return self.open_session(respond, (place, base), engine, text);
             }
             Command::ReadSessionDiff { session } => return self.session_diff(respond, session),
             Command::Deliver { session, commit, delivery } => {

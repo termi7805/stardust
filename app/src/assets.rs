@@ -27,6 +27,7 @@ impl AssetSource for Assets {
             "chevron" => include_bytes!("../icons/chevron.svg"),
             "chevron-up" => include_bytes!("../icons/chevron-up.svg"),
             "close" => include_bytes!("../icons/close.svg"),
+            "branch" => include_bytes!("../icons/branch.svg"),
             "folder" => include_bytes!("../icons/folder.svg"),
             "home" => include_bytes!("../icons/home.svg"),
             "work" => include_bytes!("../icons/work.svg"),

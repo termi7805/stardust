@@ -38,6 +38,7 @@ pub enum Status {
 }
 
 #[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "casi todo son mensajes: una caja no ahorraría nada")]
 pub enum Incoming {
     Status(Status),
     Message(ServerMessage),

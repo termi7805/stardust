@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result};
 use stardust_core::{
     DiffStat,
-    protocol::{BackendInfo, ModelInfo},
+    protocol::{BackendInfo, Branch, ModelInfo},
 };
 use stardust_runtime::{
     Tools, backends,
@@ -96,6 +96,7 @@ pub trait Backend: 'static {
     async fn read_log(&self, path: &Path, start: u64, count: u32) -> Result<Vec<String>>;
     async fn backends(&self) -> Vec<BackendInfo>;
     async fn models(&self, backend: stardust_core::Backend) -> Result<Vec<ModelInfo>>;
+    async fn branches(&self, repo: &Path) -> Result<Vec<Branch>>;
     async fn read_issue(&self, repo: &Path, number: u64) -> Result<Issue>;
     fn memory(&self) -> Memory;
 }
@@ -257,6 +258,10 @@ impl Backend for RealBackend {
 
     async fn models(&self, backend: stardust_core::Backend) -> Result<Vec<ModelInfo>> {
         models::list(backend).await
+    }
+
+    async fn branches(&self, repo: &Path) -> Result<Vec<Branch>> {
+        Repo::branches(repo).await
     }
 
     async fn read_issue(&self, repo: &Path, number: u64) -> Result<Issue> {

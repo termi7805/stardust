@@ -16,7 +16,7 @@ use stardust_core::{
     AttentionKind, Backend as Tool, Delivery, DiffStat, EdgeSpec, Engine, Engines, Entry,
     EventKind, FixLoop, Job, Node, NodeKind, NodeSpec, NodeStatus, Place, Role, Session, SessionId,
     SessionStatus, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
-    protocol::{self, BackendInfo, Command, ModelInfo, Reply, Request, ServerMessage},
+    protocol::{self, BackendInfo, Branch, Command, ModelInfo, Reply, Request, ServerMessage},
 };
 use stardust_runtime::{
     git::{Committed, Worktree},
@@ -337,6 +337,10 @@ impl Backend for Fake {
         Ok(vec![ModelInfo { name: "gpt".into(), label: "GPT".into(), older: false }])
     }
 
+    async fn branches(&self, _: &Path) -> Result<Vec<Branch>> {
+        Ok(vec![Branch { name: "otra".into(), worktree: None }])
+    }
+
     async fn backends(&self) -> Vec<BackendInfo> {
         self.backend_checks.set(self.backend_checks.get() + 1);
         sleep(Duration::from_millis(50)).await;
@@ -510,7 +514,8 @@ impl Client {
 
     async fn open_in(&mut self, place: Place, text: &str) -> SessionId {
         let engine = Engine::default();
-        match self.call(Command::OpenSession { place, engine, text: text.into() }).await {
+        match self.call(Command::OpenSession { place, base: None, engine, text: text.into() }).await
+        {
             Ok(Reply::SessionOpened { session }) => session,
             other => panic!("{other:?}"),
         }
@@ -1589,6 +1594,7 @@ async fn sessions_need_a_repository_memory_and_a_valid_model() {
             let mut client = daemon.client().await;
             let open = |repo: PathBuf, model| Command::OpenSession {
                 place: Place::Folder { repo },
+                base: None,
                 engine: Engine::new(Tool::Codex, model),
                 text: "hola".into(),
             };
@@ -1650,6 +1656,38 @@ async fn a_project_groups_sessions_and_outlives_them() {
             let again = client.call(create("Pagos", &repo)).await;
             let Ok(Reply::ProjectCreated { project: next }) = again else { panic!("{again:?}") };
             assert_ne!(next, project, "no repite el número");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_session_can_start_from_another_branch() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            // Como si se hubiera perdido la base de datos con una sesión abierta.
+            let old = daemon.dir.path().join("data/worktrees/sesion-1");
+            fs::create_dir_all(&old).unwrap();
+            let mut client = daemon.client().await;
+            let place = Place::Folder { repo: daemon.dir.path().join("repo") };
+            let list = client.call(Command::Branches { place: place.clone() }).await;
+            let Ok(Reply::Branches { current, branches }) = list else { panic!("{list:?}") };
+            assert_eq!((current.as_deref(), branches.len()), (Some("main"), 1));
+            let open = |base: &str| Command::OpenSession {
+                place: place.clone(),
+                base: Some(base.into()),
+                engine: Engine::default(),
+                text: "hola".into(),
+            };
+            let error = client.call(open("stardust/sesion-1")).await.unwrap_err();
+            assert!(error.contains("rama de trabajo"), "{error}");
+            let Ok(Reply::SessionOpened { session }) = client.call(open("otra")).await else {
+                panic!()
+            };
+            let (session, _) = client.turn(session).await;
+            assert_eq!((session.id, session.base_branch.as_str()), (SessionId(2), "otra"));
+            assert_eq!(session.branch, "stardust/sesion-2");
+            assert!(session.worktree.exists() && old.exists(), "no pisa la anterior");
         })
         .await;
 }

@@ -3,9 +3,9 @@
 use std::{cell::RefCell, ops::Range};
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Focusable, FollowMode, FontWeight, HighlightStyle,
-    ListAlignment, ListState, StyledText, Window, actions, div, font, list, prelude::*, px,
-    uniform_list,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, FontWeight,
+    HighlightStyle, ListAlignment, ListState, StyledText, Window, actions, div, font, list,
+    prelude::*, px, uniform_list,
 };
 use stardust_core::{Delivery, Entry, Session, SessionId, SessionStatus};
 
@@ -129,8 +129,51 @@ impl SessionView {
                 }
             },
         ));
+        let copy = |id: &'static str, icon, text: String, full: String, done: &'static str| {
+            let model = self.model.clone();
+            div()
+                .id(id)
+                .tab_index(0)
+                .aria_label(done)
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded(px(RADIUS_BADGE))
+                .cursor_pointer()
+                .hover(|s| s.text_color(COLOR_TEXT_PRIMARY))
+                .focus_visible(|s| s.text_color(COLOR_TEXT_PRIMARY))
+                .child(glyph(icon, 13., COLOR_TEXT_MUTED))
+                .child(div().min_w_0().truncate().child(text))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                    act(&model, cx, |m| m.inform(done.into()));
+                })
+        };
+        let worktree = session.worktree.display().to_string();
+        let git = muted()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_size(SMALL)
+            .child(div().flex_none().max_w(px(160.)).truncate().child(name.into_owned()))
+            .child(copy(
+                "branch",
+                "branch",
+                format!("{} → {}", session.branch, session.base_branch),
+                session.branch.clone(),
+                "Rama copiada",
+            ))
+            .child(copy(
+                "worktree",
+                "folder",
+                short_path(&session.worktree),
+                worktree,
+                "Ruta del worktree copiada",
+            ));
         div()
-            .h(px(56.))
+            .h(px(62.))
             .flex_none()
             .pl_5()
             .pr_3()
@@ -140,20 +183,20 @@ impl SessionView {
             .text_size(TEXT)
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(TITLE)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(session.title.clone()),
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(TITLE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(session.title.clone()),
+                    )
+                    .child(git),
             )
-            .child(
-                muted()
-                    .flex_none()
-                    .max_w(px(240.))
-                    .truncate()
-                    .child(format!("{name} → {}", session.base_branch)),
-            )
-            .child(div().flex_1())
             .child(logo(session.engine.backend, 16.))
             .child(muted().ml(px(-6.)).min_w_0().truncate().child(agent))
             .when(session.cost_usd > 0., |d| {

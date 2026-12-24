@@ -43,6 +43,12 @@ pub struct Session {
     pub project: Option<ProjectId>,
     pub repo: PathBuf,
     pub base_branch: String,
+    /// Rama propia de la sesión, que vive en su worktree.
+    #[serde(default)]
+    pub branch: String,
+    /// Aparece al preparar el primer turno.
+    #[serde(default)]
+    pub worktree: PathBuf,
     pub engine: Engine,
     pub status: SessionStatus,
     /// El modelo que dice estar usando el agente.

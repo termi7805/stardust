@@ -134,7 +134,7 @@ impl Root {
         });
         self.start.update(cx, |start, cx| match from {
             View::Project(id) => start.choose_project(id, window, cx),
-            _ => start.focus(window, cx),
+            _ => start.enter(window, cx),
         });
     }
 

@@ -12,7 +12,7 @@ use crate::{
     SessionId, Update, Workflow, WorkflowId, WorkflowSpec,
 };
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// Longitud máxima de una línea; quien reciba una mayor debe cerrar la conexión.
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Líneas de log por petición.
@@ -114,9 +114,15 @@ pub enum Command {
     RemoveProject {
         project: ProjectId,
     },
-    /// Abre una sesión sobre la rama activa del repositorio y le envía el primer mensaje.
+    /// De qué ramas puede partir una sesión.
+    Branches {
+        place: Place,
+    },
+    /// Abre una sesión y le envía el primer mensaje.
     OpenSession {
         place: Place,
+        /// Rama de la que parte y en la que se fusiona; `None`: la activa en esa carpeta.
+        base: Option<String>,
         engine: Engine,
         text: String,
     },
@@ -178,6 +184,12 @@ pub enum Reply {
     Models {
         models: Vec<ModelInfo>,
     },
+    Branches {
+        /// La activa en la carpeta, si hay.
+        current: Option<String>,
+        /// Primero las usadas hace menos. No incluye las de trabajo de Stardust.
+        branches: Vec<Branch>,
+    },
     Issue {
         title: String,
         body: String,
@@ -213,6 +225,13 @@ pub struct ModelInfo {
     pub label: String,
     /// Hay otro más reciente de la misma familia.
     pub older: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Branch {
+    pub name: String,
+    /// Dónde está abierta: el checkout principal u otro worktree.
+    pub worktree: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
