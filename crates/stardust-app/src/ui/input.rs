@@ -59,7 +59,7 @@ pub fn init(cx: &mut App) {
 }
 
 const MAX_BYTES: usize = 64 * 1024;
-const LINE_H: Pixels = px(18.);
+const LINE_H: Pixels = LINE;
 
 pub struct Changed;
 
@@ -640,11 +640,15 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .when(!self.bare, |d| {
-                d.px_2()
-                    .py_1p5()
-                    .rounded(px(RADIUS_BADGE))
+                d.px_3()
+                    .py_2()
+                    .rounded(px(RADIUS_PANEL_CONTROL))
                     .border_1()
-                    .border_color(if focused { COLOR_ACCENT_CERENKOV } else { COLOR_BORDER_STRONG })
+                    .border_color(if focused {
+                        fade(COLOR_ACCENT_CERENKOV, 0.7)
+                    } else {
+                        COLOR_BORDER_SUBTLE
+                    })
                     .bg(COLOR_SURFACE_VOID)
             })
             .text_color(COLOR_TEXT_PRIMARY)

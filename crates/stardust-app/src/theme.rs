@@ -19,10 +19,16 @@ mod tokens {
 }
 pub use tokens::*;
 
-pub const TEXT: Pixels = px(TYPOGRAPHY_MIN_SIZE_PX);
-pub const TITLE: Pixels = px(TYPOGRAPHY_MIN_SIZE_PX + 2.);
+/// Datos secundarios y texto monoespaciado, que abulta más.
+pub const SMALL: Pixels = px(TYPOGRAPHY_MIN_SIZE_PX);
+pub const TEXT: Pixels = px(TYPOGRAPHY_BASE_SIZE_PX);
+pub const TITLE: Pixels = px(TYPOGRAPHY_TITLE_SIZE_PX);
+/// Título de una página.
+pub const HEADLINE: Pixels = px(TYPOGRAPHY_HEADLINE_SIZE_PX);
+/// Alto de línea del texto.
+pub const LINE: Pixels = px(20.);
 /// Alto de línea de los listados monoespaciados.
-pub const ROW: Pixels = px(18.);
+pub const ROW: Pixels = px(20.);
 
 static SANS: OnceLock<SharedString> = OnceLock::new();
 static MONO: OnceLock<SharedString> = OnceLock::new();
@@ -116,17 +122,17 @@ pub fn step_color(status: StepStatus) -> Rgba {
 
 pub fn event_style(kind: EventKind) -> (&'static str, Rgba) {
     match kind {
-        EventKind::Spawn => ("CREADO", COLOR_ACCENT_STARLIGHT),
-        EventKind::Started => ("INICIO", COLOR_SEMANTIC_RUNNING),
-        EventKind::Tool => ("ACCIÓN", COLOR_SEMANTIC_RUNNING),
-        EventKind::Handoff => ("RELEVO", COLOR_SYNTAX_KEYWORD),
-        EventKind::Gate => ("REVISIÓN", COLOR_SEMANTIC_CHECKPOINT),
-        EventKind::Merged => ("ENTREGADO", COLOR_SEMANTIC_VERIFIED),
-        EventKind::Fault => ("FALLO", COLOR_SEMANTIC_FAULT),
-        EventKind::Retry => ("REINTENTO", COLOR_SEMANTIC_CHECKPOINT),
-        EventKind::Directive => ("INSTRUCCIÓN", COLOR_SYNTAX_KEYWORD),
-        EventKind::Cancelled => ("DETENIDO", COLOR_TEXT_MUTED),
-        EventKind::System => ("SISTEMA", COLOR_TEXT_MUTED),
+        EventKind::Spawn => ("Creado", COLOR_ACCENT_STARLIGHT),
+        EventKind::Started => ("Inicio", COLOR_SEMANTIC_RUNNING),
+        EventKind::Tool => ("Acción", COLOR_SEMANTIC_RUNNING),
+        EventKind::Handoff => ("Relevo", COLOR_SYNTAX_KEYWORD),
+        EventKind::Gate => ("Revisión", COLOR_SEMANTIC_CHECKPOINT),
+        EventKind::Merged => ("Entregado", COLOR_SEMANTIC_VERIFIED),
+        EventKind::Fault => ("Fallo", COLOR_SEMANTIC_FAULT),
+        EventKind::Retry => ("Reintento", COLOR_SEMANTIC_CHECKPOINT),
+        EventKind::Directive => ("Instrucción", COLOR_SYNTAX_KEYWORD),
+        EventKind::Cancelled => ("Detenido", COLOR_TEXT_MUTED),
+        EventKind::System => ("Sistema", COLOR_TEXT_MUTED),
     }
 }
 

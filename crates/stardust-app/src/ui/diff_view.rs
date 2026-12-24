@@ -49,7 +49,7 @@ impl DiffView {
 
     fn reload(&self, label: &'static str) -> impl IntoElement + use<> {
         let model = self.model.clone();
-        button("reload", label, Look::Outline, true)
+        button("reload", label, Look::Soft, true)
             .on_click(move |_, _, cx| act(&model, cx, Model::open_diff))
     }
 
@@ -132,14 +132,13 @@ impl DiffView {
         Some(
             div()
                 .flex_none()
-                .m_3()
-                .p_3()
+                .mx_4()
+                .mb_3()
+                .p_4()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .rounded(px(RADIUS_PANEL_CONTROL))
-                .border_1()
-                .border_color(fade(color, 0.5))
+                .gap_3()
+                .rounded(px(RADIUS_NODE_CARD))
                 .bg(fade(color, 0.08))
                 .child(
                     div()
@@ -170,23 +169,20 @@ impl DiffView {
                         )
                         .when(!rejecting, |d| {
                             d.child(
-                                button("reject", "Rechazar…", Look::Outline, can_reject)
-                                    .h(px(32.))
+                                button("reject", "Rechazar…", Look::Soft, can_reject)
                                     .on_click(open),
                             )
                         })
                         // Mientras se escribe el motivo de un rechazo no hay nada que aprobar.
                         .when(!rejecting, |d| {
-                            d.child(
-                                button("approve", label, Look::Solid(color), ready)
-                                    .h(px(32.))
-                                    .on_click(move |ev, _, cx| {
-                                        // El segundo clic de un doble clic no decide nada.
-                                        if ev.click_count() == 1 {
-                                            act(&approve, cx, Model::approve);
-                                        }
-                                    }),
-                            )
+                            d.child(button("approve", label, Look::Solid(color), ready).on_click(
+                                move |ev, _, cx| {
+                                    // El segundo clic de un doble clic no decide nada.
+                                    if ev.click_count() == 1 {
+                                        act(&approve, cx, Model::approve);
+                                    }
+                                },
+                            ))
                         }),
                 )
                 .when(rejecting, |d| {
@@ -208,7 +204,7 @@ impl DiffView {
                             .child(div().flex_1().child(self.reason.clone()))
                             .child(button("keep", "Volver", Look::Ghost, true).on_click(close))
                             .child(
-                                button("send", "Rechazar", Look::Outline, can_reject)
+                                button("send", "Rechazar", Look::Soft, can_reject)
                                     .text_color(COLOR_SEMANTIC_FAULT)
                                     .on_click(send),
                             ),
@@ -242,19 +238,19 @@ impl DiffView {
                                          aprobaría. Revisa el commit completo con git.",
                             ))
                             .child(
-                                button(
-                                    "accept",
-                                    if accepted {
-                                        "☑ Lo he revisado completo"
+                                button("accept", "Lo he revisado completo", Look::Soft, true)
+                                    .aria_label(if accepted {
+                                        "Lo he revisado completo: marcado"
                                     } else {
-                                        "☐ Lo he revisado completo"
-                                    },
-                                    Look::Outline,
-                                    true,
-                                )
-                                .on_click(move |_, _, cx| {
-                                    act(&accept, cx, |m| m.accept_truncated(!accepted))
-                                }),
+                                        "Lo he revisado completo: sin marcar"
+                                    })
+                                    .child(match accepted {
+                                        true => glyph("check", 15., COLOR_SEMANTIC_VERIFIED),
+                                        false => glyph("queued", 15., COLOR_TEXT_MUTED),
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        act(&accept, cx, |m| m.accept_truncated(!accepted))
+                                    }),
                             ),
                     )
                 }),
@@ -275,7 +271,7 @@ fn line_look(kind: LineKind) -> (gpui::Rgba, gpui::Rgba) {
         LineKind::File => (COLOR_TEXT_PRIMARY, COLOR_SURFACE_ELEVATED),
         LineKind::Meta => (COLOR_SYNTAX_COMMENT, none),
         LineKind::Warning => (COLOR_SEMANTIC_FAULT, fade(COLOR_SEMANTIC_FAULT, 0.1)),
-        LineKind::Hunk => (COLOR_SYNTAX_KEYWORD, COLOR_SURFACE_PANEL),
+        LineKind::Hunk => (COLOR_SYNTAX_KEYWORD, veil(0.03)),
         LineKind::Added => (COLOR_TEXT_PRIMARY, fade(COLOR_SEMANTIC_VERIFIED, 0.13)),
         LineKind::Removed => (COLOR_TEXT_PRIMARY, fade(COLOR_SEMANTIC_FAULT, 0.15)),
         LineKind::Context => (COLOR_TEXT_MUTED, none),
@@ -308,7 +304,7 @@ impl Render for DiffView {
             ),
             Some(DiffState::Ready { text, truncated }) => {
                 let font_id = window.text_system().resolve_font(&font(mono()));
-                let char_w = window.text_system().ch_advance(font_id, TEXT).unwrap_or(px(8.));
+                let char_w = window.text_system().ch_advance(font_id, SMALL).unwrap_or(px(8.));
                 let room = center_width(window) - GUTTER - 30.;
                 text.borrow_mut().wrap((room / f32::from(char_w)) as usize);
                 let (rows, truncated, text) = (text.borrow().len(), *truncated, text.clone());
@@ -345,9 +341,9 @@ impl Render for DiffView {
             .flex_col()
             .child(
                 div()
-                    .h(px(32.))
+                    .h(px(36.))
                     .flex_none()
-                    .px_4()
+                    .px_5()
                     .flex()
                     .items_center()
                     .gap_2p5()
@@ -358,6 +354,7 @@ impl Render for DiffView {
                             .flex()
                             .gap_2()
                             .font_family(mono())
+                            .text_size(SMALL)
                             .text_color(COLOR_TEXT_MUTED)
                             .child(if files == 1 {
                                 "1 archivo".into()
@@ -368,7 +365,16 @@ impl Render for DiffView {
                     ),
             )
             .children(gate)
-            .child(div().flex_1().min_h_0().font_family(mono()).child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    // Que una línea teñida no tape las esquinas de la hoja.
+                    .pb_3()
+                    .font_family(mono())
+                    .text_size(SMALL)
+                    .child(body),
+            )
             .into_any_element()
     }
 }

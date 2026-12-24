@@ -4,11 +4,12 @@ use std::{cell::RefCell, ops::Range};
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable, FollowMode, FontWeight, HighlightStyle,
-    ListAlignment, ListState, StyledText, Window, actions, div, list, prelude::*, px, uniform_list,
+    ListAlignment, ListState, StyledText, Window, actions, div, font, list, prelude::*, px,
+    uniform_list,
 };
 use stardust_core::{Delivery, Entry, Session, SessionId, SessionStatus};
 
-use super::{act, input::TextInput, watch, widgets::*};
+use super::{act, input::TextInput, shell::center_width, watch, widgets::*};
 use crate::{
     diff::{DiffText, LineKind},
     model::{Changes, Model, Shown, github_url},
@@ -17,8 +18,10 @@ use crate::{
 
 actions!(session, [Send]);
 
-const DIFF_W: f32 = 500.;
-const TEXT_W: f32 = 760.;
+const DIFF_W: f32 = 520.;
+/// Columna de los números de línea.
+const GUTTER: f32 = 48.;
+pub const TEXT_W: f32 = 760.;
 
 pub struct SessionView {
     model: Entity<Model>,
@@ -127,28 +130,35 @@ impl SessionView {
             },
         ));
         div()
-            .h(px(48.))
+            .h(px(56.))
             .flex_none()
-            .px_4()
+            .pl_5()
+            .pr_3()
             .flex()
             .items_center()
             .gap_3()
-            .border_b_1()
-            .border_color(COLOR_BORDER_SUBTLE)
+            .text_size(TEXT)
             .child(
                 div()
                     .min_w_0()
                     .truncate()
+                    .text_size(TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(session.title.clone()),
             )
-            .child(muted().flex_none().child(format!("{name} → {}", session.base_branch)))
+            .child(
+                muted()
+                    .flex_none()
+                    .max_w(px(240.))
+                    .truncate()
+                    .child(format!("{name} → {}", session.base_branch)),
+            )
             .child(div().flex_1())
-            .child(muted().flex_none().child(agent))
+            .child(muted().min_w_0().truncate().child(agent))
             .when(session.cost_usd > 0., |d| {
                 d.child(muted().flex_none().child(format!("${:.2}", session.cost_usd)))
             })
-            .child(badge(label, color))
+            .child(badge(label, color).text_size(SMALL))
             .child(close)
     }
 
@@ -156,14 +166,22 @@ impl SessionView {
         self.closing.then(|| {
             div()
                 .flex_none()
-                .px_4()
-                .py_2()
+                .mx_3()
+                .mb_2()
+                .p_2()
                 .flex()
                 .items_center()
                 .gap_2()
-                .bg(fade(COLOR_SEMANTIC_FAULT, 0.12))
-                .child(div().flex_1().child("Se perderán los cambios que no hayas entregado."))
-                .child(button("keep", "Conservar", Look::Outline, true).on_click(cx.listener(
+                .rounded(px(RADIUS_NODE_CARD))
+                .bg(fade(COLOR_SEMANTIC_FAULT, 0.1))
+                .child(sign("alert", COLOR_SEMANTIC_FAULT))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child("Se perderán los cambios que no hayas entregado."),
+                )
+                .child(button("keep", "Conservar", Look::Soft, true).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.closing = false;
                         cx.notify();
@@ -183,6 +201,7 @@ impl SessionView {
         &self,
         session: &Session,
         shown: Option<&Shown>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let (commit, diff, truncated) = shown?;
@@ -212,31 +231,34 @@ impl SessionView {
             .flex_wrap()
             .justify_end()
             .gap_2()
-            .border_t_1()
-            .border_color(COLOR_BORDER_SUBTLE)
-            .child(deliver("pr", "Abrir pull request".into(), Look::Outline, Delivery::PullRequest))
+            .child(deliver("pr", "Abrir pull request".into(), Look::Soft, Delivery::PullRequest))
             .child(deliver("merge", merge, Look::Solid(COLOR_SEMANTIC_VERIFIED), Delivery::Merge));
         let warnings = diff.borrow().warnings.clone();
-        diff.borrow_mut().wrap(((DIFF_W - 60.) / 7.3) as usize);
+        // En una ventana estrecha cede sitio a la conversación.
+        let width = (center_width(window) * 0.46).min(DIFF_W);
+        let font = window.text_system().resolve_font(&font(mono()));
+        let char_w = window.text_system().ch_advance(font, SMALL).unwrap_or(px(8.));
+        let room = width - GUTTER - 24.;
+        diff.borrow_mut().wrap((room / f32::from(char_w)) as usize);
         let (rows, text) = (diff.borrow().len(), diff.clone());
         let rows = uniform_list("diff", rows, move |range: Range<usize>, _, _| {
             range.map(|ix| diff_row(&text, ix)).collect()
         });
         let warn = |text: String| {
-            div().px_4().py_1().text_color(COLOR_SEMANTIC_FAULT).child(text).flex_none()
+            div().px_4().pb_2().text_color(COLOR_SEMANTIC_FAULT).child(text).flex_none()
         };
         Some(
-            div()
-                .w(px(DIFF_W))
+            card()
+                .w(px(width))
                 .flex_none()
-                .h_full()
+                .mr_3()
+                .mb_3()
                 .flex()
                 .flex_col()
-                .border_l_1()
-                .border_color(COLOR_BORDER_SUBTLE)
+                .text_size(TEXT)
                 .child(
                     div()
-                        .h(px(40.))
+                        .h(px(44.))
                         .flex_none()
                         .px_4()
                         .flex()
@@ -260,7 +282,7 @@ impl SessionView {
         let online = self.model.read(cx).online();
         let id = session.id;
         let action = if session.status == SessionStatus::Working {
-            button("stop", "Parar", Look::Outline, online).on_click(cx.listener(
+            icon_button("stop", "stop", "Parar", Look::Soft, online).on_click(cx.listener(
                 move |this, _, window, cx| {
                     act(&this.model, cx, |m| m.interrupt(id));
                     this.focus_input(window, cx);
@@ -268,12 +290,11 @@ impl SessionView {
             ))
         } else {
             let ready = online && session.status == SessionStatus::Waiting;
-            button("send", "Enviar", Look::Solid(COLOR_ACCENT_CERENKOV), ready).on_click(
-                cx.listener(|this, _, window, cx| {
+            icon_button("send", "send", "Enviar", Look::Solid(COLOR_ACCENT_CERENKOV), ready)
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.send(cx);
                     this.focus_input(window, cx);
-                }),
-            )
+                }))
         };
         composer(self.input.clone(), hint("Intro envía · Mayús Intro, línea nueva"), action)
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
@@ -281,7 +302,13 @@ impl SessionView {
 }
 
 pub fn hint(text: &'static str) -> Div {
-    div().flex_1().text_color(COLOR_SYNTAX_COMMENT).child(text)
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(SMALL)
+        .text_color(COLOR_SYNTAX_COMMENT)
+        .child(text)
 }
 
 /// La caja para escribir, con lo que lleve debajo.
@@ -291,19 +318,19 @@ pub fn composer(
     action: impl IntoElement,
 ) -> Div {
     let under = div().flex().items_center().gap_2().child(under).child(action);
-    let body = div()
+    let body = card()
         .w_full()
         .max_w(px(TEXT_W))
-        .px_3()
-        .pt_3()
+        .pl_4()
+        .pr_2()
+        .pt_3p5()
         .pb_2()
         .flex()
         .flex_col()
         .gap_2()
-        .rounded(px(12.))
-        .border_1()
+        .rounded(px(RADIUS_MATRIX_CARD))
         .border_color(COLOR_BORDER_STRONG)
-        .bg(COLOR_SURFACE_CHROME);
+        .shadow_md();
     div()
         .key_context("Composer")
         .flex_none()
@@ -322,38 +349,49 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
         Entry::Person { text } => body.items_end().child(
             div()
                 .max_w(px(600.))
-                .px_3p5()
-                .py_2()
-                .rounded(px(RADIUS_NODE_CARD))
+                .px_4()
+                .py_2p5()
+                .rounded(px(RADIUS_MATRIX_CARD))
                 .bg(COLOR_SURFACE_ELEVATED)
                 .child(text.clone()),
         ),
         Entry::Agent { text } => body.children(markdown(text)),
         Entry::Step { tool, detail, failed, .. } => {
-            let color = match failed {
-                None => COLOR_SEMANTIC_RUNNING,
-                Some(false) => COLOR_SEMANTIC_VERIFIED,
-                Some(true) => COLOR_SEMANTIC_FAULT,
+            let (name, color) = match failed {
+                None => (tool_icon(tool), COLOR_ACCENT_CERENKOV),
+                Some(false) => (tool_icon(tool), COLOR_SYNTAX_COMMENT),
+                Some(true) => ("alert", COLOR_SEMANTIC_FAULT),
             };
+            // Los pasos seguidos forman una sola tarjeta.
+            let round = px(RADIUS_NODE_CARD);
             body.child(
                 div()
-                    .py_0p5()
-                    .pl_3()
-                    .border_l_1()
-                    .border_color(COLOR_BORDER_STRONG)
+                    .px_3p5()
+                    .py_1()
+                    .when(!follows_step, |d| d.pt_2p5().rounded_t(round))
+                    .when(!precedes_step, |d| d.pb_2p5().rounded_b(round))
+                    .bg(COLOR_SURFACE_PANEL)
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(dot(color))
+                    .gap_2p5()
+                    .text_size(TEXT)
+                    .child(glyph(name, 15., color))
                     .child(div().flex_none().child(verb(tool).to_owned()))
-                    .child(muted().min_w_0().truncate().font_family(mono()).child(detail.clone())),
+                    .child(
+                        muted()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono())
+                            .text_size(SMALL)
+                            .child(detail.clone()),
+                    ),
             )
         }
         Entry::Note { text } => {
             let url = text.rsplit(' ').next().filter(|url| github_url(url)).map(str::to_owned);
             body.child(match url {
                 None => muted().child(text.clone()).into_any_element(),
-                Some(url) => button("open-pr", text.clone(), Look::Outline, true)
+                Some(url) => button("open-pr", text.clone(), Look::Soft, true)
                     .self_start()
                     .on_click(move |_, _, cx| cx.open_url(&url))
                     .into_any_element(),
@@ -382,6 +420,17 @@ fn verb(tool: &str) -> &str {
     }
 }
 
+fn tool_icon(tool: &str) -> &'static str {
+    match tool {
+        "Read" => "file",
+        "Edit" | "MultiEdit" | "Write" => "edit",
+        "Bash" => "terminal",
+        "Grep" | "Glob" => "search",
+        "WebFetch" | "WebSearch" => "globe",
+        _ => "tool",
+    }
+}
+
 fn diff_row(diff: &RefCell<DiffText>, ix: usize) -> Div {
     let diff = diff.borrow();
     let line = diff.row(ix);
@@ -390,8 +439,8 @@ fn diff_row(diff: &RefCell<DiffText>, ix: usize) -> Div {
         LineKind::Removed => (COLOR_TEXT_PRIMARY, fade(COLOR_SEMANTIC_FAULT, 0.15)),
         LineKind::Warning => (COLOR_SEMANTIC_FAULT, fade(COLOR_SEMANTIC_FAULT, 0.12)),
         LineKind::File => (COLOR_TEXT_PRIMARY, COLOR_SURFACE_ELEVATED),
-        LineKind::Hunk => (COLOR_ACCENT_CERENKOV, COLOR_SURFACE_PANEL),
-        LineKind::Context | LineKind::Meta => (COLOR_TEXT_MUTED, COLOR_SURFACE_VOID),
+        LineKind::Hunk => (COLOR_ACCENT_CERENKOV, fade(COLOR_ACCENT_CERENKOV, 0.06)),
+        LineKind::Context | LineKind::Meta => (COLOR_TEXT_MUTED, veil(0.)),
     };
     let number = line.number.map(|n| n.to_string()).unwrap_or_default();
     div()
@@ -399,14 +448,15 @@ fn diff_row(diff: &RefCell<DiffText>, ix: usize) -> Div {
         .w_full()
         .flex()
         .font_family(mono())
+        .text_size(SMALL)
         .whitespace_nowrap()
         .text_color(color)
         .bg(background)
         .child(
             div()
-                .w(px(40.))
+                .w(px(GUTTER))
                 .flex_none()
-                .pr_2()
+                .pr_3()
                 .text_right()
                 .text_color(COLOR_SYNTAX_COMMENT)
                 .child(number),
@@ -419,9 +469,12 @@ fn markdown(text: &str) -> Vec<Div> {
     let mut blocks = vec![];
     let mut code: Option<String> = None;
     let fence = |code: String| {
-        boxed(COLOR_BORDER_SUBTLE)
-            .bg(COLOR_SURFACE_PANEL)
+        boxed()
+            .px_4()
+            .rounded(px(RADIUS_NODE_CARD))
             .font_family(mono())
+            .text_size(TEXT)
+            .line_height(LINE)
             .child(code.trim_end().to_owned())
     };
     for line in text.trim().lines() {
@@ -436,8 +489,11 @@ fn markdown(text: &str) -> Vec<Div> {
         } else if let Some(title) = line.trim_start_matches('#').strip_prefix(' ')
             && line.starts_with('#')
         {
-            let title =
-                div().font_weight(FontWeight::SEMIBOLD).text_size(TITLE).child(inline(title));
+            let title = div()
+                .pt_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(16.))
+                .child(inline(title));
             blocks.push(title);
         } else if let Some(item) =
             line.trim_start().strip_prefix("- ").or(line.trim_start().strip_prefix("* "))
@@ -488,7 +544,7 @@ fn inline(line: &str) -> StyledText {
 }
 
 impl Render for SessionView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let whole = self.model.clone();
         let model = whole.read(cx);
         let Some((session, open)) = model.open_one() else {
@@ -524,14 +580,14 @@ impl Render for SessionView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(COLOR_SURFACE_VOID)
             .text_size(TITLE)
-            .line_height(px(20.))
+            .line_height(px(22.))
             .child(self.header(&session, cx))
             .children(self.confirmation(session.id, cx))
             .child(div().flex_1().min_h_0().flex().child(conversation).children(self.changes(
                 &session,
                 diff.as_ref(),
+                window,
                 cx,
             )))
     }

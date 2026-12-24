@@ -6,8 +6,8 @@
 use std::{io, thread, time::Duration};
 
 use gpui::{
-    App, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, ScrollDelta, ScrollEvent, Window, point, px, size,
+    App, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Window, point, px, size,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -62,7 +62,11 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
             window.dispatch_event(PlatformInput::Scroll(event), cx);
         }
         ("key", _) => match Keystroke::parse_with_os(rest, cx.platform_info().os) {
-            Ok(key) => _ = window.dispatch_keystroke(key, cx),
+            Ok(keystroke) => {
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                // Los botones enfocados actúan al soltar la tecla.
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            }
             Err(e) => eprintln!("{e}"),
         },
         ("type", _) => {

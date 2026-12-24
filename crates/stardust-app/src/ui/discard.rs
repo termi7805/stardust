@@ -47,9 +47,9 @@ pub fn discard_confirmation(model: &Entity<Model>, wf: &Workflow, cx: &App) -> O
         .flex()
         .items_center()
         .gap_2()
-        .child(text)
+        .child(div().min_w_0().child(text))
         .child(
-            button("keep", "Conservar", Look::Outline, true)
+            button("keep", "Conservar", Look::Soft, true)
                 .on_click(move |_, _, cx| act(&keep, cx, Model::keep)),
         )
         .child(

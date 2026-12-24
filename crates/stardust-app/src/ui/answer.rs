@@ -87,13 +87,13 @@ impl Render for AnswerForm {
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.submit(cx)))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .children(self.fields.iter().map(|(question, input)| {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1p5()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(question.clone()))
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::MEDIUM).child(question.clone()))
                     .child(input.clone())
             }))
             .child(

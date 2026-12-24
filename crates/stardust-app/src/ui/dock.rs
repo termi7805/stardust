@@ -7,7 +7,7 @@ use gpui::{
     px, uniform_list,
 };
 
-use super::{act, widgets::*};
+use super::{act, shell::sheet, widgets::*};
 use crate::{
     model::{Changes, Model, Tab},
     text,
@@ -44,24 +44,22 @@ impl Render for Dock {
             cx.notify();
         });
         let fill = StyleRefinement::default().size_full();
-        div()
+        sheet()
             .flex_none()
+            .mt_2()
             .h(px(height))
             .flex()
             .flex_col()
-            .bg(COLOR_SURFACE_PANEL)
-            .border_t_1()
-            .border_color(COLOR_BORDER_SUBTLE)
             .child(
                 div()
-                    .h(px(32.))
+                    .h(px(44.))
                     .flex_none()
-                    .px_3()
+                    .pl_4()
+                    .pr_2()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .bg(COLOR_SURFACE_CHROME)
-                    .child(heading("Eventos"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Eventos"))
                     .child(div().flex_1())
                     .child(
                         button(
@@ -72,10 +70,7 @@ impl Render for Dock {
                         )
                         .on_click(resize),
                     )
-                    .child(
-                        button("fold", "Cerrar", Look::Ghost, true)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
-                    ),
+                    .child(dismiss("fold").on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))),
             )
             .child(div().flex_1().min_h_0().child(self.events.clone().cached(fill)))
     }
@@ -128,23 +123,24 @@ impl Render for EventBus {
                             .id(ix)
                             .h(ROW)
                             .w_full()
-                            .px_3()
+                            .px_4()
                             .flex()
                             .gap_3()
                             .whitespace_nowrap()
                             .text_color(COLOR_TEXT_MUTED)
                             .child(cell(64.).child(text::clock(event.at)))
-                            .child(cell(220.).text_color(COLOR_TEXT_PRIMARY).children(job))
+                            .child(cell(180.).text_color(COLOR_TEXT_PRIMARY).children(job))
                             .child(
                                 cell(92.)
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_family(sans())
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(color)
                                     .child(kind),
                             )
                             .child(cell(100.).children(phase))
                             .child(div().flex_1().min_w_0().truncate().child(event.message.clone()))
                             .when_some(key, |d, key| {
-                                d.cursor_pointer().hover(|s| s.bg(COLOR_SURFACE_HOVER)).on_click(
+                                d.cursor_pointer().hover(|s| s.bg(veil(0.06))).on_click(
                                     move |_, _, cx| {
                                         act(&model, cx, |m| {
                                             // El evento puede ser de un workflow ya borrado.
@@ -161,8 +157,9 @@ impl Render for EventBus {
         );
         div()
             .size_full()
-            .pt(px(4.))
+            .pb_2()
             .font_family(mono())
+            .text_size(SMALL)
             .child(list.track_scroll(&self.scroll).size_full())
             .into_any_element()
     }
