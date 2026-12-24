@@ -4,32 +4,35 @@
 
 **No es de confianza:** lo que escribe o ejecuta un agente, el contenido del repositorio (puede llevar prompt injection), la salida de los procesos y cualquier otro usuario del equipo.
 
-**Es de confianza:** el usuario, sus programas fuera del sandbox, y los binarios de `git`, `claude`, `bwrap` y `systemd`.
+**Es de confianza:** el usuario, sus programas fuera del sandbox, y los binarios de `git`, `gh`, `bwrap`, `systemd` y las herramientas de agente instaladas.
 
 | # | Riesgo | Control exigido |
 | --- | --- | --- |
 | 1 | Un agente modifica archivos fuera de su worktree | `bwrap`: sistema en solo lectura y escritura solo en el worktree y un `/tmp` privado |
-| 2 | Un agente lee secretos del usuario (`~/.ssh`, tokens, otros repos) | `$HOME` y el checkout original ocultos; configuración de git sin remotos ni credenciales; copia mínima de la sesión de Claude; entorno construido desde cero |
+| 2 | Un agente lee secretos del usuario (`~/.ssh`, tokens, otros repos) | `$HOME` y el checkout original ocultos; configuración de git sin remotos ni credenciales; copia mínima y temporal de la sesión de cada herramienta, sin token de renovación; entorno vacío también para `systemd-run` y `bwrap` (`/proc/1/environ`); sin descriptores heredados; seccomp impide usar el llavero del kernel |
 | 3 | Un agente aprueba su propio gate | `$XDG_RUNTIME_DIR` y el socket no existen dentro del sandbox |
 | 4 | Persistencia mediante `~/.claude` (hooks, ajustes) | Configuración privada por intento; la del usuario nunca es escribible |
-| 5 | Git ejecuta código del agente fuera del sandbox (hooks, `.git` manipulado, `fsmonitor`) | `.git` en solo lectura para el agente; el daemon usa `--git-dir`/`--work-tree` explícitos, sin hooks ni fsmonitor |
-| 6 | Se aprueba algo distinto de lo revisado | La aprobación incluye el commit visto y se fusiona exactamente ese |
-| 7 | Se pierden cambios del usuario al fusionar | Solo sobre un checkout limpio; si no, error y el gate sigue abierto |
-| 8 | Un proceso agota RAM, procesos o disco | cgroups con límite de memoria y procesos, tiempo máximo y tope de log |
+| 5 | Git ejecuta código del agente fuera del sandbox (hooks, `.git` manipulado, `fsmonitor`) | `.git` en solo lectura para el agente; el daemon usa `--git-dir`/`--work-tree` explícitos, sin hooks ni fsmonitor. Las operaciones que leen el worktree corren en un sandbox sin red ni `$HOME`, y se rechazan repositorios anidados, gitlinks nuevos, tuberías y dispositivos |
+| 6 | Se aprueba algo distinto de lo revisado | La aprobación incluye el commit visto y se entrega exactamente ese. Cada diff indica el commit comparado, y avisa de binarios, enlaces, submódulos y permisos |
+| 7 | Se pierden cambios del usuario al fusionar | Solo sobre un checkout limpio; si no, error y el gate sigue abierto. La base del workflow debe seguir en la rama, para no devolver commits retirados |
+| 8 | Un proceso agota RAM, procesos o disco | cgroups con límite de memoria y procesos, tiempo máximo, tope de log y de eventos; también para git, con bloqueo por repositorio |
 | 9 | Quedan procesos huérfanos | Espacio de PID propio que muere con el intento |
 | 10 | Otro usuario usa el socket | Directorio 0700, socket 0600 y comprobación del UID del cliente |
 | 11 | Un cliente agota la memoria del daemon | Líneas, colas y respuestas acotadas |
 | 12 | Inyección por ids, ramas o rutas | Validación en `stardust-core`; argumentos separados, nunca shell |
 | 13 | Texto engañoso en la UI (ANSI, controles, bidi) | Se neutraliza antes de mostrarlo |
 | 14 | Un agente controla el escritorio por el socket abstracto de X11 | Landlock impide conectar a sockets abstractos ajenos (Linux ≥ 6.12) |
+| 15 | Un pull request publica algo no aprobado o arrastra texto dañino | Nada sale antes de aprobar; rama nueva, sin `--force`, siempre en borrador; la base debe estar ya en GitHub; menciones, órdenes de cierre y HTML oculto desactivados |
 
 Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
 
 ## Riesgos aceptados en el prototipo
 
-- Los agentes tienen red: Claude la necesita y las órdenes suelen descargar dependencias. Un agente puede enviar fuera el contenido de su worktree y su credencial de Claude.
+- Los agentes tienen red: las herramientas la necesitan y las órdenes suelen descargar dependencias. Un agente puede enviar fuera el contenido de su worktree y el token de acceso de la herramienta que lo ejecuta.
 - Alcanzan los servicios TCP de localhost, como bases de datos de desarrollo.
 - Leen todo el historial de git: un secreto confirmado alguna vez, o guardado en un stash, es recuperable.
+- Las fases de un job comparten worktree para no reinstalar dependencias. Un agente puede alterar archivos ignorados por git, como `node_modules`, y falsear un gate sin que se vea en el diff. **Un gate en verde es una ayuda, no una garantía**: para eso está el CI del pull request.
+- El texto de una issue o del propio repositorio puede dar instrucciones a los agentes: el sandbox limita el daño, no lo evita dentro del worktree.
 - No hay cuota de disco: un agente puede llenarlo desde su worktree.
 - Los atributos de git se ignoran, así que Git LFS no funciona.
 - Comparten kernel con el usuario: `bwrap` no protege de vulnerabilidades del kernel.

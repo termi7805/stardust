@@ -2,7 +2,24 @@
 
 **Agentic Development Environment (ADE)** designed for orchestrating multiple concurrent AI workflows across isolated git worktrees.
 
-## Visual Identity & Interactive Prototype
+## Prototipo funcional (Linux)
+
+Programa nativo en Rust: `stardustd` ejecuta los jobs en segundo plano, `stardust-app` es la ventana y `stardust` la terminal. Cada job sigue estas fases, en su propio worktree y dentro de un sandbox:
+
+Contexto → Preflight → Implementar → Gate → Revisión → Ajustes → Gate final → Aprobación
+
+Los agentes pueden ser Claude Code, Codex, OpenCode o Antigravity (`agy`). Al aprobar, se fusiona en local o se abre un pull request en borrador.
+
+```sh
+scripts/setup-toolchain.sh                      # Rust, dentro del repositorio
+scripts/cargo build --release -p stardustd -p stardust-app
+target/release/stardust-app                     # arranca el daemon si hace falta
+target/release/stardust backends                # agentes disponibles
+```
+
+Requiere `git`, `bwrap`, systemd de usuario y Linux ≥ 6.12; `gh` con sesión para issues y pull requests. Antes de usarlo con un repositorio importante, lee los [riesgos aceptados](./docs/security.md#riesgos-aceptados-en-el-prototipo). Decisiones de arquitectura: [`docs/adr`](./docs/adr).
+
+## Visual Identity & Design Prototype
 
 Project Stardust uses the **Void Starlight · Deep Cerenkov** aesthetic: restrained deep-void monochrome surfaces, specular top-edge catchlights, semantic-colored workflow nodes, and a surgical Cerenkov blue (`#69b4ff`) spark for active execution.
 
