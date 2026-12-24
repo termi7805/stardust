@@ -378,7 +378,11 @@ impl Talk<'_> {
                             (Some(text), Some(say)) => {
                                 let _ = say.send(text);
                             }
-                            _ => return Ok(End::Interrupted),
+                            _ => {
+                                // Los pasos que ya había terminado se han pagado.
+                                self.cost_usd += ended.map_or(0., |(cost_usd, _)| cost_usd);
+                                return Ok(End::Interrupted);
+                            }
                         },
                         None => {
                             listening = false;
