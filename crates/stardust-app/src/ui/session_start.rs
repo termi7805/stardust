@@ -105,6 +105,21 @@ impl SessionStart {
         }
     }
 
+    pub fn recent(&self) -> &[String] {
+        &self.recent
+    }
+
+    /// Prepara una sesión en `repo`; sin él, deja abierto el menú para elegir carpeta.
+    pub fn begin(&mut self, repo: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        match repo {
+            Some(repo) => self.choose_repo(repo, window, cx),
+            None => {
+                self.menu = None;
+                self.open(Menu::Repo, window, cx);
+            }
+        }
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.focus_handle(cx), cx);
     }

@@ -1,9 +1,9 @@
-//! Navegación: una sesión nueva, Trabajo, las sesiones y los jobs.
+//! Navegación: Home, una sesión nueva, Trabajo, las sesiones y los jobs.
 
 use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*};
 use stardust_core::{Session, Workflow};
 
-use super::{NewSession, ShowWork, act, watch, widgets::*};
+use super::{NewSession, ShowHome, ShowWork, act, watch, widgets::*};
 use crate::{
     model::{Changes, Model, View},
     theme::*,
@@ -114,6 +114,13 @@ impl Render for Sidebar {
                     .flex()
                     .flex_col()
                     .gap_0p5()
+                    .child(place(
+                        ("home", "home"),
+                        "Home",
+                        "Ctrl H",
+                        model.view == View::Home,
+                        ShowHome,
+                    ))
                     .child(place(
                         ("new", "plus"),
                         "Nueva sesión",

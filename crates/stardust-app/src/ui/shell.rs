@@ -9,8 +9,8 @@ use gpui::{
 use stardust_core::SessionStatus;
 
 use super::{
-    Dismiss, FocusNext, FocusPrevious, NewSession, OpenPalette, ShowGraph, ShowWork, ToggleEvents,
-    act,
+    Dismiss, FocusNext, FocusPrevious, NewSession, OpenPalette, ShowGraph, ShowHome, ShowWork,
+    ToggleEvents, act,
     answer::Answers,
     dock::Dock,
     home::Home,
@@ -20,6 +20,7 @@ use super::{
     session_start::SessionStart,
     sidebar::Sidebar,
     watch,
+    welcome::Welcome,
     widgets::*,
     work::Work,
 };
@@ -39,6 +40,7 @@ pub struct Root {
     top: Entity<TopBar>,
     status: Entity<StatusBar>,
     sidebar: Entity<Sidebar>,
+    welcome: Entity<Welcome>,
     home: Entity<Home>,
     work: Entity<Work>,
     job: Entity<JobView>,
@@ -70,17 +72,19 @@ impl Root {
             window.defer(cx, |window, _| window.refresh());
         });
         let answers = Answers::default();
+        let start = cx.new(|cx| SessionStart::new(model.clone(), cx));
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
             status: cx.new(|cx| StatusBar::new(model.clone(), cx)),
             sidebar: cx.new(|cx| Sidebar::new(model.clone(), cx)),
-            home: cx.new(|_| Home),
+            welcome: cx.new(|_| Welcome),
+            home: cx.new(|cx| Home::new(model.clone(), start.clone(), cx)),
             work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
             job: cx.new(|cx| JobView::new(model.clone(), answers, cx)),
             dock: cx.new(|cx| Dock::new(model.clone(), cx)),
             session: cx.new(|cx| SessionView::new(model.clone(), window, cx)),
-            start: cx.new(|cx| SessionStart::new(model.clone(), cx)),
+            start,
             model,
             palette: None,
             notice_timer: Task::ready(()),
@@ -234,6 +238,7 @@ impl Render for Root {
         let fill = || StyleRefinement::default().size_full();
         let view = self.model.read(cx).view;
         let center = match view {
+            View::Welcome => self.welcome.clone().cached(fill()).into_any_element(),
             View::Home => self.home.clone().cached(fill()).into_any_element(),
             View::Work => self.work.clone().cached(fill()).into_any_element(),
             View::Job(_) | View::Graph => self.job.clone().cached(fill()).into_any_element(),
@@ -249,6 +254,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
             .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.show(View::Work, cx)))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
             .on_action(cx.listener(|this, _: &ToggleEvents, _, cx| {
@@ -265,9 +271,9 @@ impl Render for Root {
             .text_size(TEXT)
             .line_height(LINE)
             .font_family(sans())
-            // La portada ocupa toda la ventana: sin barras ni avisos del daemon.
+            // La bienvenida ocupa toda la ventana: sin barras ni avisos del daemon.
             .map(|d| {
-                if view == View::Home {
+                if view == View::Welcome {
                     return d.child(center);
                 }
                 d.child(row(LAYOUT_TITLEBAR_HEIGHT_PX).child(self.top.clone().cached(fill())))

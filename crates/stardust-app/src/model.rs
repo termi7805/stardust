@@ -80,7 +80,9 @@ impl BitOrAssign for Changes {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    /// La portada: nada del trabajo en curso.
+    /// Bienvenida a pantalla completa, solo al abrir la app.
+    Welcome,
+    /// Empezar algo: nada del trabajo en curso.
     Home,
     /// Lo que espera a la persona, lo que está en marcha y lo terminado.
     Work,
@@ -275,7 +277,7 @@ impl Model {
             backends: None,
             models: HashMap::new(),
             unsent: None,
-            view: View::Home,
+            view: View::Welcome,
             active: None,
             selected: None,
             follow: true,
@@ -884,7 +886,7 @@ impl Model {
     /// Un paso atrás: del grafo al job y del job a Trabajo. La bienvenida no vuelve a salir.
     pub fn back(&mut self) {
         match self.view {
-            View::Home | View::Work | View::Session(_) | View::NewSession => {}
+            View::Welcome | View::Home | View::Work | View::Session(_) | View::NewSession => {}
             View::Graph => self.show(View::Job(Tab::Summary)),
             View::Job(_) => self.show(View::Work),
         }
