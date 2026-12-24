@@ -4705,7 +4705,9 @@ dependencies = [
  "serde",
  "serde_json",
  "stardust-core",
+ "stardust-runtime",
  "tempfile",
+ "tokio",
  "unicode-segmentation",
 ]
 

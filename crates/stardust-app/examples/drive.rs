@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
     });
-    stardust_app::run_with(move |window, cx| {
+    let drive = move |window: &mut Window, cx: &mut App| {
         window
             .spawn(cx, async move |cx| {
                 while let Ok(line) = rx.recv().await {
@@ -31,7 +31,12 @@ fn main() -> anyhow::Result<()> {
                 }
             })
             .detach();
-    })
+    };
+    let mut args = std::env::args().skip(1);
+    match args.next() {
+        Some(repo) => stardust_app::run_session(repo.into(), args.next(), drive),
+        None => stardust_app::run_with(drive),
+    }
 }
 
 fn run(line: &str, window: &mut Window, cx: &mut App) {

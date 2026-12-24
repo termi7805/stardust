@@ -9,6 +9,7 @@ mod launch;
 mod layout;
 mod log;
 mod model;
+mod session;
 mod settings;
 mod text;
 mod theme;
@@ -70,6 +71,47 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
             });
             cx.spawn(async move |cx| {
                 if let Err(e) = window.await {
+                    eprintln!("no se puede abrir la ventana: {e:#}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+    Ok(())
+}
+
+/// Prueba: una ventana con una sola sesión de Claude Code sobre `repo`, sin `stardustd`.
+pub fn run_session(
+    repo: PathBuf,
+    model: Option<String>,
+    on_open: impl FnOnce(&mut Window, &mut App) + 'static,
+) -> Result<()> {
+    let session::Link { place, ask, tell } = session::start(repo, model)?;
+    gpui_platform::application()
+        .with_assets(assets::Assets)
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            theme::init(cx);
+            ui::init(cx);
+            let bounds = gpui::Bounds::centered(None, size(px(1480.), px(900.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Stardust · sesión".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("dev.stardust.app".into()),
+                icon: assets::app_icon().map(Arc::new),
+                ..Default::default()
+            };
+            let opened = cx.open_window(options, |window, cx| {
+                let view = cx.new(|cx| ui::SessionView::new(place, ask, tell, window, cx));
+                on_open(window, cx);
+                view
+            });
+            cx.spawn(async move |cx| {
+                if let Err(e) = opened.await {
                     eprintln!("no se puede abrir la ventana: {e:#}");
                     cx.update(|cx| cx.quit());
                 }

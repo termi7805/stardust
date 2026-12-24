@@ -12,6 +12,7 @@ mod log_view;
 mod new_job;
 mod palette;
 mod phases;
+mod session;
 mod shell;
 mod sidebar;
 mod widgets;
@@ -21,6 +22,7 @@ use gpui::{App, Context, Entity, EventEmitter, KeyBinding, actions};
 
 use crate::model::{Changes, Model};
 
+pub use session::{Ask, SessionView, Tell};
 pub use shell::Root;
 
 impl EventEmitter<Changes> for Model {}
@@ -82,4 +84,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-enter", Confirm, Some("Form")),
     ]);
     input::init(cx);
+    // Después de los del campo, para que Intro envíe en vez de saltar de línea.
+    cx.bind_keys([
+        KeyBinding::new("enter", session::Send, Some("Composer > TextArea")),
+        KeyBinding::new("shift-enter", input::Newline, Some("Composer > TextArea")),
+    ]);
 }
