@@ -249,7 +249,7 @@ fn explain(backend: Backend, error: &str) -> String {
 }
 
 /// Lo más descriptivo de los argumentos de una herramienta.
-fn detail(input: &Value) -> String {
+pub(crate) fn detail(input: &Value) -> String {
     let keys = [
         "command",
         "CommandLine",

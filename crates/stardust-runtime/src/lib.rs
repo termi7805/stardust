@@ -7,6 +7,7 @@ pub mod git;
 pub mod github;
 pub mod run;
 mod sandbox;
+pub mod session;
 mod text;
 
 pub use sandbox::{Program, Tools, cleanup_stale};
