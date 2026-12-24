@@ -9,7 +9,7 @@
 | # | Riesgo | Control exigido |
 | --- | --- | --- |
 | 1 | Un agente modifica archivos fuera de su worktree | `bwrap`: sistema en solo lectura y escritura solo en el worktree y un `/tmp` privado |
-| 2 | Un agente lee secretos del usuario (`~/.ssh`, tokens, otros repos) | `$HOME` y el checkout original ocultos; configuración de git sin remotos ni credenciales; copia mínima y temporal de la sesión de cada herramienta, sin token de renovación; entorno vacío también para `systemd-run` y `bwrap` (`/proc/1/environ`); sin descriptores heredados; seccomp impide usar el llavero del kernel |
+| 2 | Un agente lee secretos del usuario (`~/.ssh`, tokens, otros repos) | `$HOME` y el checkout original ocultos; configuración de git sin remotos ni credenciales; cuenta aparte para Stardust en cada herramienta, no la que la persona usa a diario, o una clave de API; entorno vacío también para `systemd-run` y `bwrap` (`/proc/1/environ`); sin descriptores heredados; seccomp impide usar el llavero del kernel |
 | 3 | Un agente aprueba su propio gate | `$XDG_RUNTIME_DIR` y el socket no existen dentro del sandbox |
 | 4 | Persistencia mediante `~/.claude` (hooks, ajustes) | Configuración privada por intento; la del usuario nunca es escribible |
 | 5 | Git ejecuta código del agente fuera del sandbox (hooks, `.git` manipulado, `fsmonitor`) | `.git` en solo lectura para el agente; el daemon usa `--git-dir`/`--work-tree` explícitos, sin hooks ni fsmonitor. Las operaciones que leen el worktree corren en un sandbox sin red ni `$HOME`, y se rechazan repositorios anidados, gitlinks nuevos, tuberías y dispositivos |
@@ -28,9 +28,13 @@ Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
 
 ## Riesgos aceptados en el prototipo
 
-- Los agentes salen a Internet por IPv4, porque las herramientas la necesitan y las órdenes descargan dependencias. Pueden enviar fuera el contenido de su worktree y el token de acceso de la herramienta que los ejecuta.
+- Los agentes salen a Internet por IPv4, porque las herramientas la necesitan y las órdenes descargan dependencias. Pueden enviar fuera el contenido de su worktree y la sesión de la herramienta que los ejecuta.
 - Cada sesión guarda su conversación en `sesiones/<N>`, dentro de los datos de Stardust, para poder reanudarla. El agente puede leer y escribir esa carpeta, pero no las de otras sesiones. Se borra al cerrar la sesión.
-- Con Codex u OpenCode configurados con clave de API, el agente recibe la clave completa, que no caduca sola. El log lo avisa. Conviene una clave propia para Stardust con límite de gasto, o la sesión de suscripción.
+- **Cuentas.** Varios proveedores prohíben que otro programa lea, copie o guarde sus tokens de sesión, así que Stardust no lo hace. `stardust login` ejecuta el programa oficial sin modificar, que inicia la sesión y la guarda y renueva él mismo en `cuentas/<herramienta>`, dentro de los datos de Stardust. Esa carpeta se monta en el sandbox. A cambio:
+  - El agente tiene a su alcance la sesión completa, también lo que sirve para renovarla. Si la filtrara, valdría hasta cerrarla con `stardust logout`. No afecta a la sesión que la persona usa fuera de Stardust.
+  - Los agentes de una misma herramienta comparten esa carpeta para turnarse al renovar la sesión. Se tapa lo conocido que podría influir en otro agente: ajustes, instrucciones, hooks, plugins, órdenes y conversaciones. Otros ficheros de estado de la herramienta sí se comparten, y una versión nueva puede añadir más.
+- Con clave de API no se monta ninguna cuenta (salvo en Codex, que la guarda en la suya), pero el agente recibe la clave completa, que no caduca sola. El log de los jobs lo avisa. Conviene una clave propia para Stardust con límite de gasto.
+- OpenCode solo se usa con claves de API: las sesiones de otros servicios que tenga guardadas no se tocan.
 - La historia intermedia de un job queda en las ramas locales de sus nodos hasta que se eliminan.
 - Leen todo el historial de git: un secreto confirmado alguna vez, o guardado en un stash, es recuperable.
 - Las fases de un job comparten worktree para no reinstalar dependencias. Un agente puede alterar archivos ignorados por git, como `node_modules`, y falsear un gate sin que se vea en el diff. **Un gate en verde es una ayuda, no una garantía**: para eso está el CI del pull request.

@@ -1,6 +1,6 @@
 //! OpenCode en modo no interactivo (`opencode run`).
 
-use std::{path::Path, time::SystemTime};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
@@ -18,9 +18,10 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
     Ok(Launch {
         args,
         input: super::with_place(prompt),
-        session: (".local/share/opencode/auth.json", session),
+        files: vec![(".local/share/opencode/auth.json", session)],
         env: vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".into())],
         long_lived_key,
+        ..Launch::default()
     })
 }
 
@@ -46,20 +47,16 @@ fn credentials(source: &Path, model: Option<&str>) -> Result<(Vec<u8>, bool)> {
         None => bail!("OpenCode tiene varios proveedores: elige un modelo como proveedor/modelo"),
     }
     .to_owned();
-    let mut one = all
+    let one = all
         .remove(&provider)
-        .with_context(|| format!("OpenCode no tiene sesión del proveedor {provider}"))?;
-    if one["type"] == "oauth" {
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis() as u64;
-        ensure!(
-            one["expires"].as_u64().is_none_or(|at| at == 0 || at > now + 60_000),
-            "la sesión de {provider} en OpenCode ha caducado: abre `opencode` para renovarla y \
-             reintenta"
-        );
-        one["refresh"] = "".into();
-    }
-    let long_lived = one["type"] != "oauth";
-    Ok((json!({ provider: one }).to_string().into_bytes(), long_lived))
+        .with_context(|| format!("OpenCode no tiene clave del proveedor {provider}"))?;
+    // Las demás son sesiones de otros servicios, y sus condiciones no permiten llevárselas.
+    ensure!(
+        one["type"] == "api",
+        "OpenCode está conectado a {provider} con una cuenta. En Stardust solo se usa con claves \
+         de API: elige otro proveedor o añade una con `opencode auth login`"
+    );
+    Ok((json!({ provider: one }).to_string().into_bytes(), true))
 }
 
 /// Desde la versión 2 las sesiones están en SQLite. Una base nueva, como la del sandbox, importa
@@ -76,14 +73,8 @@ fn from_database(path: &Path) -> Option<Map<String, Value>> {
             let value: Value = serde_json::from_str(&value).ok()?;
             let old = match value["type"].as_str()? {
                 "key" => json!({ "type": "api", "key": value["key"] }),
-                "oauth" => {
-                    let mut old = json!({ "type": "oauth", "refresh": "",
-                        "access": value["access"], "expires": value["expires"] });
-                    if let Some(account) = value["metadata"]["accountID"].as_str() {
-                        old["accountId"] = account.into();
-                    }
-                    old
-                }
+                // Solo que existe: su sesión no se usa.
+                "oauth" => json!({ "type": "oauth" }),
                 _ => return None,
             };
             Some((provider, old))
@@ -179,12 +170,13 @@ mod tests {
         assert!(get(None).unwrap_err().contains("opencode auth login"));
         let all = json!({"uno": {"type": "api", "key": "CLAVE1"},
             "dos": {"type": "oauth", "access": "ACCESO", "refresh": "RENOVAR", "expires": u64::MAX},
-            "tres": {"type": "oauth", "access": "ACCESO", "refresh": "RENOVAR", "expires": 1}});
+            "tres": {"type": "wellknown", "key": "X", "token": "ACCESO"}});
         std::fs::write(&source, all.to_string()).unwrap();
         assert_eq!(get(Some("uno/m")).unwrap(), r#"{"uno":{"key":"CLAVE1","type":"api"}}"#);
-        let two = get(Some("dos/m/x")).unwrap();
-        assert!(two.contains("ACCESO") && !two.contains("RENOVAR") && !two.contains("CLAVE1"));
-        assert!(get(Some("tres/m")).unwrap_err().contains("caducado"));
+        for account in ["dos/m/x", "tres/m"] {
+            let error = get(Some(account)).unwrap_err();
+            assert!(error.contains("claves de API") && !error.contains("ACCESO"), "{error}");
+        }
         assert!(get(None).unwrap_err().contains("varios proveedores"));
         assert!(get(Some("suelto")).unwrap_err().contains("proveedor/modelo"));
         assert!(get(Some("otro/m")).unwrap_err().contains("otro"));

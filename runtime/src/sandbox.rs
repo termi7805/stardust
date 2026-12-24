@@ -40,15 +40,17 @@ pub struct Tools {
     pub pasta: PathBuf,
     pub systemd_run: PathBuf,
     pub home: PathBuf,
+    /// Donde las herramientas guardan la cuenta que usan aquí. Ver [`crate::accounts`].
+    pub accounts: PathBuf,
+    /// Las claves de API que la persona ha puesto en OpenCode.
+    pub opencode_keys: PathBuf,
     /// Directorio privado en memoria para los ficheros temporales con secretos.
     pub runtime_dir: PathBuf,
 }
 
-/// Una herramienta de agente y el fichero donde guarda la sesión del usuario.
 #[derive(Clone, Debug)]
 pub struct Program {
     pub path: PathBuf,
-    pub session: PathBuf,
 }
 
 impl Tools {
@@ -65,29 +67,21 @@ impl Tools {
         // Lo instalado con npm está en la versión de node que use el usuario.
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         places.extend(std::env::split_paths(&inherited).filter(|p| p.is_absolute()));
-        let program = |name: &str, session: PathBuf| Program {
+        let program = |name: &str| Program {
             path: places
                 .iter()
                 .map(|dir| dir.join(name))
                 .find(|p| p.exists())
                 .unwrap_or_else(|| Path::new("/usr/bin").join(name)),
-            session,
         };
-        let folder = |key: &str, default: &str| dir(key).unwrap_or_else(|_| home.join(default));
+        let data = dir("XDG_DATA_HOME").unwrap_or_else(|_| home.join(".local/share"));
         Ok(Self {
-            claude: program(
-                "claude",
-                folder("CLAUDE_CONFIG_DIR", ".claude").join(".credentials.json"),
-            ),
-            codex: program("codex", folder("CODEX_HOME", ".codex").join("auth.json")),
-            opencode: program(
-                "opencode",
-                folder("XDG_DATA_HOME", ".local/share").join("opencode/auth.json"),
-            ),
-            antigravity: program(
-                "agy",
-                home.join(".gemini/antigravity-cli/antigravity-oauth-token"),
-            ),
+            claude: program("claude"),
+            codex: program("codex"),
+            opencode: program("opencode"),
+            antigravity: program("agy"),
+            accounts: data.join("stardust/cuentas"),
+            opencode_keys: data.join("opencode/auth.json"),
             bwrap: "/usr/bin/bwrap".into(),
             pasta: "/usr/bin/pasta".into(),
             systemd_run: "/usr/bin/systemd-run".into(),
@@ -342,7 +336,7 @@ impl Sandbox {
         self.args([OsStr::new(kind), path.as_os_str(), path.as_os_str()]);
     }
 
-    /// Monta para escribir `own`, una carpeta de la sesión, en `target`.
+    /// Monta para escribir `own`, una carpeta de la sesión o de la cuenta, en `target`.
     pub fn keep(&mut self, own: &Path, target: &Path) {
         self.args([OsStr::new("--bind"), own.as_os_str(), target.as_os_str()]);
     }
@@ -385,19 +379,31 @@ impl Sandbox {
         Ok(())
     }
 
-    /// Herramienta de agente con su sesión, que solo ve ella.
+    /// Herramienta de agente con su cuenta, que solo ve ella.
     pub fn agent(&mut self, program: &Path, launch: &Launch) -> Result<()> {
         self.bind("--ro-bind", program);
-        let (target, content) = &launch.session;
-        let target = self.tools.home.join(target);
-        let parent = target.parent().context("ruta de sesión no válida")?;
-        self.args([
-            OsStr::new("--perms"),
-            OsStr::new("0700"),
-            OsStr::new("--dir"),
-            parent.as_os_str(),
-        ]);
-        self.file(content, &target)?;
+        let home = self.tools.home.clone();
+        if let Some(account) = &launch.account {
+            let target = home.join(account.target);
+            self.keep(&account.source, &target);
+            for own in account.own {
+                self.args([OsStr::new("--tmpfs"), target.join(own).as_os_str()]);
+            }
+            for (path, content) in account.fixed {
+                self.file(content.as_bytes(), &target.join(path))?;
+            }
+        }
+        for (target, content) in &launch.files {
+            let target = home.join(target);
+            let parent = target.parent().context("ruta no válida")?;
+            self.args([
+                OsStr::new("--perms"),
+                OsStr::new("0700"),
+                OsStr::new("--dir"),
+                parent.as_os_str(),
+            ]);
+            self.file(content, &target)?;
+        }
         for (key, value) in &launch.env {
             self.env(key, value);
         }

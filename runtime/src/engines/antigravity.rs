@@ -1,18 +1,17 @@
 //! Antigravity (`agy`) en modo no interactivo.
 
-use std::path::Path;
-
-use anyhow::{Context, Result, ensure};
-use jiff::Timestamp;
+use anyhow::Result;
 use serde_json::{Value, json};
+use stardust_core::Backend;
 
-use super::{Launch, Parser, Progress, read_session, sum};
+use super::{Launch, Parser, Progress, enter, sum};
+use crate::sandbox::Tools;
 
 const MAX_PENDING: usize = 16 * 1024;
 
 /// `--no-server` evita que delegue el trabajo en un servidor de fuera del sandbox. No pide
 /// permisos porque el sandbox es la barrera.
-pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launch> {
+pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch> {
     let mut args: Vec<String> = [
         "--no-server",
         "--output-format=stream-json",
@@ -23,42 +22,19 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
     .into();
     args.extend(model.map(|m| format!("--model={m}")));
     let message = json!({ "role": "user", "content": super::with_place(prompt) });
-    Ok(Launch {
+    let launch = Launch {
         args,
         input: format!("{}\n", json!({ "event": "user", "message": message })),
-        session: (".gemini/antigravity-cli/antigravity-oauth-token", credentials(session)?),
         env: vec![("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true".into())],
-        long_lived_key: false,
-    })
-}
-
-/// Solo el token de acceso, sin el de renovación.
-fn credentials(source: &Path) -> Result<Vec<u8>> {
-    let all = read_session(
-        source,
-        "Antigravity guarda la sesión en el llavero del sistema, donde Stardust no puede leerla. \
-         Ciérrala en Antigravity y vuelve a entrar con esta orden: \
-         `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy login`",
-    )?;
-    let token = &all["token"];
-    let access = token["access_token"].as_str().context(
-        "falta iniciar sesión en Antigravity: `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy login`",
-    )?;
-    let expiry = token["expiry"].as_str().and_then(|at| at.parse::<Timestamp>().ok());
-    ensure!(
-        expiry.is_none_or(|at| at.as_second() > Timestamp::now().as_second() + 60),
-        "la sesión de Antigravity ha caducado, porque solo dura una hora. Para renovarla, ábrelo \
-         así: `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy`"
-    );
-    let reduced = json!({
-        "token": {
-            "access_token": access,
-            "token_type": token["token_type"],
-            "expiry": token["expiry"],
-        },
-        "auth_method": all["auth_method"],
-    });
-    Ok(reduced.to_string().into_bytes())
+        ..Launch::default()
+    };
+    let mut launch = enter(tools, Backend::Antigravity, launch)?;
+    if launch.account.is_none() {
+        // La variable con la clave no basta: <https://antigravity.google/docs/install>.
+        let settings = br#"{"modelProvider":"gemini"}"#.to_vec();
+        launch.files.push((".gemini/antigravity-cli/settings.json", settings));
+    }
+    Ok(launch)
 }
 
 #[derive(Default)]
@@ -130,8 +106,6 @@ impl Events {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::Backend;
-
     use super::*;
     use crate::{
         engines::tests::{replay, steps},
@@ -158,25 +132,5 @@ mod tests {
         assert!(fail(recording!("usage-limit.synthetic.jsonl")).contains("límite de uso"));
         assert!(fail(recording!("unknown-model.jsonl")).contains("no reconoce el modelo"));
         assert!(fail(recording!("not-logged-in.jsonl")).contains("la sesión de"));
-    }
-
-    #[test]
-    fn credentials_are_minimal() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("token");
-        let write = |expiry: &str| {
-            let token = json!({"access_token": "ACCESO", "token_type": "Bearer",
-                "refresh_token": "RENOVAR", "expiry": expiry});
-            let all = json!({"token": token, "auth_method": "consumer"});
-            std::fs::write(&source, all.to_string()).unwrap();
-        };
-        write("2999-01-01T00:00:00.123+01:00");
-        let copy = String::from_utf8(credentials(&source).unwrap()).unwrap();
-        assert!(copy.contains("ACCESO") && copy.contains("consumer") && !copy.contains("RENOVAR"));
-        write("2020-01-01T00:00:00Z");
-        let error = credentials(&source).unwrap_err().to_string();
-        assert!(error.contains("caducado") && !error.contains("ACCESO"));
-        let error = credentials(&dir.path().join("no")).unwrap_err().to_string();
-        assert!(error.contains("llavero"), "{error}");
     }
 }

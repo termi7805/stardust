@@ -1,19 +1,15 @@
 //! Claude Code en modo no interactivo.
 
-use std::{path::Path, time::SystemTime};
+use anyhow::Result;
+use serde_json::Value;
+use stardust_core::Backend;
 
-use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
-
-use super::{Launch, Parser, Progress, read_session, sum};
-use crate::text;
-
-const EXPIRED: &str =
-    "la sesión de Claude ha caducado. Para renovarla, ábrelo en una terminal: `claude`";
+use super::{Launch, Parser, Progress, enter, sum};
+use crate::{sandbox::Tools, text};
 
 /// El sandbox es la barrera, así que Claude no pregunta. Sin MCP: ni los del repositorio ni los
 /// conectores de la cuenta, que darían acceso a datos del usuario ajenos a la tarea.
-pub fn launch(session: &Path, home: &Path, model: Option<&str>, prompt: &str) -> Result<Launch> {
+pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch> {
     let mut args: Vec<String> = [
         "--print",
         "--output-format=stream-json",
@@ -27,37 +23,19 @@ pub fn launch(session: &Path, home: &Path, model: Option<&str>, prompt: &str) ->
     .into();
     args.push(format!("--append-system-prompt={}", super::PLACE));
     args.extend(model.map(|m| format!("--model={m}")));
-    Ok(Launch {
+    let launch = Launch {
         args,
         input: prompt.into(),
-        session: (".claude/.credentials.json", credentials(session)?),
         env: vec![
-            ("CLAUDE_CONFIG_DIR", home.join(".claude").into()),
+            ("CLAUDE_CONFIG_DIR", tools.home.join(".stardust/.claude").into()),
+            ("ANTHROPIC_CONFIG_DIR", tools.home.join(".stardust/.anthropic").into()),
             ("ENABLE_CLAUDEAI_MCP_SERVERS", "false".into()),
             ("DISABLE_AUTOUPDATER", "1".into()),
             ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
         ],
-        long_lived_key: false,
-    })
-}
-
-/// Quita los tokens de MCP, ajenos a la tarea, y el de renovación: si el sandbox lo gastara, no
-/// podría guardar el nuevo y cerraría la sesión del usuario.
-fn credentials(source: &Path) -> Result<Vec<u8>> {
-    let mut all = read_session(
-        source,
-        "falta iniciar sesión en Claude Code. Ábrelo en una terminal: `claude`",
-    )?;
-    let mut oauth = all["claudeAiOauth"].take();
-    ensure!(
-        oauth["accessToken"].is_string(),
-        "falta iniciar sesión en Claude Code con tu suscripción. Ábrelo en una terminal: `claude`"
-    );
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis() as u64;
-    ensure!(oauth["expiresAt"].as_u64().is_none_or(|at| at > now + 60_000), EXPIRED);
-    let fields = oauth.as_object_mut().context("sesión de Claude no válida")?;
-    fields.retain(|key, _| !key.starts_with("refreshToken"));
-    Ok(json!({ "claudeAiOauth": oauth }).to_string().into_bytes())
+        ..Launch::default()
+    };
+    enter(tools, Backend::Claude, launch)
 }
 
 /// Sin las lecturas de caché, que repiten el contexto en cada turno e inflarían el total.
@@ -150,7 +128,8 @@ impl Events {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::{Backend, StepStatus};
+    use serde_json::json;
+    use stardust_core::StepStatus;
 
     use super::*;
     use crate::{engines::Stream, run::RunEvent};
@@ -214,29 +193,5 @@ mod tests {
         assert!(run(json!({}), Some(0)).contains("sin dar un resultado"));
         let good = json!({"type": "result", "subtype": "success", "result": "ok"});
         assert!(run(good, Some(3)).contains("código 3"));
-    }
-
-    #[test]
-    fn credentials_are_minimal_and_never_quoted() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("c.json");
-        let write = |expires: u64| {
-            let all = json!({"mcpOAuth": {"x": {"accessToken": "MCP"}}, "claudeAiOauth": {
-                "accessToken": "ACCESS", "refreshToken": "REFRESH", "expiresAt": expires,
-                "scopes": ["user:inference"]}});
-            std::fs::write(&source, all.to_string()).unwrap();
-        };
-        write(u64::MAX);
-        let copy = String::from_utf8(credentials(&source).unwrap()).unwrap();
-        assert!(copy.contains("ACCESS") && copy.contains("scopes"));
-        assert!(!copy.contains("REFRESH") && !copy.contains("MCP"));
-
-        write(1);
-        let error = format!("{:#}", credentials(&source).unwrap_err());
-        assert!(error.contains("caducado") && !error.contains("ACCESS"));
-        std::fs::write(&source, "\"SECRETO").unwrap();
-        let error = format!("{:#}", credentials(&source).unwrap_err());
-        assert!(!error.contains("SECRETO"), "{error}");
-        assert!(credentials(&dir.path().join("no")).is_err());
     }
 }

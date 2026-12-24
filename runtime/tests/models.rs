@@ -3,20 +3,22 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use stardust_core::Backend;
-use stardust_runtime::{Tools, models::list_with};
+use stardust_runtime::{Tools, accounts, models::list_with};
 
 const KEY: &str = "CLAVE-SECRETA";
 
 /// Equipo con sesión de clave de API en Codex y OpenCode.
 fn tools(base: &Path) -> Tools {
     let mut tools = Tools::detect().unwrap();
-    tools.codex.session = base.join("codex.json");
-    fs::write(&tools.codex.session, format!(r#"{{"OPENAI_API_KEY":"{KEY}"}}"#)).unwrap();
-    tools.opencode.session = base.join("opencode.json");
+    tools.accounts = base.join("cuentas");
+    tools.codex.path = "/bin/true".into();
+    accounts::login(&tools, Backend::Codex, &[]).unwrap();
+    fs::write(tools.accounts.join("codex/auth.json"), KEY).unwrap();
+    tools.opencode_keys = base.join("opencode.json");
     let accounts = format!(
         r#"{{"openai":{{"type":"api","key":"{KEY}"}},"otro":{{"type":"oauth","access":"{KEY}"}}}}"#
     );
-    fs::write(&tools.opencode.session, accounts).unwrap();
+    fs::write(&tools.opencode_keys, accounts).unwrap();
     tools
 }
 

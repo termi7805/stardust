@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 
-use stardust_core::Engine;
+use stardust_core::{Backend, Engine};
 use stardust_runtime::{
-    Program, Tools,
+    Program, Tools, accounts,
     git::Repo,
     run::Limits,
     session::{self, Input, SessionEvent, SessionRequest},
@@ -31,8 +31,7 @@ for arg; do case "$arg" in
   --resume=*) id=${arg#--resume=}; resume=1;;
   --no-session-persistence) echo 'no guarda nada' >&2; exit 1;;
 esac; done
-grep -q RENOVAR "$CLAUDE_CONFIG_DIR/.credentials.json" && exit 1
-(echo x > "$CLAUDE_CONFIG_DIR/.credentials.json") 2>/dev/null && exit 1
+grep -q SESION "$CLAUDE_CONFIG_DIR/.credentials.json" || exit 1
 dir=$CLAUDE_CONFIG_DIR/projects/-w; mkdir -p "$dir"; file=$dir/$id.jsonl
 if [ "$resume" ] && ! [ -s "$file" ]; then
   error="No conversation found with session ID: $id"
@@ -87,7 +86,7 @@ impl Fixture {
 
         let mut tools = Tools::detect().unwrap();
         // Ni los agentes ni las credenciales reales intervienen en las pruebas.
-        let fake = |name: &str| Program { path: base.join(name), session: base.join("sesion") };
+        let fake = |name: &str| Program { path: base.join(name) };
         tools.claude = fake("claude-falso");
         (tools.codex, tools.opencode, tools.antigravity) = (fake("no"), fake("no"), fake("no"));
         tools.runtime_dir = base.join("run");
@@ -96,8 +95,10 @@ impl Fixture {
         let mark = format!("98{}.{}", std::process::id(), base.as_os_str().len());
         fs::write(&tools.claude.path, FAKE.replace("NUEVO", ID).replace("MARCA", &mark)).unwrap();
         fs::set_permissions(&tools.claude.path, fs::Permissions::from_mode(0o755)).unwrap();
-        let oauth = r#"{"claudeAiOauth":{"accessToken":"FALSO","refreshToken":"RENOVAR"}}"#;
-        fs::write(&tools.claude.session, oauth).unwrap();
+        tools.accounts = base.join("cuentas");
+        accounts::login(&tools, Backend::Claude, &[]).unwrap();
+        let session = tools.accounts.join("claude/.claude/.credentials.json");
+        fs::write(session, "SESION").unwrap();
 
         let request = SessionRequest {
             name,

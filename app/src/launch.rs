@@ -80,9 +80,41 @@ fn detached(path: &Path) -> Command {
     command
 }
 
+/// Abre una terminal con el inicio de sesión de una herramienta. Lo hace su programa oficial: aquí
+/// no se ve nada de lo que se escriba.
+pub fn login(tool: &'static str) -> Result<(), String> {
+    // Que se pueda leer cómo ha acabado antes de que se cierre la ventana.
+    const SCRIPT: &str = r#""$0" login "$1"; printf '\nPulsa Intro para cerrar. '; read -r _"#;
+    let stardust = beside("stardust")?;
+    for (terminal, run) in [
+        ("x-terminal-emulator", "-e"),
+        ("konsole", "-e"),
+        ("gnome-terminal", "--"),
+        ("kgx", "--"),
+        ("foot", "--"),
+        ("alacritty", "-e"),
+        ("kitty", "--"),
+        ("xterm", "-e"),
+    ] {
+        let mut command = Command::new(terminal);
+        command.args([run, "/bin/sh", "-c", SCRIPT]).arg(&stardust).arg(tool);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        if let Ok(mut child) = command.spawn() {
+            std::thread::spawn(move || child.wait());
+            return Ok(());
+        }
+    }
+    Err("no se encuentra ninguna terminal: copia la orden y ejecútala en la tuya".into())
+}
+
 fn daemon_path() -> Result<PathBuf, String> {
+    beside("stardustd")
+}
+
+/// Un programa instalado junto a este.
+fn beside(name: &str) -> Result<PathBuf, String> {
     let exe = env::current_exe().map_err(|e| format!("no se localiza el ejecutable: {e}"))?;
-    let path = exe.with_file_name("stardustd");
+    let path = exe.with_file_name(name);
     if path.is_file() { Ok(path) } else { Err(format!("no se encuentra {}", path.display())) }
 }
 

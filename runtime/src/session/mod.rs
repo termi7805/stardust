@@ -93,8 +93,9 @@ pub enum SessionEvent {
 
 /// Lo que cambia de una herramienta a otra.
 trait Provider: Send {
-    /// Carpetas de `$HOME` donde guarda las conversaciones. No deben contener credenciales.
-    fn kept(&self) -> &'static [&'static str];
+    /// Carpetas donde guarda las conversaciones: en lo que se conserva de la sesión y en `$HOME`.
+    /// No deben contener credenciales.
+    fn kept(&self) -> &'static [(&'static str, &'static str)];
 
     /// Un proceso atiende todos los mensajes; si no, cada mensaje arranca uno.
     fn stays(&self) -> bool;
@@ -325,7 +326,7 @@ impl Talk<'_> {
         let launch = provider.launch(tools, &request.engine, resume)?;
         let path = tools.program(request.engine.backend).path.canonicalize()?;
         sandbox.agent(&path, &launch)?;
-        for folder in provider.kept() {
+        for (folder, target) in provider.kept() {
             // El agente solo escribe dentro de lo montado: no puede desviar esta ruta.
             let own = request.state.join(folder);
             DirBuilder::new()
@@ -333,7 +334,7 @@ impl Talk<'_> {
                 .mode(0o700)
                 .create(&own)
                 .context("no se puede preparar la carpeta de la sesión")?;
-            sandbox.keep(&own, &tools.home.join(folder));
+            sandbox.keep(&own, &tools.home.join(target));
         }
         sandbox.worktree(&request.repo, &request.worktree, true).await?;
         let program: Vec<_> =
@@ -342,7 +343,8 @@ impl Talk<'_> {
     }
 
     fn kept_mb(&self) -> u64 {
-        self.provider.kept().iter().map(|f| size(&self.request.state.join(f))).sum::<u64>() >> 20
+        self.provider.kept().iter().map(|(f, _)| size(&self.request.state.join(f))).sum::<u64>()
+            >> 20
     }
 
     /// Borra lo guardado, para que el siguiente agente empiece de cero.

@@ -24,8 +24,8 @@ pub struct Codex {
 
 impl Provider for Codex {
     /// Sus bases de datos son índices que rehace a partir de esto.
-    fn kept(&self) -> &'static [&'static str] {
-        &[".codex/sessions"]
+    fn kept(&self) -> &'static [(&'static str, &'static str)] {
+        &[(".codex/sessions", ".codex/sessions")]
     }
 
     fn stays(&self) -> bool {

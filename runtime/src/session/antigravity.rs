@@ -37,8 +37,8 @@ struct Process {
 
 impl Provider for Antigravity {
     /// Basta con esto: cada conversación es una base SQLite. El token vive un nivel más arriba.
-    fn kept(&self) -> &'static [&'static str] {
-        &[".gemini/antigravity-cli/conversations"]
+    fn kept(&self) -> &'static [(&'static str, &'static str)] {
+        &[(".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/conversations")]
     }
 
     fn stays(&self) -> bool {

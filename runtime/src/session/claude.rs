@@ -45,8 +45,8 @@ pub struct Claude {
 }
 
 impl Provider for Claude {
-    fn kept(&self) -> &'static [&'static str] {
-        &[".claude/projects"]
+    fn kept(&self) -> &'static [(&'static str, &'static str)] {
+        &[(".claude/projects", ".stardust/.claude/projects")]
     }
 
     fn stays(&self) -> bool {

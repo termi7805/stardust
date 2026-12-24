@@ -4722,9 +4722,7 @@ name = "stardust-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64",
  "close_fds",
- "jiff",
  "libc",
  "regex",
  "rusqlite",

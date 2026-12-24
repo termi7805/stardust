@@ -33,8 +33,8 @@ pub struct Opencode {
 }
 
 impl Provider for Opencode {
-    fn kept(&self) -> &'static [&'static str] {
-        &[".local/share/opencode/stardust"]
+    fn kept(&self) -> &'static [(&'static str, &'static str)] {
+        &[(".local/share/opencode/stardust", ".local/share/opencode/stardust")]
     }
 
     fn stays(&self) -> bool {
@@ -52,7 +52,8 @@ impl Provider for Opencode {
             // avisar. Así, en cambio, se nota: la nueva tiene otro.
             launch.args.push("--continue".into());
         }
-        launch.session = (".config/opencode/opencode.json", config(&launch.session.1)?);
+        let (_, keys) = launch.files.pop().context("faltan las claves de OpenCode")?;
+        launch.files.push((".config/opencode/opencode.json", config(&keys)?));
         // Relativa a `~/.local/share/opencode`.
         launch.env.push(("OPENCODE_DB", "stardust/opencode.db".into()));
         *self.resume.borrow_mut() = resume.map(Into::into);

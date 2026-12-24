@@ -112,9 +112,8 @@ fn prepare(tools: &Tools, backend: Backend) -> Result<Launch> {
         }
         Backend::Opencode => Launch {
             args: args(&["models", "--verbose"]),
-            input: String::new(),
             // Solo mira de qué proveedores hay clave: no necesita las de verdad.
-            session: (
+            files: vec![(
                 ".local/share/opencode/auth.json",
                 Value::Object(
                     engines::key_providers(tools)?
@@ -124,9 +123,9 @@ fn prepare(tools: &Tools, backend: Backend) -> Result<Launch> {
                 )
                 .to_string()
                 .into_bytes(),
-            ),
+            )],
             env: vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".into())],
-            long_lived_key: false,
+            ..Launch::default()
         },
     })
 }

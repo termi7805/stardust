@@ -11,7 +11,7 @@ use std::{
 
 use stardust_core::{Backend, Engine};
 use stardust_runtime::{
-    Tools,
+    Tools, accounts,
     git::Repo,
     run::Limits,
     session::{self, Input, SessionEvent, SessionRequest},
@@ -86,10 +86,11 @@ impl Fixture {
         tools.home = base.join("home");
         // Ni el Codex ni las credenciales reales intervienen en las pruebas.
         tools.codex.path = base.join("codex-falso");
-        tools.codex.session = base.join("codex-sesion");
+        tools.accounts = base.join("cuentas");
         fs::write(&tools.codex.path, CODEX.replace("ID", ID).replace("MARCA", mark)).unwrap();
         fs::set_permissions(&tools.codex.path, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(&tools.codex.session, r#"{"OPENAI_API_KEY":"ACCESO"}"#).unwrap();
+        accounts::login(&tools, Backend::Codex, &[]).unwrap();
+        fs::write(tools.accounts.join("codex/auth.json"), "ACCESO").unwrap();
         let id = base.file_name().unwrap().to_str().unwrap().to_lowercase();
         let request = SessionRequest {
             name: format!("test-codex-{}", id.trim_start_matches('.')),

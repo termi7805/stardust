@@ -15,7 +15,7 @@ use std::{
 
 use stardust_core::{Backend, Engine, StepStatus};
 use stardust_runtime::{
-    Program, Tools,
+    Program, Tools, accounts,
     backends::available_with,
     cleanup_stale,
     git::Repo,
@@ -76,16 +76,15 @@ impl Fixture {
         };
         let mut tools = Tools::detect().unwrap();
         // Ni el Claude ni las credenciales reales intervienen en las pruebas.
-        let fake = |name: &str| Program {
-            path: base.join(format!("{name}-falso")),
-            session: base.join(format!("{name}-sesion")),
-        };
+        let fake = |name: &str| Program { path: base.join(format!("{name}-falso")) };
         tools.claude = fake("claude");
         tools.codex = fake("codex");
         tools.opencode = fake("opencode");
         tools.antigravity = fake("agy");
         tools.runtime_dir = base.join("run");
         fs::create_dir(&tools.runtime_dir).unwrap();
+        tools.accounts = base.join("cuentas");
+        tools.opencode_keys = base.join("opencode.json");
         Self { _dir: dir, tools, request }
     }
 
@@ -102,9 +101,14 @@ impl Fixture {
         .await;
         fs::write(&f.tools.claude.path, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&f.tools.claude.path, fs::Permissions::from_mode(0o755)).unwrap();
-        let oauth = r#"{"accessToken":"FALSO","refreshToken":"RENOVAR"}"#;
-        fs::write(&f.tools.claude.session, format!(r#"{{"claudeAiOauth":{oauth}}}"#)).unwrap();
+        // Lo que guardaría Claude al iniciar sesión.
+        accounts::login(&f.tools, Backend::Claude, &[]).unwrap();
+        fs::write(f.account("claude/.claude/.credentials.json"), "SESION").unwrap();
         f
+    }
+
+    fn account(&self, path: &str) -> std::path::PathBuf {
+        self.tools.accounts.join(path)
     }
 
     /// El resumen de una ejecución que termina bien.
@@ -510,10 +514,12 @@ async fn agent_gets_prompt_and_private_config() {
     for arg in ["--print", "--output-format=stream-json", "--permission-mode=bypassPermissions"] {
         assert!(args.lines().any(|a| a == arg), "{args}");
     }
-    let credentials = read("credenciales");
-    assert!(credentials.contains("FALSO") && !credentials.contains("RENOVAR"));
-    assert_eq!(read("escritura"), "no\n", "la credencial es de solo lectura");
-    assert!(f.log().contains("▶ Bash: ls\n") && !f.log().contains("FALSO"));
+    // La herramienta renueva su sesión, pero no cambia lo que verán otros agentes.
+    let session = fs::read_to_string(f.account("claude/.claude/.credentials.json")).unwrap();
+    assert_eq!(session, "SESION renovada\n");
+    assert_eq!(read("ajustes"), "no\n");
+    assert_eq!(fs::read_dir(f.account("claude/.claude/hooks")).unwrap().count(), 0);
+    assert!(f.log().contains("▶ Bash: ls\n"));
     let left = f.leftovers();
     assert_eq!(left, 0, "la copia temporal se borra");
 }
@@ -524,8 +530,9 @@ impl Agent {
     async fn ok() -> Fixture {
         Fixture::agent(
             r#"cat > prompt; printf '%s\n' "$@" > args
-cat "$CLAUDE_CONFIG_DIR/.credentials.json" > credenciales
-if (echo x > "$CLAUDE_CONFIG_DIR/.credentials.json") 2>/dev/null; then echo sí; else echo no; fi > escritura
+cd "$CLAUDE_CONFIG_DIR"; echo "$(cat .credentials.json) renovada" > nueva && mv nueva .credentials.json
+echo malo > hooks/malo; (echo x > settings.json) 2>/dev/null && r=sí || r=no
+mkdir ../.claude.lock && rmdir ../.claude.lock; cd - > /dev/null; echo $r > ajustes
 echo '{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}'
 echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}]}}'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"Resumen final","total_cost_usd":0.5,"usage":{"output_tokens":12}}'"#,
@@ -547,12 +554,8 @@ async fn agent_failures_are_clear() {
     assert!(f.run().await.0.unwrap_err().contains("sin cuota"));
 
     let f = Fixture::agent("touch SE_EJECUTÓ").await;
-    fs::write(
-        &f.tools.claude.session,
-        r#"{"claudeAiOauth":{"accessToken":"FALSO","expiresAt":1}}"#,
-    )
-    .unwrap();
-    assert!(f.run().await.0.unwrap_err().contains("caducado"));
+    fs::remove_file(f.account("claude/.claude/.credentials.json")).unwrap();
+    assert!(f.run().await.0.unwrap_err().contains("falta iniciar sesión"));
     assert!(!f.request.worktree.join("SE_EJECUTÓ").exists());
 }
 
@@ -699,7 +702,7 @@ E"#,
     assert!(late < total / 2, "bloqueado {late:?} de {total:?}");
 }
 
-/// Las cuatro herramientas pasan por el mismo sandbox, con su sesión reducida y nada más. Son
+/// Las cuatro herramientas pasan por el mismo sandbox, con su cuenta y nada más. Son
 /// programas falsos: ninguna prueba usa las de verdad.
 #[tokio::test]
 async fn every_engine_runs_in_the_sandbox() {
@@ -709,30 +712,23 @@ async fn every_engine_runs_in_the_sandbox() {
         Backend::Opencode => f.tools.opencode.clone(),
         Backend::Antigravity => f.tools.antigravity.clone(),
     };
-    for (backend, content, inside, answer) in [
+    for (backend, account, inside, answer) in [
         (
             Backend::Codex,
-            r#"{"OPENAI_API_KEY":"ACCESO"}"#,
-            "~/.codex/auth.json",
-            r#"{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"TEXTO"}}
-{"type":"turn.completed","usage":{}}"#,
-        ),
-        (
-            Backend::Codex,
-            r#"{"tokens":{"access_token":"ACCESO","refresh_token":"RENOVAR"}}"#,
+            "codex/auth.json",
             "~/.codex/auth.json",
             r#"{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"TEXTO"}}
 {"type":"turn.completed","usage":{}}"#,
         ),
         (
             Backend::Opencode,
-            r#"{"a":{"type":"oauth","access":"ACCESO","refresh":"RENOVAR"},"b":{"type":"api","key":"AJENA"}}"#,
+            "",
             "~/.local/share/opencode/auth.json",
             r#"{"type":"text","part":{"text":"TEXTO"}}"#,
         ),
         (
             Backend::Antigravity,
-            r#"{"token":{"access_token":"ACCESO","refresh_token":"RENOVAR"},"auth_method":"consumer"}"#,
+            "antigravity/.gemini/antigravity-cli/antigravity-oauth-token",
             "~/.gemini/antigravity-cli/antigravity-oauth-token",
             r#"{"event":"result","result":{"status":"SUCCESS","response":"TEXTO"}}"#,
         ),
@@ -751,7 +747,14 @@ async fn every_engine_runs_in_the_sandbox() {
             );
             fs::write(&program.path, script).unwrap();
             fs::set_permissions(&program.path, fs::Permissions::from_mode(0o755)).unwrap();
-            fs::write(&program.session, content).unwrap();
+            if account.is_empty() {
+                let keys =
+                    r#"{"a":{"type":"api","key":"ACCESO"},"b":{"type":"api","key":"AJENA"}}"#;
+                fs::write(&f.tools.opencode_keys, keys).unwrap();
+            } else {
+                accounts::login(&f.tools, backend, &[]).unwrap();
+                fs::write(f.account(account), "ACCESO").unwrap();
+            }
 
             let outcome = f.run_with(CancellationToken::new()).await.0.unwrap();
             match (&expected, &outcome) {
@@ -765,8 +768,8 @@ async fn every_engine_runs_in_the_sandbox() {
             assert!(read("args").lines().any(|a| a == "--model=a/modelo"), "{}", read("args"));
             let copy = read("sesion");
             assert!(copy.contains("ACCESO"), "{copy}");
-            assert!(!copy.contains("RENOVAR") && !copy.contains("AJENA"), "{copy}");
-            assert_eq!(f.log().contains("clave de API"), content.contains("API_KEY"));
+            assert!(!copy.contains("AJENA"), "{copy}");
+            assert_eq!(f.log().contains("clave de API"), account.is_empty());
             assert!(!f.log().contains("ACCESO"));
             assert!(!read("casa").contains(".claude"));
             assert_eq!(f.leftovers(), 0);
@@ -787,17 +790,16 @@ async fn availability_explains_what_is_missing() {
     let now = available_with(&f.tools).await;
     let agy = now.iter().find(|i| i.backend == Backend::Antigravity).unwrap();
     let problem = agy.problem.as_ref().unwrap();
-    assert!(problem.ends_with("`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy login`"), "{problem}");
+    assert!(problem.contains("falta iniciar sesión") && problem.ends_with(" login agy`"));
 
     // Una cuenta de OpenCode sin clave vale para jobs, pero no para sesiones.
     let opencode = &f.tools.opencode;
     fs::write(&opencode.path, "").unwrap();
-    fs::create_dir_all(opencode.session.parent().unwrap()).unwrap();
     for (account, ready) in [
         (r#"{"openai":{"type":"oauth","access":"x","refresh":"x","expires":0}}"#, false),
         (r#"{"openai":{"type":"api","key":"x"}}"#, true),
     ] {
-        fs::write(&opencode.session, account).unwrap();
+        fs::write(&f.tools.opencode_keys, account).unwrap();
         let now = available_with(&f.tools).await;
         let info = now.iter().find(|i| i.backend == Backend::Opencode).unwrap();
         assert_eq!((info.problem.is_none(), info.session_problem.is_none()), (true, ready));
@@ -859,4 +861,45 @@ done"#,
     };
     let (result, ()) = tokio::join!(run, stop);
     result.unwrap();
+}
+
+/// Con una clave de API no se monta ninguna cuenta: el agente solo recibe la clave.
+#[tokio::test]
+async fn an_api_key_needs_no_account() {
+    let f = Fixture::agent(
+        r#"echo "$ANTHROPIC_API_KEY" > clave; ls -A ~/.stardust > cuenta 2>/dev/null
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ya"}'"#,
+    )
+    .await;
+    accounts::save_key(&f.tools, Backend::Claude, "sk-de-prueba").unwrap();
+    assert_eq!(f.run().await.0.unwrap(), "ya");
+    let read = |name: &str| fs::read_to_string(f.request.worktree.join(name)).unwrap();
+    assert_eq!((read("clave").trim(), read("cuenta").as_str()), ("sk-de-prueba", ""));
+    assert!(f.log().contains("clave de API") && !f.log().contains("sk-de-prueba"));
+}
+
+/// El Claude de verdad, sin iniciar sesión ni usar la red: reconoce la carpeta de la cuenta y no
+/// puede tocar lo tapado.
+#[tokio::test]
+#[ignore = "necesita Claude Code instalado"]
+async fn the_real_claude_uses_its_own_folder() {
+    let mut f = Fixture::agent("").await;
+    let real = Tools::detect().unwrap().claude;
+    fs::remove_file(f.account("claude/.claude/.credentials.json")).unwrap();
+    let mut status = accounts::login(&f.tools, Backend::Claude, &[]).unwrap();
+    let env: Vec<_> = status.get_envs().map(|(k, v)| (k.to_owned(), v.map(Into::into))).collect();
+    status = std::process::Command::new(&real.path);
+    for (key, value) in env {
+        let value: Option<std::ffi::OsString> = value;
+        match value {
+            Some(value) => status.env(key, value),
+            None => status.env_remove(key),
+        };
+    }
+    let output = status.args(["auth", "status"]).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(text.contains(r#""loggedIn": false"#), "usa otra cuenta: {text}");
+    assert!(text.contains(f.account("claude/.claude").to_str().unwrap()), "{text}");
+    f.tools.claude = real;
+    assert!(f.run().await.0.unwrap_err().contains("falta iniciar sesión"));
 }

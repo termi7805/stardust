@@ -3,6 +3,7 @@
 use std::{
     io::{self, BufRead, ErrorKind, Write},
     path::PathBuf,
+    process::Stdio,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -11,6 +12,7 @@ use stardust_core::{
     NodeKind, NodeStatus, Workflow, WorkflowId, WorkflowStatus,
     protocol::{self, Command, Reply, Request, ServerMessage},
 };
+use stardust_runtime::{Tools, accounts};
 use stardustd::{
     own_uid, read_line,
     text::{visible, visible_line},
@@ -43,6 +45,9 @@ Uso: stardust <orden>
   log WF NODO
   diff WF NODO
   backends                           herramientas de agente disponibles
+  login claude|codex|agy [opciones]  inicia sesión con el programa oficial; las opciones son
+                                     las suyas (con --api-key, usa una clave de API)
+  logout claude|codex|agy            la borra
   events                             últimos eventos y los que vayan llegando
   pause | resume                     detiene o reanuda el lanzamiento de nodos
   shutdown                           apaga el daemon
@@ -87,6 +92,11 @@ async fn run(args: &[&str]) -> Result<()> {
         }
         ["run", flags @ ..] => return run_job(Flags::parse(flags)?).await,
         ["backends"] => return backends().await,
+        ["login", tool, extra @ ..] => return login(account(tool)?, extra),
+        ["logout", tool] => {
+            let status = accounts::logout(&Tools::detect()?, account(tool)?)?.status()?;
+            return if status.success() { Ok(()) } else { bail!("no se ha cerrado la sesión") };
+        }
         ["answer", wf, node, text] => {
             Command::Answer { workflow: workflow(wf)?, node: node_id(node)?, text: (*text).into() }
         }
@@ -115,6 +125,55 @@ async fn run(args: &[&str]) -> Result<()> {
 fn workflow(s: &str) -> Result<WorkflowId> {
     let digits = s.strip_prefix("WF-").unwrap_or(s);
     Ok(WorkflowId(digits.parse().with_context(|| format!("workflow no válido: {s}"))?))
+}
+
+fn account(tool: &str) -> Result<Backend> {
+    let found = Backend::ALL.into_iter().find(|b| accounts::name(*b) == tool);
+    found.with_context(|| format!("no conozco {tool}: usa claude, codex o agy"))
+}
+
+/// Deja a la persona con el programa oficial. Stardust no ve lo que escribe ni lo que guarda.
+fn login(backend: Backend, extra: &[&str]) -> Result<()> {
+    let tools = Tools::detect()?;
+    if extra == ["--api-key"] {
+        let key = secret("Clave de API: ")?;
+        if backend != Backend::Codex {
+            accounts::save_key(&tools, backend, &key)?;
+            return print("Guardada.\n");
+        }
+        // Codex la guarda él mismo.
+        let mut login = accounts::login(&tools, backend, &["--with-api-key"])?;
+        let mut child = login.stdin(Stdio::piped()).spawn()?;
+        child.stdin.take().context("sin entrada")?.write_all(key.trim().as_bytes())?;
+        ensure!(child.wait()?.success(), "Codex no ha aceptado la clave");
+        return Ok(());
+    }
+    let mut official = accounts::login(&tools, backend, extra)?;
+    let name = backend.label();
+    print(&format!(
+        "Inicias sesión en {name} para los agentes de Stardust, aparte de la que ya uses. La \
+         guarda {name}: Stardust no la lee.\nLos agentes trabajan con ella: si no quieres que \
+         tengan acceso a tu cuenta, usa una clave de API con límite de gasto.\n\n"
+    ))?;
+    let status = official.status()?;
+    ensure!(status.success(), "no se ha iniciado sesión");
+    print("\nListo: ya puedes volver a Stardust.\n")
+}
+
+/// Lee una línea sin mostrarla. También vale por una tubería.
+fn secret(prompt: &str) -> Result<String> {
+    let echo = |on| {
+        let mode = if on { "echo" } else { "-echo" };
+        let _ = std::process::Command::new("stty").arg(mode).stderr(Stdio::null()).status();
+    };
+    print(prompt)?;
+    echo(false);
+    let mut line = String::new();
+    let read = io::stdin().read_line(&mut line);
+    echo(true);
+    print("\n")?;
+    read?;
+    Ok(line)
 }
 
 fn node_id(s: &str) -> Result<NodeId> {

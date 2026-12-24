@@ -8,8 +8,9 @@ use serde_json::Value;
 use stardust_core::{Backend, Engine, StepStatus};
 
 use crate::{
+    accounts::{self, Account, Mount},
     run::RunEvent,
-    sandbox::{Program, Tools},
+    sandbox::Tools,
     text,
 };
 
@@ -28,12 +29,15 @@ const PLACE: &str = "Trabajas en un worktree aislado de Stardust. El directorio 
                      terminar.";
 
 /// Lo necesario para lanzar una herramienta dentro del sandbox.
+#[derive(Default)]
 pub struct Launch {
     pub args: Vec<String>,
     /// Entrada estándar completa.
     pub input: String,
-    /// Copia mínima de la sesión: ruta relativa a `$HOME` y contenido.
-    pub session: (&'static str, Vec<u8>),
+    /// La cuenta que guarda la propia herramienta.
+    pub account: Option<Mount>,
+    /// Ficheros de solo lectura: ruta relativa a `$HOME` y contenido.
+    pub files: Vec<(&'static str, Vec<u8>)>,
     pub env: Vec<(&'static str, OsString)>,
     /// El agente recibe una clave de API: no caduca, y si la filtra sirve hasta que se revoque.
     pub long_lived_key: bool,
@@ -41,13 +45,13 @@ pub struct Launch {
 
 /// Prepara la herramienta. Falla con un motivo comprensible si no hay sesión.
 pub fn launch(tools: &Tools, engine: &Engine, prompt: &str) -> Result<Launch> {
-    let program = installed(tools, engine.backend)?;
+    installed(tools, engine.backend)?;
     let model = engine.model.as_deref();
     match engine.backend {
-        Backend::Claude => claude::launch(&program.session, &tools.home, model, prompt),
-        Backend::Codex => codex::launch(&program.session, model, prompt),
-        Backend::Opencode => opencode::launch(&program.session, model, prompt),
-        Backend::Antigravity => antigravity::launch(&program.session, model, prompt),
+        Backend::Claude => claude::launch(tools, model, prompt),
+        Backend::Codex => codex::launch(tools, model, prompt),
+        Backend::Opencode => opencode::launch(&tools.opencode_keys, model, prompt),
+        Backend::Antigravity => antigravity::launch(tools, model, prompt),
     }
 }
 
@@ -55,7 +59,8 @@ pub fn launch(tools: &Tools, engine: &Engine, prompt: &str) -> Result<Launch> {
 pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
     if backend == Backend::Opencode {
         // Con varios proveedores hace falta elegir modelo, pero se puede usar.
-        opencode::providers(&installed(tools, backend)?.session)?;
+        installed(tools, backend)?;
+        opencode::providers(&tools.opencode_keys)?;
     } else {
         launch(tools, &Engine { backend, model: None }, "")?;
     }
@@ -77,14 +82,27 @@ pub fn check_session(tools: &Tools, backend: Backend) -> Result<()> {
 
 /// Proveedores de OpenCode conectados con clave de API, los únicos que admite una sesión.
 pub(crate) fn key_providers(tools: &Tools) -> Result<HashSet<String>> {
-    let all = opencode::providers(&installed(tools, Backend::Opencode)?.session)?;
+    installed(tools, Backend::Opencode)?;
+    let all = opencode::providers(&tools.opencode_keys)?;
     Ok(all.into_iter().filter(|(_, a)| a["type"] == "api").map(|(provider, _)| provider).collect())
 }
 
-fn installed(tools: &Tools, backend: Backend) -> Result<&Program> {
-    let program = tools.program(backend);
-    ensure!(program.path.exists(), "{} no está instalado", backend.label());
-    Ok(program)
+/// Añade la cuenta de la herramienta.
+fn enter(tools: &Tools, backend: Backend, launch: Launch) -> Result<Launch> {
+    let mut launch = launch;
+    match accounts::open(tools, backend)? {
+        Account::Session(mount) => launch.account = Some(mount),
+        Account::Key(variable, key) => {
+            launch.env.push((variable, key));
+            launch.long_lived_key = true;
+        }
+    }
+    Ok(launch)
+}
+
+fn installed(tools: &Tools, backend: Backend) -> Result<()> {
+    ensure!(tools.program(backend).path.exists(), "{} no está instalado", backend.label());
+    Ok(())
 }
 
 /// Las herramientas sin una opción para esto lo reciben al principio de la tarea.
@@ -260,7 +278,10 @@ fn explain(backend: Backend, error: &str) -> String {
             "invalid api key",
         ])
     {
-        format!("la sesión de {name} falta o ha caducado: ábrelo en una terminal y reintenta: ")
+        format!(
+            "la sesión de {name} falta o ha caducado: vuelve a iniciarla desde Stardust, en el \
+             menú de agentes: "
+        )
     } else {
         String::new()
     }

@@ -3,6 +3,7 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use gpui::{
@@ -19,12 +20,16 @@ use super::{
     widgets::*,
 };
 use crate::{
+    launch,
     model::{Changes, Create, Model, Offer},
     settings::Settings,
     theme::*,
 };
 
 const MAX_RECENT: usize = 5;
+/// Mientras la persona inicia sesión en la terminal: diez minutos.
+const LOGIN_CHECKS: u32 = 200;
+const LOGIN_EVERY: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -324,6 +329,32 @@ impl SessionStart {
         }
     }
 
+    /// Abre el inicio de sesión y se entera solo de cuándo ha terminado.
+    fn login(&mut self, tool: &'static str, cx: &mut Context<Self>) {
+        if let Err(e) = launch::login(tool) {
+            return act(&self.model, cx, |m| m.fail(e));
+        }
+        let backend = self.shown;
+        cx.spawn(async move |this, cx| {
+            for _ in 0..LOGIN_CHECKS {
+                cx.background_executor().timer(LOGIN_EVERY).await;
+                let done = this.update(cx, |this, cx| {
+                    let done = this.problem(backend, cx).is_none();
+                    if done {
+                        this.read_models(cx);
+                    } else {
+                        act(&this.model, cx, Model::read_backends);
+                    }
+                    done
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Un problema por partes: el texto, y cada orden en su recuadro para copiarla.
     fn explain(&self, problem: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let parts = problem.split('`').enumerate().map(|(ix, part)| {
@@ -499,14 +530,27 @@ impl SessionStart {
                         ),
                 )
                 .children(self.explain(&problem, cx))
-                .child(div().flex().child(
-                    button("recheck", "Comprobar de nuevo", Look::Soft, true).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            act(&this.model, cx, Model::read_backends);
-                            this.read_models(cx);
-                        }),
-                    ),
-                )),
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .children(
+                            login_name(self.shown).filter(|_| problem.contains(" login ")).map(
+                                |tool| {
+                                    let look = Look::Solid(COLOR_ACCENT_CERENKOV);
+                                    button("login", "Iniciar sesión", look, true).on_click(
+                                        cx.listener(move |this, _, _, cx| this.login(tool, cx)),
+                                    )
+                                },
+                            ),
+                        )
+                        .child(button("recheck", "Comprobar de nuevo", Look::Soft, true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                act(&this.model, cx, Model::read_backends);
+                                this.read_models(cx);
+                            }),
+                        )),
+                ),
             None => {
                 let models = self.offered(self.shown, cx);
                 let has_older = models.iter().any(|m| m.older);
@@ -686,6 +730,16 @@ const OLDER_CLAUDE: &[(&str, &str)] = &[
     ("Sonnet 4.6", "claude-sonnet-4-6"),
     ("Haiku 4.5", "claude-haiku-4-5"),
 ];
+
+/// Como la llama `stardust login`. OpenCode no usa cuentas aquí, solo claves de API.
+fn login_name(backend: Backend) -> Option<&'static str> {
+    match backend {
+        Backend::Claude => Some("claude"),
+        Backend::Codex => Some("codex"),
+        Backend::Antigravity => Some("agy"),
+        Backend::Opencode => None,
+    }
+}
 
 fn menu(width: f32) -> Div {
     floating()

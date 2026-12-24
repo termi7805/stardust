@@ -131,14 +131,14 @@ async fn each_message_continues_the_saved_conversation() {
     let mark = format!("98{}", std::process::id());
     let mut tools = Tools::detect().unwrap();
     tools.opencode.path = base.join("opencode-falso");
-    tools.opencode.session = base.join("auth.json");
+    tools.opencode_keys = base.join("auth.json");
     tools.runtime_dir = base.join("run");
     fs::create_dir(&tools.runtime_dir).unwrap();
     fs::write(&tools.opencode.path, AGENT.replace("MARCA", &mark)).unwrap();
     fs::set_permissions(&tools.opencode.path, fs::Permissions::from_mode(0o755)).unwrap();
     let key = |key: &str| {
         let auth = format!(r#"{{"a":{{"type":"api","key":"{key}"}}}}"#);
-        fs::write(&tools.opencode.session, auth).unwrap();
+        fs::write(&tools.opencode_keys, auth).unwrap();
     };
     key("CLAVE-1");
 

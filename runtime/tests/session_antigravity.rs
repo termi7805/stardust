@@ -11,7 +11,7 @@ use std::{
 
 use stardust_core::{Backend, Engine};
 use stardust_runtime::{
-    Program, Tools,
+    Program, Tools, accounts,
     git::Repo,
     run::Limits,
     session::{self, Input, SessionEvent, SessionRequest},
@@ -76,7 +76,7 @@ impl Fixture {
         let worktree = git.prepare(&base.join("wt"), "sd/n", &[head]).await.unwrap().path;
         let mut tools = Tools::detect().unwrap();
         // Ni el programa ni las credenciales reales intervienen.
-        let fake = |name: &str| Program { path: base.join(name), session: base.join("sesion") };
+        let fake = |name: &str| Program { path: base.join(name) };
         tools.claude = fake("claude");
         tools.codex = fake("codex");
         tools.opencode = fake("opencode");
@@ -85,12 +85,10 @@ impl Fixture {
         fs::create_dir(&tools.runtime_dir).unwrap();
         fs::write(&tools.antigravity.path, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&tools.antigravity.path, fs::Permissions::from_mode(0o755)).unwrap();
-        let token = format!(
-            r#"{{"token":{{"access_token":"{TOKEN}","token_type":"Bearer",
-                "refresh_token":"RENOVAR","expiry":"2999-01-01T00:00:00Z"}},
-                "auth_method":"consumer"}}"#
-        );
-        fs::write(&tools.antigravity.session, token).unwrap();
+        tools.accounts = base.join("cuentas");
+        accounts::login(&tools, Backend::Antigravity, &[]).unwrap();
+        let token = "antigravity/.gemini/antigravity-cli/antigravity-oauth-token";
+        fs::write(tools.accounts.join(token), TOKEN).unwrap();
         let id = base.file_name().unwrap().to_str().unwrap().to_lowercase();
         let request = SessionRequest {
             name: format!("test-agy-{}", id.trim_start_matches('.')),
