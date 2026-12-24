@@ -28,7 +28,7 @@ pub struct Issue {
 }
 
 pub struct PullRequest<'a> {
-    /// Exactamente el commit aprobado.
+    /// El commit aprobado. Se publica su árbol exacto en un solo commit, sin la historia intermedia.
     pub commit: &'a str,
     /// Rama nueva en el remoto; nunca la base.
     pub branch: &'a str,
@@ -101,6 +101,7 @@ pub async fn open_pull_request_with(
         origin.is_ancestor(&expected, &commit).await?,
         "el commit no parte de la base del workflow"
     );
+    let commit = git::squash(&origin.common, &commit, &expected).await?;
 
     match origin.remote_branch(branch).await? {
         // Un intento anterior llegó hasta aquí.

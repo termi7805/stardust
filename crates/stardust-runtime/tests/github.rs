@@ -131,6 +131,39 @@ async fn publishes_exactly_the_approved_commit() {
     assert_eq!(git(&f.root, &["for-each-ref", "refs/remotes"]), "");
 }
 
+/// Un secreto guardado en una fase y borrado en otra no sale en el diff aprobado ni en GitHub.
+#[tokio::test]
+async fn intermediate_history_is_never_published() {
+    let mut f = Fixture::new();
+    git(&f.root, &["switch", "-q", "--detach", &f.base]);
+    fs::write(f.root.join(".env"), "CANARIO").unwrap();
+    git(&f.root, &["add", ".env"]);
+    git(&f.root, &["commit", "-q", "-m", "implementar"]);
+    git(&f.root, &["rm", "-q", ".env"]);
+    fs::write(f.root.join("bueno"), "bueno").unwrap();
+    git(&f.root, &["add", "bueno"]);
+    git(&f.root, &["commit", "-q", "-m", "ajustes"]);
+    f.commit = git(&f.root, &["rev-parse", "HEAD"]);
+    git(&f.root, &["switch", "-q", "main"]);
+
+    f.gh("[]", "");
+    f.open(|_| {}).await.unwrap_err();
+    let refs = f.remote_refs();
+    f.gh("[]", CREATED);
+    f.open(|_| {}).await.unwrap();
+    assert_eq!(f.remote_refs(), refs, "repetirlo sube el mismo commit");
+
+    let show = |dir: &Path, format: &str, commit: &str| {
+        git(dir, &["log", "-1", &format!("--format={format}"), commit])
+    };
+    assert_eq!(show(&f.remote, "%P", "stardust/wf-1"), f.base);
+    assert_eq!(show(&f.remote, "%T", "stardust/wf-1"), show(&f.root, "%T", &f.commit));
+    // Ni siquiera como objeto suelto.
+    let secret = git(&f.root, &["rev-parse", &format!("{}^:.env", f.commit)]);
+    let objects = ["cat-file", "--batch-all-objects", "--batch-check"];
+    assert!(!git(&f.remote, &objects).contains(&secret));
+}
+
 #[tokio::test]
 async fn refuses_before_publishing() {
     let f = Fixture::new();

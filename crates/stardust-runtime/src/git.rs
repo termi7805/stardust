@@ -12,6 +12,7 @@
 //!   solo se opera con commits.
 
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -79,12 +80,36 @@ git rev-list --objects --no-object-names "$tree" --not "$BASE" > /tmp/list
 git pack-objects --quiet --stdout --window=0 < /tmp/list
 "#;
 
-/// También dentro del sandbox, con el worktree escribible. Los ignorados se conservan según el
-/// `.gitignore` del commit de destino, no según el que dejó el agente.
+/// De las rutas recibidas, escribe las que ignora el commit de partida. Solo mira sus
+/// `.gitignore`, no los que haya dejado el agente.
+const IGNORED_SCRIPT: &str = r#"
+set -eu
+mkdir /tmp/rules
+export GIT_INDEX_FILE=/tmp/index GIT_WORK_TREE=/tmp/rules
+cd /tmp/rules
+git read-tree "$BASE"
+git ls-files -z -- ':(glob)**/.gitignore' | git checkout-index -z --stdin
+git check-ignore -z --no-index --stdin < /run/stardust/entrada || [ $? = 1 ]
+"#;
+
+/// También dentro del sandbox, con el worktree escribible. Lo que pueda esconder algo a la fase
+/// siguiente o a quien revisa se borra aunque esté ignorado; `read-tree` repone lo que esté en el
+/// commit:
+/// - todos los `.gitignore`, para que solo cuenten los del commit de destino;
+/// - lo que los agentes leen como instrucciones o configuración, salvo entre las dependencias.
 const REUSE_SCRIPT: &str = r#"
 set -eu
 cp -- "$GIT_DIR/index" /tmp/index
 export GIT_INDEX_FILE=/tmp/index
+find . -path ./.git -prune -o -name .gitignore ! -type d -exec rm -f -- {} +
+find . -path ./.git -prune \
+    -o -type d \( -name node_modules -o -name .venv -o -name venv -o -name vendor \) -prune \
+    -o \( -iname claude.md -o -iname claude.local.md -o -iname agents.md \
+        -o -iname agents.override.md -o -iname agent.md -o -iname gemini.md -o -iname context.md \
+        -o -iname .claude -o -iname .codex -o -iname .opencode -o -iname 'opencode.json*' \
+        -o -iname .gemini -o -iname .agents -o -iname .agent -o -iname .antigravity \
+        -o -iname .mcp.json -o -iname .cursor -o -iname .cursorrules \) \
+    -prune -exec rm -rf -- {} +
 git read-tree --reset -u "$BASE"
 git clean -ffdq
 "#;
@@ -182,31 +207,63 @@ async fn read_capped(stream: impl AsyncRead + Unpin, max: u64) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-/// Rechaza lo que git no debe ni mirar: repositorios anidados, en los que ejecutaría lo que diga
-/// su configuración, y tuberías o dispositivos, que lo colgarían. Trabaja con bytes y sin seguir
-/// enlaces.
-fn check_contents(root: &Path) -> Result<()> {
-    let mut pending = vec![root.to_owned()];
+/// Busca lo que git no debe ni mirar: repositorios anidados, en los que ejecutaría lo que diga su
+/// configuración, y tuberías o dispositivos, que lo colgarían. Trabaja con bytes y sin seguir
+/// enlaces. Devuelve rutas relativas a `root`.
+fn special_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let (mut pending, mut found) = (vec![root.to_owned()], vec![]);
     while let Some(dir) = pending.pop() {
         let entries = std::fs::read_dir(&dir)
             .with_context(|| format!("no se puede leer {:?}", dir.display()))?;
         for entry in entries {
-            let (entry, top) = (entry?, dir == root);
+            let entry = entry?;
             let (path, kind) = (entry.path(), entry.file_type()?);
-            if entry.file_name().as_bytes().eq_ignore_ascii_case(b".git") {
-                let ours = top && entry.file_name() == ".git" && kind.is_file();
-                ensure!(ours, "hay un repositorio de git anidado en {dir:?}: no se puede guardar");
+            let special = if entry.file_name().as_bytes().eq_ignore_ascii_case(b".git") {
+                !(dir == root && entry.file_name() == ".git" && kind.is_file())
             } else if kind.is_dir() {
-                pending.push(path);
+                pending.push(path.clone());
+                false
             } else {
-                ensure!(
-                    kind.is_file() || kind.is_symlink(),
-                    "{path:?} es una tubería, un socket o un dispositivo: no se puede guardar"
-                );
+                !(kind.is_file() || kind.is_symlink())
+            };
+            if special {
+                ensure!(found.len() < 10_000, "hay demasiados repositorios anidados o tuberías");
+                found.push(path.strip_prefix(root)?.to_owned());
             }
         }
     }
-    Ok(())
+    Ok(found)
+}
+
+/// Un solo commit con el árbol exacto de `commit` y `base` como único padre. Así no se publica lo
+/// que un nodo guardó y otro borró, que no sale en el diff que aprobó la persona. Con los mismos
+/// datos da siempre el mismo commit.
+pub(crate) async fn squash(common: &Path, commit: &str, base: &str) -> Result<String> {
+    let git = async |args: &[&str]| {
+        let mut cmd = command();
+        cmd.args(["-c", "i18n.logOutputEncoding=UTF-8"]).arg("--git-dir").arg(common).args(args);
+        output(&mut cmd).await?.ok("leer el commit aprobado")
+    };
+    let show = async |format: &str| {
+        git(&["show", "-s", "--date=raw", &format!("--format={format}"), commit]).await
+    };
+    if commit == base || show("%P").await? == base {
+        return Ok(commit.into());
+    }
+    let tree = show("%T").await?;
+    let mut cmd = command();
+    cmd.args(["-c", "i18n.commitEncoding=UTF-8"]).arg("--git-dir").arg(common);
+    cmd.args(["commit-tree", "--no-gpg-sign", "-F", "-", "-p", base, &tree]);
+    for (who, key) in [("AUTHOR", "a"), ("COMMITTER", "c")] {
+        cmd.env(format!("GIT_{who}_NAME"), show(&format!("%{key}n")).await?);
+        cmd.env(format!("GIT_{who}_EMAIL"), show(&format!("%{key}e")).await?);
+        cmd.env(format!("GIT_{who}_DATE"), format!("@{}", show(&format!("%{key}d")).await?));
+    }
+    let message = show("%B").await?;
+    let squashed = feed(&mut cmd, message.as_bytes()).await?.ok("compactar los commits")?;
+    let check = git(&["show", "-s", "--format=%T %P", &squashed]).await?;
+    ensure!(check == format!("{tree} {base}"), "el commit compactado no coincide con el aprobado");
+    Ok(squashed)
 }
 
 /// Rutas absolutas de `--git-common-dir`, `--git-dir` y la raíz del checkout (o la propia ruta en
@@ -337,6 +394,7 @@ impl Repo {
         base: &str,
         writable: bool,
         script: &str,
+        input: &[u8],
     ) -> Result<Running> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let tools = Tools::detect()?;
@@ -344,6 +402,7 @@ impl Repo {
         let name = format!("git-{}-{count}", std::process::id());
         let mut sandbox = Sandbox::new(&tools, &name, QUOTA)?;
         sandbox.worktree(&self.root, path, writable).await?;
+        sandbox.file(input, Path::new("/run/stardust/entrada"))?;
         let objects = self.common.join("objects");
         sandbox.args([OsStr::new("--ro-bind"), objects.as_os_str(), OsStr::new("/base-objects")]);
         sandbox.env("GIT_DIR", git_dir);
@@ -354,8 +413,15 @@ impl Repo {
         sandbox.env("MAX_TOTAL", MAX_TOTAL.to_string());
         let mut config: Vec<&str> =
             CONFIG.iter().copied().chain(["core.sparseCheckout=false"]).collect();
-        // Los patrones que el usuario ignora en todos sus repositorios.
-        if let Some(excludes) = self.user_excludes().await {
+        // Al limpiar solo cuentan los `.gitignore` del commit, no lo que ignore el usuario por su
+        // cuenta: eso no lo ve quien revisa.
+        let exclude = self.common.join("info/exclude");
+        if writable {
+            config.push("core.excludesFile=/dev/null");
+            if exclude.is_file() {
+                sandbox.file(b"", &exclude)?;
+            }
+        } else if let Some(excludes) = self.user_excludes().await {
             sandbox.file(&excludes, Path::new("/run/stardust/excludes"))?;
             config.push("core.excludesFile=/run/stardust/excludes");
         }
@@ -516,9 +582,49 @@ impl Repo {
         Ok(Worktree { path, branch: branch.into(), base })
     }
 
+    /// Rechaza repositorios anidados y archivos especiales, salvo donde el commit de partida ignora
+    /// todo (`node_modules`, `target`…): ahí git no entra.
+    async fn check_contents(&self, path: &Path, git_dir: &Path, base: &str) -> Result<()> {
+        ensure_dir(path)?;
+        let root = path.to_owned();
+        let found = tokio::task::spawn_blocking(move || special_files(&root)).await??;
+        if found.is_empty() {
+            return Ok(());
+        }
+        let mut input = vec![];
+        for file in &found {
+            input.extend_from_slice(file.as_os_str().as_bytes());
+            input.push(0);
+        }
+        let mut running =
+            self.contained(path, git_dir, base, false, IGNORED_SCRIPT, &input).await?;
+        let stdout = running.child.stdout.take().context("git sin salida")?;
+        let work = async {
+            let ignored = read_capped(stdout, MAX_OUTPUT).await?;
+            anyhow::Ok((ignored, running.wait().await?))
+        };
+        let result = timeout(Duration::from_secs(QUOTA.timeout_secs), work).await;
+        running.finish().await?;
+        let (ignored, code) = result.context("git tardó demasiado")??;
+        ensure!(code == Some(0), "git no pudo comprobar qué archivos se ignoran");
+        let ignored: HashSet<&[u8]> = ignored.split(|b| *b == 0).collect();
+        if let Some(file) = found.iter().find(|f| !ignored.contains(f.as_os_str().as_bytes())) {
+            let is_git = file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git"));
+            let (what, file) = match file.parent() {
+                Some(dir) if is_git => ("un repositorio de git anidado", dir),
+                _ => ("una tubería, un socket o un dispositivo", file.as_path()),
+            };
+            bail!(
+                "{file:?} es {what} y no se puede guardar: bórralo o, si es una dependencia, \
+                 ignóralo en el .gitignore de la rama base"
+            );
+        }
+        Ok(())
+    }
+
     async fn clean(&self, path: &Path, git_dir: &Path, base: &str) -> Result<()> {
-        check_worktree(path).await?;
-        let mut running = self.contained(path, git_dir, base, true, REUSE_SCRIPT).await?;
+        ensure_dir(path)?;
+        let mut running = self.contained(path, git_dir, base, true, REUSE_SCRIPT, b"").await?;
         let code = timeout(TIMEOUT, running.wait()).await;
         running.finish().await?;
         ensure!(code?? == Some(0), "no se pudo limpiar el worktree");
@@ -537,7 +643,7 @@ impl Repo {
         let git_dir =
             git_dir_of(&self.common, &path)?.context("el worktree no pertenece al repositorio")?;
         let base = self.resolve(&worktree.base).await?;
-        check_worktree(&path).await?;
+        self.check_contents(&path, &git_dir, &base).await?;
 
         let tree = self.import_tree(&path, &git_dir, &base).await?;
         if tree == self.git(&["rev-parse", "--verify", &format!("{base}^{{tree}}")]).await? {
@@ -569,7 +675,7 @@ impl Repo {
     /// Calcula el árbol del worktree en el sandbox e importa sus objetos, comprobándolos como si
     /// llegaran de un remoto.
     async fn import_tree(&self, path: &Path, git_dir: &Path, base: &str) -> Result<String> {
-        let mut running = self.contained(path, git_dir, base, false, COMMIT_SCRIPT).await?;
+        let mut running = self.contained(path, git_dir, base, false, COMMIT_SCRIPT, b"").await?;
         let stdout = running.child.stdout.take().context("git sin salida")?;
         let stderr = running.child.stderr.take().context("git sin salida")?;
         let mut import = self.command_in(&self.common, None);
@@ -677,6 +783,9 @@ impl Repo {
     /// El merge se calcula sin tocar ningún checkout; después la rama solo avanza, así que un
     /// fallo en cualquier punto deja todo como estaba.
     ///
+    /// El segundo padre es un único commit con el árbol aprobado ([`squash`]), no la historia del
+    /// agente.
+    ///
     /// `expected_base` es el commit de la base con el que empezó el workflow y se mostró el diff.
     /// Si ya no está en la rama, `commit` traería de vuelta lo que el usuario retiró.
     pub async fn merge_into_base(
@@ -698,6 +807,7 @@ impl Repo {
             self.is_ancestor(&expected, &commit).await?,
             "el commit {commit} no parte de la base del workflow"
         );
+        let commit = squash(&self.common, &commit, &expected).await?;
         let checkout = self.checkout_of(base_branch).await?;
         if let Some((git_dir, path)) = &checkout {
             self.ensure_clean(git_dir, path).await?;
@@ -878,11 +988,10 @@ impl Repo {
     }
 }
 
-async fn check_worktree(path: &Path) -> Result<()> {
+fn ensure_dir(path: &Path) -> Result<()> {
     let is_dir = path.symlink_metadata().is_ok_and(|m| m.is_dir());
     ensure!(is_dir, "el worktree {} ya no es un directorio", path.display());
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || check_contents(&path)).await?
+    Ok(())
 }
 
 /// Borra un árbol hostil: `rm` y `chmod -R` no siguen enlaces y aguantan cualquier profundidad.
