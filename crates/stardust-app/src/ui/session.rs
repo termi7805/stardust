@@ -38,7 +38,7 @@ pub struct SessionView {
 impl SessionView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::SESSIONS | Changes::TALK | Changes::STATUS, cx);
-        let input = cx.new(|cx| TextInput::new("Escribe un mensaje…", 3, cx).bare());
+        let input = cx.new(|cx| TextInput::new("Escribe un mensaje…", 10, cx).bare());
         cx.subscribe_in(&model, window, |this, model, changes, window, cx| {
             if changes.intersects(Changes::TALK) {
                 this.sync(&model.clone(), window, cx);
@@ -154,7 +154,8 @@ impl SessionView {
                     .child(format!("{name} → {}", session.base_branch)),
             )
             .child(div().flex_1())
-            .child(muted().min_w_0().truncate().child(agent))
+            .child(logo(session.engine.backend, 16.))
+            .child(muted().ml(px(-6.)).min_w_0().truncate().child(agent))
             .when(session.cost_usd > 0., |d| {
                 d.child(muted().flex_none().child(format!("${:.2}", session.cost_usd)))
             })
@@ -296,38 +297,24 @@ impl SessionView {
                     this.focus_input(window, cx);
                 }))
         };
-        composer(self.input.clone(), hint("Intro envía · Mayús Intro, línea nueva"), action)
+        composer(self.input.clone(), None, action)
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
     }
-}
-
-pub fn hint(text: &'static str) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .text_size(SMALL)
-        .text_color(COLOR_SYNTAX_COMMENT)
-        .child(text)
 }
 
 /// La caja para escribir, con lo que lleve debajo.
 pub fn composer(
     input: Entity<TextInput>,
-    under: impl IntoElement,
+    under: Option<AnyElement>,
     action: impl IntoElement,
 ) -> Div {
-    let under = div().flex().items_center().gap_2().child(under).child(action);
     let body = card()
         .w_full()
         .max_w(px(TEXT_W))
         .pl_4()
         .pr_2()
-        .pt_3p5()
-        .pb_2()
+        .py_2()
         .flex()
-        .flex_col()
-        .gap_2()
         .rounded(px(RADIUS_MATRIX_CARD))
         .border_color(COLOR_BORDER_STRONG)
         .shadow_md();
@@ -340,7 +327,20 @@ pub fn composer(
         .px_6()
         .pb_4()
         .pt_2()
-        .child(body.child(input).child(under))
+        .child(match under {
+            Some(under) => body
+                .flex_col()
+                .gap_2()
+                .pt_3p5()
+                .child(input)
+                .child(div().flex().items_center().gap_2().child(under).child(action)),
+            // Sin nada debajo, el botón va al lado: vacía, la caja ocupa una línea.
+            None => body
+                .items_end()
+                .gap_2()
+                .child(div().flex_1().min_w_0().py_1().child(input))
+                .child(action),
+        })
 }
 
 fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {

@@ -4,7 +4,7 @@ use gpui::{
     Bounds, Div, ElementId, FontWeight, PathBuilder, Pixels, Point, Rgba, SharedString, Stateful,
     Window, div, point, prelude::*, px, svg,
 };
-use stardust_core::{Role, Session, SessionStatus};
+use stardust_core::{Backend, Role, Session, SessionStatus};
 
 use crate::theme::*;
 
@@ -92,6 +92,17 @@ pub fn icon_button(
 
 pub fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(name).flex_none().size(px(size)).text_color(color)
+}
+
+/// El logo de cada agente. Solo el de Claude tiene un color propio que se lea sobre oscuro.
+pub fn logo(backend: Backend, size: f32) -> impl IntoElement {
+    let (name, color) = match backend {
+        Backend::Claude => ("logo-claude", gpui::rgb(0xd97757)),
+        Backend::Codex => ("logo-codex", COLOR_TEXT_PRIMARY),
+        Backend::Opencode => ("logo-opencode", COLOR_TEXT_PRIMARY),
+        Backend::Antigravity => ("logo-antigravity", COLOR_TEXT_PRIMARY),
+    };
+    glyph(name, size, color)
 }
 
 /// Icono dentro de un recuadro teñido de su color.

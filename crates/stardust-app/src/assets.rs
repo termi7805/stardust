@@ -49,6 +49,10 @@ impl AssetSource for Assets {
             "link" => include_bytes!("../icons/link.svg"),
             "copy" => include_bytes!("../icons/copy.svg"),
             "gate" => include_bytes!("../icons/gate.svg"),
+            "logo-claude" => include_bytes!("../icons/logo-claude.svg"),
+            "logo-codex" => include_bytes!("../icons/logo-codex.svg"),
+            "logo-opencode" => include_bytes!("../icons/logo-opencode.svg"),
+            "logo-antigravity" => include_bytes!("../icons/logo-antigravity.svg"),
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(icon)))

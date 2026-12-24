@@ -74,7 +74,7 @@ impl SessionStart {
         let recent = if recent.is_empty() && !last.is_empty() { vec![last] } else { recent };
         let repo = recent.first().cloned().unwrap_or_default();
         let path = cx.new(|cx| TextInput::new("Otra carpeta: ~/proyectos/mi-repo", 1, cx));
-        let input = cx.new(|cx| TextInput::new("¿Qué quieres hacer?", 4, cx).bare());
+        let input = cx.new(|cx| TextInput::new("¿Qué quieres hacer?", 10, cx).bare());
         let typed = cx.new(|cx| TextInput::new("Otro modelo, por su nombre", 1, cx));
         let model_name = engine.model.unwrap_or_default();
         let backend = engine.backend;
@@ -243,6 +243,7 @@ impl SessionStart {
         let agents = Backend::ALL.map(|backend| {
             let ready = self.problem(backend, cx).is_none();
             option(backend.label(), self.shown == backend, ready)
+                .child(logo(backend, 16.))
                 .child(div().flex_1().child(backend.label()))
                 .when(!ready, |d| d.child(glyph("alert", 15., COLOR_SYNTAX_COMMENT)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -295,16 +296,16 @@ impl SessionStart {
             Menu::Repo => self.repositories(cx),
             Menu::Agent => self.agents(cx),
         });
-        let (id, name) = match which {
-            Menu::Repo => ("pick-repo", "folder"),
-            Menu::Agent => ("pick-agent", "dust"),
+        let (id, icon) = match which {
+            Menu::Repo => ("pick-repo", glyph("folder", 15., COLOR_TEXT_MUTED).into_any_element()),
+            Menu::Agent => ("pick-agent", logo(self.backend, 15.).into_any_element()),
         };
         let chip = button(id, "", Look::Ghost, true)
             .aria_label(label.clone())
             .max_w_full()
             .px_2()
             .when(open, |b| b.bg(veil(0.09)).text_color(COLOR_TEXT_PRIMARY))
-            .child(glyph(name, 15., COLOR_TEXT_MUTED))
+            .child(icon)
             .child(div().min_w_0().truncate().child(label))
             .child(glyph("chevron", 14., COLOR_TEXT_MUTED))
             // Lo de fuera cierra el menú: aquí ya lo hace el propio clic.
@@ -437,7 +438,7 @@ impl Render for SessionStart {
                     .relative()
                     .w_full()
                     .child(
-                        composer(self.input.clone(), self.pickers(cx), send).on_action(
+                        composer(self.input.clone(), Some(self.pickers(cx)), send).on_action(
                             cx.listener(|this, _: &Send, window, cx| this.send(window, cx)),
                         ),
                     )

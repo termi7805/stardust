@@ -1,0 +1,1 @@
+Los `logo-*.svg` salen de [`@lobehub/icons-static-svg`](https://github.com/lobehub/lobe-icons) 1.107.0, con licencia MIT (© LobeHub). Las marcas son de sus dueños: aquí solo identifican a cada agente.

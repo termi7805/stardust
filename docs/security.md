@@ -29,6 +29,7 @@ Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
 ## Riesgos aceptados en el prototipo
 
 - Los agentes salen a Internet por IPv4, porque las herramientas la necesitan y las órdenes descargan dependencias. Pueden enviar fuera el contenido de su worktree y el token de acceso de la herramienta que los ejecuta.
+- Cada sesión guarda su conversación en `sesiones/<N>`, dentro de los datos de Stardust, para poder reanudarla. El agente puede leer y escribir esa carpeta, pero no las de otras sesiones. Se borra al cerrar la sesión.
 - Con Codex u OpenCode configurados con clave de API, el agente recibe la clave completa, que no caduca sola. El log lo avisa. Conviene una clave propia para Stardust con límite de gasto, o la sesión de suscripción.
 - La historia intermedia de un job queda en las ramas locales de sus nodos hasta que se eliminan.
 - Leen todo el historial de git: un secreto confirmado alguna vez, o guardado en un stash, es recuperable.

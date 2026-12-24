@@ -3,11 +3,11 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels, Point, SharedString,
-    Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad,
+    Pixels, Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -67,7 +67,7 @@ pub struct TextInput {
     focus: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
-    /// Líneas visibles; con más de una, Intro inserta un salto y el texto se ajusta al ancho.
+    /// Líneas visibles, o el máximo si es `bare`, que crece con el texto. Con más de una, Intro inserta un salto y el texto se ajusta al ancho.
     rows: usize,
     selection: Range<usize>,
     reversed: bool,
@@ -501,8 +501,27 @@ impl Element for TextElement {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = (LINE_H * self.0.read(cx).rows as f32).into();
-        (window.request_layout(style, [], cx), ())
+        let input = self.0.read(cx);
+        if !(input.bare && input.multiline()) {
+            style.size.height = (LINE_H * input.rows as f32).into();
+            return (window.request_layout(style, [], cx), ());
+        }
+        let (rows, text) = (input.rows, input.content.clone());
+        let font = window.text_style();
+        let run = font.to_run(text.len());
+        let size_px = font.font_size.to_pixels(window.rem_size());
+        let id = window.request_measured_layout(style, move |known, space, window, _| {
+            let width = known.width.or(match space.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let runs = std::slice::from_ref(&run);
+            let lines = window.text_system().shape_text(text.clone(), size_px, runs, width, None);
+            let lines = lines.unwrap_or_default();
+            let used: usize = lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum();
+            size(width.unwrap_or_default(), LINE_H * used.clamp(1, rows) as f32)
+        });
+        (id, ())
     }
 
     fn prepaint(

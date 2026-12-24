@@ -61,8 +61,10 @@ impl Sidebar {
                     .min_w_0()
                     .truncate()
                     .when(!active, |d| d.text_color(COLOR_TEXT_MUTED))
+                    .flex_1()
                     .child(session.title.clone()),
             )
+            .child(logo(session.engine.backend, 13.))
     }
 
     fn job(&self, wf: &Workflow, color: Rgba, active: bool) -> Stateful<Div> {
