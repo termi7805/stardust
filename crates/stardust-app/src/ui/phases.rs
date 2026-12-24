@@ -131,7 +131,7 @@ pub fn delivery(wf: &Workflow) -> String {
 }
 
 pub fn cost(wf: &Workflow) -> String {
-    format!("${:.2}", wf.nodes.iter().map(|n| n.cost_usd).sum::<f64>())
+    format!("${:.2}", wf.cost_usd())
 }
 
 /// Tiempo desde la primera fase iniciada hasta la última terminada, o hasta ahora.

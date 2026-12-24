@@ -9,7 +9,7 @@ use std::{
 use anyhow::Result;
 use stardust_core::{DiffStat, protocol::BackendInfo};
 use stardust_runtime::{
-    backends,
+    Tools, backends,
     git::{Committed, Repo, Worktree},
     github::{self, Issue, PullRequest},
     run::{self, Outcome, RunEvent, RunRequest},
@@ -115,9 +115,8 @@ async fn open(target: &Target) -> Result<Repo> {
 }
 
 impl Backend for RealBackend {
-    // PENDIENTE de integrar feat/backends: `stardust_runtime::cleanup_stale(&Tools::detect()?)`.
     fn cleanup_stale(&self) -> Result<()> {
-        Ok(())
+        stardust_runtime::cleanup_stale(&Tools::detect()?)
     }
 
     async fn head(&self, target: &Target) -> Result<String> {
@@ -180,13 +179,13 @@ impl Backend for RealBackend {
     async fn merge(
         &self,
         target: &Target,
-        _expected_base: &str,
+        expected_base: &str,
         commit: &str,
         message: &str,
     ) -> Result<String> {
         let lock = self.lock(target);
         let _guard = lock.lock().await;
-        open(target).await?.merge_into_base(&target.base, commit, message).await
+        open(target).await?.merge_into_base(&target.base, commit, message, expected_base).await
     }
 
     async fn open_pull_request(&self, target: &Target, request: PullRequest<'_>) -> Result<String> {

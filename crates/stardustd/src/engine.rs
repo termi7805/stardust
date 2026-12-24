@@ -1180,6 +1180,7 @@ async fn ship<B: Backend>(backend: &B, s: Shipment, git_limit: Duration) -> Resu
                 commit: &s.commit,
                 branch: &s.branch,
                 base: &s.target.base,
+                expected_base: &s.base,
                 title: &s.title,
                 body: &s.body,
             };

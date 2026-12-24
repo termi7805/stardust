@@ -93,6 +93,9 @@ pub struct Node {
     pub steps: Vec<ToolStep>,
     pub tokens: u64,
     pub cost_usd: f64,
+    /// Lo gastado en intentos anteriores.
+    #[serde(default)]
+    pub past_cost_usd: f64,
     pub diff: DiffStat,
     /// Commit con el resultado del nodo: es lo que reciben sus sucesores.
     pub commit: Option<String>,
@@ -200,6 +203,7 @@ impl Workflow {
                 steps: vec![],
                 tokens: 0,
                 cost_usd: 0.,
+                past_cost_usd: 0.,
                 diff: DiffStat::default(),
                 commit: None,
                 summary: String::new(),
@@ -420,6 +424,13 @@ impl Workflow {
     }
 }
 
+impl Workflow {
+    /// Coste total, reintentos incluidos.
+    pub fn cost_usd(&self) -> f64 {
+        self.nodes.iter().map(|n| n.cost_usd + n.past_cost_usd).sum()
+    }
+}
+
 impl Node {
     /// Borra los resultados del intento; conserva directivas y número de intento.
     fn reset(&mut self) {
@@ -427,7 +438,7 @@ impl Node {
         self.ended_at = None;
         self.steps.clear();
         self.tokens = 0;
-        self.cost_usd = 0.;
+        self.past_cost_usd += std::mem::take(&mut self.cost_usd);
         self.diff = DiffStat::default();
         self.commit = None;
         self.summary.clear();
@@ -499,8 +510,10 @@ mod tests {
     fn late_results_from_old_attempts_are_ignored() {
         let mut wf = workflow();
         let old = wf.start(&id("plan"), 1).unwrap();
+        wf.running_mut(&id("plan"), old).unwrap().cost_usd = 0.25;
         wf.fail(&id("plan"), old, "timeout".into(), 2).unwrap();
         wf.retry(&id("plan")).unwrap();
+        assert_eq!(wf.cost_usd(), 0.25, "reintentar no borra lo gastado");
         let new = wf.start(&id("plan"), 3).unwrap();
         assert_ne!(old, new);
         let late = wf.finish(&id("plan"), old, "abc".into(), DiffStat::default(), String::new(), 4);

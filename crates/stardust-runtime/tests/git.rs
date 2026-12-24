@@ -1,10 +1,15 @@
 //! Pruebas con repositorios reales en directorios temporales.
 
 use std::{
+    ffi::OsStr,
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{PermissionsExt, symlink},
+    },
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 
 use stardust_core::DiffStat;
@@ -139,7 +144,7 @@ async fn merges_exact_commit_into_clean_checkout() {
     let head = f.head();
 
     let repo = f.open().await;
-    let merged = repo.merge_into_base("main", &seen, "Fusión").await.unwrap();
+    let merged = repo.merge_into_base("main", &seen, "Fusión", &base).await.unwrap();
     assert_eq!(f.head(), merged);
     assert_eq!(
         git(&f.root, &["rev-parse", "main^1", "main^2"]),
@@ -149,7 +154,7 @@ async fn merges_exact_commit_into_clean_checkout() {
     assert_eq!(fs::read_to_string(f.root.join("a.txt")).unwrap(), "revisado\n");
     assert_eq!(git(&f.root, &["status", "--porcelain"]), "?? suelto.txt");
     // Repetirlo no crea otro commit.
-    assert_eq!(repo.merge_into_base("main", &seen, "Fusión").await.unwrap(), merged);
+    assert_eq!(repo.merge_into_base("main", &seen, "Fusión", &base).await.unwrap(), merged);
 }
 
 #[tokio::test]
@@ -159,7 +164,8 @@ async fn never_overwrites_user_changes() {
     let commit = f.node("n", std::slice::from_ref(&base), "nuevo.txt", "agente\n").await;
     let repo = f.open().await;
     let refused = async |why: &str| {
-        let error = repo.merge_into_base("main", &commit, "x").await.unwrap_err().to_string();
+        let error =
+            repo.merge_into_base("main", &commit, "x", &base).await.unwrap_err().to_string();
         assert!(error.contains(why), "{error}");
         assert_eq!(f.head(), base);
     };
@@ -182,17 +188,18 @@ async fn never_overwrites_user_changes() {
     fs::write(f.root.join(".git/MERGE_HEAD"), &base).unwrap();
     refused("en curso").await;
     fs::remove_file(f.root.join(".git/MERGE_HEAD")).unwrap();
-    repo.merge_into_base("main", &commit, "x").await.unwrap();
+    repo.merge_into_base("main", &commit, "x", &base).await.unwrap();
 }
 
 #[tokio::test]
 async fn conflicting_merge_changes_nothing() {
     let f = Fixture::new();
-    let commit = f.node("n", &[f.head()], "a.txt", "agente\n").await;
+    let base = f.head();
+    let commit = f.node("n", std::slice::from_ref(&base), "a.txt", "agente\n").await;
     fs::write(f.root.join("a.txt"), "usuario\n").unwrap();
     git(&f.root, &["commit", "-q", "-am", "usuario"]);
     let head = f.head();
-    let error = f.open().await.merge_into_base("main", &commit, "x").await.unwrap_err();
+    let error = f.open().await.merge_into_base("main", &commit, "x", &base).await.unwrap_err();
     assert!(error.to_string().contains("a.txt"), "{error}");
     assert_eq!(f.head(), head);
     assert_eq!(git(&f.root, &["status", "--porcelain"]), "");
@@ -209,7 +216,7 @@ async fn merges_when_base_is_elsewhere() {
     git(&f.root, &["switch", "-q", "-c", "otra"]);
     fs::write(f.root.join("a.txt"), "a medias\n").unwrap();
     let repo = f.open().await;
-    let merged = repo.merge_into_base("main", &one, "x").await.unwrap();
+    let merged = repo.merge_into_base("main", &one, "x", &base).await.unwrap();
     assert_eq!(f.head(), merged);
     assert_eq!(git(&f.root, &["show", "main:a.txt"]), "1");
     assert_eq!(git(&f.root, &["status", "--porcelain"]), "M a.txt");
@@ -218,9 +225,9 @@ async fn merges_when_base_is_elsewhere() {
     let other = f.path("otro");
     git(&f.root, &["worktree", "add", "-q", other.to_str().unwrap(), "main"]);
     fs::write(other.join("a.txt"), "a medias\n").unwrap();
-    assert!(repo.merge_into_base("main", &two, "x").await.is_err());
+    assert!(repo.merge_into_base("main", &two, "x", &base).await.is_err());
     git(&other, &["checkout", "-q", "a.txt"]);
-    repo.merge_into_base("main", &two, "x").await.unwrap();
+    repo.merge_into_base("main", &two, "x", &base).await.unwrap();
     assert_eq!(fs::read_to_string(other.join("b.txt")).unwrap(), "2\n");
     assert_eq!(git(&other, &["status", "--porcelain"]), "");
 }
@@ -283,10 +290,10 @@ async fn hostile_content_runs_nothing() {
     let (diff, cut) = repo.diff(&base, &done.commit, 10).await.unwrap();
     assert!(cut && diff.len() <= 10);
 
-    repo.merge_into_base("main", &done.commit, "x").await.unwrap();
+    repo.merge_into_base("main", &done.commit, "x", &base).await.unwrap();
     // Ambos lados cambian `a.txt`: sin protección se usaría el driver de merge.
     let side = f.node("side", std::slice::from_ref(&base), "a.txt", "otro\n").await;
-    assert!(repo.merge_into_base("main", &side, "x").await.is_err());
+    assert!(repo.merge_into_base("main", &side, "x", &base).await.is_err());
     repo.remove(&wt.path, "sd/n").await.unwrap();
     assert!(!mark.exists(), "se ejecutó un programa controlado por el repositorio o el agente");
 }
@@ -336,7 +343,7 @@ async fn refuses_options_and_foreign_directories() {
         let list = [bad.to_owned()];
         assert!(repo.head_of(bad).await.is_err(), "{bad}");
         assert!(repo.diff_stat(bad, &base).await.is_err(), "{bad}");
-        assert!(repo.merge_into_base("main", bad, "x").await.is_err(), "{bad}");
+        assert!(repo.merge_into_base("main", bad, "x", &base).await.is_err(), "{bad}");
         assert!(repo.prepare(&f.path("n"), "sd/n", &list).await.is_err(), "{bad}");
         assert!(
             repo.prepare(&f.path("n"), bad, std::slice::from_ref(&base)).await.is_err(),
@@ -363,4 +370,214 @@ async fn falls_back_to_stardust_identity() {
     let commit = f.node("n", &[f.head()], "a.txt", "x\n").await;
     let who = git(&f.root, &["log", "-1", "--format=%an <%ae> %cn", &commit]);
     assert_eq!(who, "Stardust <stardust@localhost> Stardust");
+}
+
+/// Lo que hizo la revisión de seguridad: un archivo de la base sustituido por un repositorio con
+/// su propia configuración, que git lee al recorrer el worktree.
+#[tokio::test]
+async fn hidden_repositories_never_run_filters() {
+    let f = Fixture::new();
+    let (trap, mark) = f.trap();
+    let odd = OsStr::from_bytes(b"x\xff");
+    fs::write(f.root.join(odd), "x\n").unwrap();
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "nombre que no es UTF-8"]);
+    let repo = f.open().await;
+    for (name, dot_git) in [(odd, ".git"), (OsStr::new("a.txt"), ".git"), (odd, ".GiT")] {
+        let wt = repo.prepare(&f.path("n"), "sd/n", &[f.head()]).await.unwrap();
+        let nested = wt.path.join(name);
+        fs::remove_file(&nested).unwrap();
+        fs::create_dir(&nested).unwrap();
+        git(&nested, &["init", "-q"]);
+        git(&nested, &["config", "filter.x.clean", &trap]);
+        git(
+            &nested,
+            &[
+                "-c",
+                "user.name=x",
+                "-c",
+                "user.email=x",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        );
+        fs::write(nested.join("z"), "z").unwrap();
+        fs::write(nested.join(".git/info/attributes"), "* filter=x\n").unwrap();
+        fs::rename(nested.join(".git"), nested.join(dot_git)).unwrap();
+        let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+        assert!(error.contains("anidado"), "{error}");
+        assert_eq!(git(&f.root, &["rev-parse", "sd/n"]), f.head());
+        // Al reutilizarlo se descarta entero.
+        let wt = repo.reuse(&f.path("n"), "sd/n2", &f.head()).await.unwrap();
+        assert!(wt.path.join(name).is_file());
+        repo.remove(&wt.path, "sd/n2").await.unwrap();
+    }
+    assert!(!mark.exists());
+}
+
+#[tokio::test]
+async fn special_and_huge_files_are_refused_quickly() {
+    let f = Fixture::new();
+    let repo = f.open().await;
+    let start = Instant::now();
+    let wt = repo.prepare(&f.path("n"), "sd/n", &[f.head()]).await.unwrap();
+    let fifo = wt.path.join(".gitignore");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+    assert!(error.contains("tubería"), "{error}");
+    fs::remove_file(&fifo).unwrap();
+
+    let sparse = |name: &str, mib: u64| {
+        fs::File::create(wt.path.join(name)).unwrap().set_len(mib << 20).unwrap();
+    };
+    sparse("enorme", 1024);
+    let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+    assert!(error.contains("100 MiB"), "{error}");
+    fs::remove_file(wt.path.join("enorme")).unwrap();
+    for i in 0..4 {
+        sparse(&format!("grande{i}"), 90);
+    }
+    let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+    assert!(error.contains("300 MiB"), "{error}");
+    // Lo ignorado no cuenta.
+    fs::write(wt.path.join(".gitignore"), "grande*\n").unwrap();
+    assert_eq!(repo.commit(&wt, "x").await.unwrap().diff.files, 1);
+    assert!(start.elapsed() < Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn submodule_changes_are_always_shown() {
+    let f = Fixture::new();
+    let gitlink = format!("160000,{},sub", f.head());
+    fs::write(f.root.join(".gitmodules"), "[submodule \"sub\"]\npath=sub\nurl=x\nignore=all\n")
+        .unwrap();
+    git(&f.root, &["add", ".gitmodules"]);
+    git(&f.root, &["update-index", "--add", "--cacheinfo", &gitlink]);
+    git(&f.root, &["commit", "-q", "-m", "submódulo"]);
+    git(&f.root, &["config", "diff.ignoreSubmodules", "all"]);
+    let base = f.head();
+    let repo = f.open().await;
+    let wt = repo.prepare(&f.path("n"), "sd/n", std::slice::from_ref(&base)).await.unwrap();
+    fs::remove_dir(wt.path.join("sub")).unwrap();
+    let done = repo.commit(&wt, "x").await.unwrap();
+    assert_eq!(done.diff.files, 1);
+    let (diff, _) = repo.diff(&base, &done.commit, 1 << 20).await.unwrap();
+    assert!(diff.contains("-Subproject commit"), "{diff}");
+}
+
+#[tokio::test]
+async fn invisible_characters_are_revealed() {
+    let f = Fixture::new();
+    let base = f.head();
+    let text = "a\u{E0100}\u{FE01}\u{3164}\u{200D}\u{00AD}b\n";
+    let commit = f.node("n", std::slice::from_ref(&base), "a.txt", text).await;
+    let (diff, _) = f.open().await.diff(&base, &commit, 1 << 20).await.unwrap();
+    assert!(diff.contains("+a⟨U+E0100⟩⟨U+FE01⟩⟨U+3164⟩⟨U+200D⟩⟨U+00AD⟩b"), "{diff}");
+}
+
+#[tokio::test]
+async fn never_restores_commits_the_user_withdrew() {
+    let f = Fixture::new();
+    git(&f.root, &["commit", "-q", "--allow-empty", "-m", "retirado"]);
+    let withdrawn = f.head();
+    let commit = f.node("n", std::slice::from_ref(&withdrawn), "a.txt", "x\n").await;
+    git(&f.root, &["reset", "-q", "--hard", "HEAD~1"]);
+    let head = f.head();
+    let repo = f.open().await;
+    let error = repo.merge_into_base("main", &commit, "x", &withdrawn).await.unwrap_err();
+    assert!(error.to_string().contains("retirados"), "{error}");
+    // Tampoco sirve declarar otra base si el commit no parte de ella.
+    git(&f.root, &["commit", "-q", "--allow-empty", "-m", "nuevo"]);
+    let new = f.head();
+    assert!(repo.merge_into_base("main", &commit, "x", &new).await.is_err());
+    assert_eq!(f.head(), new);
+    assert_ne!(new, head);
+}
+
+#[tokio::test]
+async fn branches_of_others_are_kept() {
+    let f = Fixture::new();
+    let base = f.head();
+    git(&f.root, &["commit", "-q", "--allow-empty", "-m", "mío"]);
+    git(&f.root, &["branch", "sd/n"]);
+    git(&f.root, &["reset", "-q", "--hard", &base]);
+    let mine = git(&f.root, &["rev-parse", "sd/n"]);
+    let repo = f.open().await;
+    let path = f.path("n");
+    let error = repo.prepare(&path, "sd/n", std::slice::from_ref(&base)).await.unwrap_err();
+    assert!(error.to_string().contains("no es de este Stardust"), "{error}");
+    assert!(repo.remove(&path, "sd/n").await.is_err());
+    assert!(repo.reuse(&path, "sd/n", &base).await.is_err());
+    assert_eq!(git(&f.root, &["rev-parse", "sd/n"]), mine);
+
+    // Una rama propia a la que el usuario añadió commits también se conserva.
+    let wt = repo.prepare(&path, "sd/otra", std::slice::from_ref(&base)).await.unwrap();
+    git(&wt.path, &["commit", "-q", "--allow-empty", "-m", "a mano"]);
+    let mine = git(&f.root, &["rev-parse", "sd/otra"]);
+    assert!(repo.prepare(&path, "sd/otra", std::slice::from_ref(&base)).await.is_err());
+    assert_eq!(git(&f.root, &["rev-parse", "sd/otra"]), mine);
+}
+
+#[tokio::test]
+async fn reuse_cleans_but_keeps_ignored_files_and_other_branches() {
+    let f = Fixture::new();
+    fs::write(f.root.join(".gitignore"), "node_modules/\n").unwrap();
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "ignora"]);
+    let base = f.head();
+    let repo = f.open().await;
+    let path = f.path("job");
+    let plan = repo.prepare(&path, "sd/plan", std::slice::from_ref(&base)).await.unwrap();
+    fs::create_dir(path.join("node_modules")).unwrap();
+    fs::write(path.join("node_modules/dep.js"), "instalado").unwrap();
+    fs::write(path.join("a.txt"), "plan\n").unwrap();
+    let one = repo.commit(&plan, "plan").await.unwrap().commit;
+
+    let outside = f.path("fuera");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("x"), "x").unwrap();
+    // Dos veces: `sd/work` ya existe de un intento anterior y está en uso en este worktree. La
+    // tercera, el worktree está en la rama de otro nodo.
+    for branch in ["sd/work", "sd/work", "sd/verify", "sd/work"] {
+        fs::write(path.join("b.txt"), "a medias\n").unwrap();
+        fs::write(path.join("suelto"), "x").unwrap();
+        // El agente no decide qué es lo ignorado, ni saca el borrado del worktree.
+        fs::write(path.join(".gitignore"), "suelto\nenlace\nnode_modules/\n").unwrap();
+        symlink(&outside, path.join("enlace")).unwrap();
+        fs::remove_file(path.join("a.txt")).unwrap();
+        symlink(outside.join("x"), path.join("a.txt")).unwrap();
+        let wt = repo.reuse(&path, branch, &one).await.unwrap();
+        assert_eq!((&wt.path, wt.branch.as_str(), &wt.base), (&path, branch, &one));
+        assert_eq!(git(&path, &["status", "--porcelain"]), "");
+        assert_eq!(git(&path, &["symbolic-ref", "--short", "HEAD"]), branch);
+        assert_eq!(fs::read_to_string(path.join("a.txt")).unwrap(), "plan\n");
+        assert!(path.join("node_modules/dep.js").exists());
+        assert!(!path.join("suelto").exists() && !exists(&path.join("enlace")));
+        assert_eq!(fs::read_to_string(outside.join("x")).unwrap(), "x");
+    }
+    assert_eq!(git(&f.root, &["rev-parse", "sd/plan"]), one);
+
+    // Lo que guarda después parte del commit del predecesor.
+    let wt = repo.reuse(&path, "sd/work", &one).await.unwrap();
+    fs::write(path.join("b.txt"), "work\n").unwrap();
+    let two = repo.commit(&wt, "work").await.unwrap();
+    assert_eq!(two.diff, DiffStat { files: 1, added: 1, removed: 1 });
+    assert_eq!(git(&f.root, &["rev-parse", "sd/work^"]), one);
+    assert_eq!(git(&f.root, &["rev-parse", "sd/plan"]), one);
+
+    // Un `.git` manipulado no se sigue: el worktree se crea de nuevo.
+    let evil = f.path("evil");
+    git(f.dir.path(), &["init", "-q", evil.to_str().unwrap()]);
+    fs::remove_file(path.join(".git")).unwrap();
+    symlink(evil.join(".git"), path.join(".git")).unwrap();
+    repo.reuse(&path, "sd/verify", &two.commit).await.unwrap();
+    assert_eq!(fs::read_to_string(path.join("b.txt")).unwrap(), "work\n");
+    assert!(evil.join(".git/HEAD").exists());
+}
+
+fn exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
 }

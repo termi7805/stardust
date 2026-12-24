@@ -1,16 +1,10 @@
 //! Neutraliza la salida no fiable antes de guardarla o mostrarla.
 
+use stardust_core::is_deceptive;
+
 /// Longitud máxima de una línea de log. Con `protocol::MAX_LOG_LINES` líneas y todo escapado en
 /// JSON, la respuesta sigue cabiendo en `protocol::MAX_LINE_BYTES`.
 pub const MAX_LINE: usize = 2000;
-
-/// Controles, bidi e invisibles: pueden mover el cursor u ocultar o reordenar el texto.
-fn is_deceptive(c: char) -> bool {
-    c.is_control()
-        || matches!(c,
-            '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
-}
 
 /// Conserva `\n` y `\t` y hace visible lo demás, para que quien revisa un diff lo vea.
 pub fn reveal(text: &str) -> String {
