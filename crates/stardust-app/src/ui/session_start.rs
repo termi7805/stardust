@@ -197,7 +197,7 @@ impl SessionStart {
     /// Por qué no se puede usar. Mientras no se sepa, decide el daemon.
     fn problem(&self, backend: Backend, cx: &Context<Self>) -> Option<String> {
         let backends = self.model.read(cx).backends.as_ref()?;
-        let problem = backends.iter().find(|b| b.backend == backend)?.problem.as_ref()?;
+        let problem = backends.iter().find(|b| b.backend == backend)?.session_problem.as_ref()?;
         let label = backend.label();
         Some(if problem.starts_with(label) {
             problem.clone()

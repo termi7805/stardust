@@ -230,6 +230,7 @@ impl State {
                 let info = |(backend, problem): (_, Option<&str>)| BackendInfo {
                     backend,
                     problem: problem.map(Into::into),
+                    session_problem: problem.map(Into::into),
                 };
                 let backends = [
                     (Backend::Claude, None),

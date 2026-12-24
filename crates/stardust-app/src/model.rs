@@ -618,7 +618,7 @@ impl Model {
             }
             Pending::Backends => match result {
                 Ok(Reply::Backends { mut backends }) => {
-                    for problem in backends.iter_mut().filter_map(|b| b.problem.as_mut()) {
+                    for problem in backends.iter_mut().filter_map(|b| b.session_problem.as_mut()) {
                         *problem = clean(problem, LINE_CHARS);
                     }
                     self.backends = Some(backends);
