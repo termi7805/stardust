@@ -19,7 +19,7 @@ use super::{
     session_start::SessionStart,
     settings::SettingsView,
     sidebar::Sidebar,
-    watch,
+    titlebar, watch,
     welcome::Welcome,
     widgets::*,
     work::Work,
@@ -226,8 +226,13 @@ impl Root {
         )
     }
 
-    fn overlay(&self, child: AnyElement, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
+    fn overlay(
+        &self,
+        child: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        titlebar::rounded(div(), window)
             .absolute()
             .size_full()
             .top_0()
@@ -252,7 +257,7 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fill = || StyleRefinement::default().size_full();
         let view = self.model.read(cx).view;
         let center = match view {
@@ -268,10 +273,10 @@ impl Render for Root {
             View::NewSession => self.start.clone().cached(fill()).into_any_element(),
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone().into_any_element());
-        let modal = palette.map(|p| self.overlay(p, cx));
+        let modal = palette.map(|p| self.overlay(p, window, cx));
         let row = |height: f32| div().h(px(height)).flex_none();
         let column = |width: f32| div().w(px(width)).flex_none().h_full();
-        div()
+        let content = div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::new_session))
@@ -330,7 +335,8 @@ impl Render for Root {
                     )
             })
             .children(self.notice(cx))
-            .children(modal)
+            .children(modal);
+        titlebar::framed(content, window)
     }
 }
 
@@ -339,7 +345,7 @@ pub fn sheet() -> Div {
 }
 
 pub fn center_width(window: &Window) -> f32 {
-    f32::from(window.viewport_size().width) - LAYOUT_SIDEBAR_WIDTH_PX - FRAME - 2.
+    titlebar::inner_width(window) - LAYOUT_SIDEBAR_WIDTH_PX - FRAME - 2.
 }
 
 struct TopBar {
@@ -354,7 +360,9 @@ impl TopBar {
 }
 
 impl Render for TopBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let controls = titlebar::controls(window);
+        let bar = titlebar::bar(window, cx);
         let model = self.model.read(cx);
         let (color, connection) = match model.status {
             Status::Online => (COLOR_SEMANTIC_VERIFIED, t!(service.online)),
@@ -362,40 +370,46 @@ impl Render for TopBar {
             Status::Outdated => (COLOR_SEMANTIC_CHECKPOINT, t!(service.needs_restart)),
             Status::Offline(_) => (COLOR_SEMANTIC_FAULT, t!(service.offline)),
         };
-        div()
-            .size_full()
+        bar.size_full()
             .px_4()
-            .flex()
-            .items_center()
             .gap_3()
-            .child(brand(20.))
-            .child(div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child("Stardust"))
-            .child(
-                div().flex_1().flex().justify_center().min_w_0().child(
-                    button("palette", "", Look::Soft, true)
-                        .aria_label(t!(nav.search_label))
-                        .w(px(420.))
-                        .flex_shrink(1.)
-                        .min_w_0()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(COLOR_TEXT_MUTED)
-                        .child(glyph("search", 15., COLOR_TEXT_MUTED))
-                        .child(div().flex_1().min_w_0().truncate().child(t!(nav.search_hint)))
-                        .child(keys("Ctrl K"))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(OpenPalette), cx)
-                        }),
-                ),
-            )
             .child(
                 div()
-                    .flex_none()
+                    .flex_1()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap_3()
+                    .children(controls.map(|c| c.ml(px(-FRAME))))
+                    .child(brand(20.))
+                    .child(
+                        div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child("Stardust"),
+                    ),
+            )
+            .child(
+                button("palette", "", Look::Soft, true)
+                    .occlude()
+                    .aria_label(t!(nav.search_label))
+                    .w(px(420.))
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(COLOR_TEXT_MUTED)
-                    .child(dot(color))
-                    .child(connection),
+                    .child(glyph("search", 15., COLOR_TEXT_MUTED))
+                    .child(div().flex_1().min_w_0().truncate().child(t!(nav.search_hint)))
+                    .child(keys("Ctrl K"))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx)),
+            )
+            .child(
+                div().flex_1().flex().items_center().justify_end().child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_color(COLOR_TEXT_MUTED)
+                        .child(dot(color))
+                        .child(connection),
+                ),
             )
     }
 }

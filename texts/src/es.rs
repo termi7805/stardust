@@ -277,6 +277,13 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         search_label = "Buscar un proyecto, una sesión o una acción";
     }
 
+    window {
+        minimize = "Minimizar";
+        maximize = "Maximizar";
+        restore = "Restaurar";
+        close = "Cerrar";
+    }
+
     home {
         title = "¿Qué construimos hoy?";
     }

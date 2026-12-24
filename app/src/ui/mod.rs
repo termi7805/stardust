@@ -18,6 +18,7 @@ mod session_start;
 mod settings;
 mod shell;
 mod sidebar;
+mod titlebar;
 mod welcome;
 mod widgets;
 mod work;

@@ -65,7 +65,7 @@ impl Frame {
 }
 
 fn save(window: &Window) {
-    if window.is_fullscreen() {
+    if window.is_fullscreen() || !window.is_visible() {
         return;
     }
     let settings = Settings::load();
@@ -77,9 +77,26 @@ fn save(window: &Window) {
     }
 }
 
+fn grown(size: Size<Pixels>, inset: Pixels) -> Size<Pixels> {
+    size + gpui::size(inset * 2., inset * 2.)
+}
+
+pub fn close(window: &mut Window) {
+    save(window);
+    window.remove_window();
+}
+
 pub fn remember<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
     let mut pending: Option<Task<()>> = None;
+    let mut opened = Some(window.window_bounds().get_bounds().size);
     cx.observe_window_bounds(window, move |_, window, cx| {
+        if let WindowBounds::Windowed(b) = window.window_bounds()
+            && opened != Some(b.size)
+            && let Some(size) = opened.take()
+            && b.size == grown(size, window.client_inset().unwrap_or_default())
+        {
+            window.resize(size);
+        }
         let task = cx.spawn_in(window, async move |_, cx| {
             cx.background_executor().timer(SETTLE).await;
             cx.update(|window, _| save(window)).ok();

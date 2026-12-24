@@ -17,7 +17,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use anyhow::{Context as _, Result, ensure};
 use async_channel::Receiver;
 use gpui::{
-    App, AppContext as _, AsyncApp, Entity, QuitMode, TitlebarOptions, Window, WindowOptions,
+    App, AppContext as _, AsyncApp, Entity, QuitMode, TitlebarOptions, Window, WindowDecorations,
+    WindowOptions,
 };
 use stardust_core::protocol::socket_path;
 use stardust_texts::t;
@@ -56,6 +57,7 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
                     title: Some("Stardust".into()),
                     ..Default::default()
                 }),
+                window_decorations: Some(WindowDecorations::Client),
                 app_id: Some("dev.stardust.app".into()),
                 icon: assets::app_icon().map(Arc::new),
                 ..Default::default()

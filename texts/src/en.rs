@@ -277,6 +277,13 @@ The agents work with it: if you do not want them to have access to your account,
         search_label = "Search for a project, a session or an action";
     }
 
+    window {
+        minimize = "Minimize";
+        maximize = "Maximize";
+        restore = "Restore";
+        close = "Close";
+    }
+
     home {
         title = "What shall we build today?";
     }

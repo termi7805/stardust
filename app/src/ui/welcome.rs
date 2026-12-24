@@ -1,7 +1,7 @@
 use gpui::{Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative};
 use stardust_texts::t;
 
-use super::{NewSession, OpenPalette, ShowHome, ShowWork, widgets::*};
+use super::{NewSession, OpenPalette, ShowHome, ShowWork, titlebar, widgets::*};
 use crate::theme::*;
 
 const STARS: u32 = 70;
@@ -56,7 +56,7 @@ fn entry(
 }
 
 impl Render for Welcome {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()
             .size_full()
@@ -65,8 +65,17 @@ impl Render for Welcome {
             .flex_col()
             .items_center()
             .justify_center()
-            .bg(COLOR_SURFACE_VOID)
             .children(sky())
+            .child(
+                titlebar::bar(window, cx)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(LAYOUT_TITLEBAR_HEIGHT_PX))
+                    .pl_2()
+                    .children(titlebar::controls(window)),
+            )
             .child(brand(56.))
             .child(
                 div()
