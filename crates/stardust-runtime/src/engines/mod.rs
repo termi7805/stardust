@@ -69,7 +69,7 @@ fn installed(tools: &Tools, backend: Backend) -> Result<&Program> {
 }
 
 /// Las herramientas sin una opción para esto lo reciben al principio de la tarea.
-fn with_place(prompt: &str) -> String {
+pub(crate) fn with_place(prompt: &str) -> String {
     format!("{PLACE}\n\n{prompt}")
 }
 
