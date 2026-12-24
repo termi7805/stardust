@@ -19,12 +19,14 @@ mod session_start;
 mod settings;
 mod shell;
 mod sidebar;
+mod sign_in;
 mod titlebar;
 mod welcome;
 mod widgets;
 mod work;
 
-use gpui::{App, Context, Entity, EventEmitter, KeyBinding, actions};
+use gpui::{Action, App, Context, Entity, EventEmitter, KeyBinding, actions};
+use stardust_core::Backend;
 
 use crate::model::{Changes, Model};
 
@@ -51,6 +53,10 @@ fn watch<V: 'static>(model: &Entity<Model>, mask: Changes, cx: &mut Context<V>) 
     })
     .detach();
 }
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = stardust, no_json)]
+struct OpenSignIn(Backend);
 
 actions!(
     stardust,

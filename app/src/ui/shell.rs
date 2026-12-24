@@ -7,8 +7,8 @@ use gpui::{
 use stardust_texts::t;
 
 use super::{
-    Dismiss, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, ShowGraph, ShowHome,
-    ShowSettings, ShowWork, ToggleEvents, act,
+    Dismiss, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, OpenSignIn, ShowGraph,
+    ShowHome, ShowSettings, ShowWork, ToggleEvents, act,
     answer::Answers,
     dock::Dock,
     home::Home,
@@ -20,6 +20,7 @@ use super::{
     session_start::SessionStart,
     settings::SettingsView,
     sidebar::Sidebar,
+    sign_in::{Outcome, SignIn},
     titlebar, watch,
     welcome::Welcome,
     widgets::*,
@@ -49,6 +50,7 @@ pub struct Root {
     settings: Entity<SettingsView>,
     start: Entity<SessionStart>,
     palette: Option<(Entity<Palette>, Subscription)>,
+    sign_in: Option<(Entity<SignIn>, Subscription)>,
     notice_timer: Task<()>,
     _focus_lost: Subscription,
 }
@@ -88,6 +90,7 @@ impl Root {
             start,
             model,
             palette: None,
+            sign_in: None,
             notice_timer: Task::ready(()),
             _focus_lost: focus_lost,
         }
@@ -122,6 +125,24 @@ impl Root {
         cx.notify();
     }
 
+    fn open_sign_in(&mut self, ask: &OpenSignIn, window: &mut Window, cx: &mut Context<Self>) {
+        let sign_in = cx.new(|cx| SignIn::new(self.model.clone(), ask.0, cx));
+        let outcome =
+            cx.subscribe_in(&sign_in, window, |this, _, outcome, window, cx| match outcome {
+                Outcome::Ready => this.start.update(cx, |start, cx| start.read_models(cx)),
+                Outcome::Closed => this.close_sign_in(window, cx),
+            });
+        self.sign_in = Some((sign_in, outcome));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn close_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sign_in = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
         let from = self.model.read(cx).view;
@@ -146,6 +167,9 @@ impl Root {
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             return self.close_palette(window, cx);
+        }
+        if self.sign_in.is_some() {
+            return self.close_sign_in(window, cx);
         }
         window.focus(&self.focus, cx);
         act(&self.model, cx, |m| if m.notice.is_some() { m.dismiss_notice() } else { m.back() });
@@ -273,12 +297,14 @@ impl Render for Root {
             View::NewSession => self.start.clone().cached(fill()).into_any_element(),
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone().into_any_element());
-        let modal = palette.map(|p| self.overlay(p, window, cx));
+        let sign_in = self.sign_in.as_ref().map(|(s, _)| s.clone().into_any_element());
+        let modal = palette.or(sign_in).map(|p| self.overlay(p, window, cx));
         let row = |height: f32| div().h(px(height)).flex_none();
         let column = |width: f32| div().w(px(width)).flex_none().h_full();
         let content = div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(Self::open_sign_in))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))

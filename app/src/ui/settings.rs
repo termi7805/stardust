@@ -2,11 +2,7 @@ use gpui::{AnyElement, Context, Div, Entity, FontWeight, Window, div, prelude::*
 use stardust_core::Backend;
 use stardust_texts::t;
 
-use super::{
-    accounts::{self, Change},
-    act, watch,
-    widgets::*,
-};
+use super::{OpenSignIn, accounts, act, watch, widgets::*};
 use crate::{
     client::Status,
     launch,
@@ -21,6 +17,7 @@ const WIDTH: f32 = 640.;
 pub struct SettingsView {
     model: Entity<Model>,
     confirming: bool,
+    leaving: Option<(Backend, bool)>,
     language: Language,
     off_path: bool,
 }
@@ -55,11 +52,12 @@ impl SettingsView {
         let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::JOBS;
         watch(&model, mask, cx);
         let Settings { language, .. } = Settings::load();
-        Self { model, confirming: false, language, off_path: false }
+        Self { model, confirming: false, leaving: None, language, off_path: false }
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.confirming = false;
+        self.leaving = self.leaving.filter(|(_, sent)| *sent);
         self.off_path = !Settings::load().path_notice_closed && !launch::on_path();
         act(&self.model, cx, Model::read_backends);
         cx.notify();
@@ -124,7 +122,9 @@ impl SettingsView {
         let known = model.online() && model.backends.is_some();
         let problem = model.problem(backend);
         let login = problem.as_ref().is_some_and(|p| p.needs_sign_in()) && known;
+        let asking = self.leaving == Some((backend, false)) && known && problem.is_none();
         let detail = match &problem {
+            _ if asking => t!(sign_in.confirm_logout, tool = backend.label()),
             _ if !known => t!(account.checking).to_owned(),
             None if backend == Backend::Opencode => t!(account.ready_with_key).to_owned(),
             None => t!(account.ready).to_owned(),
@@ -136,21 +136,60 @@ impl SettingsView {
         } else {
             faded_logo(backend, 18.).into_any_element()
         };
-        let action = match accounts::tool(backend) {
-            Some(_) if login => {
-                Some((t!(account.login), Look::Solid(COLOR_ACCENT_CERENKOV), Change::Login))
+        let base = line(icon, backend.label(), detail);
+        let leaving = self.leaving.filter(|(b, _)| *b == backend).map(|(_, sent)| sent);
+        let id = |name| (name, backend as usize);
+        match accounts::tool(backend) {
+            Some(_) if leaving == Some(true) => {
+                base.child(button(id("leaving"), t!(sign_in.leaving), Look::Soft, false))
             }
+            Some(_) if login => base.child(
+                button(id("login"), t!(account.login), Look::Solid(COLOR_ACCENT_CERENKOV), true)
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(OpenSignIn(backend)), cx)
+                    }),
+            ),
+            Some(_) if known && problem.is_none() && leaving.is_some() => base
+                .child(button(id("stay"), t!(common.cancel), Look::Ghost, true).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.leaving = None;
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    button(
+                        id("leave"),
+                        t!(account.logout),
+                        Look::Solid(COLOR_SEMANTIC_FAULT),
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.leave(backend, cx))),
+                ),
             Some(_) if known && problem.is_none() => {
-                Some((t!(account.logout), Look::Soft, Change::Logout))
+                let free = self.leaving.is_none_or(|(_, sent)| !sent);
+                base.child(button(id("logout"), t!(account.logout), Look::Soft, free).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if free {
+                            this.leaving = Some((backend, false));
+                            cx.notify();
+                        }
+                    }),
+                ))
             }
-            _ => None,
-        };
-        line(icon, backend.label(), detail).children(action.map(|(label, look, change)| {
-            let target = self.model.clone();
-            button(("account", backend as usize), label, look, true)
-                .flex_none()
-                .on_click(move |_, _, cx| accounts::change(&target, backend, change, cx, |_| {}))
-        }))
+            _ => base,
+        }
+    }
+
+    fn leave(&mut self, backend: Backend, cx: &mut Context<Self>) {
+        self.leaving = Some((backend, true));
+        let this = cx.weak_entity();
+        accounts::logout(&self.model, backend, cx, move |cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.leaving = None;
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     fn service(&self, cx: &mut Context<Self>) -> Div {

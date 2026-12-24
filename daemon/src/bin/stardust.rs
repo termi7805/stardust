@@ -25,6 +25,8 @@ use tokio::{
     },
 };
 
+const SIGN_IN: &str = "STARDUST_SIGN_IN";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = tokio::runtime::Builder::new_current_thread()
@@ -63,6 +65,7 @@ async fn run(args: &[&str]) -> Result<()> {
         ["run", flags @ ..] => return run_job(Flags::parse(flags)?).await,
         ["clone", repo, rest @ ..] => return clone(clone_command(repo, rest)?).await,
         ["backends"] => return backends().await,
+        [link] if link.starts_with("https://") => return offer(link),
         ["login", tool, extra @ ..] => return login(account(tool)?, extra),
         ["logout", tool] => {
             let status = accounts::logout(&Tools::detect()?, account(tool)?)?.status()?;
@@ -113,10 +116,21 @@ fn login(backend: Backend, extra: &[&str]) -> Result<()> {
         return Ok(());
     }
     let mut official = accounts::login(&tools, backend, extra)?;
+    if std::env::var_os(SIGN_IN).is_some() {
+        accounts::adopt_orphans();
+        std::process::exit(if official.status()?.success() { 0 } else { 1 });
+    }
     print(&format!("{}\n\n", t!(cli_login.notice, tool = backend.label())))?;
     let status = official.status()?;
     ensure!(status.success(), t!(cli_login.failed));
     print(&format!("\n{}\n", t!(cli_login.done)))
+}
+
+fn offer(link: &str) -> Result<()> {
+    let path = std::env::var_os(SIGN_IN).with_context(|| t!(cli.bad_command))?;
+    let mut terminal = std::fs::OpenOptions::new().write(true).open(path)?;
+    ensure!(terminal.is_terminal(), t!(cli.bad_command));
+    Ok(write!(terminal, "\r\n{link}\r\n")?)
 }
 
 fn secret(prompt: &str) -> Result<String> {

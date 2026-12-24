@@ -225,6 +225,10 @@ fn folder_of(tools: &Tools, backend: Backend) -> Result<(&'static Layout, PathBu
     Ok((layout, folder))
 }
 
+pub fn adopt_orphans() {
+    let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
+}
+
 fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
     let mut command = Command::new(&tools.program(backend).path);
     match backend {

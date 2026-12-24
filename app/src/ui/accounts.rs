@@ -1,19 +1,17 @@
 use std::time::Duration;
 
-use gpui::{App, Entity};
+use gpui::{App, AsyncApp, Entity};
 use stardust_core::Backend;
 
 use super::act;
-use crate::{launch, model::Model};
+use crate::{
+    launch,
+    model::Model,
+    sign_in::{Output, Process},
+    text::live,
+};
 
-const CHECKS: u32 = 200;
-const EVERY: Duration = Duration::from_secs(3);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Change {
-    Login,
-    Logout,
-}
+const LOGOUT_LIMIT: Duration = Duration::from_secs(30);
 
 pub fn tool(backend: Backend) -> Option<&'static str> {
     match backend {
@@ -24,35 +22,82 @@ pub fn tool(backend: Backend) -> Option<&'static str> {
     }
 }
 
-pub fn change(
+pub async fn settled(
     model: &Entity<Model>,
     backend: Backend,
-    change: Change,
+    signed_in: bool,
+    (checks, every): (u32, Duration),
+    cx: &mut AsyncApp,
+) -> bool {
+    for _ in 0..checks {
+        cx.update(|cx| act(model, cx, Model::read_backends));
+        cx.background_executor().timer(every).await;
+        let missing = cx.update(|cx| {
+            let model = model.read(cx);
+            model.online().then(|| model.problem(backend).is_some_and(|p| p.needs_sign_in()))
+        });
+        if missing == Some(!signed_in) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn login_in_terminal(model: &Entity<Model>, backend: Backend, cx: &mut App) {
+    let Some(tool) = tool(backend) else { return };
+    if let Err(e) = launch::login_in_terminal(tool) {
+        return act(model, cx, |m| m.fail(e));
+    }
+    let model = model.clone();
+    cx.spawn(async move |cx| {
+        settled(&model, backend, true, (200, Duration::from_secs(3)), cx).await;
+    })
+    .detach();
+}
+
+pub fn logout(
+    model: &Entity<Model>,
+    backend: Backend,
     cx: &mut App,
     done: impl FnOnce(&mut App) + 'static,
 ) {
     let Some(tool) = tool(backend) else { return };
-    let order = if change == Change::Login { "login" } else { "logout" };
-    if let Err(e) = launch::account(order, tool) {
-        return act(model, cx, |m| m.fail(e));
-    }
-    let model = model.downgrade();
+    let started = launch::beside("stardust").and_then(|stardust| {
+        Process::start(backend, &stardust, &["logout", tool])
+            .map_err(|e| live!(sign_in.cannot_start, error = e))
+    });
+    let model = model.clone();
     cx.spawn(async move |cx| {
-        for _ in 0..CHECKS {
-            cx.background_executor().timer(EVERY).await;
-            let Some(model) = model.upgrade() else { return };
-            let changed = cx.update(|cx| {
-                let ready = model.read(cx).problem(backend).is_none();
-                let changed = ready == (change == Change::Login);
-                if !changed {
-                    act(&model, cx, Model::read_backends);
-                }
-                changed
-            });
-            if changed {
-                return cx.update(done);
+        let error = match started {
+            Err(e) => Some(e),
+            Ok((process, output)) => {
+                let limit = cx.background_executor().timer(LOGOUT_LIMIT);
+                let ended = cx.background_executor().spawn(async move {
+                    while let Ok(output) = output.recv().await {
+                        if let Output::Ended { ok } = output {
+                            return ok;
+                        }
+                    }
+                    false
+                });
+                cx.background_executor()
+                    .spawn(async move {
+                        limit.await;
+                        drop(process);
+                    })
+                    .detach();
+                ended.await;
+                let gone = settled(&model, backend, false, (5, Duration::from_millis(600)), cx);
+                (!gone.await).then(|| live!(sign_in.logout_failed, tool = backend.label()))
             }
-        }
+        };
+        cx.update(|cx| {
+            act(&model, cx, |m| match error {
+                Some(e) => m.fail(e),
+                None => m.inform(live!(sign_in.logged_out, tool = backend.label())),
+            });
+            done(cx);
+        });
     })
     .detach();
 }

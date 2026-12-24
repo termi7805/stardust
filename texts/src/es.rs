@@ -364,6 +364,46 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         logout = "Cerrar sesión";
     }
 
+    sign_in {
+        needed = "Inicia sesión una vez para que sus agentes trabajen en Stardust.";
+        title(tool) = "Iniciar sesión en {tool}";
+        preparing = "Preparando el inicio de sesión…";
+        slow = "Está tardando más de lo normal. Puedes seguir esperando o hacerlo en una terminal.";
+        untrusted = "Esta dirección no es de las que usa el proveedor, así que no se abre desde aquí.";
+        enter(host) = "Entra con tu cuenta en {host}";
+        open = "Abrir el navegador";
+        open_again = "Volver a abrir el navegador";
+        copy_link = "Copiar la dirección";
+        copy_code = "Copiar el código";
+        come_back = "Vuelve aquí cuando termines: se detecta solo";
+        write_code = "Escribe este código en la página. No lo compartas con nadie";
+        paste_code = "Pega el código que te dé la página";
+        code_hint = "Código";
+        send = "Continuar";
+        refused = "Ese código no vale. Cópialo entero y prueba otra vez.";
+        waiting = "Esperando a que termines en el navegador…";
+        checking = "Comprobando el código…";
+        saving = "Terminando…";
+        done = "Sesión iniciada";
+        ready(tool) = "{tool} ya puede trabajar en Stardust.";
+        finish = "Listo";
+        retry = "Reintentar";
+        terminal = "Abrir en una terminal";
+        with_code = "Usar un código";
+        without_code = "Usar el navegador";
+        have_code = "Tengo un código";
+        note(tool) = "Es una sesión aparte, solo para los agentes de Stardust. La guarda {tool}: Stardust no lee tus credenciales.";
+        failed = "No se ha iniciado la sesión";
+        failed_because(reason) = "No se ha iniciado la sesión\n{reason}";
+        code_failed = "No se ha iniciado la sesión\nEl código no vale o ha caducado. Al reintentar tendrás uno nuevo.";
+        not_saved = "No se ha iniciado la sesión\nEl programa ha terminado, pero la sesión no aparece guardada.";
+        cannot_start(error) = "no se puede abrir el programa oficial: {error}";
+        confirm_logout(tool) = "Los agentes de {tool} dejarán de funcionar hasta que vuelvas a iniciar sesión";
+        leaving = "Cerrando…";
+        logged_out(tool) = "Sesión de {tool} cerrada";
+        logout_failed(tool) = "No se ha podido cerrar la sesión de {tool}";
+    }
+
     service {
         connecting = "Conectando…";
         outdated = "Es de una versión anterior a la app. Al reiniciarlo se detienen los agentes que estén trabajando";
@@ -396,7 +436,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         off_path_note = "Añádelo para usar Stardust desde cualquier terminal.";
         add_path = "Añadir";
         accounts = "Cuentas de los agentes";
-        accounts_note = "Se abre en una terminal el programa oficial de cada agente, que guarda la sesión: Stardust no la lee. Para usar una clave de API, ejecuta stardust login claude --api-key (o codex, o agy).";
+        accounts_note = "El programa oficial de cada agente inicia la sesión y la guarda: Stardust no la lee. Para usar una clave de API, ejecuta stardust login claude --api-key (o codex, o agy).";
         service = "Servicio en segundo plano";
         service_note = "Mantiene las sesiones y los agentes en marcha aunque cierres la ventana. Al reiniciarlo, las conversaciones se conservan.";
         language = "Idioma";

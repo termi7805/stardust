@@ -14,9 +14,7 @@ use stardust_core::{
 use stardust_texts::t;
 
 use super::{
-    Confirm, Dismiss,
-    accounts::{self, Change},
-    act,
+    Confirm, Dismiss, OpenSignIn, accounts, act,
     folder_picker::{FolderPicker, Picked},
     input::TextInput,
     session::{Send, TEXT_W, composer},
@@ -339,18 +337,11 @@ impl SessionStart {
         self.backend == self.shown && self.model_name == model.name
     }
 
-    fn read_models(&self, cx: &mut Context<Self>) {
+    pub fn read_models(&self, cx: &mut Context<Self>) {
         let backend = self.shown;
         if backend != Backend::Claude && self.problem(backend, cx).is_none() {
             act(&self.model, cx, |m| m.read_models(backend));
         }
-    }
-
-    fn login(&self, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        accounts::change(&self.model, self.shown, Change::Login, cx, move |cx| {
-            let _ = this.update(cx, |this, cx| this.read_models(cx));
-        });
     }
 
     fn describe(&self, problem: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -547,15 +538,23 @@ impl SessionStart {
                                 .child(t!(start.not_ready, tool = self.shown.label())),
                         ),
                 )
-                .children(self.describe(&problem, cx))
+                .map(|d| match accounts::tool(self.shown) {
+                    Some(_) if signed_out => d.child(t!(sign_in.needed)),
+                    _ => d.children(self.describe(&problem, cx)),
+                })
                 .child(
                     div()
                         .flex()
                         .gap_2()
                         .children(accounts::tool(self.shown).filter(|_| signed_out).map(|_| {
                             let look = Look::Solid(COLOR_ACCENT_CERENKOV);
-                            button("login", t!(account.login), look, true)
-                                .on_click(cx.listener(|this, _, _, cx| this.login(cx)))
+                            button("login", t!(account.login), look, true).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    window.dispatch_action(Box::new(OpenSignIn(this.shown)), cx);
+                                    this.menu = None;
+                                    cx.notify();
+                                },
+                            ))
                         }))
                         .child(
                             button("recheck", t!(start.check_again), Look::Soft, true).on_click(

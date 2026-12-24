@@ -80,8 +80,8 @@ fn detached(path: &Path) -> Command {
     command
 }
 
-pub fn account(order: &'static str, tool: &'static str) -> Result<(), Live> {
-    const SCRIPT: &str = r#"STARDUST_LANG=$3 "$0" "$1" "$2"; printf '\n%s' "$4"; read -r _"#;
+pub fn login_in_terminal(tool: &str) -> Result<(), Live> {
+    const SCRIPT: &str = r#"STARDUST_LANG=$2 "$0" login "$1"; printf '\n%s' "$3"; read -r _"#;
     let stardust = beside("stardust")?;
     for (terminal, run) in [
         ("x-terminal-emulator", "-e"),
@@ -95,7 +95,7 @@ pub fn account(order: &'static str, tool: &'static str) -> Result<(), Live> {
     ] {
         let mut command = Command::new(terminal);
         command.args([run, "/bin/sh", "-c", SCRIPT]).arg(&stardust);
-        command.args([order, tool, lang().code(), t!(launch.press_enter)]);
+        command.args([tool, lang().code(), t!(launch.press_enter)]);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
         if let Ok(mut child) = command.spawn() {
             std::thread::spawn(move || child.wait());
@@ -130,7 +130,7 @@ fn daemon_path() -> Result<PathBuf, Live> {
     beside("stardustd")
 }
 
-fn beside(name: &str) -> Result<PathBuf, Live> {
+pub fn beside(name: &str) -> Result<PathBuf, Live> {
     let exe = env::current_exe().map_err(|e| live!(launch.no_executable, error = e))?;
     let path = exe.with_file_name(name);
     if path.is_file() { Ok(path) } else { Err(live!(launch.missing, path = path.display())) }

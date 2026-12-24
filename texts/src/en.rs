@@ -364,6 +364,46 @@ The agents work with it: if you do not want them to have access to your account,
         logout = "Sign out";
     }
 
+    sign_in {
+        needed = "Sign in once so its agents can work in Stardust.";
+        title(tool) = "Sign in to {tool}";
+        preparing = "Getting the sign-in ready…";
+        slow = "This is taking longer than usual. You can keep waiting or do it in a terminal.";
+        untrusted = "This address is not one the provider uses, so it cannot be opened from here.";
+        enter(host) = "Sign in with your account at {host}";
+        open = "Open the browser";
+        open_again = "Open the browser again";
+        copy_link = "Copy the address";
+        copy_code = "Copy the code";
+        come_back = "Come back when you finish: it is detected automatically";
+        write_code = "Enter this code on the page. Do not share it with anyone";
+        paste_code = "Paste the code the page gives you";
+        code_hint = "Code";
+        send = "Continue";
+        refused = "That code is not valid. Copy all of it and try again.";
+        waiting = "Waiting for you to finish in the browser…";
+        checking = "Checking the code…";
+        saving = "Finishing…";
+        done = "Signed in";
+        ready(tool) = "{tool} can now work in Stardust.";
+        finish = "Done";
+        retry = "Try again";
+        terminal = "Open in a terminal";
+        with_code = "Use a code";
+        without_code = "Use the browser";
+        have_code = "I have a code";
+        note(tool) = "This is a separate session, only for Stardust's agents. {tool} keeps it: Stardust does not read your credentials.";
+        failed = "You are not signed in";
+        failed_because(reason) = "You are not signed in\n{reason}";
+        code_failed = "You are not signed in\nThe code is not valid or has expired. Try again to get a new one.";
+        not_saved = "You are not signed in\nThe program finished, but no saved session was found.";
+        cannot_start(error) = "the official program cannot be opened: {error}";
+        confirm_logout(tool) = "{tool} agents will stop working until you sign in again";
+        leaving = "Signing out…";
+        logged_out(tool) = "Signed out of {tool}";
+        logout_failed(tool) = "Could not sign out of {tool}";
+    }
+
     service {
         connecting = "Connecting…";
         outdated = "It is from an earlier version than the app. Restarting it stops the agents that are working";
@@ -396,7 +436,7 @@ The agents work with it: if you do not want them to have access to your account,
         off_path_note = "Add it to use Stardust from any terminal.";
         add_path = "Add it";
         accounts = "Agent accounts";
-        accounts_note = "Each agent's official program opens in a terminal and keeps the session: Stardust does not read it. To use an API key, run stardust login claude --api-key (or codex, or agy).";
+        accounts_note = "Each agent's official program signs you in and keeps the session: Stardust does not read it. To use an API key, run stardust login claude --api-key (or codex, or agy).";
         service = "Background service";
         service_note = "Keeps sessions and agents running even when you close the window. Conversations are kept when it restarts.";
         language = "Language";
