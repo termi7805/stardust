@@ -74,7 +74,7 @@ impl Render for FolderPicker {
             .flex()
             .flex_col()
             .gap_1p5()
-            .child(heading(self.label))
+            .when(!self.label.is_empty(), |d| d.child(heading(self.label)))
             .child(
                 div()
                     .flex()

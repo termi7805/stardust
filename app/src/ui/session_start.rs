@@ -5,7 +5,7 @@ use std::{
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, svg,
+    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 use stardust_core::{
     Access, Backend, Engine, Place, Project, ProjectId, Worktree, WorktreeId, protocol::ModelInfo,
@@ -15,6 +15,7 @@ use super::{
     Confirm, Dismiss,
     accounts::{self, Change},
     act,
+    folder_picker::{FolderPicker, Picked},
     input::TextInput,
     session::{Send, TEXT_W, composer},
     watch,
@@ -43,6 +44,7 @@ pub struct SessionStart {
     repo: String,
     base: Option<String>,
     path: Entity<TextInput>,
+    picker: Entity<FolderPicker>,
     backend: Backend,
     model_name: String,
     typed: Entity<TextInput>,
@@ -56,7 +58,7 @@ pub struct SessionStart {
 }
 
 impl SessionStart {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::STATUS | Changes::PROJECTS, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
             if changes.intersects(Changes::STATUS) {
@@ -87,6 +89,11 @@ impl SessionStart {
         let recent = if recent.is_empty() && !last.is_empty() { vec![last] } else { recent };
         let repo = recent.first().cloned().unwrap_or_default();
         let path = cx.new(|cx| TextInput::new("Otra carpeta: ~/proyectos/mi-repo", 1, cx));
+        let picker = cx.new(|cx| FolderPicker::new("", path.clone(), cx));
+        cx.subscribe_in(&picker, window, |this, _, _: &Picked, window, cx| {
+            this.confirm(window, cx)
+        })
+        .detach();
         let input = cx.new(|cx| TextInput::new("¿Qué quieres hacer?", 10, cx).bare());
         let typed = cx.new(|cx| TextInput::new("Nombre del modelo", 1, cx).bare());
         let model_name = engine.model.unwrap_or_default();
@@ -104,6 +111,7 @@ impl SessionStart {
             typing: false,
             menu_focus: cx.focus_handle(),
             path,
+            picker,
             recent,
             menu: None,
             shown: backend,
@@ -429,7 +437,7 @@ impl SessionStart {
                 .child(glyph("alert", 15., COLOR_SEMANTIC_FAULT))
                 .child(div().flex_1().min_w_0().child(e))
         });
-        let other = div().pt_1p5().child(self.path.clone()).children(error);
+        let other = div().pt_1p5().child(self.picker.clone()).children(error);
         let list = div().id("projects").max_h(px(204.)).overflow_y_scroll().flex().flex_col();
         menu(420.)
             .p_1p5()
@@ -797,7 +805,7 @@ impl Render for SessionStart {
             .gap_4()
             .text_size(TITLE)
             .line_height(px(20.))
-            .child(svg().path("dust").size(px(36.)).text_color(COLOR_ACCENT_CERENKOV))
+            .child(brand(36.))
             .child(
                 div()
                     .text_size(HEADLINE)

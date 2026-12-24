@@ -1,6 +1,4 @@
-use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px, svg,
-};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px};
 
 use super::{NewProject, NewSession, act, watch, welcome::sky, widgets::*};
 use crate::{
@@ -112,7 +110,7 @@ impl Render for Home {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .child(svg().path("dust").size(px(44.)).text_color(COLOR_ACCENT_CERENKOV))
+                    .child(brand(44.))
                     .child(
                         div()
                             .mt_4()

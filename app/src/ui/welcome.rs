@@ -1,6 +1,4 @@
-use gpui::{
-    Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative, svg,
-};
+use gpui::{Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative};
 
 use super::{NewSession, OpenPalette, ShowHome, ShowWork, widgets::*};
 use crate::theme::*;
@@ -68,7 +66,7 @@ impl Render for Welcome {
             .justify_center()
             .bg(COLOR_SURFACE_VOID)
             .children(sky())
-            .child(svg().path("dust").size(px(56.)).text_color(COLOR_ACCENT_CERENKOV))
+            .child(brand(56.))
             .child(
                 div()
                     .mt_5()

@@ -19,6 +19,7 @@ impl AssetSource for Assets {
             "schema" => include_bytes!("../icons/schema.svg"),
             "verifier" => include_bytes!("../icons/verifier.svg"),
             "dust" => include_bytes!("../icons/dust.svg"),
+            "dust-small" => include_bytes!("../icons/dust-small.svg"),
             "alert" => include_bytes!("../icons/alert.svg"),
             "check" => include_bytes!("../icons/check.svg"),
             "chevron" => include_bytes!("../icons/chevron.svg"),

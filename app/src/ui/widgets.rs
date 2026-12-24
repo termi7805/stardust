@@ -87,6 +87,10 @@ pub fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(name).flex_none().size(px(size)).text_color(color)
 }
 
+pub fn brand(size: f32) -> impl IntoElement {
+    img(if size > 32. { "dust" } else { "dust-small" }).flex_none().size(px(size))
+}
+
 pub fn logo(backend: Backend, size: f32) -> AnyElement {
     let picture = |name: &'static str| img(name).flex_none().size(px(size)).into_any_element();
     match backend {

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, StyleRefinement,
-    Subscription, Task, Window, div, prelude::*, px, svg,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 
 use super::{
@@ -69,7 +69,7 @@ impl Root {
             window.defer(cx, |window, _| window.refresh());
         });
         let answers = Answers::default();
-        let start = cx.new(|cx| SessionStart::new(model.clone(), cx));
+        let start = cx.new(|cx| SessionStart::new(model.clone(), window, cx));
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
@@ -381,7 +381,7 @@ impl Render for TopBar {
             .flex()
             .items_center()
             .gap_3()
-            .child(svg().path("dust").size(px(20.)).flex_none().text_color(COLOR_ACCENT_CERENKOV))
+            .child(brand(20.))
             .child(div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child("Stardust"))
             .child(
                 div().flex_1().flex().justify_center().min_w_0().child(
