@@ -1,4 +1,4 @@
-//! Descartar un job: el botón y su confirmación, iguales en Inicio y en el detalle.
+//! Descartar un job: el botón y su confirmación, iguales en Trabajo y en el detalle.
 
 use gpui::{AnyElement, App, Div, Entity, div, prelude::*};
 use stardust_core::{NodeStatus, Workflow};

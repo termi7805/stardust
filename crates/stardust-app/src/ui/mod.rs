@@ -15,6 +15,7 @@ mod phases;
 mod shell;
 mod sidebar;
 mod widgets;
+mod work;
 
 use gpui::{App, Context, Entity, EventEmitter, KeyBinding, actions};
 
@@ -52,6 +53,7 @@ actions!(
         OpenPalette,
         NewJob,
         ShowHome,
+        ShowWork,
         ShowGraph,
         ToggleEvents,
         FocusNext,
@@ -68,6 +70,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-k", OpenPalette, None),
         KeyBinding::new("ctrl-n", NewJob, None),
         KeyBinding::new("ctrl-h", ShowHome, None),
+        KeyBinding::new("ctrl-t", ShowWork, None),
         KeyBinding::new("ctrl-g", ShowGraph, None),
         KeyBinding::new("ctrl-j", ToggleEvents, None),
         KeyBinding::new("tab", FocusNext, None),

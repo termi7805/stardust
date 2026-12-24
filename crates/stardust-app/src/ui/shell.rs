@@ -8,7 +8,8 @@ use gpui::{
 };
 
 use super::{
-    Dismiss, FocusNext, FocusPrevious, NewJob, OpenPalette, ShowGraph, ShowHome, ToggleEvents, act,
+    Dismiss, FocusNext, FocusPrevious, NewJob, OpenPalette, ShowGraph, ShowHome, ShowWork,
+    ToggleEvents, act,
     answer::Answers,
     dock::Dock,
     home::Home,
@@ -18,6 +19,7 @@ use super::{
     sidebar::Sidebar,
     watch,
     widgets::*,
+    work::Work,
 };
 use crate::{
     client::Status,
@@ -35,6 +37,7 @@ pub struct Root {
     status: Entity<StatusBar>,
     sidebar: Entity<Sidebar>,
     home: Entity<Home>,
+    work: Entity<Work>,
     job: Entity<JobView>,
     dock: Entity<Dock>,
     palette: Option<(Entity<Palette>, Subscription)>,
@@ -68,7 +71,8 @@ impl Root {
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
             status: cx.new(|cx| StatusBar::new(model.clone(), cx)),
             sidebar: cx.new(|cx| Sidebar::new(model.clone(), cx)),
-            home: cx.new(|cx| Home::new(model.clone(), answers.clone(), cx)),
+            home: cx.new(|_| Home),
+            work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
             job: cx.new(|cx| JobView::new(model.clone(), answers, cx)),
             dock: cx.new(|cx| Dock::new(model.clone(), cx)),
             model,
@@ -236,6 +240,7 @@ impl Render for Root {
         let view = self.model.read(cx).view;
         let center = match view {
             View::Home => self.home.clone().cached(fill()).into_any_element(),
+            View::Work => self.work.clone().cached(fill()).into_any_element(),
             View::Job(_) | View::Graph => self.job.clone().cached(fill()).into_any_element(),
             View::New => div()
                 .size_full()
@@ -252,6 +257,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::new_job))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
+            .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.show(View::Work, cx)))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
             .on_action(cx.listener(|this, _: &ToggleEvents, _, cx| {
                 this.dock.update(cx, |dock, cx| dock.toggle(cx))
@@ -267,25 +273,33 @@ impl Render for Root {
             .text_size(TEXT)
             .line_height(px(18.))
             .font_family(sans())
-            .child(row(LAYOUT_TITLEBAR_HEIGHT_PX).child(self.top.clone().cached(fill())))
-            .children(self.banner(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(column(SIDEBAR_W).child(self.sidebar.clone().cached(fill())))
+            // La portada ocupa toda la ventana: sin barras ni avisos del daemon.
+            .map(|d| {
+                if view == View::Home {
+                    return d.child(center);
+                }
+                d.child(row(LAYOUT_TITLEBAR_HEIGHT_PX).child(self.top.clone().cached(fill())))
+                    .children(self.banner(cx))
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_h_0()
                             .flex()
-                            .flex_col()
-                            .child(div().flex_1().min_h_0().child(center))
-                            .child(self.dock.clone()),
-                    ),
-            )
-            .child(row(LAYOUT_STATUS_BAR_HEIGHT_PX).child(self.status.clone().cached(fill())))
+                            .child(column(SIDEBAR_W).child(self.sidebar.clone().cached(fill())))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().flex_1().min_h_0().child(center))
+                                    .child(self.dock.clone()),
+                            ),
+                    )
+                    .child(
+                        row(LAYOUT_STATUS_BAR_HEIGHT_PX).child(self.status.clone().cached(fill())),
+                    )
+            })
             .children(self.notice(cx))
             .children(modal)
     }

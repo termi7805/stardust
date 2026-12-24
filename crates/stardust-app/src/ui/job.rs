@@ -14,12 +14,12 @@ use super::{
     dag::Dag,
     diff_view::DiffView,
     discard::{discard_button, discard_confirmation},
-    home::delivered,
     input::{Changed, TextInput},
     log_view::LogView,
     phases::*,
     watch,
     widgets::*,
+    work::delivered,
 };
 use crate::{
     model::{Changes, Model, NodeKey, Tab, View, rejected, stopped},
@@ -221,8 +221,8 @@ impl JobView {
                     .items_center()
                     .gap_3()
                     .child(
-                        button("back", "← Inicio", Look::Outline, true)
-                            .on_click(move |_, _, cx| act(&back, cx, |m| m.show(View::Home))),
+                        button("back", "← Trabajo", Look::Outline, true)
+                            .on_click(move |_, _, cx| act(&back, cx, |m| m.show(View::Work))),
                     )
                     .child(
                         div()

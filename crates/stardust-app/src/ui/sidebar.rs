@@ -1,15 +1,15 @@
-//! Navegación: Inicio, un job nuevo y los jobs, en los mismos grupos que Inicio.
+//! Navegación: Inicio, Trabajo, un job nuevo y los jobs, en los mismos grupos que Trabajo.
 
 use gpui::{Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
 use stardust_core::Workflow;
 
-use super::{NewJob, ShowHome, act, watch, widgets::*};
+use super::{NewJob, ShowHome, ShowWork, act, watch, widgets::*};
 use crate::{
     model::{Changes, Model, View},
     theme::*,
 };
 
-/// Terminados que se listan; el resto está en Inicio y en la paleta.
+/// Terminados que se listan; el resto está en Trabajo y en la paleta.
 const MAX_DONE: usize = 12;
 
 pub struct Sidebar {
@@ -95,6 +95,15 @@ impl Render for Sidebar {
                             .child(shortcut("Ctrl H"))
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(ShowHome), cx)
+                            }),
+                    )
+                    .child(
+                        row("work", model.view == View::Work)
+                            .justify_between()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Trabajo"))
+                            .child(shortcut("Ctrl T"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(ShowWork), cx)
                             }),
                     )
                     .child(

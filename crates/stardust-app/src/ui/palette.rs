@@ -9,7 +9,7 @@ use gpui::{
 use stardust_core::WorkflowId;
 
 use super::{
-    Confirm, NewJob, SelectDown, SelectUp, ShowGraph, ShowHome, ToggleEvents, act,
+    Confirm, NewJob, SelectDown, SelectUp, ShowGraph, ShowHome, ShowWork, ToggleEvents, act,
     input::{Changed, TextInput},
     widgets::*,
 };
@@ -104,6 +104,7 @@ fn items(model: &Model) -> Vec<Item> {
     let mut items = vec![
         action("Nuevo job", "Ctrl N", Box::new(NewJob)),
         action("Ir a Inicio", "Ctrl H", Box::new(ShowHome)),
+        action("Ir a Trabajo", "Ctrl T", Box::new(ShowWork)),
         action("Mostrar u ocultar los eventos", "Ctrl J", Box::new(ToggleEvents)),
     ];
     if model.active.is_some() {

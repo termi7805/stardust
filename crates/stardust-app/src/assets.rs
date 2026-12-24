@@ -14,6 +14,7 @@ impl AssetSource for Assets {
             "frontend" => include_bytes!("../icons/frontend.svg"),
             "schema" => include_bytes!("../icons/schema.svg"),
             "verifier" => include_bytes!("../icons/verifier.svg"),
+            "star" => include_bytes!("../icons/star.svg"),
             "gate" => include_bytes!("../icons/gate.svg"),
             _ => return Ok(None),
         };

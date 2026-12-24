@@ -18,7 +18,7 @@ pub struct AnswerForm {
     incomplete: bool,
 }
 
-/// Formularios a medio escribir. Inicio y el detalle del job enseñan el mismo.
+/// Formularios a medio escribir. Trabajo y el detalle del job enseñan el mismo.
 #[derive(Clone, Default)]
 pub struct Answers(Rc<RefCell<Forms>>);
 

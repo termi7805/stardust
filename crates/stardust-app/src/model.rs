@@ -78,7 +78,10 @@ impl BitOrAssign for Changes {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
+    /// La portada: nada del trabajo en curso.
     Home,
+    /// Lo que espera a la persona, lo que está en marcha y lo terminado.
+    Work,
     /// Una fase del job abierto.
     Job(Tab),
     /// Las fases del job abierto como grafo.
@@ -468,7 +471,7 @@ impl Model {
             // Se ha descartado, o es de los terminados más antiguos, que ya no se envían.
             self.active = None;
             if matches!(self.view, View::Job(_) | View::Graph) {
-                self.show(View::Home);
+                self.show(View::Work);
             }
         }
         // Con un diff delante, la selección no se mueve sola.
@@ -659,12 +662,13 @@ impl Model {
         self.show(View::Job(tab));
     }
 
-    /// Un paso atrás: del grafo al job, y de cualquier otro sitio a Inicio.
+    /// Un paso atrás: del grafo al job, del job a Trabajo y del resto a Inicio.
     pub fn back(&mut self) {
         match self.view {
             View::Home => {}
             View::Graph => self.show(View::Job(Tab::Summary)),
-            _ => self.show(View::Home),
+            View::Job(_) => self.show(View::Work),
+            View::Work | View::New => self.show(View::Home),
         }
     }
 
@@ -1235,7 +1239,7 @@ mod tests {
 
         model.receive(Incoming::Message(ServerMessage::Discarded { workflow: id }));
         assert!(model.workflows.is_empty() && !model.discarding(id));
-        assert_eq!((model.view, model.active, &model.selected), (View::Home, None, &None));
+        assert_eq!((model.view, model.active, &model.selected), (View::Work, None, &None));
     }
 
     #[test]
@@ -1353,11 +1357,23 @@ mod tests {
     }
 
     #[test]
+    fn back_goes_up_one_level_at_a_time() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        model.show(View::Graph);
+        let mut views = vec![];
+        for _ in 0..4 {
+            model.back();
+            views.push(model.view);
+        }
+        assert_eq!(views, [View::Job(Tab::Summary), View::Work, View::Home, View::Home]);
+    }
+
+    #[test]
     fn a_job_the_daemon_forgets_returns_home() {
         let (mut model, _rx) = model(at_gate("aaa1"));
         let state = Reply::State { workflows: vec![], events: vec![], system: SYSTEM };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));
-        assert_eq!((model.view, &model.selected), (View::Home, &None));
+        assert_eq!((model.view, &model.selected), (View::Work, &None));
     }
 
     #[test]

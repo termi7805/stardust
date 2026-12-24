@@ -1,449 +1,89 @@
-//! Inicio: qué necesita a la persona, qué está en marcha y qué ha terminado, por ese orden.
+//! Portada. No lee el modelo: aquí no aparece nada del trabajo en curso.
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
-};
-use stardust_core::{Attention, AttentionKind, Node, NodeStatus, Workflow};
-
-use super::{
-    NewJob, act,
-    answer::Answers,
-    discard::{discard_button, discard_confirmation},
-    phases::*,
-    watch,
-    widgets::*,
-};
-use crate::{
-    model::{Changes, Model, Tab, current, ended_at, github_url, rejected, stopped},
-    text::{self, short_commit},
-    theme::*,
+    Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative, svg,
 };
 
-/// Los terminados anteriores siguen a mano con Ctrl K.
-const MAX_DONE: usize = 30;
+use super::{NewJob, OpenPalette, ShowWork};
+use crate::theme::*;
 
-pub struct Home {
-    model: Entity<Model>,
-    answers: Answers,
-}
+const STARS: u32 = 70;
 
-impl Home {
-    pub fn new(model: Entity<Model>, answers: Answers, cx: &mut Context<Self>) -> Self {
-        let mask = Changes::WORKFLOWS | Changes::STATUS | Changes::SYSTEM | Changes::CLOCK;
-        watch(&model, mask, cx);
-        Self { model, answers }
-    }
+pub struct Home;
 
-    /// Botón que abre el job por una fase y una pestaña.
-    fn open(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        look: Look,
-        (wf, node): (&Workflow, &Node),
-        tab: Tab,
-    ) -> Stateful<Div> {
-        let (model, key) = (self.model.clone(), (wf.id, node.spec.id.clone()));
-        button(id, label, look, true)
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_node(key.clone(), tab)))
-    }
-
-    /// `first`: solo lo más urgente lleva el botón relleno.
-    fn needs(&self, wf: &Workflow, attention: &Attention, first: bool, cx: &mut App) -> Div {
-        let (label, color) = attention_look(wf, attention);
-        let key = (wf.id, attention.node.clone());
-        let Ok(node) = wf.node(&attention.node) else { return div() };
-        let phase = &node.spec.name;
-        let look = || if first { Look::Solid(color) } else { Look::Outline };
-        let on = (wf, node);
-        let detail = |label| self.open("detail", label, Look::Ghost, on, Tab::Summary);
-        let (sentence, mut buttons) = match attention.kind {
-            AttentionKind::Decide => (
-                format!("«{phase}» no puede seguir sin que decidas."),
-                vec![detail("Ver el contexto").into_any_element()],
-            ),
-            AttentionKind::Review => {
-                let files = match node.diff.files {
-                    1 => "1 archivo cambiado".to_owned(),
-                    n => format!("{n} archivos cambiados"),
-                };
-                let sentence = if wf.delivers_on_approve(&node.spec.id) {
-                    format!("Listo, con {files}. Si lo apruebas, {}.", delivery(wf))
-                } else {
-                    format!("«{phase}» espera tu visto bueno, con {files}.")
-                };
-                let review = self.open("review", "Revisar los cambios", look(), on, Tab::Changes);
-                (sentence, vec![review.into_any_element()])
-            }
-            AttentionKind::Repair if rejected(node) => (
-                "Lo rechazaste. Elige qué fase debe repetirse y con qué instrucción.".to_owned(),
-                vec![
-                    self.open("detail", "Elegir la fase", look(), on, Tab::Summary)
-                        .into_any_element(),
-                ],
-            ),
-            AttentionKind::Repair if stopped(node) => {
-                let (model, id) = (self.model.clone(), wf.id);
-                let online = model.read(cx).online();
-                let look = if first { Look::Solid(COLOR_ACCENT_CERENKOV) } else { Look::Outline };
-                let resume =
-                    button("resume", "Continuar", look, online).on_click(move |ev, _, cx| {
-                        if online && ev.click_count() == 1 {
-                            act(&model, cx, |m| m.resume(id))
-                        }
-                    });
-                let sentence =
-                    format!("Lo detuviste en «{phase}». Al continuar, esa fase empieza de nuevo.");
-                (
-                    sentence,
-                    vec![detail("Ver el detalle").into_any_element(), resume.into_any_element()],
-                )
-            }
-            AttentionKind::Repair => {
-                let (model, key) = (self.model.clone(), key.clone());
-                let online = model.read(cx).online();
-                let retry =
-                    button("retry", "Reintentar", look(), online).on_click(move |ev, _, cx| {
-                        if online && ev.click_count() == 1 {
-                            act(&model, cx, |m| m.retry(key.clone()))
-                        }
-                    });
-                let sentence = match node.attempt {
-                    0 | 1 => format!("«{phase}» ha fallado."),
-                    n => format!("«{phase}» ha fallado en el intento {n}."),
-                };
-                (
-                    sentence,
-                    vec![detail("Ver el detalle").into_any_element(), retry.into_any_element()],
-                )
-            }
-        };
-        let error = match attention.kind {
-            AttentionKind::Repair if !stopped(node) => node.error.as_deref().map(first_line),
-            _ => None,
-        };
-        let confirmation = discard_confirmation(&self.model, wf, cx);
-        if confirmation.is_some() {
-            buttons.clear();
-        } else if attention.kind == AttentionKind::Repair {
-            buttons.insert(0, discard_button(&self.model, wf, cx));
-        }
-        let form = self.answers.form(&key, &self.model, cx);
-        card(fade(color, 0.45))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(badge(label, color))
-                    .child(title(wf))
-                    .child(muted().flex_none().child(target(wf)))
-                    .child(muted().flex_none().child(text::ago(attention.since))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(div().flex_1().min_w_0().child(sentence).children(error.map(|e| {
-                        div()
-                            .truncate()
-                            .font_family(mono())
-                            .text_color(COLOR_SEMANTIC_FAULT)
-                            .child(e)
-                    })))
-                    .child(
-                        div().flex_none().flex().gap_2().children(buttons).children(confirmation),
-                    ),
-            )
-            .children(form)
-    }
-
-    fn running(&self, wf: &Workflow) -> Stateful<Div> {
-        let now = current(wf);
-        let done = wf.nodes.iter().filter(|n| n.status == NodeStatus::Verified).count();
-        let doing = match now.status {
-            NodeStatus::Queued => "espera su turno".to_owned(),
-            _ => activity(now),
-        };
-        let (model, id) = (self.model.clone(), wf.id);
-        card(COLOR_BORDER_SUBTLE)
-            .id(("running", id.0))
-            .tab_index(0)
-            .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
-            .cursor_pointer()
-            .hover(|s| s.border_color(COLOR_BORDER_ACTIVE))
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_workflow(id)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(title(wf))
-                    .child(muted().flex_none().child(target(wf)))
-                    .child(numbers().child(elapsed(wf)).child(cost(wf))),
-            )
-            .when(now.attempt > 0 || done > 0, |d| d.child(strip(wf)))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(node_color(now))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} {}", mark(now), now.spec.name)),
-                    )
-                    .child(muted().flex_1().min_w_0().truncate().child(doing))
-                    .child(
-                        muted()
-                            .flex_none()
-                            .child(format!("{done} de {} fases hechas", wf.nodes.len())),
-                    ),
-            )
-    }
-
-    fn done(&self, wf: &Workflow, cx: &App) -> Stateful<Div> {
-        let (model, id) = (self.model.clone(), wf.id);
+/// Cielo fijo: sin animación, la portada no gasta nada mientras está quieta.
+fn sky() -> impl Iterator<Item = Div> {
+    // Generador congruencial: siempre las mismas estrellas, repartidas sin patrón visible.
+    let mut seed = 540_u32;
+    let mut next = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as f32 / 65_536.
+    };
+    (0..STARS).map(move |_| {
+        let (x, y, light) = (next(), next(), next());
         div()
-            .id(("done", id.0))
-            .tab_index(0)
-            .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
-            .h(px(36.))
-            .px_4()
-            .flex()
-            .items_center()
-            .gap_3()
-            .rounded(px(RADIUS_BADGE))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .cursor_pointer()
-            .hover(|s| s.bg(COLOR_SURFACE_HOVER))
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_workflow(id)))
-            .child(div().flex_none().text_color(COLOR_SEMANTIC_VERIFIED).child("✓"))
-            .child(title(wf).text_size(TEXT).font_weight(FontWeight::NORMAL))
-            .child(muted().flex_none().child(target(wf)))
-            .children(delivered(wf, false))
-            .child(numbers().child(cost(wf)))
-            .child(muted().w(px(96.)).flex_none().text_right().child(text::ago(ended_at(wf))))
-            .children(match discard_confirmation(&self.model, wf, cx) {
-                Some(confirmation) => vec![confirmation.into_any_element()],
-                None => vec![discard_button(&self.model, wf, cx)],
-            })
-    }
-
-    /// Sin nada que hacer, que se sepa por qué.
-    fn calm(&self, cx: &App) -> Div {
-        let model = self.model.read(cx);
-        let paused = model.system.is_some_and(|s| !s.running);
-        let (color, text, detail) = if !model.online() {
-            (
-                COLOR_SEMANTIC_FAULT,
-                "Sin conexión",
-                "Puede que algo te necesite y no se vea hasta que vuelva la conexión.",
-            )
-        } else if paused {
-            (
-                COLOR_SEMANTIC_CHECKPOINT,
-                "Nada te necesita, pero todo está en pausa",
-                "No empezará ninguna fase hasta que lo reanudes en la barra superior.",
-            )
-        } else {
-            (
-                COLOR_SEMANTIC_VERIFIED,
-                "Nada te necesita",
-                "Aquí aparecerá lo que tengas que decidir, revisar o reparar.",
-            )
-        };
-        div()
-            .px_4()
-            .py_2()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(dot(color))
-            .child(div().child(text).child(muted().child(detail)))
-    }
-
-    fn first_time(&self) -> Div {
-        let step = |number: &'static str, title: &'static str, detail: &'static str| {
-            div().flex().gap_3().child(badge(number, COLOR_ACCENT_CERENKOV)).child(
-                div()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(muted().child(detail)),
-            )
-        };
-        div()
-            .mx_auto()
-            .mt(px(64.))
-            .w(px(560.))
-            .flex()
-            .flex_col()
-            .gap_5()
-            .child(
-                div()
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .line_height(px(30.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Encarga tu primer job"),
-                    )
-                    .child(muted().child(
-                        "Un job es una tarea para un repositorio, de principio a fin. Los agentes \
-                         trabajan en una copia aislada: tu rama no cambia hasta que lo apruebas.",
-                    )),
-            )
-            .child(step(
-                "1",
-                "Describe la tarea",
-                "Con tus palabras o a partir de una issue de GitHub.",
-            ))
-            .child(step(
-                "2",
-                "Los agentes la hacen y la comprueban",
-                "Analizan, implementan, pasan tu comprobación y revisan el resultado.",
-            ))
-            .child(step(
-                "3",
-                "Tú decides",
-                "Ves todos los cambios antes de fusionarlos o de abrir un PR en borrador.",
-            ))
-            .child(
-                div().flex().child(
-                    button(
-                        "first",
-                        "Crear el primer job",
-                        Look::Solid(COLOR_ACCENT_CERENKOV),
-                        true,
-                    )
-                    .h(px(34.))
-                    .px_4()
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(NewJob), cx)),
-                ),
-            )
-    }
+            .absolute()
+            .left(relative(x))
+            .top(relative(y))
+            .size(px(if light > 0.85 { 2. } else { 1. }))
+            .rounded_full()
+            .bg(fade(COLOR_ACCENT_STARLIGHT, 0.12 + light * 0.4))
+    })
 }
 
-fn card(border: Rgba) -> Div {
+fn entry(label: &'static str, keys: &'static str, action: impl Action) -> Stateful<Div> {
     div()
-        .px_4()
-        .py_3()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .rounded(px(RADIUS_NODE_CARD))
-        .border_1()
-        .border_color(border)
-        .bg(COLOR_SURFACE_PANEL)
-}
-
-fn numbers() -> Div {
-    muted().flex_none().flex().gap_3().font_family(mono())
-}
-
-fn title(wf: &Workflow) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .text_size(TITLE)
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(wf.spec.name.clone())
-}
-
-/// El commit fusionado o el enlace al PR; con `full`, también dónde ha acabado.
-pub fn delivered(wf: &Workflow, full: bool) -> Option<AnyElement> {
-    let result = wf.delivered.clone()?;
-    let branch = &wf.spec.base_branch;
-    if github_url(&result) {
-        let label = match result.rsplit_once("/pull/") {
-            Some((_, number)) if full => format!("PR #{number} abierto contra {branch} ↗"),
-            Some((_, number)) => format!("PR #{number} ↗"),
-            None => "Abrir en GitHub ↗".to_owned(),
-        };
-        let open = button(("pr", wf.id.0), label, Look::Outline, true)
-            .text_color(COLOR_ACCENT_CERENKOV)
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                cx.open_url(&result)
-            });
-        return Some(open.into_any_element());
-    }
-    let commit = short_commit(&result).to_owned();
-    if full {
-        let text = format!("✓ Fusionado en {branch} · {commit}");
-        return Some(
-            div().flex_none().text_color(COLOR_SEMANTIC_VERIFIED).child(text).into_any_element(),
-        );
-    }
-    Some(muted().flex_none().font_family(mono()).child(commit).into_any_element())
-}
-
-fn section(name: &'static str, count: usize, color: Rgba) -> Div {
-    div()
+        .id(label)
+        .tab_index(0)
+        .aria_label(label)
+        .h(px(38.))
+        .px_3()
         .flex()
         .items_center()
-        .gap_2()
-        .child(div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child(name))
-        .child(div().font_family(mono()).text_color(color).child(count.to_string()))
+        .justify_between()
+        .rounded(px(RADIUS_PANEL_CONTROL))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
+        .hover(|s| s.bg(COLOR_SURFACE_HOVER))
+        .cursor_pointer()
+        .text_size(TITLE)
+        .child(label)
+        .child(div().text_size(TEXT).text_color(COLOR_SYNTAX_COMMENT).child(keys))
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
 impl Render for Home {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.model.read(cx);
-        let page = |content: Div| {
-            div()
-                .id("home")
-                .size_full()
-                .overflow_y_scroll()
-                .child(content.mx_auto().w_full().max_w(px(1040.)).px_6().py_5())
-        };
-        if model.workflows.is_empty() {
-            let ready = model.online() && model.system.is_some();
-            let content = if ready { self.first_time() } else { self.calm(cx) };
-            return page(div().child(content));
-        }
-        let groups = model.groups();
-        let running: Vec<_> = groups.running.iter().map(|w| self.running(w)).collect();
-        let total = groups.done.len();
-        let hidden = total.saturating_sub(MAX_DONE);
-        let done: Vec<_> = groups.done.iter().take(MAX_DONE).map(|w| self.done(w, cx)).collect();
-        // Se clona solo esto: los formularios de respuesta necesitan `cx`.
-        let needs: Vec<_> = groups.needs.into_iter().map(|(w, a)| (w.clone(), a)).collect();
-        let count = needs.len();
-        let mut cards = vec![];
-        for (ix, (wf, attention)) in needs.iter().enumerate() {
-            let card = self.needs(wf, attention, ix == 0, cx);
-            cards.push(div().id(("needs", wf.id.0)).child(card));
-        }
-        let block = || div().flex().flex_col().gap_2p5();
-        page(
-            div()
-                .flex()
-                .flex_col()
-                .gap_6()
-                .child(
-                    block()
-                        .child(section("Te necesita", count, COLOR_SEMANTIC_CHECKPOINT))
-                        .when(count == 0, |d| d.child(self.calm(cx)))
-                        .children(cards),
-                )
-                .when(!running.is_empty(), |d| {
-                    let title = section("En marcha", running.len(), COLOR_SEMANTIC_RUNNING);
-                    d.child(block().child(title).children(running))
-                })
-                .when(total > 0, |d| {
-                    let title = section("Terminados", total, COLOR_SEMANTIC_VERIFIED);
-                    let more = format!("Y {hidden} más: búscalos con Ctrl K.");
-                    d.child(
-                        block()
-                            .child(title)
-                            .child(div().children(done))
-                            .when(hidden > 0, |d| d.child(muted().px_4().child(more))),
-                    )
-                }),
-        )
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .bg(COLOR_SURFACE_VOID)
+            .children(sky())
+            .child(svg().path("star").size(px(44.)).text_color(COLOR_ACCENT_CERENKOV))
+            .child(
+                div()
+                    .mt_5()
+                    .text_size(px(34.))
+                    .line_height(px(42.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Stardust"),
+            )
+            .child(
+                div()
+                    .mt_10()
+                    .w(px(300.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(entry("Nuevo job", "Ctrl N", NewJob))
+                    .child(entry("Trabajo", "Ctrl T", ShowWork))
+                    .child(entry("Buscar", "Ctrl K", OpenPalette)),
+            )
     }
 }
