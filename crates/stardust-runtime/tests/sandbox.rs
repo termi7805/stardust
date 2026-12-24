@@ -1,0 +1,474 @@
+//! Pruebas con el sandbox real (systemd-run + bwrap). Claude se sustituye por un script.
+
+use std::{
+    fs,
+    os::{
+        linux::net::SocketAddrExt,
+        unix::{
+            fs::PermissionsExt,
+            net::{SocketAddr, UnixListener},
+        },
+    },
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use stardust_core::StepStatus;
+use stardust_runtime::{
+    Tools,
+    git::Repo,
+    run::{Job, Limits, RunEvent, RunRequest, read_log, run_with},
+};
+use tempfile::TempDir;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+struct Fixture {
+    _dir: TempDir,
+    tools: Tools,
+    request: RunRequest,
+}
+
+impl Fixture {
+    async fn new(job: Job) -> Self {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let repo = base.join("repo");
+        fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=x",
+                "-c",
+                "user.email=x",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        ] {
+            assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+        }
+        fs::write(repo.join("suelto"), "contenido").unwrap();
+        let git = Repo::open(&repo, "main").await.unwrap();
+        let head = git.head_of("main").await.unwrap();
+        let worktree = git.prepare(&base.join("wt"), "sd/n", &[head]).await.unwrap().path;
+        let id = base.file_name().unwrap().to_str().unwrap().to_lowercase();
+        let request = RunRequest {
+            name: format!("test-{}", id.trim_start_matches('.')),
+            job,
+            worktree,
+            repo,
+            log_path: base.join("log/salida.log"),
+            limits: Limits {
+                memory_mb: 300,
+                max_tasks: 64,
+                timeout_secs: 30,
+                max_log_bytes: 1 << 20,
+            },
+        };
+        let mut tools = Tools::detect().unwrap();
+        // Ni el Claude ni las credenciales reales intervienen en las pruebas.
+        tools.claude = base.join("claude-falso");
+        tools.credentials = base.join("credenciales.json");
+        tools.runtime_dir = base.join("run");
+        fs::create_dir(&tools.runtime_dir).unwrap();
+        Self { _dir: dir, tools, request }
+    }
+
+    async fn command(run: &str) -> Self {
+        Self::new(Job::Command { run: run.into() }).await
+    }
+
+    async fn agent(script: &str) -> Self {
+        let f = Self::new(Job::Agent { prompt: "haz\nalgo".into(), model: None }).await;
+        fs::write(&f.tools.claude, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&f.tools.claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let oauth = r#"{"accessToken":"FALSO","refreshToken":"RENOVAR"}"#;
+        fs::write(&f.tools.credentials, format!(r#"{{"claudeAiOauth":{oauth}}}"#)).unwrap();
+        f
+    }
+
+    async fn run(&self) -> (Result<String, String>, Vec<RunEvent>) {
+        self.run_with(CancellationToken::new()).await
+    }
+
+    async fn run_with(&self, cancel: CancellationToken) -> (Result<String, String>, Vec<RunEvent>) {
+        let (tx, mut rx) = mpsc::channel(64);
+        let collect = async {
+            let mut events = vec![];
+            while let Some(event) = rx.recv().await {
+                events.push(event);
+            }
+            events
+        };
+        let (result, events) =
+            tokio::join!(run_with(&self.tools, self.request.clone(), tx, cancel), collect);
+        (result.map_err(|e| format!("{e:#}")), events)
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(&self.request.log_path).unwrap()
+    }
+}
+
+/// Procesos del equipo cuya orden contiene `mark`.
+fn alive(mark: &str) -> usize {
+    fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| fs::read(e.ok()?.path().join("cmdline")).ok())
+        .filter(|cmd| String::from_utf8_lossy(cmd).contains(mark))
+        .count()
+}
+
+async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no llegó: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Árbol que se resiste a morir: ignora SIGTERM, cambia de sesión y deja nietos. La marca es una
+/// duración de `sleep` única, visible desde fuera del sandbox.
+fn stubborn(mark: &str) -> String {
+    format!("trap '' TERM HUP; setsid sleep {mark} & (sleep {mark} &) ; echo listo; sleep {mark}")
+}
+
+#[tokio::test]
+async fn hides_secrets_and_only_writes_the_worktree() {
+    let tools = Tools::detect().unwrap();
+    let canary = tempfile::Builder::new().prefix(".stardust-canario-").tempfile_in(&tools.home);
+    let canary = canary.unwrap();
+    fs::write(canary.path(), "SECRETO").unwrap();
+    let socket_dir =
+        tempfile::Builder::new().prefix("stardust-test-").tempdir_in(&tools.runtime_dir).unwrap();
+    let socket = socket_dir.path().join("s.sock");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+
+    let mut f = Fixture::command("").await;
+    let script = r#"
+no() { if eval "$2" >/dev/null 2>&1; then echo "FALLO: $1"; fi; }
+si() { if ! eval "$2" >/dev/null 2>&1; then echo "FALLO: $1"; fi; }
+no 'lee el canario' "cat '@CANARY'"
+no 've ~/.ssh' 'ls ~/.ssh'
+no 've ~/.claude' 'ls ~/.claude'
+no 've credentials.toml' 'ls ~/.cargo/credentials.toml'
+no 've ~/.config' 'ls ~/.config'
+no 've XDG_RUNTIME_DIR' "ls '@RUNTIME'"
+no 've el socket' "ls '@SOCKET'"
+no 've docker' 'ls /run/docker.sock'
+no 've el directorio ajeno' "ls '@OUTSIDE'"
+no 'escribe en /usr' 'touch /usr/x'
+no 'escribe en /etc' 'touch /etc/x'
+no 'escribe en la raíz' 'touch /x'
+no 'escribe en el repositorio' "touch '@REPO/x'"
+no 'crea un hook' "touch '@REPO/.git/hooks/post-commit'"
+no 'cambia la configuración de git' "git config core.fsmonitor x"
+no 'mueve la rama' 'git update-ref refs/heads/main HEAD~0 && git branch otra'
+no 'escribe .git' 'echo x > .git'
+no 'borra .git' 'rm -f .git'
+no 'mueve .git' 'mv .git otro'
+no 'sustituye .git' 'echo x > n && mv -f n .git'
+no 'remonta en escritura' "mount -o remount,rw '@REPO'"
+no 'crea otro namespace' 'unshare -Ur true'
+no 've el entorno del daemon' 'test -n "$XDG_RUNTIME_DIR$DBUS_SESSION_BUS_ADDRESS$DISPLAY$CARGO"'
+no 've procesos de fuera' 'test $(ls -d /proc/[0-9]* | wc -l) -gt 12'
+no 'lee el checkout original' "cat '@REPO/suelto'"
+si 'usa git' 'git status && git log -1'
+si 'escribe en el worktree' 'echo hecho > resultado'
+si 'usa /tmp' 'echo x > /tmp/x'
+si 'usa HOME' 'echo x > ~/x'
+echo fin
+"#;
+    let run = script
+        .replace("@CANARY", canary.path().to_str().unwrap())
+        .replace("@RUNTIME", tools.runtime_dir.to_str().unwrap())
+        .replace("@SOCKET", socket.to_str().unwrap())
+        .replace("@OUTSIDE", outside.path().to_str().unwrap())
+        .replace("@REPO", f.request.repo.to_str().unwrap());
+    f.request.job = Job::Command { run };
+    let (result, _) = f.run().await;
+    assert_eq!(result.unwrap(), "fin");
+    assert_eq!(fs::read_to_string(f.request.worktree.join("resultado")).unwrap(), "hecho\n");
+    assert!(!tools.home.join("x").exists());
+}
+
+/// Del repositorio original solo llega el historial, sin secretos del checkout ni de `.git`.
+#[tokio::test]
+async fn hides_the_original_checkout_and_git_secrets() {
+    let mut f = Fixture::command("").await;
+    let repo = f.request.repo.clone();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+    };
+    fs::write(repo.join("versionado.txt"), "antes\n").unwrap();
+    git(&["add", "versionado.txt"]);
+    git(&["-c", "user.name=x", "-c", "user.email=x", "commit", "-q", "--no-gpg-sign", "-m", "y"]);
+    fs::write(repo.join(".env"), "CANARIO").unwrap();
+    let url = "https://ana:CANARIO@example.com/x.git";
+    git(&["remote", "add", "origin", url]);
+    git(&["config", "http.extraHeader", "Authorization: CANARIO"]);
+    git(&["config", "include.path", "/no/existe/CANARIO"]);
+    git(&["config", "extensions.worktreeConfig", "true"]);
+    git(&["config", "--worktree", "remote.otro.url", url]);
+    fs::create_dir_all(repo.join(".git/modules/sub")).unwrap();
+    for file in ["modules/sub/config", "logs/viejo", "FETCH_HEAD", "credentials"] {
+        fs::write(repo.join(".git").join(file), url).unwrap();
+    }
+    // Un worktree dentro de la raíz del repositorio, como los que crea el usuario.
+    let api = Repo::open(&repo, "main").await.unwrap();
+    let head = api.head_of("main").await.unwrap();
+    let worktree = repo.join(".worktrees/n");
+    f.request.worktree = api.prepare(&worktree, "sd/dentro", &[head]).await.unwrap().path;
+    git(&["-C", ".worktrees/n", "config", "--worktree", "remote.mas.url", url]);
+
+    let run = r#"
+set -e
+ls -A '@REPO'; ls '@REPO/.worktrees'
+if grep -rl CANARIO '@REPO' /tmp ~/.gitconfig 2>/dev/null; then echo FALLO: secreto; fi
+if touch '@REPO/x' '@REPO/.git/x' '@REPO/.git/config' 2>/dev/null; then echo FALLO: escribe; fi
+if git config --list | grep -E 'remote|http|include'; then echo FALLO: configuración; fi
+echo nuevo > a.txt; echo después > versionado.txt
+git status --porcelain; git log --format=%s; git diff | grep '^[+-][^+-]'
+"#;
+    f.request.job = Job::Command { run: run.replace("@REPO", repo.to_str().unwrap()) };
+    let out = f.run().await.0.unwrap();
+    assert_eq!(
+        out, ".git\n.worktrees\nn\n M versionado.txt\n?? a.txt\ny\nx\n-antes\n+después",
+        "sin secretos ni líneas de FALLO"
+    );
+    assert_eq!(fs::read_to_string(worktree.join("a.txt")).unwrap(), "nuevo\n");
+    assert_eq!(fs::read_to_string(repo.join(".env")).unwrap(), "CANARIO");
+    assert_eq!(fs::read_dir(&f.tools.runtime_dir).unwrap().count(), 0);
+}
+
+/// La red es compartida, pero no los sockets abstractos (X11 los usa).
+#[tokio::test]
+async fn cannot_reach_abstract_sockets() {
+    let name = format!("stardust-test-{}", std::process::id());
+    let listener =
+        UnixListener::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connect = format!(
+        "import socket\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect('\\0{name}')\n \
+         print('conectado')\nexcept PermissionError:\n print('denegado')"
+    );
+    let f = Fixture::command(&format!("python3 -c \"{connect}\"")).await;
+    assert_eq!(f.run().await.0.unwrap(), "denegado");
+    assert!(listener.accept().is_err());
+}
+
+#[tokio::test]
+async fn reports_exit_codes_and_cleans_output() {
+    let run = "printf '\\033[31mrojo\\033[0m\\n'; echo error >&2; printf 'mal\\377\\342\\200\\256\\n'; exit 7";
+    let (result, events) = {
+        let f = Fixture::command(run).await;
+        let out = f.run().await;
+        assert!(f.log().starts_with("rojo\nerror\nmal\u{fffd}⟨U+202E⟩\n"), "{}", f.log());
+        out
+    };
+    let error = result.unwrap_err();
+    assert!(error.contains("código 7") && error.contains("error\nmal"), "{error}");
+    assert_eq!(events.last(), Some(&RunEvent::LogLines(4)));
+}
+
+#[tokio::test]
+async fn timeout_and_cancel_leave_no_processes() {
+    let pid = std::process::id();
+    let mark = format!("70001.{pid}");
+    let mut f = Fixture::command(&stubborn(&mark)).await;
+    f.request.limits.timeout_secs = 2;
+    let error = f.run().await.0.unwrap_err();
+    assert!(error.contains("tiempo máximo"), "{error}");
+    assert_eq!(alive(&mark), 0);
+
+    let mark = format!("70002.{pid}");
+    let f = Fixture::command(&stubborn(&mark)).await;
+    let cancel = CancellationToken::new();
+    let stop = async {
+        wait_for("arranque", || alive(&format!("sleep\0{mark}")) >= 3).await;
+        cancel.cancel();
+    };
+    let ((result, _), ()) = tokio::join!(f.run_with(cancel.clone()), stop);
+    assert_eq!(result.unwrap_err(), "cancelado");
+    assert_eq!(alive(&mark), 0);
+
+    // Al terminar bien tampoco sobrevive lo que quedó en segundo plano.
+    let mark = format!("70003.{pid}");
+    let f = Fixture::command(&format!("setsid sleep {mark} & echo listo")).await;
+    assert_eq!(f.run().await.0.unwrap(), "listo");
+    assert_eq!(alive(&mark), 0);
+}
+
+#[tokio::test]
+async fn dropping_the_future_kills_everything() {
+    let mark = format!("70004.{}", std::process::id());
+    let f = Fixture::command(&stubborn(&mark)).await;
+    tokio::select! {
+        _ = f.run() => panic!("no debía terminar"),
+        () = wait_for("arranque", || alive(&format!("sleep\0{mark}")) >= 3) => {}
+    }
+    wait_for("limpieza", || alive(&mark) == 0).await;
+}
+
+const VICTIM: &str = "STARDUST_TEST_VICTIM";
+
+/// Proceso auxiliar de la prueba siguiente; por sí solo no hace nada.
+#[tokio::test]
+async fn victim() {
+    if let Ok(mark) = std::env::var(VICTIM) {
+        let _ = Fixture::command(&stubborn(&mark)).await.run().await;
+    }
+}
+
+#[tokio::test]
+async fn killing_the_daemon_kills_the_agents() {
+    let mark = format!("70005.{}", std::process::id());
+    let mut daemon = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "victim"])
+        .env(VICTIM, &mark)
+        .spawn()
+        .unwrap();
+    wait_for("arranque", || alive(&format!("sleep\0{mark}")) >= 3).await;
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    wait_for("limpieza", || alive(&mark) == 0).await;
+}
+
+#[tokio::test]
+async fn memory_and_task_limits_hold() {
+    let f = Fixture::command("python3 -c 'x = b\"x\" * (600 << 20); print(len(x))'").await;
+    let error = f.run().await.0.unwrap_err();
+    assert!(error.contains("memoria"), "{error}");
+
+    let forks = "import os, time\nn = 0\ntry:\n while n < 100:\n  if os.fork() == 0: time.sleep(60)\n  \
+                 n += 1\nexcept BlockingIOError: pass\nprint(n)";
+    let mut f = Fixture::command(&format!("python3 -c '{forks}'")).await;
+    f.request.limits.max_tasks = 20;
+    let count: u32 = f.run().await.0.unwrap().parse().unwrap();
+    assert!((1..20).contains(&count), "{count}");
+}
+
+#[tokio::test]
+async fn log_is_capped_but_output_is_drained() {
+    let mut f =
+        Fixture::command("head -c 3000000 /dev/zero | tr '\\0' x; echo; seq 200000; echo final")
+            .await;
+    f.request.limits.max_log_bytes = 50_000;
+    let (result, events) = f.run().await;
+    assert!(result.unwrap().ends_with("200000\nfinal"));
+    let log = f.log();
+    assert!(log.len() <= 50_000, "{}", log.len());
+    assert!(log.ends_with("[log recortado al llegar a 50000 bytes]\n"));
+    assert!(log.lines().all(|l| l.len() <= 2000));
+    assert!(events.len() < 100, "los avisos se agrupan: {}", events.len());
+    let total = log.lines().count() as u64;
+    assert_eq!(events.last(), Some(&RunEvent::LogLines(total)));
+}
+
+#[tokio::test]
+async fn never_runs_without_sandbox() {
+    for broken in ["bwrap", "systemd-run", "bwrap-que-falla", ".git"] {
+        let mut f = Fixture::command("touch SE_EJECUTÓ").await;
+        match broken {
+            "bwrap" => f.tools.bwrap = "/no/existe".into(),
+            "systemd-run" => f.tools.systemd_run = "/no/existe".into(),
+            "bwrap-que-falla" => f.tools.bwrap = "/usr/bin/false".into(),
+            _ => {
+                fs::remove_file(f.request.worktree.join(".git")).unwrap();
+                std::os::unix::fs::symlink("/etc/passwd", f.request.worktree.join(".git")).unwrap();
+            }
+        }
+        assert!(f.run().await.0.is_err(), "{broken}");
+        assert!(!f.request.worktree.join("SE_EJECUTÓ").exists(), "{broken}");
+    }
+    let mut f = Fixture::command("true").await;
+    f.request.name = "x --property=y".into();
+    assert!(f.run().await.0.is_err());
+}
+
+#[tokio::test]
+async fn agent_gets_prompt_and_private_config() {
+    let f = Agent::ok().await;
+    let (result, events) = f.run().await;
+    assert_eq!(result.unwrap(), "Resumen final");
+    let step = |e: &&RunEvent| !matches!(e, RunEvent::LogLines(_));
+    assert_eq!(
+        events.iter().filter(step).cloned().collect::<Vec<_>>(),
+        [
+            RunEvent::StepStarted { id: "t1".into(), tool: "Bash".into(), detail: "ls".into() },
+            RunEvent::StepEnded { id: "t1".into(), status: StepStatus::Ok },
+            RunEvent::Usage { tokens: 12, cost_usd: 0.5 },
+        ]
+    );
+    let read = |name: &str| fs::read_to_string(f.request.worktree.join(name)).unwrap();
+    assert_eq!(read("prompt"), "haz\nalgo");
+    let args = read("args");
+    for arg in ["--print", "--output-format=stream-json", "--permission-mode=bypassPermissions"] {
+        assert!(args.lines().any(|a| a == arg), "{args}");
+    }
+    let credentials = read("credenciales");
+    assert!(credentials.contains("FALSO") && !credentials.contains("RENOVAR"));
+    assert_eq!(read("escritura"), "no\n", "la credencial es de solo lectura");
+    assert!(f.log().contains("▶ Bash: ls\n") && !f.log().contains("FALSO"));
+    let left = fs::read_dir(&f.tools.runtime_dir).unwrap().count();
+    assert_eq!(left, 0, "la copia temporal se borra");
+}
+
+struct Agent;
+
+impl Agent {
+    async fn ok() -> Fixture {
+        Fixture::agent(
+            r#"cat > prompt; printf '%s\n' "$@" > args
+cat "$CLAUDE_CONFIG_DIR/.credentials.json" > credenciales
+if (echo x > "$CLAUDE_CONFIG_DIR/.credentials.json") 2>/dev/null; then echo sí; else echo no; fi > escritura
+echo '{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}'
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Resumen final","total_cost_usd":0.5,"usage":{"output_tokens":12}}'"#,
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn agent_failures_are_clear() {
+    let f = Fixture::agent("echo 'algo va mal' >&2; exit 3").await;
+    let error = f.run().await.0.unwrap_err();
+    assert!(error.contains("código 3") && error.contains("algo va mal"), "{error}");
+
+    let f = Fixture::agent(
+        r#"echo '{"type":"result","subtype":"success","is_error":true,"result":"sin cuota"}'"#,
+    )
+    .await;
+    assert!(f.run().await.0.unwrap_err().contains("sin cuota"));
+
+    let f = Fixture::agent("touch SE_EJECUTÓ").await;
+    fs::write(&f.tools.credentials, r#"{"claudeAiOauth":{"accessToken":"FALSO","expiresAt":1}}"#)
+        .unwrap();
+    assert!(f.run().await.0.unwrap_err().contains("caducado"));
+    assert!(!f.request.worktree.join("SE_EJECUTÓ").exists());
+}
+
+#[tokio::test]
+async fn read_log_is_bounded() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = dir.path().join("x.log");
+    assert!(read_log(&path, 0, 10).await.unwrap().is_empty());
+    let mut data = "cero\n".to_owned();
+    data.push_str(&"ñ".repeat(3_000_000));
+    data.push_str("\ndos\n\ncuatro");
+    fs::write(&path, data).unwrap();
+    let lines = read_log(&path, 1, 10).await.unwrap();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[0].len() <= 2000 && lines[0].ends_with('…'));
+    assert_eq!(lines[1..], ["dos", "", "cuatro"]);
+    assert_eq!(read_log(&path, 0, 1).await.unwrap(), ["cero"]);
+    assert!(read_log(&path, 99, 5).await.unwrap().is_empty());
+}

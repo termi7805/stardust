@@ -10,10 +10,9 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+landlock = "0.4.8"
 serde_json.workspace = true
 stardust-core.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
