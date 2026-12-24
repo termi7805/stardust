@@ -29,3 +29,8 @@ build/
 __pycache__/
 *.py[cod]
 .venv/
+
+# Rust
+/target/
+/.toolchain/
+/.toolchain-download/
