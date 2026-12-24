@@ -81,6 +81,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectDown, Some("Palette")),
         KeyBinding::new("enter", Confirm, Some("Palette")),
         KeyBinding::new("ctrl-enter", Confirm, Some("Form")),
+        KeyBinding::new("enter", Confirm, Some("Menu")),
     ]);
     input::init(cx);
     // Después de los del campo, para que Intro envíe en vez de saltar de línea.

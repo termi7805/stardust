@@ -35,7 +35,7 @@ pub struct SessionView {
 impl SessionView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::SESSIONS | Changes::TALK | Changes::STATUS, cx);
-        let input = cx.new(|cx| TextInput::new("Escribe un mensaje…", 3, cx));
+        let input = cx.new(|cx| TextInput::new("Escribe un mensaje…", 3, cx).bare());
         cx.subscribe_in(&model, window, |this, model, changes, window, cx| {
             if changes.intersects(Changes::TALK) {
                 this.sync(&model.clone(), window, cx);
@@ -291,7 +291,19 @@ pub fn composer(
     action: impl IntoElement,
 ) -> Div {
     let under = div().flex().items_center().gap_2().child(under).child(action);
-    let body = div().w_full().max_w(px(TEXT_W)).flex().flex_col().gap_2();
+    let body = div()
+        .w_full()
+        .max_w(px(TEXT_W))
+        .px_3()
+        .pt_3()
+        .pb_2()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(COLOR_BORDER_STRONG)
+        .bg(COLOR_SURFACE_CHROME);
     div()
         .key_context("Composer")
         .flex_none()
@@ -347,9 +359,7 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
                     .into_any_element(),
             })
         }
-        Entry::Problem { text } => {
-            body.child(boxed(fade(COLOR_SEMANTIC_FAULT, 0.5)).child(text.clone()))
-        }
+        Entry::Problem { text } => body.child(fault(text)),
     };
     let row = div().w_full().flex().justify_center().px_6();
     // Los pasos seguidos se leen como un solo bloque.

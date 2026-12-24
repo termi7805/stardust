@@ -2,11 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Entity, Focusable, FontWeight, Window, div, prelude::*, px, svg};
+use gpui::{
+    AnyElement, Context, Div, ElementId, Entity, Focusable, FontWeight, Stateful, Window, deferred,
+    div, prelude::*, px, svg,
+};
 use stardust_core::{Backend, Engine};
 
 use super::{
-    act,
+    Confirm, Dismiss, act,
     input::TextInput,
     session::{Send, composer},
     watch,
@@ -20,15 +23,28 @@ use crate::{
 
 const MAX_RECENT: usize = 5;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Repo,
+    Agent,
+}
+
 pub struct SessionStart {
     model: Entity<Model>,
     input: Entity<TextInput>,
-    repo: Entity<TextInput>,
+    /// Ruta del repositorio elegido.
+    repo: String,
+    /// La de otro, mientras se escribe.
+    path: Entity<TextInput>,
     backend: Backend,
-    model_name: Entity<TextInput>,
+    /// Vacío: el predeterminado del agente.
+    model_name: String,
+    /// Nombre de otro modelo, mientras se escribe.
+    typed: Entity<TextInput>,
     recent: Vec<String>,
-    /// Se está escribiendo la ruta de otro repositorio.
-    other: bool,
+    menu: Option<Menu>,
+    /// Agente cuyos modelos enseña el menú.
+    shown: Backend,
     error: Option<String>,
 }
 
@@ -56,17 +72,11 @@ impl SessionStart {
         .detach();
         let Settings { recent, repo: last, engine } = Settings::load();
         let recent = if recent.is_empty() && !last.is_empty() { vec![last] } else { recent };
-        let repo = cx.new(|cx| {
-            let mut input = TextInput::new("~/proyectos/mi-repo", 1, cx);
-            input.set_text(recent.first().cloned().unwrap_or_default(), cx);
-            input
-        });
-        let input = cx.new(|cx| TextInput::new("¿Qué quieres hacer?", 4, cx));
-        let model_name = cx.new(|cx| {
-            let mut input = TextInput::new("modelo predeterminado", 1, cx);
-            input.set_text(engine.model.unwrap_or_default(), cx);
-            input
-        });
+        let repo = recent.first().cloned().unwrap_or_default();
+        let path = cx.new(|cx| TextInput::new("Otra carpeta: ~/proyectos/mi-repo", 1, cx));
+        let input = cx.new(|cx| TextInput::new("¿Qué quieres hacer?", 4, cx).bare());
+        let typed = cx.new(|cx| TextInput::new("Otro modelo, por su nombre", 1, cx));
+        let model_name = engine.model.unwrap_or_default();
         let backend = engine.backend;
         Self {
             model,
@@ -74,28 +84,88 @@ impl SessionStart {
             repo,
             backend,
             model_name,
-            other: recent.is_empty(),
+            typed,
+            path,
             recent,
+            menu: None,
+            shown: backend,
             error: None,
         }
     }
 
-    /// Sin repositorio aún, lo primero es elegirlo.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let empty = self.repo.read(cx).text().trim().is_empty();
-        let first = if empty { &self.repo } else { &self.input };
-        window.focus(&first.focus_handle(cx), cx);
+        window.focus(&self.input.focus_handle(cx), cx);
     }
 
-    fn send(&mut self, cx: &mut Context<Self>) {
+    fn open(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu == Some(menu) {
+            return self.close(window, cx);
+        }
+        self.menu = Some(menu);
+        (self.shown, self.error) = (self.backend, None);
+        // Se escribe aparte de lo elegido, que solo cambia al confirmar.
+        self.typed.update(cx, |input, cx| input.set_text("", cx));
+        let field = if menu == Menu::Repo { &self.path } else { &self.typed };
+        window.focus(&field.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn choose_repo(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        (self.repo, self.error) = (path, None);
+        self.path.update(cx, |input, cx| input.set_text("", cx));
+        self.close(window, cx);
+    }
+
+    fn choose_model(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.problem(self.shown, cx).is_none() {
+            (self.backend, self.model_name, self.error) = (self.shown, name, None);
+        }
+        self.close(window, cx);
+    }
+
+    /// Intro en un menú: da por bueno lo escrito.
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu == Some(Menu::Agent) {
+            let name = self.typed.read(cx).text().trim().to_owned();
+            let engine = Engine::new(self.shown, Some(&name));
+            if name.is_empty() {
+                self.close(window, cx);
+            } else if engine.valid() {
+                self.choose_model(name, window, cx);
+            }
+            return;
+        }
+        let typed = self.path.read(cx).text().trim().to_owned();
+        if typed.is_empty() {
+            return self.close(window, cx);
+        }
+        let path = expand_home(&typed);
+        match repo_error(&path) {
+            Some(e) => self.error = Some(format!("Repositorio: {e}")),
+            None => self.choose_repo(path.display().to_string(), window, cx),
+        }
+        cx.notify();
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().trim().to_owned();
         let model = self.model.read(cx);
         if text.is_empty() || !model.online() || model.starting == Create::Sending {
             return;
         }
-        let repo = expand_home(self.repo.read(cx).text().trim());
-        let name = self.model_name.read(cx).text().trim().to_owned();
-        let engine = Engine::new(self.backend, Some(name.as_str()).filter(|n| !n.is_empty()));
+        if self.repo.is_empty() {
+            self.menu = None;
+            return self.open(Menu::Repo, window, cx);
+        }
+        let repo = PathBuf::from(&self.repo);
+        let name = Some(self.model_name.as_str()).filter(|n| !n.is_empty());
+        let engine = Engine::new(self.backend, name);
         self.error = if let Some(problem) = self.problem(self.backend, cx) {
             Some(problem)
         } else if !engine.valid() {
@@ -108,7 +178,6 @@ impl SessionStart {
             self.recent.retain(|r| *r != path);
             self.recent.insert(0, path);
             self.recent.truncate(MAX_RECENT);
-            self.other = false;
             let settings = Settings {
                 recent: self.recent.clone(),
                 engine: engine.clone(),
@@ -136,68 +205,167 @@ impl SessionStart {
         })
     }
 
-    fn agents(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chips = Backend::ALL.map(|backend| {
-            let problem = self.problem(backend, cx);
-            let look = if self.backend == backend { Look::Outline } else { Look::Ghost };
-            button(backend.label(), backend.label(), look, problem.is_none()).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    // Al que no está listo no se cambia, pero se cuenta qué le falta.
-                    this.error = problem.clone();
-                    if problem.is_none() && this.backend != backend {
-                        this.backend = backend;
-                        // Los nombres de modelo no valen de uno a otro.
-                        this.model_name.update(cx, |input, cx| input.set_text("", cx));
-                        window.focus(&this.input.focus_handle(cx), cx);
-                    }
-                    cx.notify();
-                },
-            ))
+    fn repositories(&self, cx: &mut Context<Self>) -> Div {
+        let rows = self.recent.iter().enumerate().map(|(ix, path)| {
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let note = div().flex_1().min_w_0().truncate().text_size(TEXT);
+            let chosen = self.repo == *path;
+            let path = path.clone();
+            option(("repo", ix), true)
+                .child(glyph("folder", 15., COLOR_TEXT_MUTED))
+                .child(div().flex_none().child(name.to_owned()))
+                .child(note.text_color(COLOR_SYNTAX_COMMENT).child(folder.to_owned()))
+                .when(chosen, |d| d.child(glyph("check", 15., COLOR_ACCENT_CERENKOV)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose_repo(path.clone(), window, cx)
+                }))
         });
-        let model = div().w(px(200.)).child(self.model_name.clone());
-        div().flex().items_center().gap_1().children(chips).child(model.ml_2())
+        let rows = rows.collect::<Vec<_>>();
+        let other = div().px_1().pt_1p5().pb_0p5().child(self.path.clone());
+        menu(400.).p_1().flex().flex_col().gap_0p5().children(rows).child(other)
     }
 
-    fn repositories(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chosen = self.repo.read(cx).text().trim().to_owned();
-        let chips = self.recent.iter().enumerate().map(|(ix, path)| {
-            let name = path.rsplit('/').next().unwrap_or(path).to_owned();
-            let on = !self.other && *path == chosen;
-            let look = if on { Look::Outline } else { Look::Ghost };
-            let path = path.clone();
-            button(("repo", ix), name, look, true).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.repo.update(cx, |input, cx| input.set_text(path.clone(), cx));
-                    (this.other, this.error) = (false, None);
-                    window.focus(&this.input.focus_handle(cx), cx);
+    /// A la izquierda los agentes; a la derecha, los modelos del que se mira o lo que le falta.
+    fn agents(&self, cx: &mut Context<Self>) -> Div {
+        let agents = Backend::ALL.map(|backend| {
+            let ready = self.problem(backend, cx).is_none();
+            let color = if ready { COLOR_SEMANTIC_VERIFIED } else { COLOR_BORDER_STRONG };
+            option(backend.label(), ready)
+                .when(self.shown == backend, |d| d.bg(COLOR_SURFACE_HOVER))
+                .child(dot(color))
+                .child(div().flex_1().child(backend.label()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shown = backend;
                     cx.notify();
-                },
-            ))
+                }))
         });
-        let other = button("other", "Otro…", Look::Ghost, true).on_click(cx.listener(
-            |this, _, window, cx| {
-                this.other = true;
-                this.repo.update(cx, |input, cx| input.set_text("", cx));
-                window.focus(&this.repo.focus_handle(cx), cx);
-                cx.notify();
-            },
-        ));
+        let right = match self.problem(self.shown, cx) {
+            Some(problem) => div()
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Aún no está listo"))
+                .child(div().text_color(COLOR_TEXT_MUTED).text_size(TEXT).child(problem)),
+            None => {
+                let models = models(self.shown).iter().map(|&(label, name)| {
+                    let chosen = self.backend == self.shown && self.model_name == name;
+                    option(label, true)
+                        .child(div().flex_1().child(label))
+                        .when(chosen, |d| d.child(glyph("check", 15., COLOR_ACCENT_CERENKOV)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose_model(name.into(), window, cx)
+                        }))
+                });
+                let models = models.collect::<Vec<_>>();
+                let other = div().px_1().pt_1p5().pb_0p5().child(self.typed.clone());
+                div().flex().flex_col().children(models).child(other)
+            }
+        };
+        let side = |d: Div| d.p_1().flex().flex_col().gap_0p5();
+        menu(500.)
+            .flex()
+            .child(
+                side(div())
+                    .w(px(180.))
+                    .flex_none()
+                    .border_r_1()
+                    .border_color(COLOR_BORDER_SUBTLE)
+                    .children(agents),
+            )
+            .child(side(div()).flex_1().min_w_0().child(right))
+    }
+
+    /// Lo elegido, en pequeño; al pulsarlo se abre su menú.
+    fn picker(&self, which: Menu, label: String, cx: &mut Context<Self>) -> Div {
+        let open = self.menu == Some(which);
+        let list = open.then(|| match which {
+            Menu::Repo => self.repositories(cx),
+            Menu::Agent => self.agents(cx),
+        });
+        let id = if which == Menu::Repo { "pick-repo" } else { "pick-agent" };
+        let label = button(id, label, Look::Ghost, true)
+            .rounded(px(8.))
+            .when(open, |b| b.bg(COLOR_SURFACE_HOVER))
+            .child(glyph("chevron", 14., COLOR_TEXT_MUTED))
+            // Lo de fuera cierra el menú: aquí ya lo hace el propio clic.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| this.open(which, window, cx)));
+        div().relative().child(label).children(list.map(|list| {
+            let list = list
+                .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)));
+            deferred(list)
+        }))
+    }
+
+    fn pickers(&self, cx: &mut Context<Self>) -> AnyElement {
+        let repo = match self.repo.rsplit('/').next() {
+            Some(name) if !name.is_empty() => name.to_owned(),
+            _ => "Elige un repositorio".into(),
+        };
+        let model = models(self.backend).iter().find(|(_, name)| *name == self.model_name);
+        let model = model.map_or(self.model_name.as_str(), |(label, _)| label);
+        let agent = match self.model_name.as_str() {
+            "" => self.backend.label().to_owned(),
+            _ => format!("{} · {model}", self.backend.label()),
+        };
         div()
             .flex_1()
             .min_w_0()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap_1()
-            .children(chips.collect::<Vec<_>>())
-            .map(|d| {
-                if self.other {
-                    d.child(div().w(px(320.)).child(self.repo.clone()))
-                } else {
-                    d.child(other)
-                }
-            })
+            .child(self.picker(Menu::Repo, repo, cx).ml(px(-8.)))
+            .child(self.picker(Menu::Agent, agent, cx))
+            .into_any_element()
     }
+}
+
+/// Nombres que cada agente entiende siempre. De los demás solo se sabe el predeterminado: el resto
+/// depende de la cuenta y se escribe.
+fn models(backend: Backend) -> &'static [(&'static str, &'static str)] {
+    match backend {
+        Backend::Claude => &[
+            ("Predeterminado", ""),
+            ("Fable", "fable"),
+            ("Opus", "opus"),
+            ("Sonnet", "sonnet"),
+            ("Haiku", "haiku"),
+        ],
+        _ => &[("Predeterminado", "")],
+    }
+}
+
+fn menu(width: f32) -> Div {
+    div()
+        .key_context("Menu")
+        .absolute()
+        .top(px(32.))
+        .left_0()
+        .w(px(width))
+        .occlude()
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .rounded(px(12.))
+        .border_1()
+        .border_color(COLOR_BORDER_STRONG)
+        .bg(COLOR_SURFACE_ELEVATED)
+        .shadow_lg()
+}
+
+/// Fila de un menú.
+fn option(id: impl Into<ElementId>, ready: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(32.))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(|s| s.bg(COLOR_SURFACE_HOVER))
+        .hover(|s| s.bg(COLOR_SURFACE_HOVER))
+        .text_color(if ready { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED })
 }
 
 fn expand_home(path: &str) -> PathBuf {
@@ -226,9 +394,20 @@ impl Render for SessionStart {
         let ready = model.online() && !sending;
         let label = if sending { "Abriendo…" } else { "Empezar" };
         let send = button("start", label, Look::Solid(COLOR_ACCENT_CERENKOV), ready)
-            .on_click(cx.listener(|this, _, _, cx| this.send(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
         div()
             .size_full()
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| match this.menu {
+                Some(_) => this.close(window, cx),
+                None => cx.propagate(),
+            }))
+            .when(self.menu.is_some(), |d| {
+                // Los menús tapan el ratón: aquí solo llega lo de fuera.
+                d.on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close(window, cx)),
+                )
+            })
             .flex()
             .flex_col()
             .items_center()
@@ -245,13 +424,16 @@ impl Render for SessionStart {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Nueva sesión"),
             )
-            .child(self.agents(cx))
             .child(
-                composer(self.input.clone(), self.repositories(cx), send)
-                    .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx))),
+                composer(self.input.clone(), self.pickers(cx), send)
+                    .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx))),
             )
             .children(self.error.clone().map(|e| {
-                div().max_w(px(700.)).text_center().text_color(COLOR_SEMANTIC_FAULT).child(e)
+                let close = dismiss("dismiss-error").on_click(cx.listener(|this, _, _, cx| {
+                    this.error = None;
+                    cx.notify();
+                }));
+                div().w_full().max_w(px(748.)).px_6().child(fault(&e).child(close))
             }))
     }
 }

@@ -60,6 +60,57 @@ pub fn button(
     }
 }
 
+pub fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
+    svg().path(name).flex_none().size(px(size)).text_color(color)
+}
+
+/// Aviso de un fallo: la primera línea lo dice y el resto lo detalla.
+pub fn fault(text: &str) -> Div {
+    let (title, detail) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+    let detail = detail.trim();
+    let sign = div()
+        .flex_none()
+        .size(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(10.))
+        .bg(fade(COLOR_SEMANTIC_FAULT, 0.16))
+        .child(glyph("alert", 17., COLOR_SEMANTIC_FAULT));
+    let body = div()
+        .flex_1()
+        .min_w_0()
+        .min_h(px(32.))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap_1()
+        .child(div().text_color(COLOR_TEXT_PRIMARY).child(title.to_owned()))
+        .when(!detail.is_empty(), |d| {
+            d.child(div().text_color(COLOR_TEXT_MUTED).text_size(TEXT).child(detail.to_owned()))
+        });
+    div()
+        .p_3()
+        .flex()
+        .items_start()
+        .gap_3()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(fade(COLOR_SEMANTIC_FAULT, 0.28))
+        .bg(fade(COLOR_SEMANTIC_FAULT, 0.06))
+        .child(sign)
+        .child(body)
+}
+
+/// Aspa para quitar un aviso.
+pub fn dismiss(id: &'static str) -> Stateful<Div> {
+    button(id, "", Look::Ghost, true).aria_label("Cerrar").px_1().child(glyph(
+        "close",
+        14.,
+        COLOR_TEXT_MUTED,
+    ))
+}
+
 /// Etiqueta con borde del color indicado.
 pub fn badge(label: impl Into<SharedString>, color: Rgba) -> Div {
     div()

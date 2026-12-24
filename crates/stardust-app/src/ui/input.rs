@@ -75,6 +75,8 @@ pub struct TextInput {
     layout: Option<Layout>,
     scroll: Point<Pixels>,
     selecting: bool,
+    /// Sin borde ni fondo: los pone quien lo contiene.
+    bare: bool,
 }
 
 impl EventEmitter<Changed> for TextInput {}
@@ -92,7 +94,13 @@ impl TextInput {
             layout: None,
             scroll: Point::default(),
             selecting: false,
+            bare: false,
         }
+    }
+
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -631,12 +639,14 @@ impl Render for TextInput {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .px_2()
-            .py_1p5()
-            .rounded(px(RADIUS_BADGE))
-            .border_1()
-            .border_color(if focused { COLOR_ACCENT_CERENKOV } else { COLOR_BORDER_STRONG })
-            .bg(COLOR_SURFACE_VOID)
+            .when(!self.bare, |d| {
+                d.px_2()
+                    .py_1p5()
+                    .rounded(px(RADIUS_BADGE))
+                    .border_1()
+                    .border_color(if focused { COLOR_ACCENT_CERENKOV } else { COLOR_BORDER_STRONG })
+                    .bg(COLOR_SURFACE_VOID)
+            })
             .text_color(COLOR_TEXT_PRIMARY)
             .child(div().overflow_hidden().child(TextElement(cx.entity())))
     }

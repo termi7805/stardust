@@ -165,8 +165,25 @@ impl Root {
 
     fn notice(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let notice = self.model.read(cx).notice.clone()?;
-        let color = if notice.error { COLOR_SEMANTIC_FAULT } else { COLOR_SEMANTIC_VERIFIED };
         let model = self.model.clone();
+        let close =
+            dismiss("dismiss").on_click(move |_, _, cx| act(&model, cx, Model::dismiss_notice));
+        let card = if notice.error {
+            fault(&notice.text)
+        } else {
+            div()
+                .py_2()
+                .pl_3()
+                .pr_2()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(COLOR_BORDER_STRONG)
+                .child(glyph("check", 16., COLOR_SEMANTIC_VERIFIED))
+                .child(div().min_w_0().line_clamp(5).child(notice.text))
+        };
         Some(
             div()
                 .absolute()
@@ -179,22 +196,10 @@ impl Root {
                     div()
                         .occlude()
                         .max_w(px(640.))
-                        .px_3()
-                        .py_2()
-                        .flex()
-                        .items_center()
-                        .gap_2p5()
-                        .rounded(px(RADIUS_PANEL_CONTROL))
-                        .border_1()
-                        .border_color(fade(color, 0.6))
+                        .rounded(px(12.))
                         .bg(COLOR_SURFACE_ELEVATED)
                         .shadow_lg()
-                        .child(dot(color))
-                        .child(div().min_w_0().line_clamp(5).child(notice.text))
-                        .child(
-                            button("dismiss", "Cerrar", Look::Ghost, true)
-                                .on_click(move |_, _, cx| act(&model, cx, Model::dismiss_notice)),
-                        ),
+                        .child(card.child(close)),
                 ),
         )
     }
