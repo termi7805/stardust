@@ -10,7 +10,19 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-channel = "2"
+close_fds = "0.3"
 gpui = { version = "=0.3.0", default-features = false, features = ["x11", "wayland"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11", "wayland"] }
+jiff = "0.2"
+rustix = { version = "1", features = ["net", "pipe", "process"] }
+serde.workspace = true
 serde_json.workspace = true
 stardust-core.workspace = true
+unicode-segmentation = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true

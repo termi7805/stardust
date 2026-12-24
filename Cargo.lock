@@ -746,6 +746,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "close_fds"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc416f33de9d59e79e57560f450d21ff8393adcf1cdfc3e6d8fb93d5f88a2ed"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4664,10 +4674,17 @@ name = "stardust-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
+ "close_fds",
  "gpui",
  "gpui_platform",
+ "jiff",
+ "rustix",
+ "serde",
  "serde_json",
  "stardust-core",
+ "tempfile",
+ "unicode-segmentation",
 ]
 
 [[package]]
