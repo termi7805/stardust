@@ -37,8 +37,9 @@ pub fn branch(id: WorkflowId, name: &str) -> String {
     format!("stardust/wf-{}-{}", id.0, if slug.is_empty() { "job" } else { slug })
 }
 
+/// Sin escapar: GitHub no interpreta Markdown ni entidades en los títulos.
 pub fn title(wf: &Workflow) -> String {
-    inert(&visible_line(&wf.spec.name))
+    visible_line(&wf.spec.name)
 }
 
 pub fn body(wf: &Workflow, gate: &NodeId) -> String {
@@ -76,22 +77,28 @@ pub fn body(wf: &Workflow, gate: &NodeId) -> String {
     out
 }
 
-/// Texto de agentes sin efectos en GitHub: ni menciones, ni referencias que cierren issues, ni
-/// comentarios HTML ocultos a quien revise.
+/// Texto de agentes sin HTML oculto a quien revise ni entidades: GitHub las decodifica antes de
+/// buscar menciones y «fixes #1», así que `&commat;ana` avisaría a alguien. Las menciones y
+/// cierres escritos tal cual los desactiva `stardust_runtime::github`, el último en tocar el texto:
+/// un carácter invisible puesto aquí lo haría visible.
 fn inert(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
+    for (i, c) in text.char_indices() {
         match c {
             '<' => out.push_str("&lt;"),
-            '@' => out.push_str("@\u{200b}"),
-            '#' if chars.peek().is_some_and(char::is_ascii_digit) => out.push_str("#\u{200b}"),
-            // `fixes https://github.com/…/issues/5` también cierra.
-            '/' if out.ends_with("issues") || out.ends_with("pull") => out.push_str("/\u{200b}"),
+            '&' if starts_entity(&text[i + 1..]) => out.push_str("&amp;"),
             c => out.push(c),
         }
     }
     out
+}
+
+/// Lo que sigue a `&` forma una entidad. `&self` o `a && b` se quedan como están: dentro de código
+/// GitHub mostraría el escape.
+fn starts_entity(rest: &str) -> bool {
+    let name = rest.strip_prefix('#').unwrap_or(rest);
+    let end = name.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(name.len());
+    end > 0 && name[end..].starts_with(';')
 }
 
 #[cfg(test)]
@@ -108,12 +115,15 @@ mod tests {
     }
 
     #[test]
-    fn agent_text_has_no_side_effects_on_github() {
-        let text =
-            inert("fixes #12, cc @ana <!-- oculto --> closes https://github.com/a/b/issues/5");
-        for bad in ["#12", "@ana", "<!--", "issues/5"] {
-            assert!(!text.contains(bad), "{bad}");
+    fn agent_text_hides_nothing_and_has_no_entities() {
+        let text = inert("&#x40;ana &#64;ana &commat;ana fixes &num;5 <!-- oculto --> &amp;#64;");
+        assert_eq!(
+            text,
+            "&amp;#x40;ana &amp;#64;ana &amp;commat;ana fixes &amp;num;5 &lt;!-- oculto --> \
+             &amp;amp;#64;"
+        );
+        for same in ["## Título\n- a/b", "`&self`, a && b; &; &ñ; &#", "@ana"] {
+            assert_eq!(inert(same), same);
         }
-        assert_eq!(inert("## Título\n- a/b"), "## Título\n- a/b");
     }
 }

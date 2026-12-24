@@ -3,7 +3,8 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     future::Future,
-    path::PathBuf,
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -19,7 +20,7 @@ use stardust_core::{
 use stardust_runtime::{github::PullRequest, run::RunEvent};
 use tokio::{
     sync::mpsc,
-    task::spawn_local,
+    task::{spawn_blocking, spawn_local},
     time::{Instant, sleep_until, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
@@ -63,6 +64,8 @@ const MAX_TOOL_EVENTS: u32 = 500;
 const MAX_QUESTIONS: usize = 10;
 const MAX_QUESTION_BYTES: usize = 1000;
 const MAX_ISSUE_BYTES: usize = 24 * 1024;
+/// Lo detuvo una persona: no es una avería.
+const STOPPED: &str = "detenido por ti";
 pub const RECENT_EVENTS: usize = 200;
 /// JSON puede sextuplicar el tamaño al escapar controles: así un diff o un log siempre caben.
 const MAX_RAW_BYTES: usize = MAX_LINE_BYTES / 7;
@@ -105,6 +108,11 @@ pub enum Msg {
     Backends {
         result: Result<Vec<BackendInfo>>,
     },
+    /// Se ha borrado lo que tenía en disco un workflow descartado, salvo `left`.
+    Wiped {
+        workflow: WorkflowId,
+        left: Vec<String>,
+    },
 }
 
 struct Job {
@@ -144,6 +152,8 @@ pub struct Engine<B> {
     jobs: HashMap<Key, Job>,
     delivering: HashSet<WorkflowId>,
     pinning: HashSet<WorkflowId>,
+    /// Workflows que se están descartando y quién espera a que termine.
+    discarding: HashMap<WorkflowId, Vec<Responder>>,
     backends: Option<(Instant, Vec<BackendInfo>)>,
     backends_waiting: Vec<Responder>,
 
@@ -151,6 +161,7 @@ pub struct Engine<B> {
     /// Pendiente de avisar y de guardar, respectivamente.
     changed: HashSet<WorkflowId>,
     unsaved: HashSet<WorkflowId>,
+    unsaved_discards: Vec<WorkflowId>,
     unsaved_events: Vec<Event>,
     /// Hay un cambio de estado: planificar y guardar ya.
     urgent: bool,
@@ -173,7 +184,7 @@ impl<B: Backend> Engine<B> {
 
         let completed: Vec<_> = records
             .values()
-            .filter(|r| r.workflow.status() == WorkflowStatus::Completed)
+            .filter(|r| r.workflow.status() == WorkflowStatus::Completed && !r.discarding)
             .map(|r| r.workflow.id)
             .collect();
         for id in completed.iter().rev().skip(MAX_LOADED_COMPLETED) {
@@ -194,11 +205,13 @@ impl<B: Backend> Engine<B> {
             jobs: HashMap::new(),
             delivering: HashSet::new(),
             pinning: HashSet::new(),
+            discarding: HashMap::new(),
             backends: None,
             backends_waiting: vec![],
             subscribers: vec![],
             changed: HashSet::new(),
             unsaved: HashSet::new(),
+            unsaved_discards: vec![],
             unsaved_events: vec![],
             urgent: true,
             waiting_memory: false,
@@ -213,7 +226,12 @@ impl<B: Backend> Engine<B> {
         let ids: Vec<_> = engine.records.keys().copied().collect();
         for id in ids {
             engine.fail_running(id);
-            engine.clean_up(id);
+            if engine.records[&id].discarding {
+                engine.discarding.insert(id, vec![]);
+                engine.wipe(id);
+            } else {
+                engine.clean_up(id);
+            }
         }
         engine
     }
@@ -243,7 +261,7 @@ impl<B: Backend> Engine<B> {
         }
         self.settle();
         let limit = Instant::now() + SHUTDOWN_LIMIT;
-        while !self.jobs.is_empty() || !self.delivering.is_empty() {
+        while !(self.jobs.is_empty() && self.delivering.is_empty() && self.discarding.is_empty()) {
             match timeout_at(limit, rx.recv()).await {
                 Ok(Some(msg)) => self.handle(msg),
                 _ => {
@@ -307,6 +325,7 @@ impl<B: Backend> Engine<B> {
                 }
                 self.backends = result.ok().map(|b| (Instant::now(), b));
             }
+            Msg::Wiped { workflow, left } => self.discarded(workflow, &left),
         }
     }
 
@@ -335,6 +354,7 @@ impl<B: Backend> Engine<B> {
                 return self.read_log(respond, workflow, node, start, count);
             }
             Command::ReadDiff { workflow, node } => return self.read_diff(respond, workflow, node),
+            Command::Discard { workflow } => return self.discard(respond, workflow),
             Command::Backends => return self.list_backends(respond),
             Command::ReadIssue { repo, number } => return self.read_issue(respond, repo, number),
             Command::Answer { workflow, node, text } => self.answer(workflow, node, text),
@@ -438,6 +458,7 @@ impl<B: Backend> Engine<B> {
             node_bases: BTreeMap::new(),
             logs: BTreeMap::new(),
             asked: BTreeMap::new(),
+            discarding: false,
         };
         self.records.insert(id, record);
         self.event(Some(id), None, EventKind::Spawn, &format!("workflow creado: {name}"));
@@ -468,7 +489,7 @@ impl<B: Backend> Engine<B> {
         node: &NodeId,
         seen: &str,
     ) -> Result<Option<Shipment>> {
-        self.ensure_not_delivering(id)?;
+        self.ensure_free(id)?;
         let record = self.record(id)?;
         let wf = &mut record.workflow;
         let gate = wf.node(node)?;
@@ -531,7 +552,7 @@ impl<B: Backend> Engine<B> {
 
     fn reject(&mut self, id: WorkflowId, node: NodeId, reason: String) -> Result<()> {
         check_text(&reason)?;
-        self.ensure_not_delivering(id)?;
+        self.ensure_free(id)?;
         self.record(id)?.workflow.reject(&node, reason.clone(), now_ms())?;
         self.event(Some(id), Some(&node), EventKind::Gate, &format!("rechazado: {reason}"));
         self.touch(id);
@@ -565,7 +586,7 @@ impl<B: Backend> Engine<B> {
     }
 
     fn requeue(&mut self, id: WorkflowId, node: &NodeId) -> Result<()> {
-        self.ensure_not_delivering(id)?;
+        self.ensure_free(id)?;
         let record = self.record(id)?;
         // El motivo del rechazo se borra al reintentar: antes pasa a ser una instrucción. Un
         // gate fallido que conserva su commit lo rechazó una persona; si no, falló al prepararse.
@@ -601,7 +622,7 @@ impl<B: Backend> Engine<B> {
     }
 
     fn cancel(&mut self, id: WorkflowId) -> Result<()> {
-        self.ensure_not_delivering(id)?;
+        self.ensure_free(id)?;
         let wf = &mut self.record(id)?.workflow;
         // Lo que está listo pero sin hueco también se para; si no, arrancaría a continuación.
         let ready: Vec<_> =
@@ -609,24 +630,91 @@ impl<B: Backend> Engine<B> {
         for node in &ready {
             wf.start(node, now_ms())?;
         }
+        if !self.stop_nodes(id)? {
+            bail!("no hay nada en marcha en {id}");
+        }
+        Ok(())
+    }
+
+    /// Detiene los nodos en marcha. Devuelve si había alguno.
+    fn stop_nodes(&mut self, id: WorkflowId) -> Result<bool> {
+        let wf = &self.record(id)?.workflow;
         let running: Vec<_> = wf
             .nodes
             .iter()
             .filter(|n| n.status == NodeStatus::Running)
             .map(|n| (n.spec.id.clone(), n.attempt))
             .collect();
-        if running.is_empty() {
-            bail!("no hay nada en marcha en {id}");
-        }
-        for (node, attempt) in running {
-            self.record(id)?.workflow.fail(&node, attempt, "cancelado".into(), now_ms())?;
-            self.event(Some(id), Some(&node), EventKind::Cancelled, "cancelado");
-            if let Some(job) = self.jobs.get(&(id, node)) {
+        for (node, attempt) in &running {
+            self.record(id)?.workflow.fail(node, *attempt, STOPPED.into(), now_ms())?;
+            self.event(Some(id), Some(node), EventKind::Cancelled, STOPPED);
+            if let Some(job) = self.jobs.get(&(id, node.clone())) {
                 job.cancel.cancel();
             }
         }
         self.touch(id);
-        Ok(())
+        Ok(!running.is_empty())
+    }
+
+    /// Contesta cuando ya no queda nada: antes hay que esperar a que muera lo que esté en marcha.
+    fn discard(&mut self, respond: Responder, id: WorkflowId) {
+        if let Some(waiting) = self.discarding.get_mut(&id) {
+            return waiting.push(respond);
+        }
+        if let Err(e) = self.ensure_free(id).and_then(|()| self.stop_nodes(id)) {
+            return respond.send(Err(format!("{e:#}")));
+        }
+        self.records.get_mut(&id).expect("stop_nodes lo ha encontrado").discarding = true;
+        self.discarding.insert(id, vec![respond]);
+        if !self.has_jobs(id) {
+            self.wipe(id);
+        }
+    }
+
+    fn has_jobs(&self, id: WorkflowId) -> bool {
+        self.jobs.keys().any(|(wf, _)| *wf == id)
+    }
+
+    /// Borra lo que el workflow tiene en disco. Solo cuando no le queda ninguna tarea viva.
+    fn wipe(&self, id: WorkflowId) {
+        let wf = &self.records[&id].workflow;
+        let started = wf.nodes.iter().filter(|n| n.attempt > 0).map(|n| &n.spec.id).collect();
+        let owned = self.owned(wf, started);
+        let (root, logs) = (self.worktrees(id), self.logs());
+        let (backend, target) = (self.backend.clone(), target(wf));
+        let (tx, limit) = (self.tx.clone(), self.config.git_limit);
+        spawn_local(async move {
+            let work = async move {
+                let mut left = remove_branches(&*backend, &target, &owned, limit).await;
+                let files = move || remove_files(&root, &logs, &format!("wf{}-", id.0));
+                left.extend(spawn_blocking(files).await?);
+                Ok(left)
+            };
+            let left = guard(work).await.unwrap_or_else(|e| vec![format!("{e:#}")]);
+            let _ = tx.send(Msg::Wiped { workflow: id, left }).await;
+        });
+    }
+
+    /// Se olvida aunque quede algo sin borrar: el repositorio puede no existir ya.
+    fn discarded(&mut self, id: WorkflowId, left: &[String]) {
+        let Some(record) = self.records.remove(&id) else { return };
+        self.changed.remove(&id);
+        self.unsaved.remove(&id);
+        self.unsaved_discards.push(id);
+        let name = clip(&visible_line(&record.workflow.spec.name), 100);
+        // Sin workflow asociado: ya no existe, y el aviso debe verse igualmente.
+        if left.is_empty() {
+            self.event(None, None, EventKind::System, &format!("{id} descartado: {name}"));
+        } else {
+            let text = format!("{id} descartado, pero queda sin borrar: {}", left.join("; "));
+            eprintln!("stardustd: {text}");
+            self.event(None, None, EventKind::Fault, &text);
+        }
+        self.broadcast(|| ServerMessage::Discarded { workflow: id });
+        for respond in self.discarding.remove(&id).unwrap_or_default() {
+            respond.send(Ok(Reply::Done));
+        }
+        self.urgent = true;
     }
 
     fn directive(&mut self, id: WorkflowId, node: NodeId, text: String) -> Result<()> {
@@ -741,7 +829,8 @@ impl<B: Backend> Engine<B> {
             reserve_mb: self.config.reserve_mb,
             per_node_mb,
         };
-        for key in ready_nodes(self.records.values().map(|r| &r.workflow), capacity) {
+        let candidates = self.records.values().filter(|r| !r.discarding).map(|r| &r.workflow);
+        for key in ready_nodes(candidates, capacity) {
             // Un nodo cancelado que aún no ha muerto conserva el worktree que comparte su cadena.
             let path = self.worktree(&self.records[&key.0].workflow, &key.1);
             if self.jobs.contains_key(&key) || self.jobs.values().any(|job| job.path == path) {
@@ -757,7 +846,8 @@ impl<B: Backend> Engine<B> {
             let wf = &r.workflow;
             wf.nodes.iter().any(|n| n.spec.kind != NodeKind::Gate && wf.is_ready(&n.spec.id))
         };
-        self.waiting_memory = active < max_running && self.records.values().any(waiting);
+        self.waiting_memory =
+            active < max_running && self.records.values().filter(|r| !r.discarding).any(waiting);
     }
 
     fn is_current(&self, (id, node): &Key, attempt: u32) -> bool {
@@ -783,7 +873,7 @@ impl<B: Backend> Engine<B> {
 
     fn pinned(&mut self, id: WorkflowId, result: Result<String>) {
         self.pinning.remove(&id);
-        let Ok(record) = self.record(id) else { return };
+        let Some(record) = self.records.get_mut(&id).filter(|r| !r.discarding) else { return };
         let wf = &mut record.workflow;
         match result {
             Ok(head) => record.base = Some(head),
@@ -932,6 +1022,9 @@ impl<B: Backend> Engine<B> {
         self.jobs.remove(&key);
         // Aunque el resultado se descarte, ha quedado un hueco libre.
         self.urgent = true;
+        if self.discarding.contains_key(&key.0) && !self.has_jobs(key.0) {
+            self.wipe(key.0);
+        }
         if !self.is_current(&key, attempt) {
             return;
         }
@@ -1004,23 +1097,17 @@ impl<B: Backend> Engine<B> {
         }
         let gates: Vec<_> =
             wf.nodes.iter().filter(|n| wf.delivers_on_approve(&n.spec.id)).collect();
-        let mut shipped: Vec<&NodeId> = gates
+        let shipped = gates
             .iter()
             .flat_map(|g| prompt::ancestors(wf, &g.spec.id))
             .chain(gates.iter().copied())
             .map(|n| &n.spec.id)
             .collect();
-        shipped.sort_unstable();
-        shipped.dedup();
-        // Primero los dueños de un worktree: puede estar en la rama de cualquiera de su cadena, y
-        // git no borra una rama en uso.
-        shipped.sort_by_key(|n| chain_head(wf, n) != *n);
-        let doomed: Vec<_> =
-            shipped.into_iter().map(|n| (root.join(n.as_str()), branch(id, n))).collect();
+        let owned = self.owned(wf, shipped);
         let (backend, target) = (self.backend.clone(), target(wf));
         let limit = self.config.git_limit;
         spawn_local(async move {
-            for (path, branch) in doomed {
+            for (path, branch) in owned {
                 let work = backend.remove(&target, &path, &branch);
                 if let Err(e) = limited(limit, "eliminar el worktree", work).await {
                     eprintln!("stardustd: {}: {e:#}", path.display());
@@ -1031,13 +1118,28 @@ impl<B: Backend> Engine<B> {
         });
     }
 
+    /// Worktree y rama de cada nodo, en el orden en que se pueden borrar.
+    fn owned(&self, wf: &Workflow, mut nodes: Vec<&NodeId>) -> Vec<(PathBuf, String)> {
+        nodes.sort_unstable();
+        nodes.dedup();
+        // Primero los dueños de un worktree: puede estar en la rama de cualquiera de su cadena, y
+        // git no borra una rama en uso.
+        nodes.sort_by_key(|n| chain_head(wf, n) != *n);
+        let root = self.worktrees(wf.id);
+        nodes.into_iter().map(|n| (root.join(n.as_str()), branch(wf.id, n))).collect()
+    }
+
     // --- Estado, avisos y persistencia ---
 
     fn record(&mut self, id: WorkflowId) -> Result<&mut Record> {
         self.records.get_mut(&id).ok_or_else(|| anyhow!("no existe {id}"))
     }
 
-    fn ensure_not_delivering(&self, id: WorkflowId) -> Result<()> {
+    /// Ni entregándose ni descartándose.
+    fn ensure_free(&self, id: WorkflowId) -> Result<()> {
+        if self.discarding.contains_key(&id) {
+            bail!("{id} se está descartando");
+        }
         if self.delivering.contains(&id) {
             bail!("ya hay una entrega de {id} en curso");
         }
@@ -1119,9 +1221,11 @@ impl<B: Backend> Engine<B> {
             return;
         }
         let records = self.unsaved.iter().filter_map(|id| self.records.get(id));
-        match self.store.save(records, &self.unsaved_events, self.running) {
+        let discards = &self.unsaved_discards;
+        match self.store.save(records, discards, &self.unsaved_events, self.running) {
             Ok(()) => {
                 self.unsaved.clear();
+                self.unsaved_discards.clear();
                 self.unsaved_events.clear();
             }
             Err(e) => {
@@ -1167,6 +1271,49 @@ impl<B: Backend> Engine<B> {
         workflows.sort_by_key(|w| w.id);
         Reply::State { workflows, events, system: self.system() }
     }
+}
+
+/// Devuelve lo que no ha podido borrar. `limit` es para todo: con git colgado no se espera por
+/// cada rama.
+async fn remove_branches<B: Backend>(
+    backend: &B,
+    target: &Target,
+    owned: &[(PathBuf, String)],
+    limit: Duration,
+) -> Vec<String> {
+    let started = Instant::now();
+    let (mut kept, mut cause) = (vec![], None);
+    for (path, branch) in owned {
+        let rest = limit.saturating_sub(started.elapsed());
+        let work = backend.remove(target, path, branch);
+        if let Err(e) = limited(rest, "eliminar el worktree", work).await {
+            kept.push(branch.as_str());
+            cause.get_or_insert(e);
+        }
+    }
+    let describe = |e| format!("ramas {} en {}: {e:#}", kept.join(", "), target.repo.display());
+    cause.map(describe).into_iter().collect()
+}
+
+/// Borra los worktrees que git no haya podido quitar y los logs. Devuelve lo que queda.
+fn remove_files(root: &Path, logs: &Path, prefix: &str) -> Vec<String> {
+    let mut left = vec![];
+    let mut check = |path: &Path, result: io::Result<()>| match result {
+        Err(e) if e.kind() != ErrorKind::NotFound => left.push(format!("{}: {e}", path.display())),
+        _ => {}
+    };
+    check(root, fs::remove_dir_all(root));
+    match fs::read_dir(logs) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with(prefix) {
+                    check(&entry.path(), fs::remove_file(entry.path()));
+                }
+            }
+        }
+        Err(e) => check(logs, Err(e)),
+    }
+    left
 }
 
 async fn ship<B: Backend>(backend: &B, s: Shipment, git_limit: Duration) -> Result<String> {

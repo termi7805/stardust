@@ -68,6 +68,8 @@ struct Fake {
     delivery_error: Cell<bool>,
     slow_delivery: Cell<bool>,
     removed: RefCell<Vec<String>>,
+    repo_missing: Cell<bool>,
+    slow_removal: Cell<bool>,
     diffs: RefCell<Vec<(String, String)>>,
     logs: RefCell<HashMap<PathBuf, Vec<String>>>,
     huge_log: Cell<bool>,
@@ -250,6 +252,13 @@ impl Backend for Fake {
     }
 
     async fn remove(&self, _: &Target, path: &Path, branch: &str) -> Result<()> {
+        assert!(!self.busy.borrow().contains(path), "borra un worktree en uso");
+        if self.slow_removal.get() {
+            self.release.notified().await;
+        }
+        if self.repo_missing.get() {
+            bail!("no se puede abrir el repositorio");
+        }
         if path.exists() {
             fs::remove_dir_all(path)?;
         }
@@ -506,6 +515,19 @@ fn local(test: impl Future<Output = ()>) {
     LocalSet::new().block_on(&runtime, test);
 }
 
+const DISCARD: Command = Command::Discard { workflow: WF };
+
+/// Ficheros del daemon que mencionan el workflow 1.
+fn traces(d: &Daemon) -> Vec<String> {
+    let names = |dir: &str| {
+        let entries = fs::read_dir(d.dir.path().join("data").join(dir)).into_iter().flatten();
+        entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>()
+    };
+    let mut found = [names("worktrees"), names("logs")].concat();
+    found.retain(|n| n == "wf-1" || n.starts_with("wf1-"));
+    found
+}
+
 fn holding(node: &str) -> Fake {
     let fake = Fake::default();
     fake.hold.borrow_mut().insert(node.into());
@@ -637,7 +659,7 @@ fn cancel_stops_running_and_keeps_worktree() {
         c.until_node("work", NodeStatus::Running).await;
         c.call(Command::Cancel { workflow: WF }).await.unwrap();
         let wf = c.workflow().await;
-        assert_eq!(node(&wf, "work").error.as_deref(), Some("cancelado"));
+        assert_eq!(node(&wf, "work").error.as_deref(), Some("detenido por ti"));
         assert!(
             c.call(Command::Cancel { workflow: WF }).await.is_err(),
             "ya no hay nada en marcha"
@@ -1054,7 +1076,7 @@ fn cancelling_a_fix_stops_the_loop() {
         sleep(Duration::from_millis(100)).await;
         assert!(d.fake.runs().last().unwrap().ends_with("-f1"), "no repite la comprobación");
         let wf = c.workflow().await;
-        assert_eq!(node(&wf, "verify").error.as_deref(), Some("cancelado"));
+        assert_eq!(node(&wf, "verify").error.as_deref(), Some("detenido por ti"));
         assert_eq!(d.fake.commits.get(), 1, "no guarda la corrección a medias");
         d.fake.commands_fail.set(0);
         c.call(retry("verify")).await.unwrap();
@@ -1205,5 +1227,126 @@ fn unreadable_state_does_not_prevent_startup() {
             panic!()
         };
         assert_eq!(workflow, WorkflowId(3));
+    });
+}
+
+#[test]
+fn discard_waits_for_the_dying_and_forgets_everything() {
+    local(async {
+        let mut d = Daemon::new(Fake { stubborn: Cell::new(true), ..holding("work") }).await;
+        let (mut a, mut b) = (d.client().await, d.client().await);
+        a.create(d.spec()).await;
+        a.until("herramienta en curso", |wf| !node(wf, "work").steps.is_empty()).await;
+        b.workflow().await;
+        let logs = d.dir.path().join("data/logs");
+        fs::create_dir_all(&logs).unwrap();
+        for name in ["wf1-plan-1.log", "wf1-work-1-r1.log", "wf12-plan-1.log"] {
+            fs::write(logs.join(name), "x").unwrap();
+        }
+
+        a.send(7, DISCARD).await;
+        sleep(Duration::from_millis(50)).await;
+        assert!(d.fake.removed.borrow().is_empty(), "el agente aún no ha muerto");
+        let wf = b.workflow().await;
+        assert_eq!(node(&wf, "work").error.as_deref(), Some("detenido por ti"));
+        for command in [retry("work"), answer("work", "x"), Command::Cancel { workflow: WF }] {
+            assert!(b.call(command).await.is_err(), "ya no admite órdenes");
+        }
+        d.fake.release.notify_one();
+        assert!(matches!(a.reply().await, (7, Ok(Reply::Done))));
+
+        assert_eq!(traces(&d), Vec::<String>::new());
+        assert!(logs.join("wf12-plan-1.log").exists(), "los logs de otro no se tocan");
+        assert_eq!(
+            *d.fake.removed.borrow(),
+            ["stardust/wf-1/plan", "stardust/wf-1/work"],
+            "solo lo que llegó a empezar, y antes el dueño del worktree"
+        );
+        assert!(b.call(retry("work")).await.unwrap_err().contains("no existe"));
+        for c in [&a, &b] {
+            let gone = |m: &ServerMessage| matches!(m, ServerMessage::Discarded { workflow: WF });
+            assert!(c.seen.iter().any(gone), "se avisa a todos");
+        }
+        d.fake.hold.borrow_mut().clear();
+        d.restart().await;
+        let mut c = d.client().await;
+        let Ok(Reply::State { workflows, .. }) = c.call(Command::Subscribe).await else { panic!() };
+        assert!(workflows.is_empty());
+        let created = c.call(Command::Create { spec: d.spec() }).await;
+        let new = matches!(created, Ok(Reply::Created { workflow: WorkflowId(2) }));
+        assert!(new, "no reutiliza el número: {created:?}");
+    });
+}
+
+#[test]
+fn discard_does_not_interrupt_a_delivery_nor_undo_it() {
+    local(async {
+        let d = Daemon::new(Fake { slow_delivery: Cell::new(true), ..Fake::default() }).await;
+        let (mut a, mut b) = (d.client().await, d.client().await);
+        let commit = a.at_gate(&d).await;
+        a.send(7, approve(&commit)).await;
+        sleep(Duration::from_millis(50)).await;
+        assert!(b.call(DISCARD).await.unwrap_err().contains("entrega"));
+        d.fake.release.notify_one();
+        assert!(matches!(a.reply().await, (7, Ok(Reply::Done))));
+        b.call(DISCARD).await.unwrap();
+        assert_eq!(d.fake.merges.borrow().len(), 1);
+        assert_eq!(traces(&d), Vec::<String>::new());
+        assert!(b.call(DISCARD).await.unwrap_err().contains("no existe"));
+    });
+}
+
+#[test]
+fn discard_without_repository_says_what_is_left() {
+    local(async {
+        let d = Daemon::new(Fake { repo_missing: Cell::new(true), ..Fake::default() }).await;
+        let mut c = d.client().await;
+        c.at_gate(&d).await;
+        c.call(DISCARD).await.unwrap();
+        assert_eq!(traces(&d), Vec::<String>::new(), "lo del daemon se borra sin git");
+        let Ok(Reply::State { workflows, events, .. }) = c.call(Command::Subscribe).await else {
+            panic!()
+        };
+        assert!(workflows.is_empty());
+        let last = events.last().unwrap();
+        assert_eq!(last.kind, EventKind::Fault);
+        assert!(last.message.contains("stardust/wf-1/gate"), "{}", last.message);
+    });
+}
+
+/// El daemon muere mientras borra: al volver, termina.
+#[test]
+fn interrupted_discard_is_resumed() {
+    local(async {
+        let mut d = Daemon::new(Fake { slow_removal: Cell::new(true), ..Fake::default() }).await;
+        let mut c = d.client().await;
+        c.at_gate(&d).await;
+        c.send(7, DISCARD).await;
+        sleep(Duration::from_millis(50)).await;
+        let copy = d.dir.path().join("copia");
+        fs::create_dir(&copy).unwrap();
+        for file in ["stardust.db", "stardust.db-wal"] {
+            fs::copy(d.dir.path().join("data").join(file), copy.join(file)).unwrap();
+        }
+        d.stop.cancel();
+        d.fake.slow_removal.set(false);
+        d.fake.release.notify_one();
+        (&mut d.task).await.unwrap().unwrap();
+        assert!(matches!(c.reply().await, (7, Ok(Reply::Done))), "apagar espera a que termine");
+
+        fs::remove_dir_all(d.dir.path().join("data")).unwrap();
+        fs::rename(&copy, d.dir.path().join("data")).unwrap();
+        fs::create_dir_all(d.dir.path().join("data/worktrees/wf-1/plan")).unwrap();
+        (d.stop, d.task) = start(d.dir.path(), &d.fake);
+        let mut c = d.client().await;
+        for _ in 0..200 {
+            let state = c.call(Command::Subscribe).await;
+            let Ok(Reply::State { workflows, .. }) = state else { panic!() };
+            if workflows.is_empty() {
+                return assert_eq!(traces(&d), Vec::<String>::new());
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        panic!("no se reanuda");
     });
 }

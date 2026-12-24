@@ -99,15 +99,27 @@ impl RealBackend {
     }
 }
 
-/// Clave de bloqueo: varios worktrees de un mismo repositorio comparten sus refs.
+/// Clave de bloqueo: el directorio git común, como `git rev-parse --git-common-dir`. Lo comparten
+/// los subdirectorios de un repositorio y todos sus worktrees.
 fn shared_git_dir(repo: &Path) -> PathBuf {
-    let git = repo.join(".git");
-    let linked = fs::read_to_string(&git).ok().and_then(|text| {
-        let dir = repo.join(text.strip_prefix("gitdir:")?.trim());
-        let parent = dir.parent()?;
-        (parent.file_name()? == "worktrees").then(|| parent.parent()?.canonicalize().ok())?
+    let repo = repo.canonicalize().unwrap_or_else(|_| repo.into());
+    let git_dir = repo.ancestors().find_map(|dir| {
+        let git = dir.join(".git");
+        if git.is_dir() {
+            return Some(git);
+        }
+        if let Ok(link) = fs::read_to_string(&git) {
+            return Some(dir.join(link.strip_prefix("gitdir:")?.trim()));
+        }
+        // Repositorio sin checkout.
+        (dir.join("HEAD").is_file() && dir.join("objects").is_dir()).then(|| dir.into())
     });
-    linked.unwrap_or(git)
+    let Some(git_dir) = git_dir else { return repo };
+    let common = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => git_dir.join(common.trim()),
+        Err(_) => git_dir,
+    };
+    common.canonicalize().unwrap_or(common)
 }
 
 async fn open(target: &Target) -> Result<Repo> {
@@ -236,16 +248,25 @@ fn meminfo_is_parsed() {
 #[test]
 fn repositories_do_not_block_each_other() {
     let dir = tempfile::tempdir().unwrap();
-    let path = |p: &str| dir.path().canonicalize().unwrap().join(p);
-    fs::create_dir_all(path("a/.git/worktrees/w")).unwrap();
-    fs::create_dir_all(path("b/.git")).unwrap();
-    fs::create_dir(path("w")).unwrap();
-    fs::write(path("w/.git"), format!("gitdir: {}\n", path("a/.git/worktrees/w").display()))
-        .unwrap();
+    let path = |p: &str| dir.path().join(p);
+    // Sin lanzar git: su `fork` heredaría un instante los bloqueos de otras pruebas.
+    let linked = "a/.git/worktrees/w";
+    for sub in ["a/x/y", linked, "b/.git", "w/x", "bare/objects"] {
+        fs::create_dir_all(path(sub)).unwrap();
+    }
+    fs::write(path(linked).join("commondir"), "../..\n").unwrap();
+    fs::write(path("w/.git"), format!("gitdir: {}\n", path(linked).display())).unwrap();
+    fs::write(path("bare/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::os::unix::fs::symlink(path("a/x"), path("link")).unwrap();
     let backend = RealBackend::default();
     let lock = |p: &str| backend.lock(&Target { repo: path(p), base: "main".into() });
     let a = lock("a");
     let _hung = a.try_lock().unwrap();
-    assert!(lock("b").try_lock().is_ok());
-    assert!(lock("w").try_lock().is_err(), "un worktree enlazado comparte refs con el principal");
+    for same in ["a/x/y", "w", "w/x", "link"] {
+        assert!(lock(same).try_lock().is_err(), "{same} comparte refs con a");
+    }
+    for other in ["b", "bare", "no-existe"] {
+        assert!(lock(other).try_lock().is_ok(), "{other}");
+    }
+    assert_eq!(shared_git_dir(&path("bare")), path("bare").canonicalize().unwrap());
 }

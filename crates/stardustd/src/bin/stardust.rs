@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use stardust_core::{
-    AttentionKind, Backend, Delivery, Engine, Engines, Event, Job, Node, NodeId, NodeStatus,
-    Workflow, WorkflowId,
+    AttentionKind, Backend, Delivery, Engine, Engines, Event, EventKind, Job, Node, NodeId,
+    NodeKind, NodeStatus, Workflow, WorkflowId, WorkflowStatus,
     protocol::{self, Command, Reply, Request, ServerMessage},
 };
 use stardustd::{
@@ -38,7 +38,8 @@ Uso: stardust <orden>
   approve WF NODO [--yes]            revisa y aprueba (si es la salida, entrega)
   reject WF NODO MOTIVO
   retry WF NODO
-  cancel WF
+  cancel WF                          detiene lo que esté en marcha; se puede reintentar
+  discard WF [--yes]                 olvida el workflow y borra su trabajo sin entregar
   log WF NODO
   diff WF NODO
   backends                           herramientas de agente disponibles
@@ -75,6 +76,10 @@ async fn run(args: &[&str]) -> Result<()> {
         ["approve", wf, node] => return approve(workflow(wf)?, node_id(node)?, false).await,
         ["approve", wf, node, "--yes"] | ["approve", "--yes", wf, node] => {
             return approve(workflow(wf)?, node_id(node)?, true).await;
+        }
+        ["discard", wf] => return discard(workflow(wf)?, false).await,
+        ["discard", wf, "--yes"] | ["discard", "--yes", wf] => {
+            return discard(workflow(wf)?, true).await;
         }
         ["new", file] => {
             let json = std::fs::read(file).with_context(|| format!("no se puede leer {file}"))?;
@@ -318,7 +323,7 @@ async fn list() -> Result<()> {
     );
     out += &attention(&workflows);
     for wf in &workflows {
-        out += &format!("\n{} {:?}  {}\n", wf.id, wf.status(), visible_line(&wf.spec.name));
+        out += &format!("\n{} {}  {}\n", wf.id, workflow_label(wf), visible_line(&wf.spec.name));
         if let Some(what) = &wf.delivered {
             out += &format!("  entregado: {}\n", visible_line(what));
         }
@@ -363,8 +368,52 @@ fn attention(workflows: &[Workflow]) -> String {
     out
 }
 
+// Los mismos nombres que la ventana.
+
+fn workflow_label(wf: &Workflow) -> &'static str {
+    match wf.status() {
+        WorkflowStatus::Queued => "Pendiente",
+        WorkflowStatus::Running => "En marcha",
+        WorkflowStatus::Checkpoint => "Por revisar",
+        WorkflowStatus::Completed => "Terminado",
+        WorkflowStatus::Fault => {
+            let asks = wf.attention().is_some_and(|a| a.kind == AttentionKind::Decide);
+            if asks { "Pregunta" } else { "Fallido" }
+        }
+    }
+}
+
+fn node_label(n: &Node) -> &'static str {
+    match n.status {
+        NodeStatus::Queued => "Pendiente",
+        NodeStatus::Running => "En marcha",
+        NodeStatus::Checkpoint => "Por revisar",
+        NodeStatus::Verified => "Hecha",
+        NodeStatus::Failed if !n.questions.is_empty() => "Pregunta",
+        // Llegó a tener algo que revisar: lo rechazó una persona.
+        NodeStatus::Failed if n.spec.kind == NodeKind::Gate && n.commit.is_some() => "Rechazada",
+        NodeStatus::Failed => "Fallida",
+    }
+}
+
+fn event_label(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::Spawn => "creado",
+        EventKind::Started => "inicio",
+        EventKind::Tool => "acción",
+        EventKind::Handoff => "relevo",
+        EventKind::Gate => "revisión",
+        EventKind::Merged => "entregado",
+        EventKind::Fault => "fallo",
+        EventKind::Retry => "reintento",
+        EventKind::Directive => "instrucción",
+        EventKind::Cancelled => "cancelado",
+        EventKind::System => "sistema",
+    }
+}
+
 fn describe(n: &Node) -> String {
-    let mut line = format!("  {:<14} {:<10}", n.spec.id.as_str(), format!("{:?}", n.status));
+    let mut line = format!("  {:<14} {:<11}", n.spec.id.as_str(), node_label(n));
     if n.commit.is_some() {
         line += &format!(" {} fich. +{} -{}", n.diff.files, n.diff.added, n.diff.removed);
     }
@@ -380,7 +429,12 @@ fn describe(n: &Node) -> String {
 fn show_event(e: &Event) -> String {
     let wf = e.workflow.map_or(String::new(), |w| w.to_string());
     let node = e.node.as_ref().map_or("", NodeId::as_str);
-    format!("{:>6} {wf:<6} {node:<14} {:?}: {}\n", e.seq, e.kind, visible_line(&e.message))
+    format!(
+        "{:>6} {wf:<6} {node:<14} {}: {}\n",
+        e.seq,
+        event_label(e.kind),
+        visible_line(&e.message)
+    )
 }
 
 async fn events() -> Result<()> {
@@ -460,14 +514,54 @@ async fn approve(id: WorkflowId, node: NodeId, yes: bool) -> Result<()> {
         };
     }
     print(&out)?;
-    if !yes {
-        print("¿Aprobar? [s/N] ")?;
-        let mut answer = String::new();
-        io::stdin().lock().read_line(&mut answer)?;
-        ensure!(matches!(answer.trim(), "s" | "S" | "si" | "sí"), "no se ha aprobado");
-    }
+    ensure!(yes || confirm("¿Aprobar?")?, "no se ha aprobado");
     client.request(Command::Approve { workflow: id, node, commit }).await?;
     print("aprobado\n")
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    print(&format!("{question} [s/N] "))?;
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "s" | "S" | "si" | "sí"))
+}
+
+async fn discard(id: WorkflowId, yes: bool) -> Result<()> {
+    let mut client = Client::connect().await?;
+    let (workflows, ..) = client.state().await?;
+    let wf = workflows.iter().find(|w| w.id == id).with_context(|| format!("no existe {id}"))?;
+    print(&discard_summary(wf))?;
+    ensure!(yes || confirm("¿Descartar?")?, "no se ha descartado");
+    client.request(Command::Discard { workflow: id }).await?;
+    print("descartado\n")
+}
+
+/// Lo que se pierde al descartar.
+fn discard_summary(wf: &Workflow) -> String {
+    let id = wf.id;
+    let mut out = format!("{id} {}\n", visible_line(&wf.spec.name));
+    let running: Vec<_> = wf
+        .nodes
+        .iter()
+        .filter(|n| n.status == NodeStatus::Running)
+        .map(|n| n.spec.id.as_str())
+        .collect();
+    if !running.is_empty() {
+        out += &format!("Se detiene lo que está en marcha: {}.\n", running.join(", "));
+    }
+    out += &format!(
+        "Se borran para siempre sus worktrees, sus ramas locales stardust/wf-{}/*, sus logs y su \
+         ficha.\n",
+        id.0
+    );
+    match &wf.delivered {
+        Some(what) => out += &format!("Lo ya entregado no se toca: {}\n", visible_line(what)),
+        None if wf.nodes.iter().any(|n| n.commit.is_some()) => {
+            out += "Su trabajo no se ha entregado: se pierde.\n";
+        }
+        None => {}
+    }
+    out
 }
 
 /// Ficheros de un diff, con lo que no se aprecia al leer sus líneas. Dentro de un fichero cada
@@ -581,6 +675,33 @@ mod tests {
         assert!(at("WF-03 decidir") < at("WF-02 reparar") && at("stardust answer WF-03") > 0);
         assert!(!text.contains("WF-01") && !text.contains('\x1b') && !text.contains("más"));
         assert_eq!(attention(&[]), "");
+    }
+
+    #[test]
+    fn discarding_says_what_is_lost() {
+        let spec = Job {
+            name: "Uno".into(),
+            repo: "/".into(),
+            base_branch: "main".into(),
+            task: "t".into(),
+            setup: String::new(),
+            check: "true".into(),
+            engines: Engines::recommended(),
+            delivery: Delivery::Merge,
+        };
+        let mut wf = Workflow::new(WorkflowId(3), spec.spec(), 0).unwrap();
+        assert!(!discard_summary(&wf).contains("se pierde"), "aún no hay trabajo");
+        let node = node_id("contexto").unwrap();
+        wf.start(&node, 1).unwrap();
+        assert_eq!((workflow_label(&wf), node_label(&wf.nodes[0])), ("En marcha", "En marcha"));
+        wf.node_mut(&node).unwrap().commit = Some("c".into());
+        let text = discard_summary(&wf);
+        for part in ["en marcha: contexto", "stardust/wf-3/*", "no se ha entregado"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        wf.delivered = Some("abc\x1b".into());
+        let text = discard_summary(&wf);
+        assert!(text.contains("no se toca: abc") && !text.contains('\x1b'));
     }
 
     #[test]
