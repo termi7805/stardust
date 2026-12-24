@@ -55,6 +55,11 @@ pub enum Command {
     Cancel {
         workflow: WorkflowId,
     },
+    /// Olvida el workflow: detiene lo que esté en marcha y borra sus worktrees, ramas y logs. Lo ya
+    /// entregado no se toca.
+    Discard {
+        workflow: WorkflowId,
+    },
     /// En pausa no se lanzan nodos nuevos; los que están en marcha continúan.
     SetRunning {
         running: bool,
@@ -154,6 +159,10 @@ pub enum ServerMessage {
     /// Estado completo del workflow tras un cambio. Se agrupan cambios muy seguidos.
     Workflow {
         workflow: Workflow,
+    },
+    /// El workflow se ha descartado y ya no existe.
+    Discarded {
+        workflow: WorkflowId,
     },
     Event {
         event: Event,
