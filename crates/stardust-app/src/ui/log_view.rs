@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use gpui::{
     Context, Entity, ListHorizontalSizingBehavior, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    prelude::*, uniform_list,
 };
 
 use super::{act, watch, widgets::*};
@@ -68,7 +68,7 @@ impl Render for LogView {
                         let line = log.line(ix as u64).cloned();
                         div()
                             .h(ROW)
-                            .px_3()
+                            .px_5()
                             .flex()
                             .gap_3()
                             .whitespace_nowrap()
@@ -88,8 +88,9 @@ impl Render for LogView {
         );
         div()
             .size_full()
-            .pt(px(4.))
+            .py_2()
             .font_family(mono())
+            .text_size(SMALL)
             .text_color(COLOR_TEXT_MUTED)
             .on_scroll(cx.listener(|this, _, _, _| {
                 // Un salto al final aún sin pintar desharía lo que se acaba de desplazar.

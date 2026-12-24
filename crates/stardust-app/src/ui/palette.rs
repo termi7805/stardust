@@ -19,7 +19,7 @@ use crate::{
     theme::*,
 };
 
-const ITEM_H: f32 = 32.;
+const ITEM_H: f32 = 36.;
 
 /// Ya se ha elegido algo. Lleva la acción que debe lanzar la ventana, si no es del modelo.
 pub struct Picked(pub Option<Box<dyn Action>>);
@@ -35,6 +35,8 @@ enum Target {
 struct Item {
     label: String,
     hint: &'static str,
+    /// Las acciones llevan icono; lo demás, un punto con su estado.
+    icon: Option<&'static str>,
     color: gpui::Rgba,
     target: Target,
 }
@@ -53,7 +55,8 @@ impl EventEmitter<Picked> for Palette {}
 
 impl Palette {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| TextInput::new("Buscar una sesión, un job o una acción…", 1, cx));
+        let query =
+            cx.new(|cx| TextInput::new("Buscar una sesión, un job o una acción…", 1, cx).bare());
         window.focus(&query.focus_handle(cx), cx);
         cx.subscribe(&query, |this, _, _: &Changed, cx| this.filter(cx)).detach();
         let items = items(model.read(cx));
@@ -96,40 +99,44 @@ impl Palette {
 }
 
 fn items(model: &Model) -> Vec<Item> {
-    let action = |label: &str, hint, action: Box<dyn Action>| Item {
+    let action = |icon, label: &str, hint, action: Box<dyn Action>| Item {
         label: label.into(),
         hint,
-        color: COLOR_ACCENT_STARLIGHT,
+        icon: Some(icon),
+        color: COLOR_TEXT_MUTED,
         target: Target::Action(action),
     };
     let running = model.system.is_some_and(|s| s.running);
     let mut items = vec![
-        action("Nueva sesión", "Ctrl N", Box::new(NewSession)),
-        action("Ir a Inicio", "Ctrl H", Box::new(ShowHome)),
-        action("Ir a Trabajo", "Ctrl T", Box::new(ShowWork)),
-        action("Mostrar u ocultar los eventos", "Ctrl J", Box::new(ToggleEvents)),
+        action("plus", "Nueva sesión", "Ctrl N", Box::new(NewSession)),
+        action("home", "Ir a Inicio", "Ctrl H", Box::new(ShowHome)),
+        action("work", "Ir a Trabajo", "Ctrl T", Box::new(ShowWork)),
+        action("activity", "Mostrar u ocultar los eventos", "Ctrl J", Box::new(ToggleEvents)),
     ];
     if model.active.is_some() {
-        items.push(action("Ver el grafo del job", "Ctrl G", Box::new(ShowGraph)));
+        items.push(action("graph", "Ver el grafo del job", "Ctrl G", Box::new(ShowGraph)));
     }
     if model.online() {
         let label = if running { "Poner en pausa" } else { "Reanudar" };
         items.push(Item {
             label: label.into(),
             hint: "",
-            color: COLOR_ACCENT_STARLIGHT,
+            icon: Some(if running { "pause" } else { "play" }),
+            color: COLOR_TEXT_MUTED,
             target: Target::ToggleRunning,
         });
     }
     items.extend(model.sessions.iter().map(|s| Item {
         label: s.title.clone(),
-        hint: "sesión",
+        hint: "Sesión",
+        icon: None,
         color: session_look(s).1,
         target: Target::Session(s.id),
     }));
     items.extend(model.workflows.iter().map(|w| Item {
         label: w.spec.name.clone(),
-        hint: "job",
+        hint: "Job",
+        icon: None,
         color: workflow_color(w),
         target: Target::Workflow(w.id),
     }));
@@ -137,6 +144,7 @@ fn items(model: &Model) -> Vec<Item> {
         w.nodes.iter().map(|n| Item {
             label: format!("{} › {}", w.spec.name, n.spec.name),
             hint: node_label(n),
+            icon: None,
             color: node_color(n),
             target: Target::Node((w.id, n.spec.id.clone())),
         })
@@ -160,42 +168,46 @@ impl Render for Palette {
                             .px_3()
                             .flex()
                             .items_center()
-                            .gap_2p5()
-                            .rounded(px(RADIUS_BADGE))
+                            .gap_3()
+                            .rounded(px(RADIUS_PANEL_CONTROL))
                             .cursor_pointer()
-                            .when(ix == this.selected, |d| d.bg(COLOR_SURFACE_HOVER))
-                            .hover(|s| s.bg(COLOR_SURFACE_ELEVATED))
+                            .when(ix == this.selected, |d| d.bg(veil(0.09)))
+                            .when(ix != this.selected, |d| d.hover(|s| s.bg(veil(0.05))))
                             .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, cx)))
-                            .child(dot(item.color))
+                            .child(div().w(px(16.)).flex_none().flex().justify_center().child(
+                                match item.icon {
+                                    Some(name) => glyph(name, 16., item.color).into_any_element(),
+                                    None => dot(item.color).into_any_element(),
+                                },
+                            ))
                             .child(div().flex_1().min_w_0().truncate().child(item.label.clone()))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_family(mono())
-                                    .text_color(COLOR_TEXT_MUTED)
-                                    .child(item.hint),
-                            )
+                            .child(keys(item.hint))
                     })
                     .collect()
             }),
         );
         let height = (self.matches.len().clamp(1, 10) as f32) * ITEM_H;
-        div()
+        floating()
             .key_context("Palette")
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.pick(this.selected, cx)))
-            .w(px(600.))
+            .w(px(620.))
             .p_2()
             .flex()
             .flex_col()
             .gap_2()
-            .rounded(px(RADIUS_MATRIX_CARD))
-            .border_1()
-            .border_color(COLOR_BORDER_STRONG)
-            .bg(COLOR_SURFACE_PANEL)
-            .shadow_xl()
-            .child(self.query.clone())
+            .child(
+                div()
+                    .h(px(44.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_size(px(15.))
+                    .child(glyph("search", 17., COLOR_TEXT_MUTED))
+                    .child(self.query.clone()),
+            )
             .child(div().h(px(height)).map(|d| {
                 if self.matches.is_empty() {
                     d.child(placeholder("Nada coincide."))
@@ -205,8 +217,10 @@ impl Render for Palette {
             }))
             .child(
                 div()
-                    .px_2()
-                    .text_color(COLOR_TEXT_MUTED)
+                    .px_3()
+                    .py_1()
+                    .text_size(SMALL)
+                    .text_color(COLOR_SYNTAX_COMMENT)
                     .child("↑ ↓ para moverte · Intro para elegir · Esc para cerrar"),
             )
     }

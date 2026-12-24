@@ -11,8 +11,14 @@ use crate::theme::*;
 pub enum Look {
     /// Acción principal, con ese color de fondo.
     Solid(Rgba),
-    Outline,
+    /// Acción secundaria: un velo claro que vale sobre cualquier superficie.
+    Soft,
     Ghost,
+}
+
+/// Velo para lo que se puede pulsar: aclara cualquier superficie sin cambiarle el tono.
+pub fn veil(alpha: f32) -> Rgba {
+    Rgba { a: alpha, ..COLOR_BORDER_STRONG }
 }
 
 /// Botón accesible con teclado. Desactivado se atenúa; quien lo usa decide no actuar.
@@ -26,57 +32,85 @@ pub fn button(
     let base = div()
         .id(id)
         .flex_none()
-        .h(px(26.))
-        .px_2p5()
+        .h(px(30.))
+        .px_3()
         .flex()
         .items_center()
         .justify_center()
         .gap_1p5()
-        .rounded(px(RADIUS_BADGE))
+        .rounded(px(RADIUS_PANEL_CONTROL))
+        // Transparente hasta que se enfoca: así el foco no mueve nada.
         .border_1()
+        .border_color(gpui::transparent_black())
+        .text_size(TEXT)
+        .line_height(LINE)
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .aria_label(label.clone())
         .when(!label.is_empty(), |b| b.child(label));
     let base = match look {
         Look::Solid(color) => base
             .bg(color)
-            .border_color(color)
             .text_color(COLOR_TEXT_ON_ACCENT)
             .font_weight(FontWeight::SEMIBOLD)
-            .when(enabled, |b| b.hover(|s| s.opacity(0.88))),
-        Look::Outline => base
-            .border_color(COLOR_BORDER_STRONG)
+            .when(enabled, |b| b.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.78))),
+        Look::Soft => base
+            .bg(veil(0.07))
             .text_color(COLOR_TEXT_PRIMARY)
-            .when(enabled, |b| b.hover(|s| s.bg(COLOR_SURFACE_HOVER))),
-        Look::Ghost => base
-            .border_color(gpui::transparent_black())
-            .text_color(COLOR_TEXT_MUTED)
-            .when(enabled, |b| b.hover(|s| s.bg(COLOR_SURFACE_HOVER))),
+            .when(enabled, |b| b.hover(|s| s.bg(veil(0.16))).active(|s| s.bg(veil(0.2)))),
+        Look::Ghost => base.text_color(COLOR_TEXT_MUTED).when(enabled, |b| {
+            b.hover(|s| s.bg(veil(0.1)).text_color(COLOR_TEXT_PRIMARY)).active(|s| s.bg(veil(0.11)))
+        }),
     };
     if enabled {
-        base.cursor_pointer().tab_index(0).focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
+        // El azul del foco no se vería sobre un botón de ese color.
+        let ring = match look {
+            Look::Solid(_) => COLOR_ACCENT_STARLIGHT,
+            _ => COLOR_ACCENT_CERENKOV,
+        };
+        base.cursor_pointer().tab_index(0).focus_visible(move |s| s.border_color(ring))
     } else {
         base.opacity(0.45)
     }
+}
+
+/// Botón que solo enseña un icono; `label` lo dice en voz alta.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: &'static str,
+    look: Look,
+    enabled: bool,
+) -> Stateful<Div> {
+    let color = match look {
+        Look::Solid(_) => COLOR_TEXT_ON_ACCENT,
+        Look::Soft => COLOR_TEXT_PRIMARY,
+        Look::Ghost => COLOR_TEXT_MUTED,
+    };
+    button(id, "", look, enabled).aria_label(label).w(px(30.)).px_0().child(glyph(name, 16., color))
 }
 
 pub fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(name).flex_none().size(px(size)).text_color(color)
 }
 
-/// Aviso de un fallo: la primera línea lo dice y el resto lo detalla.
-pub fn fault(text: &str) -> Div {
-    let (title, detail) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
-    let detail = detail.trim();
-    let sign = div()
+/// Icono dentro de un recuadro teñido de su color.
+pub fn sign(name: &'static str, color: Rgba) -> Div {
+    div()
         .flex_none()
         .size(px(32.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(10.))
-        .bg(fade(COLOR_SEMANTIC_FAULT, 0.16))
-        .child(glyph("alert", 17., COLOR_SEMANTIC_FAULT));
+        .rounded(px(RADIUS_PANEL_CONTROL))
+        .bg(fade(color, 0.14))
+        .child(glyph(name, 17., color))
+}
+
+/// Aviso de un fallo: la primera línea lo dice y el resto lo detalla.
+pub fn fault(text: &str) -> Div {
+    let (title, detail) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+    let detail = detail.trim();
     let body = div()
         .flex_1()
         .min_w_0()
@@ -94,34 +128,28 @@ pub fn fault(text: &str) -> Div {
         .flex()
         .items_start()
         .gap_3()
-        .rounded(px(12.))
+        .rounded(px(RADIUS_NODE_CARD))
         .border_1()
-        .border_color(fade(COLOR_SEMANTIC_FAULT, 0.28))
-        .bg(fade(COLOR_SEMANTIC_FAULT, 0.06))
-        .child(sign)
+        .border_color(fade(COLOR_SEMANTIC_FAULT, 0.18))
+        .bg(fade(COLOR_SEMANTIC_FAULT, 0.07))
+        .child(sign("alert", COLOR_SEMANTIC_FAULT))
         .child(body)
 }
 
 /// Aspa para quitar un aviso.
 pub fn dismiss(id: &'static str) -> Stateful<Div> {
-    button(id, "", Look::Ghost, true).aria_label("Cerrar").px_1().child(glyph(
-        "close",
-        14.,
-        COLOR_TEXT_MUTED,
-    ))
+    icon_button(id, "close", "Cerrar", Look::Ghost, true)
 }
 
-/// Etiqueta con borde del color indicado.
+/// Etiqueta teñida del color indicado.
 pub fn badge(label: impl Into<SharedString>, color: Rgba) -> Div {
     div()
         .flex_none()
-        .px_1p5()
-        .rounded(px(RADIUS_BADGE))
-        .border_1()
-        .border_color(fade(color, 0.45))
-        .bg(fade(color, 0.08))
+        .px_2()
+        .rounded_full()
+        .bg(fade(color, 0.14))
         .text_color(color)
-        .font_family(mono())
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .child(label.into())
 }
@@ -130,13 +158,23 @@ pub fn dot(color: Rgba) -> Div {
     div().flex_none().size(px(7.)).rounded_full().bg(color)
 }
 
+/// Atajo de teclado.
+pub fn keys(keys: &'static str) -> Div {
+    div()
+        .flex_none()
+        .text_size(SMALL)
+        .font_weight(FontWeight::NORMAL)
+        .text_color(COLOR_SYNTAX_COMMENT)
+        .child(keys)
+}
+
 pub fn icon(role: Role, color: Rgba, size: f32) -> impl IntoElement {
     svg().path(role_icon(role)).size(px(size)).flex_none().text_color(color)
 }
 
 /// Título de sección.
 pub fn heading(label: impl Into<SharedString>) -> Div {
-    div().font_weight(FontWeight::SEMIBOLD).text_color(COLOR_TEXT_MUTED).child(label.into())
+    div().font_weight(FontWeight::MEDIUM).text_color(COLOR_TEXT_MUTED).child(label.into())
 }
 
 /// Mensaje centrado para vistas sin contenido.
@@ -147,8 +185,49 @@ pub fn placeholder(text: impl Into<SharedString>) -> Div {
         .flex()
         .items_center()
         .justify_center()
+        .font_family(sans())
+        .text_size(TEXT)
         .text_color(COLOR_TEXT_MUTED)
         .child(text.into())
+}
+
+/// Tarjeta: se separa del fondo por su superficie; el borde solo la perfila.
+pub fn card() -> Div {
+    div()
+        .rounded(px(RADIUS_NODE_CARD))
+        .border_1()
+        .border_color(COLOR_BORDER_SUBTLE)
+        .bg(COLOR_SURFACE_PANEL)
+}
+
+/// Lo que flota sobre lo demás: menús, avisos y la paleta.
+pub fn floating() -> Div {
+    div()
+        .rounded(px(RADIUS_MATRIX_CARD))
+        .border_1()
+        .border_color(COLOR_BORDER_STRONG)
+        .bg(COLOR_SURFACE_ELEVATED)
+        .shadow_xl()
+}
+
+/// Fila que se puede elegir, en un menú o en la barra lateral.
+pub fn row(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .h(px(32.))
+        .flex_none()
+        .px_2p5()
+        .flex()
+        .items_center()
+        .gap_2p5()
+        .rounded(px(RADIUS_BADGE))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
+        .when(active, |d| d.bg(veil(0.11)))
+        .when(!active, |d| d.hover(|s| s.bg(veil(0.05))))
+        .cursor_pointer()
 }
 
 /// Cable Bézier entre dos puertos, en coordenadas relativas a `bounds`.
@@ -183,17 +262,12 @@ pub fn muted() -> Div {
 }
 
 /// Caja para contenido que viene de fuera: errores, resúmenes, órdenes.
-pub fn boxed(border: Rgba) -> Div {
-    div()
-        .p_2p5()
-        .rounded(px(RADIUS_PANEL_CONTROL))
-        .border_1()
-        .border_color(border)
-        .bg(COLOR_SURFACE_VOID)
+pub fn boxed() -> Div {
+    div().p_3().rounded(px(RADIUS_PANEL_CONTROL)).bg(COLOR_SURFACE_PANEL)
 }
 
 /// Pestaña de una fila.
 pub fn tab(id: &'static str, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
     button(id, label, Look::Ghost, true)
-        .when(active, |b| b.bg(COLOR_SURFACE_ELEVATED).text_color(COLOR_TEXT_PRIMARY))
+        .when(active, |b| b.bg(veil(0.11)).text_color(COLOR_TEXT_PRIMARY))
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use stardust_core::{EdgeSpec, NodeId};
 
 pub const NODE_W: f32 = crate::theme::LAYOUT_WORKFLOW_NODE_WIDTH_PX;
-pub const NODE_H: f32 = 112.;
+pub const NODE_H: f32 = 132.;
 pub const GAP_X: f32 = 68.;
 const GAP_Y: f32 = 32.;
 const MARGIN: f32 = 24.;

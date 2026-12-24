@@ -3,15 +3,15 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, Focusable, FontWeight, Stateful, Window, deferred,
-    div, prelude::*, px, svg,
+    AnyElement, Context, Div, ElementId, Entity, Focusable, FontWeight, Stateful, Window, anchored,
+    deferred, div, prelude::*, px, svg,
 };
 use stardust_core::{Backend, Engine};
 
 use super::{
     Confirm, Dismiss, act,
     input::TextInput,
-    session::{Send, composer},
+    session::{Send, TEXT_W, composer},
     watch,
     widgets::*,
 };
@@ -111,7 +111,8 @@ impl SessionStart {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        // El fallo de un menú se lee dentro de él.
+        (self.menu, self.error) = (None, None);
         self.focus(window, cx);
         cx.notify();
     }
@@ -208,32 +209,42 @@ impl SessionStart {
     fn repositories(&self, cx: &mut Context<Self>) -> Div {
         let rows = self.recent.iter().enumerate().map(|(ix, path)| {
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            let note = div().flex_1().min_w_0().truncate().text_size(TEXT);
+            let note = div().flex_1().min_w_0().truncate().text_size(SMALL);
             let chosen = self.repo == *path;
             let path = path.clone();
-            option(("repo", ix), true)
-                .child(glyph("folder", 15., COLOR_TEXT_MUTED))
+            option(("repo", ix), false, true)
+                .child(glyph("folder", 16., COLOR_TEXT_MUTED))
                 .child(div().flex_none().child(name.to_owned()))
                 .child(note.text_color(COLOR_SYNTAX_COMMENT).child(folder.to_owned()))
-                .when(chosen, |d| d.child(glyph("check", 15., COLOR_ACCENT_CERENKOV)))
+                .when(chosen, |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.choose_repo(path.clone(), window, cx)
                 }))
         });
         let rows = rows.collect::<Vec<_>>();
-        let other = div().px_1().pt_1p5().pb_0p5().child(self.path.clone());
-        menu(400.).p_1().flex().flex_col().gap_0p5().children(rows).child(other)
+        let error = self.error.clone().map(|e| {
+            div()
+                .px_1()
+                .pt_1p5()
+                .pb_0p5()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(COLOR_SEMANTIC_FAULT)
+                .child(glyph("alert", 15., COLOR_SEMANTIC_FAULT))
+                .child(div().flex_1().min_w_0().child(e))
+        });
+        let other = div().pt_1p5().child(self.path.clone()).children(error);
+        menu(420.).p_1p5().flex().flex_col().gap_0p5().children(rows).child(other)
     }
 
     /// A la izquierda los agentes; a la derecha, los modelos del que se mira o lo que le falta.
     fn agents(&self, cx: &mut Context<Self>) -> Div {
         let agents = Backend::ALL.map(|backend| {
             let ready = self.problem(backend, cx).is_none();
-            let color = if ready { COLOR_SEMANTIC_VERIFIED } else { COLOR_BORDER_STRONG };
-            option(backend.label(), ready)
-                .when(self.shown == backend, |d| d.bg(COLOR_SURFACE_HOVER))
-                .child(dot(color))
+            option(backend.label(), self.shown == backend, ready)
                 .child(div().flex_1().child(backend.label()))
+                .when(!ready, |d| d.child(glyph("alert", 15., COLOR_SYNTAX_COMMENT)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.shown = backend;
                     cx.notify();
@@ -241,33 +252,34 @@ impl SessionStart {
         });
         let right = match self.problem(self.shown, cx) {
             Some(problem) => div()
-                .p_2()
+                .p_2p5()
                 .flex()
                 .flex_col()
                 .gap_1()
+                .child(sign("alert", COLOR_SEMANTIC_CHECKPOINT).mb_2())
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Aún no está listo"))
-                .child(div().text_color(COLOR_TEXT_MUTED).text_size(TEXT).child(problem)),
+                .child(muted().text_size(TEXT).child(problem)),
             None => {
                 let models = models(self.shown).iter().map(|&(label, name)| {
                     let chosen = self.backend == self.shown && self.model_name == name;
-                    option(label, true)
+                    option(label, chosen, true)
                         .child(div().flex_1().child(label))
-                        .when(chosen, |d| d.child(glyph("check", 15., COLOR_ACCENT_CERENKOV)))
+                        .when(chosen, |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.choose_model(name.into(), window, cx)
                         }))
                 });
                 let models = models.collect::<Vec<_>>();
-                let other = div().px_1().pt_1p5().pb_0p5().child(self.typed.clone());
-                div().flex().flex_col().children(models).child(other)
+                let other = div().pt_1p5().child(self.typed.clone());
+                div().flex().flex_col().gap_0p5().children(models).child(other)
             }
         };
-        let side = |d: Div| d.p_1().flex().flex_col().gap_0p5();
-        menu(500.)
+        let side = |d: Div| d.p_1p5().flex().flex_col().gap_0p5();
+        menu(480.)
             .flex()
             .child(
                 side(div())
-                    .w(px(180.))
+                    .w(px(176.))
                     .flex_none()
                     .border_r_1()
                     .border_color(COLOR_BORDER_SUBTLE)
@@ -283,18 +295,27 @@ impl SessionStart {
             Menu::Repo => self.repositories(cx),
             Menu::Agent => self.agents(cx),
         });
-        let id = if which == Menu::Repo { "pick-repo" } else { "pick-agent" };
-        let label = button(id, label, Look::Ghost, true)
-            .rounded(px(8.))
-            .when(open, |b| b.bg(COLOR_SURFACE_HOVER))
+        let (id, name) = match which {
+            Menu::Repo => ("pick-repo", "folder"),
+            Menu::Agent => ("pick-agent", "dust"),
+        };
+        let chip = button(id, "", Look::Ghost, true)
+            .aria_label(label.clone())
+            .max_w_full()
+            .px_2()
+            .when(open, |b| b.bg(veil(0.09)).text_color(COLOR_TEXT_PRIMARY))
+            .child(glyph(name, 15., COLOR_TEXT_MUTED))
+            .child(div().min_w_0().truncate().child(label))
             .child(glyph("chevron", 14., COLOR_TEXT_MUTED))
             // Lo de fuera cierra el menú: aquí ya lo hace el propio clic.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.open(which, window, cx)));
-        div().relative().child(label).children(list.map(|list| {
+        div().relative().min_w_0().child(chip).children(list.map(|list| {
             let list = list
                 .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)));
-            deferred(list)
+            // En una ventana baja se corre hacia arriba en vez de cortarse.
+            let list = anchored().snap_to_window_with_margin(px(12.)).child(list);
+            div().absolute().top(px(38.)).left_0().child(deferred(list))
         }))
     }
 
@@ -314,7 +335,8 @@ impl SessionStart {
             .min_w_0()
             .flex()
             .items_center()
-            .child(self.picker(Menu::Repo, repo, cx).ml(px(-8.)))
+            .gap_1()
+            .child(self.picker(Menu::Repo, repo, cx).ml(px(-6.)))
             .child(self.picker(Menu::Agent, agent, cx))
             .into_any_element()
     }
@@ -336,36 +358,19 @@ fn models(backend: Backend) -> &'static [(&'static str, &'static str)] {
 }
 
 fn menu(width: f32) -> Div {
-    div()
+    floating()
         .key_context("Menu")
-        .absolute()
-        .top(px(32.))
-        .left_0()
         .w(px(width))
         .occlude()
+        .text_size(TEXT)
+        .line_height(LINE)
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .rounded(px(12.))
-        .border_1()
-        .border_color(COLOR_BORDER_STRONG)
-        .bg(COLOR_SURFACE_ELEVATED)
-        .shadow_lg()
+        .rounded(px(RADIUS_NODE_CARD))
 }
 
 /// Fila de un menú.
-fn option(id: impl Into<ElementId>, ready: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(32.))
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_2()
-        .rounded(px(8.))
-        .cursor_pointer()
-        .tab_index(0)
-        .focus_visible(|s| s.bg(COLOR_SURFACE_HOVER))
-        .hover(|s| s.bg(COLOR_SURFACE_HOVER))
-        .text_color(if ready { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED })
+fn option(id: impl Into<ElementId>, active: bool, ready: bool) -> Stateful<Div> {
+    row(id, active).text_color(if ready { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED })
 }
 
 fn expand_home(path: &str) -> PathBuf {
@@ -392,9 +397,12 @@ impl Render for SessionStart {
         let model = self.model.read(cx);
         let sending = model.starting == Create::Sending;
         let ready = model.online() && !sending;
-        let label = if sending { "Abriendo…" } else { "Empezar" };
-        let send = button("start", label, Look::Solid(COLOR_ACCENT_CERENKOV), ready)
-            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
+        let send = if sending {
+            button("start", "Abriendo…", Look::Soft, false)
+        } else {
+            icon_button("start", "send", "Empezar", Look::Solid(COLOR_ACCENT_CERENKOV), ready)
+        };
+        let send = send.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
         div()
             .size_full()
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| match this.menu {
@@ -413,27 +421,42 @@ impl Render for SessionStart {
             .items_center()
             .justify_center()
             .gap_4()
-            .bg(COLOR_SURFACE_VOID)
             .text_size(TITLE)
             .line_height(px(20.))
             .child(svg().path("dust").size(px(36.)).text_color(COLOR_ACCENT_CERENKOV))
             .child(
                 div()
-                    .text_size(px(22.))
-                    .line_height(px(28.))
+                    .text_size(HEADLINE)
+                    .line_height(px(30.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Nueva sesión"),
             )
+            // El aviso cuelga de la caja: que aparezca no la mueve.
             .child(
-                composer(self.input.clone(), self.pickers(cx), send)
-                    .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx))),
+                div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        composer(self.input.clone(), self.pickers(cx), send).on_action(
+                            cx.listener(|this, _: &Send, window, cx| this.send(window, cx)),
+                        ),
+                    )
+                    .children(self.error.clone().filter(|_| self.menu.is_none()).map(|e| {
+                        let close =
+                            dismiss("dismiss-error").on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            }));
+                        let card = fault(&e).w_full().max_w(px(TEXT_W)).child(close);
+                        div()
+                            .absolute()
+                            .top_full()
+                            .w_full()
+                            .px_6()
+                            .flex()
+                            .justify_center()
+                            .child(card)
+                    })),
             )
-            .children(self.error.clone().map(|e| {
-                let close = dismiss("dismiss-error").on_click(cx.listener(|this, _, _, cx| {
-                    this.error = None;
-                    cx.notify();
-                }));
-                div().w_full().max_w(px(748.)).px_6().child(fault(&e).child(close))
-            }))
     }
 }

@@ -4,8 +4,7 @@ use std::collections::HashMap;
 
 use gpui::{
     Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Rgba, ScrollHandle, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::*, px,
+    Rgba, ScrollHandle, Stateful, Window, canvas, div, point, prelude::*, px,
 };
 use stardust_core::{EdgeSpec, Node, NodeId, NodeStatus, Workflow};
 
@@ -94,7 +93,7 @@ impl Dag {
                 .rounded_full()
                 .border_2()
                 .border_color(color)
-                .bg(COLOR_SURFACE_VOID)
+                .bg(COLOR_SURFACE_CHROME)
         };
         let has = |f: fn(&EdgeSpec) -> &NodeId| wf.spec.edges.iter().any(|e| *f(e) == node.spec.id);
         div()
@@ -106,9 +105,10 @@ impl Dag {
             .h(s(NODE_H))
             .rounded(s(RADIUS_NODE_CARD))
             .border_1()
-            .border_color(if selected { color } else { fade(color, 0.45) })
+            .border_color(if selected { fade(color, 0.8) } else { COLOR_BORDER_STRONG })
             .bg(if selected { COLOR_SURFACE_ELEVATED } else { COLOR_SURFACE_PANEL })
-            .hover(|s| s.border_color(color))
+            .shadow_md()
+            .hover(|s| s.bg(COLOR_SURFACE_ELEVATED))
             .cursor_grab()
             .on_mouse_down(
                 MouseButton::Left,
@@ -121,25 +121,12 @@ impl Dag {
                     });
                 }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(s(RADIUS_NODE_CARD))
-                    .right(s(RADIUS_NODE_CARD))
-                    .h(px(2.))
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(color, 0.),
-                        linear_color_stop(fade(color, 0.), 0.85),
-                    )),
-            )
             .when(has(|e| &e.to), |d| d.child(port(-6.)))
             .when(has(|e| &e.from), |d| d.child(port(NODE_W - 6.)))
             .child(
                 div()
                     .size_full()
-                    .p(s(12.))
+                    .p(s(13.))
                     .flex()
                     .flex_col()
                     .justify_between()
@@ -150,15 +137,13 @@ impl Dag {
                             .gap(s(8.))
                             .child(
                                 div()
-                                    .size(s(28.))
+                                    .size(s(32.))
                                     .flex_none()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(s(RADIUS_PANEL_CONTROL))
-                                    .border_1()
-                                    .border_color(fade(color, 0.4))
-                                    .bg(COLOR_SURFACE_ELEVATED)
+                                    .rounded(s(RADIUS_BADGE))
+                                    .bg(fade(color, 0.14))
                                     .child(icon(node.spec.role, color, 16. * z)),
                             )
                             .child(
@@ -175,22 +160,22 @@ impl Dag {
                                         div()
                                             .truncate()
                                             .font_family(mono())
+                                            .text_size(SMALL * z)
                                             .text_color(COLOR_TEXT_MUTED)
                                             .child(node.spec.id.to_string()),
                                     ),
                             )
-                            .child(badge(node_label(node), color)),
+                            .child(badge(node_label(node), color).text_size(SMALL * z)),
                     )
                     .child(
                         div()
                             .px(s(8.))
-                            .py(s(1.))
+                            .py(s(3.))
                             .rounded(s(RADIUS_BADGE))
-                            .border_1()
-                            .border_color(COLOR_BORDER_SUBTLE)
-                            .bg(COLOR_SURFACE_VOID)
+                            .bg(veil(0.04))
                             .truncate()
                             .font_family(mono())
+                            .text_size(SMALL * z)
                             .text_color(COLOR_TEXT_MUTED)
                             .child(activity(node)),
                     )
@@ -199,6 +184,7 @@ impl Dag {
                             .flex()
                             .justify_between()
                             .font_family(mono())
+                            .text_size(SMALL * z)
                             .text_color(COLOR_TEXT_MUTED)
                             .child(match node.attempt {
                                 0 => "sin iniciar".into(),
@@ -220,7 +206,7 @@ impl Render for Dag {
         };
         let selected = model.selected.clone();
         let layout = layout::layout(wf.nodes.iter().map(|n| &n.spec.id), &wf.spec.edges);
-        let z = self.zoom.unwrap_or_else(|| (center_width(window) / layout.width).clamp(0.7, 1.));
+        let z = self.zoom.unwrap_or_else(|| (center_width(window) / layout.width).clamp(0.85, 1.));
         let positions = self.positions(&wf, &layout);
         let index = |id: &NodeId| wf.nodes.iter().position(|n| n.spec.id == *id);
 
@@ -233,7 +219,7 @@ impl Render for Dag {
             let look = cable_look(&wf.nodes[a], &wf.nodes[b]);
             cables.push((from, to, look));
             if !edge.label.is_empty() {
-                let (w, h) = ((GAP_X - 8.) * z, 18. * z);
+                let (w, h) = ((GAP_X - 8.) * z, 20. * z);
                 labels.push(
                     div()
                         .absolute()
@@ -250,10 +236,8 @@ impl Render for Dag {
                                 .px(px(6. * z))
                                 .truncate()
                                 .rounded_full()
-                                .border_1()
-                                .border_color(fade(look.1, 0.5))
-                                .bg(COLOR_SURFACE_PANEL)
-                                .font_family(mono())
+                                .bg(COLOR_SURFACE_ELEVATED)
+                                .text_size(SMALL * z)
                                 .text_color(COLOR_TEXT_MUTED)
                                 .child(edge.label.clone()),
                         ),
@@ -297,7 +281,7 @@ impl Render for Dag {
                             .track_scroll(&self.scroll)
                             // Interlineado y letra siguen al zoom.
                             .text_size(TEXT * z)
-                            .line_height(px(18. * z))
+                            .line_height(LINE * z)
                             .child(
                                 div()
                                     .relative()
@@ -327,19 +311,16 @@ impl Render for Dag {
 
 impl Dag {
     fn zoom_controls(&self, z: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
+        floating()
             .absolute()
-            .left_3()
-            .bottom_3()
+            .left_4()
+            .bottom_4()
             .occlude()
             .p_1()
             .flex()
             .items_center()
             .gap_1()
-            .rounded(px(RADIUS_PANEL_CONTROL))
-            .border_1()
-            .border_color(COLOR_BORDER_SUBTLE)
-            .bg(COLOR_SURFACE_ELEVATED)
+            .rounded(px(RADIUS_NODE_CARD))
             .child(
                 button("zoom-out", "−", Look::Ghost, z > *ZOOM.start())
                     .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(z - 0.1, cx))),
@@ -349,6 +330,7 @@ impl Dag {
                     .w(px(42.))
                     .text_center()
                     .font_family(mono())
+                    .text_size(SMALL)
                     .text_color(COLOR_TEXT_MUTED)
                     .child(format!("{:.0}%", z * 100.)),
             )

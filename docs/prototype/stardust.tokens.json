@@ -7,23 +7,23 @@
   "description": "95% monochrome deep-space void surfaces with optical titanium rim catchlights and a single surgical Cerenkov pulsar-blue spark for active workflow execution, plus semantic status colors for verified, checkpoint, and fault states.",
   "color": {
     "surface": {
-      "void": "#040508",
-      "chrome": "#080a10",
-      "panel": "#0c0f16",
-      "elevated": "#121722",
-      "hover": "#1a2130",
+      "void": "#07080c",
+      "chrome": "#0c0e14",
+      "panel": "#12151d",
+      "elevated": "#191d28",
+      "hover": "#232938",
       "glass": "rgba(12, 15, 22, 0.88)"
     },
     "border": {
-      "subtle": "rgba(165, 195, 235, 0.12)",
-      "strong": "rgba(165, 195, 235, 0.25)",
+      "subtle": "rgba(165, 195, 235, 0.08)",
+      "strong": "rgba(165, 195, 235, 0.16)",
       "active": "rgba(165, 195, 235, 0.50)",
       "specularRim": "rgba(190, 222, 255, 0.28)",
       "specularTop": "rgba(255, 255, 255, 0.06)"
     },
     "text": {
       "primary": "#f3f6fb",
-      "muted": "#8290a8",
+      "muted": "#98a4b9",
       "onAccent": "#05070c"
     },
     "accent": {
@@ -35,14 +35,14 @@
       "running": "#69b4ff",
       "checkpoint": "#f4c95d",
       "fault": "#f87171",
-      "queued": "#64748b"
+      "queued": "#7a889e"
     },
     "syntax": {
       "keyword": "#a5b4fc",
       "function": "#69b4ff",
       "string": "#6ee7b7",
       "number": "#f4c95d",
-      "comment": "#5c6a84"
+      "comment": "#76839b"
     },
     "atmosphere": {
       "dotGrid": "rgba(165, 195, 235, 0.075)",
@@ -54,22 +54,25 @@
     "sans": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Inter, Roboto, sans-serif",
     "mono": "\"Cascadia Code\", \"JetBrains Mono\", \"Fira Code\", ui-monospace, SFMono-Regular, monospace",
     "minSizePx": 12,
+    "baseSizePx": 13,
+    "titleSizePx": 14,
+    "headlineSizePx": 22,
     "numericVariant": "tabular-nums"
   },
   "radius": {
-    "nodeCard": "11px",
-    "matrixCard": "12px",
-    "panelControl": "8px",
-    "badge": "6px",
+    "nodeCard": "14px",
+    "matrixCard": "16px",
+    "panelControl": "10px",
+    "badge": "8px",
     "pill": "9999px"
   },
   "layout": {
-    "titlebarHeightPx": 44,
+    "titlebarHeightPx": 48,
     "activityBarWidthPx": 48,
-    "sidebarWidthPx": 272,
+    "sidebarWidthPx": 248,
     "inspectorWidthPx": 356,
-    "bottomDockHeightPx": 144,
-    "statusBarHeightPx": 28,
+    "bottomDockHeightPx": 188,
+    "statusBarHeightPx": 32,
     "workflowNodeWidthPx": 248
   }
 }

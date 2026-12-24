@@ -1,6 +1,6 @@
 //! Navegación: Inicio, Trabajo, una sesión nueva, las sesiones y los jobs.
 
-use gpui::{Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
+use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*};
 use stardust_core::{Session, Workflow};
 
 use super::{NewSession, ShowHome, ShowWork, act, watch, widgets::*};
@@ -16,33 +16,33 @@ pub struct Sidebar {
     model: Entity<Model>,
 }
 
-fn row(id: impl Into<gpui::ElementId>, active: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .tab_index(0)
-        .h(px(30.))
-        .flex_none()
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_2p5()
-        .rounded(px(RADIUS_BADGE))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
-        .when(active, |d| d.bg(COLOR_SURFACE_HOVER))
-        .hover(|s| s.bg(COLOR_SURFACE_HOVER))
-        .cursor_pointer()
-}
-
-fn shortcut(keys: &'static str) -> Div {
-    div().flex_none().text_color(COLOR_SYNTAX_COMMENT).child(keys)
-}
-
 fn section(name: &'static str) -> Div {
     div().flex_none().flex().flex_col().gap_0p5().child(
-        div().px_2().text_color(COLOR_SYNTAX_COMMENT).font_weight(FontWeight::SEMIBOLD).child(name),
+        div()
+            .px_2p5()
+            .pb_1()
+            .text_size(SMALL)
+            .text_color(COLOR_SYNTAX_COMMENT)
+            .font_weight(FontWeight::MEDIUM)
+            .child(name),
     )
+}
+
+/// Entrada fija: su icono, su nombre y su atajo.
+fn place(
+    (id, name): (&'static str, &'static str),
+    label: &'static str,
+    shortcut: &'static str,
+    active: bool,
+    action: impl Action,
+) -> Stateful<Div> {
+    let color = if active { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
+    row(id, active)
+        .aria_label(label)
+        .child(glyph(name, 16., color))
+        .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(label))
+        .child(keys(shortcut))
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
 impl Sidebar {
@@ -101,46 +101,38 @@ impl Render for Sidebar {
         let sections = sections.into_iter().filter(|(_, jobs)| !jobs.is_empty());
         div()
             .size_full()
-            .p_2()
+            .px_2()
+            .pt_1()
             .flex()
             .flex_col()
-            .gap_4()
-            .bg(COLOR_SURFACE_CHROME)
-            .border_r_1()
-            .border_color(COLOR_BORDER_SUBTLE)
+            .gap_5()
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(
-                        row("home", model.view == View::Home)
-                            .justify_between()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Inicio"))
-                            .child(shortcut("Ctrl H"))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(ShowHome), cx)
-                            }),
-                    )
-                    .child(
-                        row("work", model.view == View::Work)
-                            .justify_between()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Trabajo"))
-                            .child(shortcut("Ctrl T"))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(ShowWork), cx)
-                            }),
-                    )
-                    .child(
-                        row("new", model.view == View::NewSession)
-                            .justify_between()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("+ Nueva sesión"))
-                            .child(shortcut("Ctrl N"))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(NewSession), cx)
-                            }),
-                    ),
+                    .child(place(
+                        ("new", "plus"),
+                        "Nueva sesión",
+                        "Ctrl N",
+                        model.view == View::NewSession,
+                        NewSession,
+                    ))
+                    .child(place(
+                        ("home", "home"),
+                        "Inicio",
+                        "Ctrl H",
+                        model.view == View::Home,
+                        ShowHome,
+                    ))
+                    .child(place(
+                        ("work", "work"),
+                        "Trabajo",
+                        "Ctrl T",
+                        model.view == View::Work,
+                        ShowWork,
+                    )),
             )
             .child(
                 div()
@@ -150,7 +142,7 @@ impl Render for Sidebar {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_5()
                     .when(!sessions.is_empty(), |d| d.child(section("Sesiones").children(sessions)))
                     .children(sections.map(|(name, jobs)| {
                         section(name).children(

@@ -3,63 +3,58 @@
 use gpui::{Div, FontWeight, Stateful, div, prelude::*, px};
 use stardust_core::{Delivery, Engine, Node, NodeKind, NodeStatus, Workflow};
 
+use super::widgets::*;
 use crate::{model::stopped, text, theme::*};
 
 /// Una raya por fase, sin nombres.
 pub fn strip(wf: &Workflow) -> Div {
     div().flex().gap_1().children(
-        wf.nodes.iter().map(|n| div().h(px(6.)).flex_1().rounded_full().bg(node_color(n))),
+        wf.nodes.iter().map(|n| div().h(px(4.)).flex_1().rounded_full().bg(node_color(n))),
     )
 }
 
 /// Marca del estado: que no dependa solo del color.
-pub fn mark(node: &Node) -> &'static str {
-    match node.status {
-        NodeStatus::Queued => "○",
-        NodeStatus::Running => "●",
-        NodeStatus::Checkpoint => "?",
-        NodeStatus::Verified => "✓",
-        NodeStatus::Failed if !node.questions.is_empty() => "?",
-        NodeStatus::Failed if stopped(node) => "■",
-        NodeStatus::Failed => "✕",
-    }
+pub fn mark(node: &Node) -> impl IntoElement + use<> {
+    let name = match node.status {
+        NodeStatus::Queued => "queued",
+        NodeStatus::Running => "running",
+        NodeStatus::Checkpoint => "question",
+        NodeStatus::Verified => "check",
+        NodeStatus::Failed if !node.questions.is_empty() => "question",
+        NodeStatus::Failed if stopped(node) => "stop",
+        NodeStatus::Failed => "close",
+    };
+    glyph(name, 15., node_color(node))
 }
 
 /// Fase con nombre, para elegirla.
 pub fn phase(ix: usize, node: &Node, selected: bool) -> Stateful<Div> {
-    let color = node_color(node);
     let queued = node.status == NodeStatus::Queued;
     div()
         .id(("phase", ix))
         .tab_index(0)
         .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
         .flex_1()
-        .min_w(px(92.))
-        .px_2()
-        .py_1p5()
+        .min_w(px(112.))
+        .h(px(34.))
+        .px_2p5()
         .flex()
-        .flex_col()
-        .gap_1()
-        .rounded(px(RADIUS_BADGE))
+        .items_center()
+        .gap_2()
+        .rounded(px(RADIUS_PANEL_CONTROL))
         .border_1()
-        .border_color(if selected { COLOR_BORDER_ACTIVE } else { COLOR_SURFACE_CHROME })
-        .when(selected, |d| d.bg(COLOR_SURFACE_ELEVATED))
-        .hover(|s| s.bg(COLOR_SURFACE_HOVER))
+        .border_color(gpui::transparent_black())
+        .bg(veil(if selected { 0.1 } else { 0.03 }))
+        .when(!selected, |d| d.hover(|s| s.bg(veil(0.07))))
         .cursor_pointer()
-        .child(div().h(px(5.)).rounded_full().bg(color))
+        .child(mark(node))
         .child(
             div()
-                .flex()
-                .gap_1p5()
-                .child(div().flex_none().text_color(color).child(mark(node)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .when(queued, |d| d.text_color(COLOR_TEXT_MUTED))
-                        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(node.spec.name.clone()),
-                ),
+                .min_w_0()
+                .truncate()
+                .when(queued, |d| d.text_color(COLOR_TEXT_MUTED))
+                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                .child(node.spec.name.clone()),
         )
 }
 

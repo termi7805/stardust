@@ -4,7 +4,7 @@ use gpui::{
     Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative, svg,
 };
 
-use super::{NewSession, OpenPalette, ShowWork};
+use super::{NewSession, OpenPalette, ShowWork, widgets::*};
 use crate::theme::*;
 
 const STARS: u32 = 70;
@@ -31,25 +31,32 @@ fn sky() -> impl Iterator<Item = Div> {
     })
 }
 
-fn entry(label: &'static str, keys: &'static str, action: impl Action) -> Stateful<Div> {
+fn entry(
+    name: &'static str,
+    label: &'static str,
+    shortcut: &'static str,
+    action: impl Action,
+) -> Stateful<Div> {
     div()
         .id(label)
         .tab_index(0)
         .aria_label(label)
-        .h(px(38.))
+        .h(px(42.))
         .px_3()
         .flex()
         .items_center()
-        .justify_between()
-        .rounded(px(RADIUS_PANEL_CONTROL))
+        .gap_3()
+        .rounded(px(RADIUS_NODE_CARD))
         .border_1()
         .border_color(gpui::transparent_black())
         .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
-        .hover(|s| s.bg(COLOR_SURFACE_HOVER))
+        .hover(|s| s.bg(veil(0.06)))
+        .active(|s| s.bg(veil(0.1)))
         .cursor_pointer()
         .text_size(TITLE)
-        .child(label)
-        .child(div().text_size(TEXT).text_color(COLOR_SYNTAX_COMMENT).child(keys))
+        .child(glyph(name, 17., COLOR_TEXT_MUTED))
+        .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(label))
+        .child(keys(shortcut))
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
@@ -77,13 +84,13 @@ impl Render for Home {
             .child(
                 div()
                     .mt_10()
-                    .w(px(300.))
+                    .w(px(320.))
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(entry("Nueva sesión", "Ctrl N", NewSession))
-                    .child(entry("Trabajo", "Ctrl T", ShowWork))
-                    .child(entry("Buscar", "Ctrl K", OpenPalette)),
+                    .child(entry("plus", "Nueva sesión", "Ctrl N", NewSession))
+                    .child(entry("work", "Trabajo", "Ctrl T", ShowWork))
+                    .child(entry("search", "Buscar", "Ctrl K", OpenPalette)),
             )
     }
 }

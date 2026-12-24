@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, FontWeight, MouseButton, StyleRefinement,
+    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, StyleRefinement,
     Subscription, Task, Window, div, prelude::*, px, svg,
 };
 use stardust_core::SessionStatus;
@@ -30,7 +30,8 @@ use crate::{
     theme::*,
 };
 
-const SIDEBAR_W: f32 = 232.;
+/// Marco que se ve alrededor de la hoja central.
+const FRAME: f32 = 8.;
 
 pub struct Root {
     model: Entity<Model>,
@@ -150,14 +151,15 @@ impl Root {
         Some(
             div()
                 .flex_none()
+                .mx(px(FRAME))
+                .mb(px(FRAME))
                 .px_3()
-                .py_1p5()
+                .py_2()
                 .flex()
                 .items_center()
-                .gap_2()
-                .bg(fade(color, 0.14))
-                .border_b_1()
-                .border_color(fade(color, 0.45))
+                .gap_2p5()
+                .rounded(px(RADIUS_PANEL_CONTROL))
+                .bg(fade(color, 0.12))
                 .child(dot(color))
                 .child(div().min_w_0().flex_1().child(text)),
         )
@@ -172,33 +174,29 @@ impl Root {
             fault(&notice.text)
         } else {
             div()
-                .py_2()
-                .pl_3()
-                .pr_2()
+                .py_1p5()
+                .pl_3p5()
+                .pr_1p5()
                 .flex()
                 .items_center()
                 .gap_2p5()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(COLOR_BORDER_STRONG)
                 .child(glyph("check", 16., COLOR_SEMANTIC_VERIFIED))
                 .child(div().min_w_0().line_clamp(5).child(notice.text))
         };
         Some(
             div()
                 .absolute()
-                .bottom(px(LAYOUT_STATUS_BAR_HEIGHT_PX + 12.))
+                .bottom(px(LAYOUT_STATUS_BAR_HEIGHT_PX + 16.))
                 .left_0()
                 .right_0()
+                .px_6()
                 .flex()
                 .justify_center()
                 .child(
-                    div()
+                    floating()
                         .occlude()
                         .max_w(px(640.))
-                        .rounded(px(12.))
-                        .bg(COLOR_SURFACE_ELEVATED)
-                        .shadow_lg()
+                        .rounded(px(RADIUS_NODE_CARD))
                         .child(card.child(close)),
                 ),
         )
@@ -212,11 +210,12 @@ impl Root {
             .top_0()
             .left_0()
             .occlude()
-            .bg(fade(COLOR_SURFACE_VOID, 0.72))
+            .bg(fade(COLOR_SURFACE_VOID, 0.6))
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(72.))
+            .px_6()
+            .pt(px(96.))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
@@ -265,7 +264,7 @@ impl Render for Root {
             .bg(COLOR_SURFACE_VOID)
             .text_color(COLOR_TEXT_PRIMARY)
             .text_size(TEXT)
-            .line_height(px(18.))
+            .line_height(LINE)
             .font_family(sans())
             // La portada ocupa toda la ventana: sin barras ni avisos del daemon.
             .map(|d| {
@@ -279,14 +278,18 @@ impl Render for Root {
                             .flex_1()
                             .min_h_0()
                             .flex()
-                            .child(column(SIDEBAR_W).child(self.sidebar.clone().cached(fill())))
+                            .child(
+                                column(LAYOUT_SIDEBAR_WIDTH_PX)
+                                    .child(self.sidebar.clone().cached(fill())),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .pr(px(FRAME))
                                     .flex()
                                     .flex_col()
-                                    .child(div().flex_1().min_h_0().child(center))
+                                    .child(sheet().flex_1().min_h_0().child(center))
                                     .child(self.dock.clone()),
                             ),
                     )
@@ -299,9 +302,14 @@ impl Render for Root {
     }
 }
 
-/// Ancho de la zona central.
+/// Hoja sobre el marco de la ventana: la zona central y el panel de eventos.
+pub fn sheet() -> Div {
+    card().bg(COLOR_SURFACE_CHROME)
+}
+
+/// Ancho de la zona central, sin el borde de la hoja.
 pub fn center_width(window: &Window) -> f32 {
-    f32::from(window.viewport_size().width) - SIDEBAR_W
+    f32::from(window.viewport_size().width) - LAYOUT_SIDEBAR_WIDTH_PX - FRAME - 2.
 }
 
 struct TopBar {
@@ -320,10 +328,10 @@ impl Render for TopBar {
         let model = self.model.read(cx);
         let online = model.online();
         let running = model.system.is_some_and(|s| s.running);
-        let (run_color, run_label) = if running {
-            (COLOR_SEMANTIC_VERIFIED, "En marcha")
+        let (run_icon, run_color, run_label) = if running {
+            ("pause", COLOR_TEXT_MUTED, "En marcha")
         } else {
-            (COLOR_SEMANTIC_CHECKPOINT, "En pausa")
+            ("play", COLOR_SEMANTIC_CHECKPOINT, "En pausa")
         };
         let (color, connection) = match model.status {
             Status::Online => (COLOR_SEMANTIC_VERIFIED, "Conectado"),
@@ -333,37 +341,40 @@ impl Render for TopBar {
         let toggle = self.model.clone();
         div()
             .size_full()
-            .px_3()
+            .px_4()
             .flex()
             .items_center()
             .gap_3()
-            .bg(COLOR_SURFACE_CHROME)
-            .border_b_1()
-            .border_color(COLOR_BORDER_SUBTLE)
             .child(svg().path("dust").size(px(20.)).flex_none().text_color(COLOR_ACCENT_CERENKOV))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Stardust"))
+            .child(div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child("Stardust"))
             .child(
                 div().flex_1().flex().justify_center().min_w_0().child(
-                    button(
-                        "palette",
-                        "Buscar una sesión, un job o una acción…",
-                        Look::Outline,
-                        true,
-                    )
-                    .w(px(400.))
-                    .flex_shrink(1.)
-                    .justify_between()
-                    .bg(COLOR_SURFACE_PANEL)
-                    .text_color(COLOR_TEXT_MUTED)
-                    .child(div().font_family(mono()).child("Ctrl K"))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx)),
+                    button("palette", "", Look::Soft, true)
+                        .aria_label("Buscar una sesión, un job o una acción")
+                        .w(px(420.))
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(COLOR_TEXT_MUTED)
+                        .child(glyph("search", 15., COLOR_TEXT_MUTED))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child("Buscar una sesión, un job o una acción…"),
+                        )
+                        .child(keys("Ctrl K"))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenPalette), cx)
+                        }),
                 ),
             )
             .child(
-                button("running", "", Look::Outline, online)
+                button("running", "", Look::Soft, online)
                     .aria_label(if running { "Pausar" } else { "Reanudar" })
-                    .child(dot(run_color))
-                    .child(div().text_color(run_color).child(run_label))
+                    .child(glyph(run_icon, 15., run_color))
+                    .child(run_label)
                     .on_click(move |_, _, cx| act(&toggle, cx, Model::toggle_running)),
             )
             .child(
@@ -401,17 +412,22 @@ impl Render for StatusBar {
         });
         div()
             .size_full()
-            .px_3()
+            .pl_2()
+            .pr_4()
             .flex()
             .items_center()
             .gap_4()
-            .bg(COLOR_SURFACE_CHROME)
-            .border_t_1()
-            .border_color(COLOR_BORDER_SUBTLE)
+            .text_size(SMALL)
             .text_color(COLOR_SYNTAX_COMMENT)
             .child(
-                button("events", "Eventos", Look::Ghost, true)
-                    .h(px(22.))
+                button("events", "", Look::Ghost, true)
+                    .aria_label("Eventos")
+                    .h(px(24.))
+                    .px_2()
+                    .rounded(px(RADIUS_BADGE))
+                    .text_size(SMALL)
+                    .child(glyph("activity", 14., COLOR_TEXT_MUTED))
+                    .child("Eventos")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleEvents), cx)),
             )
             .child(div().flex_1())

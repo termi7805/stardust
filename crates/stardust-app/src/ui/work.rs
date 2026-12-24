@@ -54,7 +54,7 @@ impl Work {
         let key = (wf.id, attention.node.clone());
         let Ok(node) = wf.node(&attention.node) else { return div() };
         let phase = &node.spec.name;
-        let look = || if first { Look::Solid(color) } else { Look::Outline };
+        let look = || if first { Look::Solid(color) } else { Look::Soft };
         let on = (wf, node);
         let detail = |label| self.open("detail", label, Look::Ghost, on, Tab::Summary);
         let (sentence, mut buttons) = match attention.kind {
@@ -85,7 +85,7 @@ impl Work {
             AttentionKind::Repair if stopped(node) => {
                 let (model, id) = (self.model.clone(), wf.id);
                 let online = model.read(cx).online();
-                let look = if first { Look::Solid(COLOR_ACCENT_CERENKOV) } else { Look::Outline };
+                let look = if first { Look::Solid(COLOR_ACCENT_CERENKOV) } else { Look::Soft };
                 let resume =
                     button("resume", "Continuar", look, online).on_click(move |ev, _, cx| {
                         if online && ev.click_count() == 1 {
@@ -129,13 +129,13 @@ impl Work {
             buttons.insert(0, discard_button(&self.model, wf, cx));
         }
         let form = self.answers.form(&key, &self.model, cx);
-        card(fade(color, 0.45))
+        panel()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(badge(label, color))
+                    .child(badge(label, color).text_size(SMALL))
                     .child(title(wf))
                     .child(muted().flex_none().child(target(wf)))
                     .child(muted().flex_none().child(text::ago(attention.since))),
@@ -149,6 +149,7 @@ impl Work {
                         div()
                             .truncate()
                             .font_family(mono())
+                            .text_size(SMALL)
                             .text_color(COLOR_SEMANTIC_FAULT)
                             .child(e)
                     })))
@@ -167,12 +168,12 @@ impl Work {
             _ => activity(now),
         };
         let (model, id) = (self.model.clone(), wf.id);
-        card(COLOR_BORDER_SUBTLE)
+        panel()
             .id(("running", id.0))
             .tab_index(0)
             .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
             .cursor_pointer()
-            .hover(|s| s.border_color(COLOR_BORDER_ACTIVE))
+            .hover(|s| s.bg(COLOR_SURFACE_ELEVATED))
             .on_click(move |_, _, cx| act(&model, cx, |m| m.open_workflow(id)))
             .child(
                 div()
@@ -187,13 +188,14 @@ impl Work {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap_2()
+                    .child(mark(now))
                     .child(
                         div()
                             .flex_none()
-                            .text_color(node_color(now))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} {}", mark(now), now.spec.name)),
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(now.spec.name.clone()),
                     )
                     .child(muted().flex_1().min_w_0().truncate().child(doing))
                     .child(
@@ -210,18 +212,18 @@ impl Work {
             .id(("done", id.0))
             .tab_index(0)
             .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
-            .h(px(36.))
+            .h(px(42.))
             .px_4()
             .flex()
             .items_center()
             .gap_3()
-            .rounded(px(RADIUS_BADGE))
+            .rounded(px(RADIUS_PANEL_CONTROL))
             .border_1()
             .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .hover(|s| s.bg(COLOR_SURFACE_HOVER))
+            .hover(|s| s.bg(veil(0.05)))
             .on_click(move |_, _, cx| act(&model, cx, |m| m.open_workflow(id)))
-            .child(div().flex_none().text_color(COLOR_SEMANTIC_VERIFIED).child("✓"))
+            .child(glyph("check", 16., COLOR_SEMANTIC_VERIFIED))
             .child(title(wf).text_size(TEXT).font_weight(FontWeight::NORMAL))
             .child(muted().flex_none().child(target(wf)))
             .children(delivered(wf, false))
@@ -237,39 +239,41 @@ impl Work {
     fn calm(&self, cx: &App) -> Div {
         let model = self.model.read(cx);
         let paused = model.system.is_some_and(|s| !s.running);
-        let (color, text, detail) = if !model.online() {
+        let (name, color, text, detail) = if !model.online() {
             (
+                "alert",
                 COLOR_SEMANTIC_FAULT,
                 "Sin conexión",
                 "Puede que algo te necesite y no se vea hasta que vuelva la conexión.",
             )
         } else if paused {
             (
+                "pause",
                 COLOR_SEMANTIC_CHECKPOINT,
                 "Nada te necesita, pero todo está en pausa",
                 "No empezará ninguna fase hasta que lo reanudes en la barra superior.",
             )
         } else {
             (
+                "check",
                 COLOR_SEMANTIC_VERIFIED,
                 "Nada te necesita",
                 "Aquí aparecerá lo que tengas que decidir, revisar o reparar.",
             )
         };
-        div()
-            .px_4()
-            .py_2()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(dot(color))
-            .child(div().child(text).child(muted().child(detail)))
+        div().py_2().flex().items_center().gap_3().child(sign(name, color)).child(
+            div()
+                .child(div().font_weight(FontWeight::MEDIUM).child(text))
+                .child(muted().child(detail)),
+        )
     }
 
     fn first_time(&self) -> Div {
-        let step = |number: &'static str, title: &'static str, detail: &'static str| {
-            div().flex().gap_3().child(badge(number, COLOR_ACCENT_CERENKOV)).child(
+        let step = |name: &'static str, title: &'static str, detail: &'static str| {
+            div().flex().items_center().gap_3p5().child(sign(name, COLOR_ACCENT_CERENKOV)).child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(muted().child(detail)),
             )
@@ -285,7 +289,8 @@ impl Work {
                 div()
                     .child(
                         div()
-                            .text_size(px(20.))
+                            .mb_1p5()
+                            .text_size(HEADLINE)
                             .line_height(px(30.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Empieza tu primera sesión"),
@@ -296,17 +301,17 @@ impl Work {
                     )),
             )
             .child(step(
-                "1",
+                "edit",
                 "Di qué quieres",
                 "Con tus palabras, y corrige sobre la marcha.",
             ))
             .child(step(
-                "2",
+                "activity",
                 "El agente trabaja a la vista",
                 "Ves lo que lee, edita y ejecuta, y puedes pararlo cuando quieras.",
             ))
             .child(step(
-                "3",
+                "check",
                 "Tú decides",
                 "Ves todos los cambios antes de fusionarlos o de abrir un PR en borrador.",
             ))
@@ -326,21 +331,12 @@ impl Work {
     }
 }
 
-fn card(border: Rgba) -> Div {
-    div()
-        .px_4()
-        .py_3()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .rounded(px(RADIUS_NODE_CARD))
-        .border_1()
-        .border_color(border)
-        .bg(COLOR_SURFACE_PANEL)
+fn panel() -> Div {
+    card().px_4().py_3p5().flex().flex_col().gap_2p5()
 }
 
 fn numbers() -> Div {
-    muted().flex_none().flex().gap_3().font_family(mono())
+    muted().flex_none().flex().gap_3().font_family(mono()).text_size(SMALL)
 }
 
 fn title(wf: &Workflow) -> Div {
@@ -359,12 +355,13 @@ pub fn delivered(wf: &Workflow, full: bool) -> Option<AnyElement> {
     let branch = &wf.spec.base_branch;
     if github_url(&result) {
         let label = match result.rsplit_once("/pull/") {
-            Some((_, number)) if full => format!("PR #{number} abierto contra {branch} ↗"),
-            Some((_, number)) => format!("PR #{number} ↗"),
-            None => "Abrir en GitHub ↗".to_owned(),
+            Some((_, number)) if full => format!("PR #{number} abierto contra {branch}"),
+            Some((_, number)) => format!("PR #{number}"),
+            None => "Abrir en GitHub".to_owned(),
         };
-        let open = button(("pr", wf.id.0), label, Look::Outline, true)
+        let open = button(("pr", wf.id.0), label, Look::Soft, true)
             .text_color(COLOR_ACCENT_CERENKOV)
+            .child(glyph("link", 14., COLOR_ACCENT_CERENKOV))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.open_url(&result)
@@ -373,10 +370,8 @@ pub fn delivered(wf: &Workflow, full: bool) -> Option<AnyElement> {
     }
     let commit = short_commit(&result).to_owned();
     if full {
-        let text = format!("✓ Fusionado en {branch} · {commit}");
-        return Some(
-            div().flex_none().text_color(COLOR_SEMANTIC_VERIFIED).child(text).into_any_element(),
-        );
+        let text = format!("Fusionado en {branch} · {commit}");
+        return Some(badge(text, COLOR_SEMANTIC_VERIFIED).text_size(SMALL).into_any_element());
     }
     Some(muted().flex_none().font_family(mono()).child(commit).into_any_element())
 }
@@ -387,7 +382,7 @@ fn section(name: &'static str, count: usize, color: Rgba) -> Div {
         .items_center()
         .gap_2()
         .child(div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child(name))
-        .child(div().font_family(mono()).text_color(color).child(count.to_string()))
+        .child(badge(count.to_string(), color).text_size(SMALL))
 }
 
 impl Render for Work {
@@ -398,7 +393,7 @@ impl Render for Work {
                 .id("work")
                 .size_full()
                 .overflow_y_scroll()
-                .child(content.mx_auto().w_full().max_w(px(1040.)).px_6().py_5())
+                .child(content.mx_auto().w_full().max_w(px(1000.)).px_6().py_6())
         };
         if model.workflows.is_empty() {
             let ready = model.online() && model.system.is_some();
@@ -423,7 +418,7 @@ impl Render for Work {
             div()
                 .flex()
                 .flex_col()
-                .gap_6()
+                .gap_8()
                 .child(
                     block()
                         .child(section("Te necesita", count, COLOR_SEMANTIC_CHECKPOINT))

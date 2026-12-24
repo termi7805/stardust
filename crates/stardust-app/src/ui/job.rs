@@ -129,7 +129,7 @@ impl JobView {
             return None;
         }
         if self.confirm_cancel != Some(id) {
-            let cancel = button("cancel", "Detener…", Look::Outline, online).on_click(cx.listener(
+            let cancel = button("cancel", "Detener…", Look::Soft, online).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.confirm_cancel = Some(id);
                     cx.notify();
@@ -156,7 +156,7 @@ impl JobView {
             .items_center()
             .gap_2()
             .child("La fase en marcha se perderá.")
-            .child(button("keep", "Seguir", Look::Outline, true).on_click(keep))
+            .child(button("keep", "Seguir", Look::Soft, true).on_click(keep))
             .child(
                 button("stop", "Detener el job", Look::Solid(COLOR_SEMANTIC_FAULT), online)
                     .on_click(stop),
@@ -210,8 +210,8 @@ impl JobView {
         let engines = engines(wf);
         div()
             .flex_none()
-            .px_4()
-            .pt_3()
+            .px_5()
+            .pt_4()
             .flex()
             .flex_col()
             .gap_1()
@@ -219,9 +219,10 @@ impl JobView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .child(
-                        button("back", "← Trabajo", Look::Outline, true)
+                        icon_button("back", "back", "Volver a Trabajo", Look::Ghost, true)
+                            .ml(px(-6.))
                             .on_click(move |_, _, cx| act(&back, cx, |m| m.show(View::Work))),
                     )
                     .child(
@@ -229,8 +230,8 @@ impl JobView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(16.))
-                            .line_height(px(24.))
+                            .text_size(px(17.))
+                            .line_height(px(26.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(wf.spec.name.clone()),
                     )
@@ -255,7 +256,7 @@ impl JobView {
     }
 
     fn phases(&self, wf: &Workflow, node: &Node) -> Div {
-        div().flex_none().px_3().py_2().flex().flex_wrap().gap_1().children(
+        div().flex_none().px_5().pt_4().flex().flex_wrap().gap_1p5().children(
             wf.nodes.iter().enumerate().map(|(ix, n)| {
                 let (model, key) = (self.model.clone(), (wf.id, n.spec.id.clone()));
                 phase(ix, n, n.spec.id == node.spec.id)
@@ -277,14 +278,11 @@ impl JobView {
         };
         div()
             .flex_none()
-            .h(px(40.))
-            .px_4()
+            .h(px(54.))
+            .px_5()
             .flex()
             .items_center()
             .gap_1()
-            .border_y_1()
-            .border_color(COLOR_BORDER_SUBTLE)
-            .bg(COLOR_SURFACE_CHROME)
             .child(
                 div()
                     .mr_2()
@@ -292,17 +290,19 @@ impl JobView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(node.spec.name.clone()),
             )
-            .child(badge(node_label(node), color).mr_4())
+            .child(badge(node_label(node), color).text_size(SMALL).mr_4())
             .child(item("tab-summary", "Resumen".into(), Tab::Summary))
             .child(item("tab-activity", count("Actividad", node.steps.len() as u64), Tab::Activity))
             .child(item("tab-log", "Log".into(), Tab::Log))
             .child(item("tab-changes", count("Cambios", node.diff.files.into()), Tab::Changes))
             .child(div().flex_1())
             .when(node.spec.kind != NodeKind::Gate, |d| {
-                d.child(muted().font_family(mono()).child(match node.attempt {
-                    0 | 1 => node_elapsed(node),
-                    n => format!("intento {n} · {}", node_elapsed(node)),
-                }))
+                d.child(muted().flex_none().font_family(mono()).text_size(SMALL).child(
+                    match node.attempt {
+                        0 | 1 => node_elapsed(node),
+                        n => format!("intento {n} · {}", node_elapsed(node)),
+                    },
+                ))
             })
     }
 
@@ -345,18 +345,20 @@ impl JobView {
                 1 => "Repetir esta fase y la siguiente".to_owned(),
                 n => format!("Repetir esta fase y las {n} siguientes"),
             };
-            self.retry(label, Look::Outline, key.clone(), online, cx)
+            self.retry(label, Look::Soft, key.clone(), online, cx)
         });
         let instructions =
             matches!(node.spec.kind, NodeKind::Agent { .. }) && wf.delivered.is_none() && !asking;
         div()
             .max_w(px(860.))
-            .p_4()
+            .px_5()
+            .pt_2()
+            .pb_6()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_5()
             .children(form.map(|form| {
-                boxed(fade(COLOR_ACCENT_CERENKOV, 0.5))
+                card()
                     .p_4()
                     .flex()
                     .flex_col()
@@ -372,7 +374,9 @@ impl JobView {
                         "Qué ha fallado"
                     }))
                     .child(
-                        boxed(fade(COLOR_SEMANTIC_FAULT, 0.5))
+                        boxed()
+                            .bg(fade(COLOR_SEMANTIC_FAULT, 0.08))
+                            .text_size(SMALL)
                             .font_family(mono())
                             .text_color(COLOR_SEMANTIC_FAULT)
                             .child(e),
@@ -400,7 +404,7 @@ impl JobView {
             .children(work.map(|(title, text)| {
                 block()
                     .child(heading(title))
-                    .child(div().font_family(mono()).child(text))
+                    .child(div().font_family(mono()).text_size(SMALL).child(text))
                     .children(fixes.map(|f| muted().child(f)))
             }))
             .child(self.facts(node, cx))
@@ -415,14 +419,20 @@ impl JobView {
                 .items_center()
                 .gap_2()
                 .child(muted().child(label))
-                .child(div().font_family(mono()).child(value))
+                .child(div().font_family(mono()).text_size(SMALL).child(value))
         };
         let copy = node.commit.clone().map(|commit| {
             let short = short_commit(&commit).to_owned();
-            button("copy", short, Look::Ghost, true).on_click(cx.listener(move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(commit.clone()));
-                act(&this.model, cx, |m| m.inform("Commit copiado".into()));
-            }))
+            button("copy", short, Look::Soft, true)
+                .h(px(26.))
+                .px_2()
+                .rounded(px(RADIUS_BADGE))
+                .text_size(SMALL)
+                .child(glyph("copy", 14., COLOR_TEXT_MUTED))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(commit.clone()));
+                    act(&this.model, cx, |m| m.inform("Commit copiado".into()));
+                }))
         });
         div()
             .flex()
@@ -450,7 +460,7 @@ impl JobView {
             .flex_col()
             .gap_1p5()
             .child(heading("Instrucciones para el siguiente intento"))
-            .children(node.directives.iter().map(|d| boxed(COLOR_BORDER_SUBTLE).child(d.clone())))
+            .children(node.directives.iter().map(|d| boxed().child(d.clone())))
             .child(self.directive.clone())
             .child(
                 div()
@@ -458,7 +468,7 @@ impl JobView {
                     .items_center()
                     .gap_3()
                     .child(
-                        button("directive", "Guardar instrucción", Look::Outline, online)
+                        button("directive", "Guardar instrucción", Look::Soft, online)
                             .on_click(send),
                     )
                     .child(muted().child("No interrumpe el intento en marcha.")),
@@ -479,8 +489,9 @@ impl JobView {
         let span = end.saturating_sub(start);
         let hidden = node.steps.len().saturating_sub(MAX_STEPS);
         div()
-            .px_4()
-            .py_3()
+            .px_5()
+            .pt_1()
+            .pb_5()
             .flex()
             .flex_col()
             .when(hidden > 0, |d| {
@@ -492,14 +503,13 @@ impl JobView {
                 let (from, width) = bar(step.started_at.saturating_sub(start), took, span);
                 let failed = step.status == StepStatus::Failed;
                 div()
-                    .h(px(28.))
+                    .h(px(32.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .border_b_1()
-                    .border_color(COLOR_BORDER_SUBTLE)
                     .font_family(mono())
+                    .text_size(SMALL)
                     .child(div().w(px(120.)).flex_none().truncate().child(step.tool.clone()))
                     .child(muted().flex_1().min_w_0().truncate().child(step.detail.clone()))
                     .child(
@@ -552,8 +562,8 @@ impl Render for JobView {
             return placeholder("Este job ya no existe.").into_any_element();
         };
         let page = div().size_full().flex().flex_col().child(
-            div().bg(COLOR_SURFACE_CHROME).child(self.header(&wf, view, cx)).map(|d| match view {
-                View::Graph => d.pb_3().border_b_1().border_color(COLOR_BORDER_SUBTLE),
+            div().child(self.header(&wf, view, cx)).map(|d| match view {
+                View::Graph => d.pb_3(),
                 _ => d.child(self.phases(&wf, &node)),
             }),
         );
