@@ -3,6 +3,13 @@
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
+use image::RgbaImage;
+
+/// Logo para la barra de tareas y el cambio de ventanas (solo X11).
+pub fn app_icon() -> Option<RgbaImage> {
+    let png = include_bytes!("../icons/app.png");
+    image::load_from_memory(png).ok().map(|icon| icon.into_rgba8())
+}
 
 pub struct Assets;
 
@@ -23,5 +30,13 @@ impl AssetSource for Assets {
 
     fn list(&self, _: &str) -> Result<Vec<SharedString>> {
         Ok(vec![])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_app_icon_decodes() {
+        assert_eq!(super::app_icon().unwrap().dimensions(), (256, 256));
     }
 }

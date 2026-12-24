@@ -14,6 +14,7 @@ async-channel = "2"
 close_fds = "0.3"
 gpui = { version = "=0.3.0", default-features = false, features = ["x11", "wayland"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 jiff = "0.2"
 rustix = { version = "1", features = ["fs", "net", "pipe", "process"] }
 serde.workspace = true
