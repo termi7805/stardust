@@ -287,6 +287,8 @@ impl State {
             }
             Command::Branches { .. }
             | Command::CreateProject { .. }
+            | Command::CloneProject { .. }
+            | Command::CancelClone { .. }
             | Command::RenameProject { .. }
             | Command::RemoveProject { .. }
             | Command::OpenSession { .. }

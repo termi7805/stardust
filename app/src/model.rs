@@ -8,7 +8,7 @@ use std::{
     cmp::Reverse,
     collections::{HashMap, VecDeque},
     ops::{BitOr, BitOrAssign, Range},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -16,7 +16,7 @@ use stardust_core::{
     Attention, Backend, Conversation, Delivery, Engine, Entry, Event, FixLoop, Node, NodeId,
     NodeKind, NodeStatus, Place, Project, ProjectId, Session, SessionId, SessionStatus, Update,
     Workflow, WorkflowId, WorkflowStatus,
-    protocol::{BackendInfo, Branch, Command, ModelInfo, Reply, ServerMessage, System},
+    protocol::{BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, ServerMessage, System},
 };
 
 use crate::{
@@ -25,6 +25,10 @@ use crate::{
     log::LogStore,
     text::{clean, clean_block, reveal},
 };
+
+mod clone;
+
+pub use clone::Cloning;
 
 pub const MAX_EVENTS: usize = 1000;
 const NAME_CHARS: usize = 200;
@@ -199,6 +203,8 @@ enum Pending {
     /// Solo se cuenta si falla.
     Quiet,
     CreateProject,
+    CloneProject,
+    CancelClone,
     Branches {
         place: Place,
     },
@@ -262,6 +268,7 @@ pub struct Model {
     pub starting: Create,
     /// Lo mismo con un proyecto.
     pub creating: Create,
+    pub cloning: Option<Cloning>,
     /// Mensaje que no llegó: vuelve a la caja de texto de su sesión.
     pub unsent: Option<(SessionId, String)>,
     pub view: View,
@@ -298,6 +305,7 @@ impl Model {
             open: None,
             starting: Create::Idle,
             creating: Create::Idle,
+            cloning: None,
             backends: None,
             models: HashMap::new(),
             branches: None,
@@ -416,6 +424,7 @@ impl Model {
                         self.creating = Create::Failed("se perdió la conexión".into());
                         self.changes |= Changes::PROJECTS;
                     }
+                    Pending::CloneProject => self.clone_lost(),
                     _ => continue,
                 }
                 self.changes |= Changes::SESSIONS;
@@ -515,6 +524,9 @@ impl Model {
                     conversation.apply(clean_update(update));
                 }
                 self.changes |= Changes::TALK;
+            }
+            ServerMessage::Cloning { dest, stage, percent } => {
+                self.clone_progress(&dest, stage, percent);
             }
             ServerMessage::Event { event } => {
                 self.push_event(event);
@@ -704,6 +716,8 @@ impl Model {
                 };
                 self.changes |= Changes::PROJECTS;
             }
+            Pending::CloneProject => self.cloned(result),
+            Pending::CancelClone => {}
             Pending::Branches { place } => {
                 let Some(shown) = self.branches.as_mut().filter(|b| b.place == place) else {
                     return;
@@ -1369,7 +1383,7 @@ mod tests {
     }
 
     /// Workflow con todo verificado y el gate esperando con `commit`.
-    fn at_gate(commit: &str) -> Workflow {
+    pub(super) fn at_gate(commit: &str) -> Workflow {
         let mut wf = Workflow::new(WorkflowId(1), job("/r").spec(), 0).unwrap();
         for id in wf.nodes.iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>() {
             let attempt = wf.start(&id, 1).unwrap();
@@ -1378,7 +1392,7 @@ mod tests {
         wf
     }
 
-    fn model(workflow: Workflow) -> (Model, Receiver<Vec<u8>>) {
+    pub(super) fn model(workflow: Workflow) -> (Model, Receiver<Vec<u8>>) {
         let (link, rx) = Link::for_test();
         let mut model = Model::new(link);
         model.receive(Incoming::Status(Status::Online));
@@ -1397,7 +1411,7 @@ mod tests {
         (model, rx)
     }
 
-    fn reply(model: &mut Model, id: u64, result: Result<Reply, String>) {
+    pub(super) fn reply(model: &mut Model, id: u64, result: Result<Reply, String>) {
         model.receive(Incoming::Message(ServerMessage::Reply { id, result }));
     }
 
@@ -1405,7 +1419,7 @@ mod tests {
         model.receive(Incoming::Message(ServerMessage::Workflow { workflow }));
     }
 
-    fn sent(rx: &Receiver<Vec<u8>>) -> Vec<Request> {
+    pub(super) fn sent(rx: &Receiver<Vec<u8>>) -> Vec<Request> {
         rx.try_iter().map(|l| serde_json::from_slice(&l).unwrap()).collect()
     }
 

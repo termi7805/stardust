@@ -1,6 +1,7 @@
 //! Vistas. Todas leen del [`Model`] y ninguna guarda copias de su estado.
 
 mod answer;
+mod clone_form;
 mod dag;
 mod diff_view;
 mod discard;

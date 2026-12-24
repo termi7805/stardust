@@ -23,6 +23,9 @@
 | 13 | Texto engañoso en la UI (ANSI, controles, bidi) | Se neutraliza antes de mostrarlo |
 | 14 | Un agente controla el escritorio o servicios del equipo por la red local | Cada ejecución tiene su propio espacio de red (`pasta`): dentro no existen el localhost del equipo ni sus sockets abstractos, y se bloquean la red local y las VPN |
 | 15 | Un pull request publica algo no aprobado o arrastra texto dañino | Nada sale antes de aprobar; rama nueva, sin `--force`, siempre en borrador; un único commit con el árbol aprobado, sin la historia intermedia; la base debe estar ya en GitHub; menciones, órdenes de cierre y HTML oculto desactivados |
+| 16 | Clonar un repositorio ejecuta algo, lo trae de otro sitio o pisa archivos | Solo `dueño/repo` de github.com, validado, por https o SSH y detrás de `--`; sin submódulos, hooks, plantillas ni atributos del repositorio (y por tanto sin filtros). Se clona en una carpeta temporal junto al destino, que solo puede sustituir a una carpeta vacía; si falla, se cancela o tarda más de una hora, mueren todos los procesos y se borra solo lo que creó |
+
+Al clonar, `git` usa la autenticación que ya tenga el usuario: su clave SSH, su gestor de credenciales o la sesión de `gh`. Stardust no pide, lee, guarda ni registra tokens, y rechaza las direcciones que lleven uno. Nada puede quedarse esperando una respuesta: sin terminal ni ventanas, y SSH con `BatchMode`.
 
 Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
 
@@ -36,6 +39,8 @@ Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
 - Las fases de un job comparten worktree para no reinstalar dependencias. Un agente puede alterar archivos ignorados por git, como `node_modules`, y falsear un gate sin que se vea en el diff. **Un gate en verde es una ayuda, no una garantía**: para eso está el CI del pull request.
 - El texto de una issue o del propio repositorio puede dar instrucciones a los agentes: el sandbox limita el daño, no lo evita dentro del worktree.
 - No hay cuota de disco: un agente puede llenarlo desde su worktree.
-- Los atributos de git se ignoran, así que Git LFS no funciona.
+- Los atributos de git se ignoran, así que Git LFS no funciona. En un repositorio clonado desde Stardust sus archivos quedan como punteros; `git lfs pull` los descarga.
+- No hay límite de tamaño al clonar: un repositorio enorme puede llenar el disco. Se ve el progreso y se puede cancelar.
+- Si el daemon muere de golpe mientras clona, puede quedar una carpeta `.stardust-*` junto al destino.
 - Comparten kernel con el usuario: `bwrap` no protege de vulnerabilidades del kernel.
 - El código fusionado se ejecuta después con los permisos del usuario: la revisión del gate es la última barrera.

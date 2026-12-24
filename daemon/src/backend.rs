@@ -8,11 +8,11 @@ use std::{
 
 use anyhow::{Context, Result};
 use stardust_core::{
-    DiffStat,
-    protocol::{BackendInfo, Branch, ModelInfo},
+    DiffStat, GithubRepo,
+    protocol::{BackendInfo, Branch, CloneStage, ModelInfo},
 };
 use stardust_runtime::{
-    Tools, backends,
+    Tools, backends, clone,
     git::{Committed, Repo, Worktree},
     github::{self, Issue, PullRequest},
     models,
@@ -98,6 +98,14 @@ pub trait Backend: 'static {
     async fn models(&self, backend: stardust_core::Backend) -> Result<Vec<ModelInfo>>;
     async fn branches(&self, repo: &Path) -> Result<Vec<Branch>>;
     async fn read_issue(&self, repo: &Path, number: u64) -> Result<Issue>;
+    /// Si falla o se cancela, `dest` queda como estaba.
+    async fn clone_repo(
+        &self,
+        repo: &GithubRepo,
+        dest: &Path,
+        progress: &dyn Fn(CloneStage, u8),
+        cancel: &CancellationToken,
+    ) -> Result<()>;
     fn memory(&self) -> Memory;
 }
 
@@ -266,6 +274,16 @@ impl Backend for RealBackend {
 
     async fn read_issue(&self, repo: &Path, number: u64) -> Result<Issue> {
         github::read_issue(repo, number).await
+    }
+
+    async fn clone_repo(
+        &self,
+        repo: &GithubRepo,
+        dest: &Path,
+        progress: &dyn Fn(CloneStage, u8),
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        clone::clone(repo, dest, progress, cancel).await
     }
 
     /// Si `/proc/meminfo` no se puede leer, 0 disponible: no se lanza nada a ciegas.

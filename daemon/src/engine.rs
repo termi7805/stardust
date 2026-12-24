@@ -40,9 +40,11 @@ use crate::{
     text::{clip, visible_line},
 };
 
+pub use clones::CloneMsg;
 pub use sessions::SessionMsg;
 use sessions::Sessions;
 
+mod clones;
 mod projects;
 mod sessions;
 
@@ -133,6 +135,7 @@ pub enum Msg {
         name: String,
         result: Result<PathBuf>,
     },
+    Clone(CloneMsg),
     Session(SessionMsg),
     /// Se ha borrado lo que tenía en disco un workflow descartado, salvo `left`.
     Wiped {
@@ -168,6 +171,7 @@ pub struct Engine<B> {
 
     records: BTreeMap<WorkflowId, Record>,
     projects: BTreeMap<ProjectId, Project>,
+    clones: clones::Clones,
     sessions: Sessions,
     next_workflow: u32,
     next_event: u64,
@@ -238,6 +242,7 @@ impl<B: Backend> Engine<B> {
             tx,
             records,
             projects: projects.into_iter().map(|p| (p.id, p)).collect(),
+            clones: HashMap::new(),
             sessions: Sessions::new(sessions, next_session),
             next_workflow,
             next_event,
@@ -302,6 +307,9 @@ impl<B: Backend> Engine<B> {
         for job in self.jobs.values() {
             job.cancel.cancel();
         }
+        for clone in self.clones.values() {
+            clone.cancel();
+        }
         self.sessions.cancel_all();
         let ids: Vec<_> = self.records.keys().copied().collect();
         for id in ids {
@@ -312,6 +320,7 @@ impl<B: Backend> Engine<B> {
         while !(self.jobs.is_empty()
             && self.delivering.is_empty()
             && self.discarding.is_empty()
+            && self.clones.is_empty()
             && !self.sessions.busy())
         {
             match timeout_at(limit, rx.recv()).await {
@@ -390,6 +399,7 @@ impl<B: Backend> Engine<B> {
             Msg::ProjectChecked { respond, name, result } => {
                 self.project_checked(respond, name, result);
             }
+            Msg::Clone(msg) => self.clone_msg(msg),
             Msg::Session(msg) => self.session_msg(msg),
             Msg::Wiped { workflow, left } => self.discarded(workflow, &left),
         }
@@ -427,6 +437,9 @@ impl<B: Backend> Engine<B> {
             Command::CreateProject { name, repo } => {
                 return self.create_project(respond, name, repo);
             }
+            Command::CloneProject { name, source, dest } => {
+                return self.clone_project(respond, name, &source, dest);
+            }
             Command::Branches { place } => return self.read_branches(respond, place),
             Command::OpenSession { place, base, engine, text } => {
                 return self.open_session(respond, (place, base), engine, text);
@@ -440,6 +453,7 @@ impl<B: Backend> Engine<B> {
                 let reply = self.conversation(session).map_err(|e| format!("{e:#}"));
                 return respond.send(reply);
             }
+            Command::CancelClone { dest } => self.cancel_clone(&dest),
             Command::RenameProject { project, name } => self.rename_project(project, &name),
             Command::RemoveProject { project } => self.remove_project(project),
             Command::Say { session, text } => self.say(session, text),
