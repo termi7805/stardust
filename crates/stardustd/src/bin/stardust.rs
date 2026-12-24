@@ -99,7 +99,11 @@ async fn run(args: &[&str]) -> Result<()> {
         ["cancel", wf] => Command::Cancel { workflow: workflow(wf)? },
         ["pause"] => Command::SetRunning { running: false },
         ["resume"] => Command::SetRunning { running: true },
-        ["shutdown"] => Command::Shutdown,
+        ["shutdown"] => {
+            // Tras actualizar, el que está en marcha puede ser de otra versión.
+            Client::open().await?.0.request(Command::Shutdown).await?;
+            return print("hecho\n");
+        }
         _ => bail!("orden no válida\n\n{USAGE}"),
     };
     match Client::connect().await?.request(command).await? {
@@ -260,6 +264,18 @@ struct Client {
 
 impl Client {
     async fn connect() -> Result<Self> {
+        let (client, version) = Self::open().await?;
+        ensure!(
+            version == protocol::VERSION,
+            "stardustd usa el protocolo {version} y este cliente el {}: apágalo con «stardust \
+             shutdown» y vuelve a abrirlo",
+            protocol::VERSION
+        );
+        Ok(client)
+    }
+
+    /// Conecta con cualquier versión y dice cuál es.
+    async fn open() -> Result<(Self, u32)> {
         let dir =
             std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR no está definido")?;
         let path = protocol::socket_path(dir.as_ref());
@@ -270,11 +286,7 @@ impl Client {
         let (read, writer) = stream.into_split();
         let mut client = Self { reader: BufReader::new(read), writer };
         match client.receive().await? {
-            ServerMessage::Hello { version: protocol::VERSION } => Ok(client),
-            ServerMessage::Hello { version } => bail!(
-                "stardustd usa el protocolo {version} y este cliente el {}",
-                protocol::VERSION
-            ),
+            ServerMessage::Hello { version } => Ok((client, version)),
             _ => bail!("saludo inesperado de stardustd"),
         }
     }

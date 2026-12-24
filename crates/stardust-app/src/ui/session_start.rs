@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
     SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, svg,
 };
-use stardust_core::{Backend, Engine, protocol::ModelInfo};
+use stardust_core::{Backend, Engine, Place, Project, ProjectId, protocol::ModelInfo};
 
 use super::{
     Confirm, Dismiss, act,
@@ -35,7 +35,9 @@ enum Menu {
 pub struct SessionStart {
     model: Entity<Model>,
     input: Entity<TextInput>,
-    /// Ruta del repositorio elegido.
+    /// Proyecto elegido; si no, la sesión es independiente.
+    project: Option<ProjectId>,
+    /// Carpeta elegida para una independiente.
     repo: String,
     /// La de otro, mientras se escribe.
     path: Entity<TextInput>,
@@ -59,7 +61,7 @@ pub struct SessionStart {
 
 impl SessionStart {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::STATUS, cx);
+        watch(&model, Changes::STATUS | Changes::PROJECTS, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
             if changes.intersects(Changes::STATUS) && model.read(cx).backends.is_none() {
                 act(&model, cx, Model::read_backends);
@@ -79,7 +81,7 @@ impl SessionStart {
             cx.notify();
         })
         .detach();
-        let Settings { recent, repo: last, engine } = Settings::load();
+        let Settings { recent, repo: last, project, engine } = Settings::load();
         let recent = if recent.is_empty() && !last.is_empty() { vec![last] } else { recent };
         let repo = recent.first().cloned().unwrap_or_default();
         let path = cx.new(|cx| TextInput::new("Otra carpeta: ~/proyectos/mi-repo", 1, cx));
@@ -90,6 +92,7 @@ impl SessionStart {
         Self {
             model,
             input,
+            project,
             repo,
             backend,
             model_name,
@@ -105,19 +108,19 @@ impl SessionStart {
         }
     }
 
-    pub fn recent(&self) -> &[String] {
-        &self.recent
+    /// El proyecto elegido, si sigue existiendo.
+    fn project<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Project> {
+        self.model.read(cx).project(self.project?)
     }
 
-    /// Prepara una sesión en `repo`; sin él, deja abierto el menú para elegir carpeta.
-    pub fn begin(&mut self, repo: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        match repo {
-            Some(repo) => self.choose_repo(repo, window, cx),
-            None => {
-                self.menu = None;
-                self.open(Menu::Repo, window, cx);
-            }
-        }
+    pub fn choose_project(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        (self.project, self.error) = (Some(project), None);
+        self.close(window, cx);
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -154,7 +157,7 @@ impl SessionStart {
     }
 
     fn choose_repo(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        (self.repo, self.error) = (path, None);
+        (self.project, self.repo, self.error) = (None, path, None);
         self.path.update(cx, |input, cx| input.set_text("", cx));
         self.close(window, cx);
     }
@@ -196,11 +199,12 @@ impl SessionStart {
         if text.is_empty() || !model.online() || model.starting == Create::Sending {
             return;
         }
-        if self.repo.is_empty() {
+        let project = self.project(cx).cloned();
+        if project.is_none() && self.repo.is_empty() {
             self.menu = None;
             return self.open(Menu::Repo, window, cx);
         }
-        let repo = PathBuf::from(&self.repo);
+        let repo = project.as_ref().map_or_else(|| PathBuf::from(&self.repo), |p| p.repo.clone());
         let name = Some(self.model_name.as_str()).filter(|n| !n.is_empty());
         let engine = Engine::new(self.backend, name);
         self.error = if let Some(problem) = self.problem(self.backend, cx) {
@@ -211,11 +215,17 @@ impl SessionStart {
             repo_error(&repo).map(|e| format!("Repositorio: {e}"))
         };
         if self.error.is_none() {
-            let path = repo.display().to_string();
-            self.recent.retain(|r| *r != path);
-            self.recent.insert(0, path);
-            self.recent.truncate(MAX_RECENT);
+            let place = match &project {
+                Some(project) => Place::Project { project: project.id },
+                None => {
+                    self.recent.retain(|r| *r != self.repo);
+                    self.recent.insert(0, self.repo.clone());
+                    self.recent.truncate(MAX_RECENT);
+                    Place::Folder { repo }
+                }
+            };
             let settings = Settings {
+                project: project.map(|p| p.id),
                 recent: self.recent.clone(),
                 engine: engine.clone(),
                 ..Settings::load()
@@ -224,7 +234,7 @@ impl SessionStart {
                 if let Err(e) = settings.save() {
                     m.fail(format!("No se ha podido recordar el repositorio: {e}"));
                 }
-                m.start_session(repo, engine, text)
+                m.start_session(place, engine, text)
             });
         }
         cx.notify();
@@ -315,10 +325,29 @@ impl SessionStart {
     }
 
     fn repositories(&self, cx: &mut Context<Self>) -> Div {
+        let model = self.model.read(cx);
+        let current = self.project(cx).map(|p| p.id);
+        let label = |text: &'static str| {
+            muted().flex_none().px_2p5().pt_1p5().pb_1().text_size(SMALL).child(text)
+        };
+        let projects = model.projects.iter().map(|project| {
+            let id = project.id;
+            let note = div().flex_1().min_w_0().truncate().text_size(SMALL);
+            option(("project", id.0), false, true)
+                .flex_none()
+                .child(glyph("folder", 16., COLOR_ACCENT_CERENKOV))
+                .child(div().flex_none().max_w(px(220.)).truncate().child(project.name.clone()))
+                .child(note.text_color(COLOR_SYNTAX_COMMENT).child(short_path(&project.repo)))
+                .when(current == Some(id), |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.choose_project(id, window, cx)),
+                )
+        });
+        let projects = projects.collect::<Vec<_>>();
         let rows = self.recent.iter().enumerate().map(|(ix, path)| {
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
             let note = div().flex_1().min_w_0().truncate().text_size(SMALL);
-            let chosen = self.repo == *path;
+            let chosen = current.is_none() && self.repo == *path;
             let path = path.clone();
             option(("repo", ix), false, true)
                 .child(glyph("folder", 16., COLOR_TEXT_MUTED))
@@ -343,7 +372,18 @@ impl SessionStart {
                 .child(div().flex_1().min_w_0().child(e))
         });
         let other = div().pt_1p5().child(self.path.clone()).children(error);
-        menu(420.).p_1p5().flex().flex_col().gap_0p5().children(rows).child(other)
+        let list = div().id("projects").max_h(px(204.)).overflow_y_scroll().flex().flex_col();
+        menu(420.)
+            .p_1p5()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .when(!projects.is_empty(), |d| {
+                d.child(label("Proyectos")).child(list.gap_0p5().children(projects))
+            })
+            .child(label("Sin proyecto, en una carpeta"))
+            .children(rows)
+            .child(other)
     }
 
     /// A la izquierda los agentes; a la derecha, los modelos del que se mira o lo que le falta.
@@ -513,9 +553,11 @@ impl SessionStart {
     }
 
     fn pickers(&self, cx: &mut Context<Self>) -> AnyElement {
-        let repo = match self.repo.rsplit('/').next() {
-            Some(name) if !name.is_empty() => name.to_owned(),
-            _ => "Elige un repositorio".into(),
+        let folder = self.repo.rsplit('/').next();
+        let repo = match (self.project(cx), folder) {
+            (Some(project), _) => project.name.clone(),
+            (_, Some(name)) if !name.is_empty() => name.to_owned(),
+            _ => "Elige un proyecto".into(),
         };
         let known = self.offered(self.backend, cx);
         let model = known.iter().find(|m| m.name == self.model_name);
@@ -576,14 +618,14 @@ fn option(id: impl Into<ElementId>, active: bool, ready: bool) -> Stateful<Div> 
     row(id, active).text_color(if ready { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED })
 }
 
-fn expand_home(path: &str) -> PathBuf {
+pub(super) fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), std::env::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => path.into(),
     }
 }
 
-fn repo_error(repo: &Path) -> Option<&'static str> {
+pub(super) fn repo_error(repo: &Path) -> Option<&'static str> {
     if !repo.is_absolute() {
         Some("escribe la ruta completa, desde / o ~/")
     } else if !repo.is_dir() {

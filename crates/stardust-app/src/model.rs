@@ -14,8 +14,8 @@ use std::{
 
 use stardust_core::{
     Attention, Backend, Conversation, Delivery, Engine, Entry, Event, FixLoop, Node, NodeId,
-    NodeKind, NodeStatus, Session, SessionId, SessionStatus, Update, Workflow, WorkflowId,
-    WorkflowStatus,
+    NodeKind, NodeStatus, Place, Project, ProjectId, Session, SessionId, SessionStatus, Update,
+    Workflow, WorkflowId, WorkflowStatus,
     protocol::{BackendInfo, Command, ModelInfo, Reply, ServerMessage, System},
 };
 
@@ -52,6 +52,7 @@ impl Changes {
     pub const CLOCK: Self = Self(1 << 9);
 
     pub const SESSIONS: Self = Self(1 << 11);
+    pub const PROJECTS: Self = Self(1 << 13);
     /// Lo hablado en la sesión abierta.
     pub const TALK: Self = Self(1 << 12);
 
@@ -92,6 +93,9 @@ pub enum View {
     Graph,
     Session(SessionId),
     NewSession,
+    /// La página de un proyecto, con sus sesiones.
+    Project(ProjectId),
+    NewProject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +198,7 @@ enum Pending {
     },
     /// Solo se cuenta si falla.
     Quiet,
+    CreateProject,
     OpenSession,
     Backends,
     Models {
@@ -231,6 +236,8 @@ pub struct Model {
     pub workflows: Vec<Workflow>,
     pub events: VecDeque<Event>,
     pub system: Option<System>,
+    /// Ordenados por id.
+    pub projects: Vec<Project>,
     /// Ordenadas por id.
     pub sessions: Vec<Session>,
     /// Qué agentes se pueden usar. `None` mientras no se sepa.
@@ -240,6 +247,8 @@ pub struct Model {
     pub open: Option<Open>,
     /// Se está abriendo una sesión, o por qué no se pudo.
     pub starting: Create,
+    /// Lo mismo con un proyecto.
+    pub creating: Create,
     /// Mensaje que no llegó: vuelve a la caja de texto de su sesión.
     pub unsent: Option<(SessionId, String)>,
     pub view: View,
@@ -271,9 +280,11 @@ impl Model {
             workflows: vec![],
             events: VecDeque::new(),
             system: None,
+            projects: vec![],
             sessions: vec![],
             open: None,
             starting: Create::Idle,
+            creating: Create::Idle,
             backends: None,
             models: HashMap::new(),
             unsent: None,
@@ -318,6 +329,15 @@ impl Model {
 
     pub fn session(&self, id: SessionId) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn project(&self, id: ProjectId) -> Option<&Project> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
+    /// Las de un proyecto, o las independientes; primero la última.
+    pub fn sessions_of(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Session> {
+        self.sessions.iter().rev().filter(move |s| s.project == project)
     }
 
     /// La sesión que se está viendo.
@@ -378,6 +398,10 @@ impl Model {
                     Pending::OpenSession => {
                         self.starting = Create::Failed("se perdió la conexión".into());
                     }
+                    Pending::CreateProject => {
+                        self.creating = Create::Failed("se perdió la conexión".into());
+                        self.changes |= Changes::PROJECTS;
+                    }
                     _ => continue,
                 }
                 self.changes |= Changes::SESSIONS;
@@ -400,7 +424,14 @@ impl Model {
         match message {
             ServerMessage::Hello { .. } => {}
             ServerMessage::Reply { id: SUBSCRIBE_ID, result } => match result {
-                Ok(Reply::State { workflows, events, system, sessions }) => {
+                Ok(Reply::State { workflows, events, system, sessions, projects }) => {
+                    self.projects = projects.into_iter().map(clean_project).collect();
+                    self.changes |= Changes::PROJECTS;
+                    if let View::Project(id) = self.view
+                        && self.project(id).is_none()
+                    {
+                        self.show(View::Home);
+                    }
                     self.sessions = sessions.into_iter().map(clean_session).collect();
                     self.changes |= Changes::SESSIONS;
                     self.reopen();
@@ -430,6 +461,21 @@ impl Model {
                 self.changes |= Changes::WORKFLOWS;
                 self.reconcile();
             }
+            ServerMessage::Project { project } => {
+                let project = clean_project(project);
+                match self.projects.binary_search_by_key(&project.id, |p| p.id) {
+                    Ok(ix) => self.projects[ix] = project,
+                    Err(ix) => self.projects.insert(ix, project),
+                }
+                self.changes |= Changes::PROJECTS;
+            }
+            ServerMessage::ProjectRemoved { project } => {
+                self.projects.retain(|p| p.id != project);
+                self.changes |= Changes::PROJECTS;
+                if self.view == View::Project(project) {
+                    self.show(View::Home);
+                }
+            }
             ServerMessage::Session { session } => {
                 let session = clean_session(session);
                 match self.sessions.binary_search_by_key(&session.id, |s| s.id) {
@@ -440,10 +486,11 @@ impl Model {
                 self.read_session_diff();
             }
             ServerMessage::SessionClosed { session } => {
+                let project = self.session(session).and_then(|s| s.project);
                 self.sessions.retain(|s| s.id != session);
                 self.changes |= Changes::SESSIONS;
                 if self.view == View::Session(session) {
-                    self.show(View::NewSession);
+                    self.show(project.map_or(View::NewSession, View::Project));
                 }
             }
             ServerMessage::Conversation { session, updates } => {
@@ -632,6 +679,17 @@ impl Model {
                 };
                 self.changes |= Changes::SESSIONS;
             }
+            Pending::CreateProject => {
+                self.creating = match result {
+                    Ok(Reply::ProjectCreated { project }) => {
+                        self.show(View::Project(project));
+                        Create::Created
+                    }
+                    Ok(_) => Create::Failed("respuesta inesperada de stardustd".into()),
+                    Err(e) => Create::Failed(e),
+                };
+                self.changes |= Changes::PROJECTS;
+            }
             Pending::Backends => match result {
                 Ok(Reply::Backends { mut backends }) => {
                     for problem in backends.iter_mut().filter_map(|b| b.session_problem.as_mut()) {
@@ -817,11 +875,37 @@ impl Model {
         self.changes |= Changes::SESSIONS;
     }
 
-    pub fn start_session(&mut self, repo: PathBuf, engine: Engine, text: String) {
+    pub fn create_project(&mut self, name: String, repo: PathBuf) {
+        if self.creating == Create::Sending {
+            return;
+        }
+        let command = Command::CreateProject { name, repo };
+        self.creating = match self.request(command, Pending::CreateProject) {
+            Ok(()) => Create::Sending,
+            Err(e) => Create::Failed(e),
+        };
+        self.changes |= Changes::PROJECTS;
+    }
+
+    pub fn rename_project(&mut self, project: ProjectId, name: String) {
+        if let Err(e) = self.request(Command::RenameProject { project, name }, Pending::Quiet) {
+            self.fail(e);
+        }
+    }
+
+    pub fn remove_project(&mut self, project: ProjectId) {
+        let done = match self.sessions_of(Some(project)).next() {
+            Some(_) => "Proyecto quitado. Sus sesiones siguen, sin proyecto",
+            None => "Proyecto quitado. Su carpeta no se ha tocado",
+        };
+        self.action(Command::RemoveProject { project }, done);
+    }
+
+    pub fn start_session(&mut self, place: Place, engine: Engine, text: String) {
         if self.starting == Create::Sending {
             return;
         }
-        let command = Command::OpenSession { repo, engine, text };
+        let command = Command::OpenSession { place, engine, text };
         self.starting = match self.request(command, Pending::OpenSession) {
             Ok(()) => Create::Sending,
             Err(e) => Create::Failed(e),
@@ -886,7 +970,13 @@ impl Model {
     /// Un paso atrás: del grafo al job y del job a Trabajo. La bienvenida no vuelve a salir.
     pub fn back(&mut self) {
         match self.view {
-            View::Welcome | View::Home | View::Work | View::Session(_) | View::NewSession => {}
+            View::Welcome
+            | View::Home
+            | View::Work
+            | View::Session(_)
+            | View::NewSession
+            | View::Project(_) => {}
+            View::NewProject => self.show(View::Home),
             View::Graph => self.show(View::Job(Tab::Summary)),
             View::Job(_) => self.show(View::Work),
         }
@@ -1120,6 +1210,11 @@ pub fn github_url(url: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_graphic()))
 }
 
+fn clean_project(mut project: Project) -> Project {
+    project.name = clean(&project.name, NAME_CHARS);
+    project
+}
+
 fn clean_session(mut session: Session) -> Session {
     session.title = clean(&session.title, NAME_CHARS);
     for text in [&mut session.model, &mut session.delivered].into_iter().flatten() {
@@ -1243,6 +1338,7 @@ mod tests {
                 events: vec![],
                 system: SYSTEM,
                 sessions: vec![],
+                projects: vec![],
             }),
         );
         model.open_workflow(WorkflowId(1));
@@ -1563,8 +1659,13 @@ mod tests {
     #[test]
     fn a_job_the_daemon_forgets_returns_home() {
         let (mut model, _rx) = model(at_gate("aaa1"));
-        let state =
-            Reply::State { workflows: vec![], events: vec![], system: SYSTEM, sessions: vec![] };
+        let state = Reply::State {
+            workflows: vec![],
+            events: vec![],
+            system: SYSTEM,
+            sessions: vec![],
+            projects: vec![],
+        };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));
         assert_eq!((model.view, &model.selected), (View::Work, &None));
     }
@@ -1573,6 +1674,7 @@ mod tests {
         Session {
             id: SessionId(3),
             title: "Resta".into(),
+            project: None,
             repo: "/r".into(),
             base_branch: "main".into(),
             engine: Engine::default(),
@@ -1632,6 +1734,36 @@ mod tests {
 
         send(&mut model, ServerMessage::SessionClosed { session: SessionId(3) });
         assert_eq!(model.view, View::NewSession);
+    }
+
+    #[test]
+    fn a_session_belongs_to_a_project_or_stands_alone() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        let send = |model: &mut Model, m| model.receive(Incoming::Message(m));
+        let id = ProjectId(7);
+        let project =
+            Project { id, name: "Pa\u{202e}gos".into(), repo: "/r".into(), created_at: 0 };
+        rx.try_iter().for_each(drop);
+        model.show(View::NewProject);
+        model.create_project("Pagos".into(), "/r".into());
+        let asked = sent(&rx);
+        send(&mut model, ServerMessage::Project { project });
+        reply(&mut model, asked[0].id, Ok(Reply::ProjectCreated { project: id }));
+        assert_eq!((model.view, &model.creating), (View::Project(id), &Create::Created));
+        assert_eq!(model.project(id).unwrap().name, "Pa‹U+202E›gos");
+
+        let inside = Session { project: Some(id), ..session(None) };
+        let alone = Session { id: SessionId(4), ..session(None) };
+        for session in [inside, alone] {
+            send(&mut model, ServerMessage::Session { session });
+        }
+        let ids = |project| model.sessions_of(project).map(|s| s.id.0).collect::<Vec<_>>();
+        assert_eq!((ids(Some(id)), ids(None)), (vec![3], vec![4]));
+        model.open_session(SessionId(3));
+        send(&mut model, ServerMessage::SessionClosed { session: SessionId(3) });
+        assert_eq!(model.view, View::Project(id), "al cerrarla se vuelve a su proyecto");
+        send(&mut model, ServerMessage::ProjectRemoved { project: id });
+        assert_eq!(model.view, View::Home);
     }
 
     #[test]

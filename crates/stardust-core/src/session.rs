@@ -4,7 +4,7 @@ use std::{collections::VecDeque, fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DiffStat, Engine};
+use crate::{DiffStat, Engine, ProjectId};
 
 /// Lo que ocupa como mucho una conversación; al pasarse se olvida lo más antiguo. JSON puede
 /// sextuplicar el texto al escaparlo, y aun así cabe en un mensaje del protocolo.
@@ -38,6 +38,9 @@ pub enum SessionStatus {
 pub struct Session {
     pub id: SessionId,
     pub title: String,
+    /// `None`: es independiente.
+    #[serde(default)]
+    pub project: Option<ProjectId>,
     pub repo: PathBuf,
     pub base_branch: String,
     pub engine: Engine,

@@ -4,7 +4,7 @@
 //! siguiente mensaje reanuda su conversación. Si no se puede, otro agente recibe lo hablado.
 
 use stardust_core::{
-    Conversation, DiffStat, Engine as Tool, Entry, Session, SessionId, SessionStatus, Update,
+    Conversation, DiffStat, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus, Update,
 };
 use stardust_runtime::{
     git::Worktree,
@@ -13,7 +13,7 @@ use stardust_runtime::{
 
 use std::os::unix::fs::MetadataExt;
 
-use super::*;
+use super::{projects::open_repo, *};
 use crate::{store::SessionRecord, text::visible};
 
 const MAX_SESSIONS: usize = 100;
@@ -27,6 +27,7 @@ pub enum SessionMsg {
     /// Comprobado el repositorio de un `OpenSession`.
     Opened {
         respond: Responder,
+        project: Option<ProjectId>,
         engine: Tool,
         text: String,
         result: Result<(PathBuf, String, String)>,
@@ -188,7 +189,7 @@ impl<B: Backend> Engine<B> {
     pub(super) fn open_session(
         &self,
         respond: Responder,
-        repo: PathBuf,
+        place: Place,
         engine: Tool,
         text: String,
     ) {
@@ -202,22 +203,17 @@ impl<B: Backend> Engine<B> {
             if !stardust_runtime::session::supports(engine.backend) {
                 bail!("las sesiones con {} aún no están disponibles", engine.backend.label());
             }
-            Ok(())
+            self.repo_of(place)
         });
-        if let Err(e) = allowed {
-            return respond.send(Err(format!("{e:#}")));
-        }
+        let (project, repo) = match allowed {
+            Ok(place) => place,
+            Err(e) => return respond.send(Err(format!("{e:#}"))),
+        };
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
-            let work = async move {
-                let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
-                let branch = backend.current_branch(&repo)?;
-                let target = Target { repo: repo.clone(), base: branch.clone() };
-                let head = backend.head(&target).await?;
-                Ok((repo, branch, head))
-            };
+            let work = async move { open_repo(&*backend, &repo).await };
             let result = guard(limited(READ_LIMIT, "abrir el repositorio", work)).await;
-            let msg = SessionMsg::Opened { respond, engine, text, result };
+            let msg = SessionMsg::Opened { respond, project, engine, text, result };
             let _ = tx.send(Msg::Session(msg)).await;
         });
     }
@@ -244,8 +240,8 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn session_msg(&mut self, msg: SessionMsg) {
         match msg {
-            SessionMsg::Opened { respond, engine, text, result } => {
-                let opened = result.map(|from| self.opened(from, engine, text));
+            SessionMsg::Opened { respond, project, engine, text, result } => {
+                let opened = result.map(|from| self.opened(from, project, engine, text));
                 let reply = opened.map(|session| Reply::SessionOpened { session });
                 respond.send(reply.map_err(|e| format!("{e:#}")));
             }
@@ -269,6 +265,7 @@ impl<B: Backend> Engine<B> {
     fn opened(
         &mut self,
         (repo, base_branch, base): (PathBuf, String, String),
+        project: Option<ProjectId>,
         engine: Tool,
         text: String,
     ) -> SessionId {
@@ -277,6 +274,8 @@ impl<B: Backend> Engine<B> {
         let session = Session {
             id,
             title: title(&text),
+            // Puede haberse quitado mientras se abría el repositorio.
+            project: project.filter(|p| self.projects.contains_key(p)),
             repo,
             base_branch,
             engine,
@@ -564,6 +563,19 @@ impl<B: Backend> Engine<B> {
         self.broadcast(|| ServerMessage::Session { session });
         self.sessions.unsaved.insert(id);
         self.urgent = true;
+    }
+
+    /// Las de proyectos que ya no existen pasan a ser independientes.
+    pub(super) fn release_sessions(&mut self) {
+        let orphan = |c: &&mut Chat| {
+            c.record.session.project.is_some_and(|p| !self.projects.contains_key(&p))
+        };
+        let mut released = vec![];
+        for chat in self.sessions.chats.values_mut().filter(orphan) {
+            chat.session().project = None;
+            released.push(chat.record.session.id);
+        }
+        released.into_iter().for_each(|id| self.session_changed(id));
     }
 
     pub(super) fn conversation(&mut self, id: SessionId) -> Result<Reply> {

@@ -1,9 +1,9 @@
-//! Navegación: Home, una sesión nueva, Trabajo, las sesiones y los jobs.
+//! Navegación: Home, una sesión nueva, Trabajo, los proyectos con sus sesiones y lo demás.
 
-use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*};
-use stardust_core::{Session, Workflow};
+use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
+use stardust_core::{Project, Session, Workflow};
 
-use super::{NewSession, ShowHome, ShowWork, act, watch, widgets::*};
+use super::{NewProject, NewSession, ShowHome, ShowWork, act, watch, widgets::*};
 use crate::{
     model::{Changes, Model, View},
     theme::*,
@@ -47,7 +47,11 @@ fn place(
 
 impl Sidebar {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::WORKFLOWS | Changes::SESSIONS | Changes::VIEW, cx);
+        watch(
+            &model,
+            Changes::WORKFLOWS | Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW,
+            cx,
+        );
         Self { model }
     }
 
@@ -65,6 +69,26 @@ impl Sidebar {
                     .child(session.title.clone()),
             )
             .child(logo(session.engine.backend, 13.))
+    }
+
+    /// El proyecto y, debajo, sus sesiones.
+    fn project(&self, project: &Project, model: &Model) -> Div {
+        let (target, id) = (self.model.clone(), project.id);
+        let active = model.view == View::Project(id);
+        let color = if active { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
+        let sessions =
+            model.sessions_of(Some(id)).map(|s| self.session(s, model.view == View::Session(s.id)));
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                row(("project", id.0), active)
+                    .on_click(move |_, _, cx| act(&target, cx, |m| m.show(View::Project(id))))
+                    .child(glyph("folder", 16., color))
+                    .child(div().min_w_0().truncate().child(project.name.clone())),
+            )
+            .children(sessions.map(|s| s.ml(px(18.))))
     }
 
     fn job(&self, wf: &Workflow, color: Rgba, active: bool) -> Stateful<Div> {
@@ -86,11 +110,20 @@ impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let sessions: Vec<_> = model
-            .sessions
-            .iter()
-            .rev()
+            .sessions_of(None)
             .map(|s| self.session(s, model.view == View::Session(s.id)))
             .collect();
+        let projects: Vec<_> = model.projects.iter().map(|p| self.project(p, model)).collect();
+        let add = icon_button("new-project", "plus", "Nuevo proyecto", Look::Ghost, true)
+            .size(px(24.))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(NewProject), cx));
+        let title = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pr_1()
+            .child(section("Proyectos"))
+            .child(add);
         let open = matches!(model.view, View::Job(_) | View::Graph);
         let active = |wf: &Workflow| open && model.active == Some(wf.id);
         let groups = model.groups();
@@ -145,6 +178,7 @@ impl Render for Sidebar {
                     .flex()
                     .flex_col()
                     .gap_5()
+                    .child(div().flex().flex_col().gap_0p5().child(title).children(projects))
                     .when(!sessions.is_empty(), |d| d.child(section("Sesiones").children(sessions)))
                     .children(sections.map(|(name, jobs)| {
                         section(name).children(

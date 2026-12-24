@@ -11,6 +11,7 @@ mod job;
 mod log_view;
 mod palette;
 mod phases;
+mod project;
 mod session;
 mod session_start;
 mod shell;
@@ -54,6 +55,7 @@ actions!(
     [
         OpenPalette,
         NewSession,
+        NewProject,
         ShowHome,
         ShowWork,
         ShowGraph,

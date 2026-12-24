@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
     AttentionKind, Backend as Tool, Delivery, DiffStat, EdgeSpec, Engine, Engines, Entry,
-    EventKind, FixLoop, Job, Node, NodeKind, NodeSpec, NodeStatus, Role, Session, SessionId,
+    EventKind, FixLoop, Job, Node, NodeKind, NodeSpec, NodeStatus, Place, Role, Session, SessionId,
     SessionStatus, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
     protocol::{self, BackendInfo, Command, ModelInfo, Reply, Request, ServerMessage},
 };
@@ -504,8 +504,13 @@ impl Client {
     }
 
     async fn open(&mut self, daemon: &Daemon, text: &str) -> SessionId {
-        let (repo, engine) = (daemon.dir.path().join("repo"), Engine::default());
-        match self.call(Command::OpenSession { repo, engine, text: text.into() }).await {
+        let place = Place::Folder { repo: daemon.dir.path().join("repo") };
+        self.open_in(place, text).await
+    }
+
+    async fn open_in(&mut self, place: Place, text: &str) -> SessionId {
+        let engine = Engine::default();
+        match self.call(Command::OpenSession { place, engine, text: text.into() }).await {
             Ok(Reply::SessionOpened { session }) => session,
             other => panic!("{other:?}"),
         }
@@ -1583,7 +1588,7 @@ async fn sessions_need_a_repository_memory_and_a_valid_model() {
             let daemon = Daemon::new(Fake::default()).await;
             let mut client = daemon.client().await;
             let open = |repo: PathBuf, model| Command::OpenSession {
-                repo,
+                place: Place::Folder { repo },
                 engine: Engine::new(Tool::Codex, model),
                 text: "hola".into(),
             };
@@ -1596,6 +1601,55 @@ async fn sessions_need_a_repository_memory_and_a_valid_model() {
             let error = client.call(open(repo, None)).await.unwrap_err();
             assert!(error.contains("no hay memoria"), "{error}");
             assert!(client.sessions().await.is_empty());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_project_groups_sessions_and_outlives_them() {
+    LocalSet::new()
+        .run_until(async {
+            let mut daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let repo = daemon.dir.path().join("repo");
+            let create = |name: &str, repo: &Path| Command::CreateProject {
+                name: name.into(),
+                repo: repo.into(),
+            };
+            let error = client.call(create(" ", &repo)).await.unwrap_err();
+            assert!(error.contains("entre 1 y"), "{error}");
+            assert!(client.call(create("Pagos", daemon.dir.path())).await.is_err());
+            let created = client.call(create("Pagos", &repo)).await;
+            let Ok(Reply::ProjectCreated { project }) = created else { panic!("{created:?}") };
+            let error = client.call(create("Otro", &repo)).await.unwrap_err();
+            assert!(error.contains("«Pagos»"), "{error}");
+            let rename = Command::RenameProject { project, name: "Cobros".into() };
+            client.call(rename).await.unwrap();
+
+            let inside = client.open_in(Place::Project { project }, "hola").await;
+            let alone = client.open(&daemon, "hola").await;
+            assert_eq!(client.turn(inside).await.0.project, Some(project));
+            assert_eq!(client.turn(alone).await.0.project, None);
+
+            daemon.restart().await;
+            let mut client = daemon.client().await;
+            let Ok(Reply::State { projects, .. }) = client.call(Command::Subscribe).await else {
+                panic!()
+            };
+            assert_eq!((projects.len(), projects[0].name.as_str()), (1, "Cobros"));
+            assert_eq!(client.turn(inside).await.0.project, Some(project));
+
+            client.call(Command::RemoveProject { project }).await.unwrap();
+            assert!(repo.exists());
+            assert_eq!(client.turn(inside).await.0.project, None);
+            let gone = Command::RenameProject { project, name: "x".into() };
+            assert!(client.call(gone).await.is_err());
+            daemon.restart().await;
+            let mut client = daemon.client().await;
+            assert_eq!(client.turn(inside).await.0.project, None);
+            let again = client.call(create("Pagos", &repo)).await;
+            let Ok(Reply::ProjectCreated { project: next }) = again else { panic!("{again:?}") };
+            assert_ne!(next, project, "no repite el número");
         })
         .await;
 }

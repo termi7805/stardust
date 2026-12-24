@@ -3,11 +3,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use stardust_core::{Conversation, Event, NodeId, Session, SessionId, Workflow, WorkflowId};
+use stardust_core::{
+    Conversation, Event, NodeId, Project, ProjectId, Session, SessionId, Workflow, WorkflowId,
+};
 
 use crate::config;
 
@@ -68,6 +70,7 @@ pub struct Store {
 pub struct Saved {
     pub records: Vec<Record>,
     pub sessions: Vec<SessionRecord>,
+    pub projects: Vec<Project>,
     /// Los eventos más recientes, del más antiguo al más nuevo.
     pub events: Vec<Event>,
     pub running: bool,
@@ -137,6 +140,26 @@ impl Store {
             tx.execute("INSERT OR REPLACE INTO settings VALUES ('paused', '1')", [])?;
         }
         Ok(tx.commit()?)
+    }
+
+    pub fn add_project(&mut self, name: String, repo: PathBuf, at: u64) -> Result<Project> {
+        let path = repo.to_str().context("la ruta de la carpeta no es texto válido")?;
+        self.db.execute(
+            "INSERT INTO projects (name, repo, created_at) VALUES (?, ?, ?)",
+            params![name, path, at as i64],
+        )?;
+        let id = ProjectId(u32::try_from(self.db.last_insert_rowid())?);
+        Ok(Project { id, name, repo, created_at: at })
+    }
+
+    pub fn rename_project(&mut self, id: ProjectId, name: &str) -> Result<()> {
+        self.db.execute("UPDATE projects SET name = ? WHERE id = ?", params![name, id.0])?;
+        Ok(())
+    }
+
+    pub fn remove_project(&mut self, id: ProjectId) -> Result<()> {
+        self.db.execute("DELETE FROM projects WHERE id = ?", [id.0])?;
+        Ok(())
     }
 
     pub fn save_sessions<'a>(
@@ -220,7 +243,10 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
          CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS unreadable (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, data TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS projects (
+             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+             repo TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);",
     )?;
 
     let (mut records, mut warnings) = (vec![], vec![]);
@@ -255,6 +281,23 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
             _ => warnings.push(format!("la sesión S-{id:02} no se pudo leer y no se muestra")),
         }
     }
+    let mut projects = vec![];
+    let mut query = tx.prepare("SELECT id, name, repo, created_at FROM projects ORDER BY id")?;
+    let found = query.query_map([], |r| {
+        Ok(Project {
+            id: ProjectId(r.get(0)?),
+            name: r.get(1)?,
+            repo: r.get::<_, String>(2)?.into(),
+            created_at: r.get::<_, i64>(3)? as u64,
+        })
+    })?;
+    for project in found {
+        match project {
+            Ok(project) => projects.push(project),
+            Err(e) => warnings.push(format!("un proyecto no se pudo leer y no se muestra: {e}")),
+        }
+    }
+    drop(query);
     let query = format!("SELECT seq, data FROM events ORDER BY seq DESC LIMIT {recent_events}");
     let mut events: Vec<Event> = rows(&tx, &query)?
         .into_iter()
@@ -279,6 +322,7 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     let saved = Saved {
         records,
         sessions,
+        projects,
         events,
         running: !paused,
         next_workflow: next_workflow as u32,

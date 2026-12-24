@@ -12,8 +12,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use stardust_core::{
-    Backend as Tool, Capacity, Delivery, Event, EventKind, NodeId, NodeKind, NodeStatus,
-    StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus, is_deceptive,
+    Backend as Tool, Capacity, Delivery, Event, EventKind, NodeId, NodeKind, NodeStatus, Project,
+    ProjectId, StepStatus, ToolStep, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
+    is_deceptive,
     protocol::{
         BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply, ServerMessage,
         System,
@@ -42,6 +43,7 @@ use crate::{
 pub use sessions::SessionMsg;
 use sessions::Sessions;
 
+mod projects;
 mod sessions;
 
 const NOTIFY_DELAY: Duration = Duration::from_millis(100);
@@ -125,6 +127,12 @@ pub enum Msg {
         backend: Tool,
         result: Result<Vec<ModelInfo>>,
     },
+    /// Comprobada la carpeta de un `CreateProject`.
+    ProjectChecked {
+        respond: Responder,
+        name: String,
+        result: Result<PathBuf>,
+    },
     Session(SessionMsg),
     /// Se ha borrado lo que tenía en disco un workflow descartado, salvo `left`.
     Wiped {
@@ -159,6 +167,7 @@ pub struct Engine<B> {
     tx: mpsc::Sender<Msg>,
 
     records: BTreeMap<WorkflowId, Record>,
+    projects: BTreeMap<ProjectId, Project>,
     sessions: Sessions,
     next_workflow: u32,
     next_event: u64,
@@ -203,6 +212,7 @@ impl<B: Backend> Engine<B> {
         let Saved {
             records,
             sessions,
+            projects,
             events,
             running,
             next_workflow,
@@ -227,6 +237,7 @@ impl<B: Backend> Engine<B> {
             store,
             tx,
             records,
+            projects: projects.into_iter().map(|p| (p.id, p)).collect(),
             sessions: Sessions::new(sessions, next_session),
             next_workflow,
             next_event,
@@ -252,6 +263,8 @@ impl<B: Backend> Engine<B> {
             save_at: None,
             tick_at: None,
         };
+        // Por si el daemon murió justo al quitar un proyecto.
+        engine.release_sessions();
         for warning in warnings {
             eprintln!("stardustd: {warning}");
             engine.event(None, None, EventKind::Fault, &warning);
@@ -373,6 +386,9 @@ impl<B: Backend> Engine<B> {
                     self.models.insert(backend, (Instant::now(), models));
                 }
             }
+            Msg::ProjectChecked { respond, name, result } => {
+                self.project_checked(respond, name, result);
+            }
             Msg::Session(msg) => self.session_msg(msg),
             Msg::Wiped { workflow, left } => self.discarded(workflow, &left),
         }
@@ -407,8 +423,11 @@ impl<B: Backend> Engine<B> {
             Command::Backends => return self.list_backends(respond),
             Command::Models { backend } => return self.list_models(respond, backend),
             Command::ReadIssue { repo, number } => return self.read_issue(respond, repo, number),
-            Command::OpenSession { repo, engine, text } => {
-                return self.open_session(respond, repo, engine, text);
+            Command::CreateProject { name, repo } => {
+                return self.create_project(respond, name, repo);
+            }
+            Command::OpenSession { place, engine, text } => {
+                return self.open_session(respond, place, engine, text);
             }
             Command::ReadSessionDiff { session } => return self.session_diff(respond, session),
             Command::Deliver { session, commit, delivery } => {
@@ -419,6 +438,8 @@ impl<B: Backend> Engine<B> {
                 let reply = self.conversation(session).map_err(|e| format!("{e:#}"));
                 return respond.send(reply);
             }
+            Command::RenameProject { project, name } => self.rename_project(project, &name),
+            Command::RemoveProject { project } => self.remove_project(project),
             Command::Say { session, text } => self.say(session, text),
             Command::Interrupt { session } => self.interrupt(session),
             Command::Answer { workflow, node, text } => self.answer(workflow, node, text),
@@ -1365,7 +1386,9 @@ impl<B: Backend> Engine<B> {
         let mut order: Vec<_> = self.records.values().map(|r| &r.workflow).collect();
         order.sort_by_key(|w| (w.status() == WorkflowStatus::Completed, Reverse(w.id)));
         let sessions = self.sessions.list();
-        let mut left = MAX_STATE_BYTES.saturating_sub(json_len(&events) + json_len(&sessions));
+        let projects: Vec<_> = self.projects.values().cloned().collect();
+        let fixed = json_len(&events) + json_len(&sessions) + json_len(&projects);
+        let mut left = MAX_STATE_BYTES.saturating_sub(fixed);
         let mut workflows = vec![];
         for wf in order {
             let (wf, len) = fit(wf);
@@ -1376,7 +1399,7 @@ impl<B: Backend> Engine<B> {
             workflows.push(wf);
         }
         workflows.sort_by_key(|w| w.id);
-        Reply::State { workflows, events, system: self.system(), sessions }
+        Reply::State { workflows, events, system: self.system(), sessions, projects }
     }
 }
 

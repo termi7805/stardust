@@ -159,6 +159,7 @@ impl State {
                     events: self.events.clone(),
                     system: self.system,
                     sessions: vec![],
+                    projects: vec![],
                 });
             }
             Command::Create { spec } => {
@@ -284,14 +285,17 @@ impl State {
                 let text = if node.as_str() == "firma" { big_diff() } else { DIFF.into() };
                 return Ok(Reply::Diff { commit, text, truncated: self.truncated });
             }
-            Command::OpenSession { .. }
+            Command::CreateProject { .. }
+            | Command::RenameProject { .. }
+            | Command::RemoveProject { .. }
+            | Command::OpenSession { .. }
             | Command::ReadConversation { .. }
             | Command::Say { .. }
             | Command::Interrupt { .. }
             | Command::ReadSessionDiff { .. }
             | Command::Deliver { .. }
             | Command::CloseSession { .. } => {
-                return Err("el daemon de mentira no tiene sesiones".into());
+                return Err("el daemon de mentira no tiene proyectos ni sesiones".into());
             }
             Command::Shutdown => std::process::exit(0),
         }

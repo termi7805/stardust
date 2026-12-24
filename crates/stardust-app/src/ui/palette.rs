@@ -6,16 +6,17 @@ use gpui::{
     Action, Context, Entity, EventEmitter, Focusable, ScrollStrategy, UniformListScrollHandle,
     Window, div, prelude::*, px, uniform_list,
 };
-use stardust_core::{SessionId, WorkflowId};
+use stardust_core::{ProjectId, SessionId, WorkflowId};
 
 use super::{
-    Confirm, NewSession, SelectDown, SelectUp, ShowGraph, ShowHome, ShowWork, ToggleEvents, act,
+    Confirm, NewProject, NewSession, SelectDown, SelectUp, ShowGraph, ShowHome, ShowWork,
+    ToggleEvents, act,
     input::{Changed, TextInput},
     widgets::*,
 };
 use crate::{
     fuzzy,
-    model::{Model, NodeKey, Tab},
+    model::{Model, NodeKey, Tab, View},
     theme::*,
 };
 
@@ -27,6 +28,7 @@ pub struct Picked(pub Option<Box<dyn Action>>);
 enum Target {
     Action(Box<dyn Action>),
     ToggleRunning,
+    Project(ProjectId),
     Session(SessionId),
     Workflow(WorkflowId),
     Node(NodeKey),
@@ -55,8 +57,8 @@ impl EventEmitter<Picked> for Palette {}
 
 impl Palette {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query =
-            cx.new(|cx| TextInput::new("Buscar una sesión, un job o una acción…", 1, cx).bare());
+        let query = cx
+            .new(|cx| TextInput::new("Buscar un proyecto, una sesión o una acción…", 1, cx).bare());
         window.focus(&query.focus_handle(cx), cx);
         cx.subscribe(&query, |this, _, _: &Changed, cx| this.filter(cx)).detach();
         let items = items(model.read(cx));
@@ -90,6 +92,7 @@ impl Palette {
         match &self.items[item].target {
             Target::Action(a) => action = Some(a.boxed_clone()),
             Target::ToggleRunning => act(&self.model, cx, Model::toggle_running),
+            Target::Project(id) => act(&self.model, cx, |m| m.show(View::Project(*id))),
             Target::Session(id) => act(&self.model, cx, |m| m.open_session(*id)),
             Target::Workflow(id) => act(&self.model, cx, |m| m.open_workflow(*id)),
             Target::Node(key) => act(&self.model, cx, |m| m.open_node(key.clone(), Tab::Summary)),
@@ -109,6 +112,7 @@ fn items(model: &Model) -> Vec<Item> {
     let running = model.system.is_some_and(|s| s.running);
     let mut items = vec![
         action("plus", "Nueva sesión", "Ctrl N", Box::new(NewSession)),
+        action("folder", "Nuevo proyecto", "", Box::new(NewProject)),
         action("home", "Ir a Home", "Ctrl H", Box::new(ShowHome)),
         action("work", "Ir a Trabajo", "Ctrl T", Box::new(ShowWork)),
         action("activity", "Mostrar u ocultar los eventos", "Ctrl J", Box::new(ToggleEvents)),
@@ -126,6 +130,13 @@ fn items(model: &Model) -> Vec<Item> {
             target: Target::ToggleRunning,
         });
     }
+    items.extend(model.projects.iter().map(|p| Item {
+        label: p.name.clone(),
+        hint: "Proyecto",
+        icon: Some("folder"),
+        color: COLOR_ACCENT_CERENKOV,
+        target: Target::Project(p.id),
+    }));
     items.extend(model.sessions.iter().map(|s| Item {
         label: s.title.clone(),
         hint: "Sesión",

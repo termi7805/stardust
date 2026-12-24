@@ -1,5 +1,7 @@
 //! Piezas pequeñas compartidas.
 
+use std::path::Path;
+
 use gpui::{
     AnyElement, Bounds, Div, ElementId, FontWeight, PathBuilder, Pixels, Point, Rgba, SharedString,
     Stateful, Window, div, img, point, prelude::*, px, svg,
@@ -277,6 +279,15 @@ pub fn session_look(session: &Session) -> (&'static str, Rgba) {
         SessionStatus::Waiting => ("Te toca", COLOR_SEMANTIC_VERIFIED),
         SessionStatus::Working => ("Trabajando", COLOR_SEMANTIC_RUNNING),
         SessionStatus::Delivering => ("Entregando", COLOR_SEMANTIC_RUNNING),
+    }
+}
+
+/// `/home/ana/proyectos` como `~/proyectos`.
+pub fn short_path(path: &Path) -> String {
+    match std::env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 

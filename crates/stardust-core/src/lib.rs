@@ -1,5 +1,6 @@
 //! Dominio de Stardust. Sin E/S: solo datos, transiciones y reglas de planificación.
 
+mod project;
 pub mod protocol;
 mod schedule;
 mod session;
@@ -8,6 +9,7 @@ mod template;
 mod text;
 mod workflow;
 
+pub use project::{Place, Project, ProjectId};
 pub use schedule::{Capacity, ready_nodes};
 pub use session::{Conversation, Entry, Session, SessionId, SessionStatus, Update};
 pub use spec::{

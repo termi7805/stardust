@@ -9,13 +9,14 @@ use gpui::{
 use stardust_core::SessionStatus;
 
 use super::{
-    Dismiss, FocusNext, FocusPrevious, NewSession, OpenPalette, ShowGraph, ShowHome, ShowWork,
-    ToggleEvents, act,
+    Dismiss, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, ShowGraph, ShowHome,
+    ShowWork, ToggleEvents, act,
     answer::Answers,
     dock::Dock,
     home::Home,
     job::JobView,
     palette::{Palette, Picked},
+    project::ProjectView,
     session::SessionView,
     session_start::SessionStart,
     sidebar::Sidebar,
@@ -46,6 +47,7 @@ pub struct Root {
     job: Entity<JobView>,
     dock: Entity<Dock>,
     session: Entity<SessionView>,
+    project: Entity<ProjectView>,
     /// Se conserva al salir: volver no pierde lo escrito.
     start: Entity<SessionStart>,
     palette: Option<(Entity<Palette>, Subscription)>,
@@ -79,11 +81,12 @@ impl Root {
             status: cx.new(|cx| StatusBar::new(model.clone(), cx)),
             sidebar: cx.new(|cx| Sidebar::new(model.clone(), cx)),
             welcome: cx.new(|_| Welcome),
-            home: cx.new(|cx| Home::new(model.clone(), start.clone(), cx)),
+            home: cx.new(|cx| Home::new(model.clone(), cx)),
             work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
             job: cx.new(|cx| JobView::new(model.clone(), answers, cx)),
             dock: cx.new(|cx| Dock::new(model.clone(), cx)),
             session: cx.new(|cx| SessionView::new(model.clone(), window, cx)),
+            project: cx.new(|cx| ProjectView::new(model.clone(), cx)),
             start,
             model,
             palette: None,
@@ -124,11 +127,21 @@ impl Root {
 
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
+        let from = self.model.read(cx).view;
         act(&self.model, cx, |m| {
             m.read_backends();
             m.show(View::NewSession)
         });
-        self.start.update(cx, |start, cx| start.focus(window, cx));
+        self.start.update(cx, |start, cx| match from {
+            View::Project(id) => start.choose_project(id, window, cx),
+            _ => start.focus(window, cx),
+        });
+    }
+
+    fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        self.show(View::NewProject, cx);
+        self.project.update(cx, |project, cx| project.focus(window, cx));
     }
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
@@ -243,6 +256,9 @@ impl Render for Root {
             View::Work => self.work.clone().cached(fill()).into_any_element(),
             View::Job(_) | View::Graph => self.job.clone().cached(fill()).into_any_element(),
             View::Session(_) => self.session.clone().cached(fill()).into_any_element(),
+            View::Project(_) | View::NewProject => {
+                self.project.clone().cached(fill()).into_any_element()
+            }
             View::NewSession => self.start.clone().cached(fill()).into_any_element(),
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone().into_any_element());
@@ -253,6 +269,7 @@ impl Render for Root {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::new_session))
+            .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
             .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.show(View::Work, cx)))
@@ -355,7 +372,7 @@ impl Render for TopBar {
             .child(
                 div().flex_1().flex().justify_center().min_w_0().child(
                     button("palette", "", Look::Soft, true)
-                        .aria_label("Buscar una sesión, un job o una acción")
+                        .aria_label("Buscar un proyecto, una sesión o una acción")
                         .w(px(420.))
                         .flex_shrink(1.)
                         .min_w_0()
@@ -367,7 +384,7 @@ impl Render for TopBar {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child("Buscar una sesión, un job o una acción…"),
+                                .child("Buscar un proyecto, una sesión o una acción…"),
                         )
                         .child(keys("Ctrl K"))
                         .on_click(|_, window, cx| {

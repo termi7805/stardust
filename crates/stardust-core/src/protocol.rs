@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Backend, Conversation, Delivery, Engine, Event, NodeId, Session, SessionId, Update, Workflow,
-    WorkflowId, WorkflowSpec,
+    Backend, Conversation, Delivery, Engine, Event, NodeId, Place, Project, ProjectId, Session,
+    SessionId, Update, Workflow, WorkflowId, WorkflowSpec,
 };
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Longitud máxima de una línea; quien reciba una mayor debe cerrar la conexión.
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Líneas de log por petición.
@@ -101,9 +101,22 @@ pub enum Command {
         workflow: WorkflowId,
         node: NodeId,
     },
+    /// `repo` debe ser un repositorio git que no sea ya de otro proyecto.
+    CreateProject {
+        name: String,
+        repo: PathBuf,
+    },
+    RenameProject {
+        project: ProjectId,
+        name: String,
+    },
+    /// Olvida el proyecto. No toca su carpeta, y sus sesiones pasan a ser independientes.
+    RemoveProject {
+        project: ProjectId,
+    },
     /// Abre una sesión sobre la rama activa del repositorio y le envía el primer mensaje.
     OpenSession {
-        repo: PathBuf,
+        place: Place,
         engine: Engine,
         text: String,
     },
@@ -148,6 +161,10 @@ pub enum Reply {
         events: Vec<Event>,
         system: System,
         sessions: Vec<Session>,
+        projects: Vec<Project>,
+    },
+    ProjectCreated {
+        project: ProjectId,
     },
     SessionOpened {
         session: SessionId,
@@ -224,6 +241,12 @@ pub enum ServerMessage {
     /// El workflow se ha descartado y ya no existe.
     Discarded {
         workflow: WorkflowId,
+    },
+    Project {
+        project: Project,
+    },
+    ProjectRemoved {
+        project: ProjectId,
     },
     Session {
         session: Session,
