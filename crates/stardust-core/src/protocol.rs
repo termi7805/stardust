@@ -65,6 +65,19 @@ pub enum Command {
         node: NodeId,
         text: String,
     },
+    /// Respuesta a las preguntas de un agente: añade la directiva y reintenta el nodo.
+    Answer {
+        workflow: WorkflowId,
+        node: NodeId,
+        text: String,
+    },
+    /// Qué herramientas de agente se pueden usar en este equipo.
+    Backends,
+    /// Lee una issue de GitHub con `gh` para rellenar una tarea. Su texto no es de confianza.
+    ReadIssue {
+        repo: PathBuf,
+        number: u64,
+    },
     ReadLog {
         workflow: WorkflowId,
         node: NodeId,
