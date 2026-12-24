@@ -13,11 +13,10 @@ anyhow.workspace = true
 base64 = "0.23"
 close_fds = "0.3.2"
 jiff = "0.2"
-landlock = "0.4.8"
 libc = "0.2"
 regex = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
-rustix = "1"
+rustix = { version = "1", features = ["process"] }
 seccompiler = "0.5"
 serde_json.workspace = true
 stardust-core.workspace = true

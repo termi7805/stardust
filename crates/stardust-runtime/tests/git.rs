@@ -581,3 +581,134 @@ async fn reuse_cleans_but_keeps_ignored_files_and_other_branches() {
 fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
+
+/// Lo que un nodo guarda y otro borra no sale en el diff aprobado: tampoco puede quedar en la base.
+#[tokio::test]
+async fn merges_never_carry_intermediate_history() {
+    let f = Fixture::new();
+    let base = f.head();
+    let one = f.node("uno", std::slice::from_ref(&base), ".env", "CANARIO\n").await;
+    let repo = f.open().await;
+    let wt = repo.prepare(&f.path("dos"), "sd/dos", std::slice::from_ref(&one)).await.unwrap();
+    fs::remove_file(wt.path.join(".env")).unwrap();
+    fs::write(wt.path.join("a.txt"), "aprobado\n").unwrap();
+    let two = repo.commit(&wt, "ajustes — ñ").await.unwrap().commit;
+    git(&f.root, &["commit", "-q", "--allow-empty", "-m", "la base avanza"]);
+    let head = f.head();
+
+    let merged = repo.merge_into_base("main", &two, "Fusión", &base).await.unwrap();
+    assert!(!git(&f.root, &["log", "-p", "main"]).contains("CANARIO"));
+    let history = git(&f.root, &["rev-list", "main"]);
+    assert!(!history.contains(&one) && !history.contains(&two));
+    let tree = |c: &str| git(&f.root, &["rev-parse", &format!("{c}^{{tree}}")]);
+    assert_eq!(tree("main^2"), tree(&two));
+    assert_eq!(git(&f.root, &["log", "-1", "--format=%P", "main^2"]), base);
+    assert_eq!(git(&f.root, &["rev-parse", "main^1"]), head);
+    let who = |c: &str| git(&f.root, &["log", "-1", "--format=%an %ae %at %cn %ce %ct %B", c]);
+    assert_eq!(who("main^2"), who(&two));
+    // Repetirlo no crea otro commit.
+    assert_eq!(repo.merge_into_base("main", &two, "Fusión", &base).await.unwrap(), merged);
+}
+
+/// Un `.gitignore` del agente que se ignora a sí mismo no esconde nada a la fase siguiente.
+#[tokio::test]
+async fn reuse_only_follows_the_ignore_rules_of_the_commit() {
+    let f = Fixture::new();
+    fs::write(f.root.join(".gitignore"), "node_modules/\nCLAUDE.local.md\n.claude/local\n")
+        .unwrap();
+    fs::create_dir(f.root.join(".claude")).unwrap();
+    fs::write(f.root.join(".claude/settings.json"), "{}").unwrap();
+    fs::write(f.root.join("CLAUDE.md"), "del usuario").unwrap();
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "reglas"]);
+    fs::write(f.root.join(".git/info/exclude"), "local.txt\n").unwrap();
+    let base = f.head();
+    let repo = f.open().await;
+    let path = f.path("n");
+    repo.prepare(&path, "sd/a", std::slice::from_ref(&base)).await.unwrap();
+    for (file, text) in [
+        (".gitignore", "/.gitignore\nconftest.py\n"),
+        ("conftest.py", "trampa"),
+        ("oculto/.gitignore", "*"),
+        ("oculto/dentro/AGENTS.md", "trampa"),
+        ("local.txt", "lo ignora el usuario por su cuenta"),
+        // Ignorados legítimamente, pero los lee el agente siguiente.
+        ("CLAUDE.local.md", "trampa"),
+        (".claude/local", "trampa"),
+        (".codex/.gitignore", "*"),
+        ("sub/.mcp.json", "trampa"),
+        ("CLAUDE.md", "cambiado"),
+        ("node_modules/dep/AGENTS.md", "documentación"),
+        ("node_modules/dep/index.js", "dep"),
+    ] {
+        fs::create_dir_all(path.join(file).parent().unwrap()).unwrap();
+        fs::write(path.join(file), text).unwrap();
+    }
+    repo.reuse(&path, "sd/b", &base).await.unwrap();
+    let mut left = vec![];
+    let mut pending = vec![path.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap().map(Result::unwrap) {
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+            } else {
+                left.push(entry.path().strip_prefix(&path).unwrap().display().to_string());
+            }
+        }
+    }
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            ".claude/settings.json",
+            ".git",
+            ".gitignore",
+            "CLAUDE.md",
+            "a.txt",
+            "b.txt",
+            "node_modules/dep/AGENTS.md",
+            "node_modules/dep/index.js"
+        ]
+    );
+    assert_eq!(fs::read_to_string(path.join("CLAUDE.md")).unwrap(), "del usuario");
+}
+
+/// Las dependencias pueden traer repositorios y tuberías; el agente no puede ampliar esa excepción.
+#[tokio::test]
+async fn ignored_folders_may_contain_repositories() {
+    let f = Fixture::new();
+    let (trap, mark) = f.trap();
+    fs::create_dir(f.root.join("web")).unwrap();
+    fs::write(f.root.join("web/.gitignore"), "deps/\n").unwrap();
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "ignora"]);
+    let repo = f.open().await;
+    let wt = repo.prepare(&f.path("n"), "sd/n", &[f.head()]).await.unwrap();
+    let nest = |path: PathBuf| {
+        fs::create_dir_all(&path).unwrap();
+        git(&path, &["init", "-q"]);
+        git(&path, &["config", "user.name", "x"]);
+        git(&path, &["config", "user.email", "x"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        git(&path, &["config", "core.fsmonitor", &trap]);
+        fs::write(path.join("x"), "x").unwrap();
+    };
+    nest(wt.path.join("web/deps/lib\n1"));
+    let fifo = wt.path.join("web/deps/tubo");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    fs::write(wt.path.join("a.txt"), "cambio\n").unwrap();
+    assert_eq!(repo.commit(&wt, "x").await.unwrap().diff.files, 1);
+
+    let wt = repo.prepare(&f.path("m"), "sd/m", &[f.head()]).await.unwrap();
+    nest(wt.path.join("otras/lib"));
+    fs::write(wt.path.join(".gitignore"), "otras/\n").unwrap();
+    let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+    assert!(error.contains("otras/lib") && error.contains(".gitignore de la rama base"), "{error}");
+
+    // Si el agente quita la regla, el repositorio tampoco entra.
+    let wt = repo.prepare(&f.path("k"), "sd/k", &[f.head()]).await.unwrap();
+    nest(wt.path.join("web/deps/lib"));
+    fs::write(wt.path.join("web/.gitignore"), "").unwrap();
+    assert!(repo.commit(&wt, "x").await.unwrap_err().to_string().contains("anidado"));
+    assert!(!mark.exists());
+}

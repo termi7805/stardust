@@ -26,23 +26,26 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
     args.extend(model.map(|m| format!("--model={m}")));
     // La tarea llega por la entrada estándar.
     args.push("-".into());
+    let (session, long_lived_key) = credentials(session)?;
     Ok(Launch {
         args,
         input: super::with_place(prompt),
-        session: (".codex/auth.json", credentials(session)?),
+        session: (".codex/auth.json", session),
         env: vec![],
+        long_lived_key,
     })
 }
 
-/// Clave de API o sesión de ChatGPT sin el token de renovación. Codex exige que el campo exista.
-fn credentials(source: &Path) -> Result<Vec<u8>> {
+/// Clave de API (`true`) o sesión de ChatGPT sin el token de renovación. Codex exige que el campo
+/// exista.
+fn credentials(source: &Path) -> Result<(Vec<u8>, bool)> {
     let all = read_session(
         source,
         "ejecuta `codex login`; si Codex la guarda en el llavero del sistema, el sandbox no la ve \
          (`cli_auth_credentials_store = \"file\"` en su configuración lo cambia)",
     )?;
     if let Some(key) = all["OPENAI_API_KEY"].as_str() {
-        return Ok(json!({ "OPENAI_API_KEY": key }).to_string().into_bytes());
+        return Ok((json!({ "OPENAI_API_KEY": key }).to_string().into_bytes(), true));
     }
     let mut tokens = all["tokens"].clone();
     let access =
@@ -56,7 +59,7 @@ fn credentials(source: &Path) -> Result<Vec<u8>> {
     // Con una fecha antigua intentaría renovarla.
     let now = jiff::Timestamp::now().to_string();
     let session = json!({ "OPENAI_API_KEY": null, "tokens": tokens, "last_refresh": now });
-    Ok(session.to_string().into_bytes())
+    Ok((session.to_string().into_bytes(), false))
 }
 
 /// Caducidad de un JWT, si la dice.
@@ -167,7 +170,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("auth.json");
         let write = |value: Value| std::fs::write(&source, value.to_string()).unwrap();
-        let read = || credentials(&source).map(|b| String::from_utf8(b).unwrap());
+        let read = || credentials(&source).map(|(b, _)| String::from_utf8(b).unwrap());
         let jwt = |exp: u64| {
             format!("x.{}.y", BASE64_URL_SAFE_NO_PAD.encode(json!({ "exp": exp }).to_string()))
         };

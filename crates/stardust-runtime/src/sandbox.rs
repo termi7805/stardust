@@ -1,15 +1,16 @@
-//! `systemd-run` (límites) + `bwrap` (aislamiento) + Landlock (sockets abstractos) + seccomp.
+//! `systemd-run` (límites) + `pasta` (red) + `bwrap` (aislamiento) + seccomp.
+//!
+//! Seccomp lo aplica `bwrap`: puesto antes, su `no_new_privs` impediría a pasta, que AppArmor suele
+//! confinar, lanzar nada.
 
 use std::{
     ffi::{OsStr, OsString},
     fs::DirBuilder,
-    io::{ErrorKind, Seek, Write},
-    os::{
-        fd::{AsRawFd, OwnedFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{DirBuilderExt, PermissionsExt},
-        },
+    io::{ErrorKind, Write},
+    net::Ipv4Addr,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -19,12 +20,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use landlock::{CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetStatus, Scope};
-use rustix::io::FdFlags;
+use rustix::process::{getgid, getuid};
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
 use stardust_core::Backend;
 use tempfile::NamedTempFile;
-use tokio::{net::unix::pipe, process::Child, runtime::Handle, sync::oneshot};
+use tokio::{process::Child, runtime::Handle, sync::oneshot};
 
 use crate::engines::Launch;
 
@@ -36,6 +36,8 @@ pub struct Tools {
     pub opencode: Program,
     pub antigravity: Program,
     pub bwrap: PathBuf,
+    /// Red propia con salida a Internet.
+    pub pasta: PathBuf,
     pub systemd_run: PathBuf,
     pub home: PathBuf,
     /// Directorio privado en memoria para los ficheros temporales con secretos.
@@ -87,6 +89,7 @@ impl Tools {
                 home.join(".gemini/antigravity-cli/antigravity-oauth-token"),
             ),
             bwrap: "/usr/bin/bwrap".into(),
+            pasta: "/usr/bin/pasta".into(),
             systemd_run: "/usr/bin/systemd-run".into(),
             home,
             runtime_dir: dir("XDG_RUNTIME_DIR")?,
@@ -131,6 +134,87 @@ fn path_variable(home: &Path) -> Result<OsString> {
     let mut seen = std::collections::HashSet::new();
     path.retain(|p| seen.insert(p.clone()));
     Ok(std::env::join_paths(path)?)
+}
+
+/// Red del sandbox: 192.0.2.0/29 está reservada para documentación, así que no tapa nada real.
+/// Solo IPv4. Sin reenvío de puertos en ningún sentido ni direcciones que lleven al equipo, salvo
+/// `DNS`, que pasta traduce a su servidor de nombres y solo en los puertos de DNS.
+const PASTA: &[&str] = &[
+    "--quiet",
+    "--foreground",
+    "--ipv4-only",
+    "--config-net",
+    "--ns-ifname=red0",
+    "--address=192.0.2.1",
+    "--netmask=29",
+    "--gateway=192.0.2.2",
+    "--dns-forward=192.0.2.3",
+    "--no-map-gw",
+    "--map-host-loopback=none",
+    "--map-guest-addr=none",
+    "--tcp-ports=none",
+    "--udp-ports=none",
+    "--tcp-ns=none",
+    "--udp-ns=none",
+    "--no-dhcp",
+    "--no-dhcpv6",
+    "--no-ndp",
+    "--no-ra",
+];
+const RESOLV_CONF: &[u8] = b"nameserver 192.0.2.3\n";
+
+/// Redes privadas y especiales. Pasta conecta desde el equipo: sin esto se llegaría a sus propias
+/// direcciones, a los contenedores y a la red local.
+const PRIVATE: &[&str] = &[
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "224.0.0.0/3",
+];
+
+/// Primer proceso de un espacio de PID que incluye a pasta: al morir se lleva todo. Pasta pierde
+/// la señal de muerte del padre al cambiar de usuario, así que no puede ser ella.
+const NET_SCRIPT: &str = r#""$@"; exit $?"#;
+
+/// Corre como administrador de la red del sandbox, no del equipo, y solo hasta lanzar `bwrap`. El
+/// agente no tiene privilegios sobre ella y no puede quitar las rutas.
+const RUN_SCRIPT: &str = r#"
+options=$1 status=$2 filter=$3 ip=$4 blocked=$5 bwrap=$6
+shift 6
+for net in $blocked; do
+    "$ip" route add unreachable "$net" || exit 1
+done
+"$bwrap" --args 9 --json-status-fd 8 --seccomp 7 -- "$@" \
+    9< "$options" 8>> "$status" 7< "$filter"
+echo "{\"bwrap\": $?}" >> "$status"
+"#;
+
+/// Direcciones IPv4 del equipo que no son de una red privada.
+fn public_addresses() -> Result<Vec<String>> {
+    let table = std::fs::read_to_string("/proc/net/fib_trie").context("no se ven las redes")?;
+    Ok(parse_local(&table))
+}
+
+fn parse_local(table: &str) -> Vec<String> {
+    let (mut last, mut found) = ("", vec![]);
+    for line in table.lines() {
+        if let Some(address) = line.trim_start().strip_prefix("|-- ") {
+            last = address;
+        } else if line.trim() == "/32 host LOCAL" {
+            let private = last.parse().is_ok_and(|a: Ipv4Addr| {
+                a.is_private() || a.is_loopback() || a.is_link_local() || a.is_unspecified()
+                    // 100.64.0.0/10, la de las VPN como Tailscale.
+                    || (a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64)
+            });
+            if !private && !found.contains(&last.to_owned()) {
+                found.push(last.to_owned());
+            }
+        }
+    }
+    found
 }
 
 fn unit(name: &str) -> String {
@@ -203,6 +287,11 @@ impl Sandbox {
             "falta systemd-run ({}): sin límites no se ejecuta nada",
             tools.systemd_run.display()
         );
+        for (path, package) in
+            [("/usr/bin/setpriv", "util-linux"), ("/usr/bin/unshare", "util-linux")]
+        {
+            ensure!(Path::new(path).is_file(), "falta {path}: instala el paquete `{package}`");
+        }
         let mut new = Self {
             tools: tools.clone(),
             unit: unit(name),
@@ -211,6 +300,9 @@ impl Sandbox {
             files: vec![],
             network: false,
         };
+        // Junto a pasta el usuario sería root de su espacio; dentro vuelve a ser el de siempre.
+        new.args([OsStr::new("--uid"), getuid().to_string().as_ref()]);
+        new.args([OsStr::new("--gid"), getgid().to_string().as_ref()]);
         new.args(["--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc"]);
         new.args(["--unshare-uts", "--unshare-cgroup", "--die-with-parent", "--new-session"]);
         new.args(["--clearenv", "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"]);
@@ -263,15 +355,12 @@ impl Sandbox {
         Ok(())
     }
 
-    /// Red del equipo y `$HOME` vacío con las herramientas de desarrollo en solo lectura.
+    /// Salida a Internet y `$HOME` vacío con las herramientas de desarrollo en solo lectura.
     pub fn developer(&mut self) -> Result<()> {
         self.network = true;
         // Suele ser un enlace a /run, que no existe dentro.
-        if let Ok(resolv) = Path::new("/etc/resolv.conf").canonicalize()
-            && !resolv.starts_with("/etc")
-        {
-            self.bind("--ro-bind", &resolv);
-        }
+        let resolv = Path::new("/etc/resolv.conf").canonicalize();
+        self.file(RESOLV_CONF, &resolv.unwrap_or_else(|_| "/etc/resolv.conf".into()))?;
         let home = self.tools.home.clone();
         self.args([OsStr::new("--tmpfs"), home.as_os_str()]);
         for tool in HOME_TOOLS {
@@ -381,20 +470,27 @@ impl Sandbox {
         }
         self.args(["--remount-ro", "/"]);
 
-        // Las opciones van por descriptor: en los argumentos, las rutas del equipo se leerían en
-        // /proc, dentro y fuera del sandbox. bwrap cierra ambos antes de ejecutar el programa.
-        let (status, status_writer) = std::io::pipe()?;
-        self.args([OsStr::new("--json-status-fd"), status_writer.as_raw_fd().to_string().as_ref()]);
-        let mut options = tempfile::tempfile_in(private_dir(&self.tools)?)?;
+        // Las opciones van en un fichero: en los argumentos, las rutas del equipo se leerían en
+        // /proc, dentro y fuera del sandbox. bwrap lo cierra antes de ejecutar el programa.
+        let create = || {
+            tempfile::Builder::new()
+                .prefix("stardust-")
+                .tempfile_in(private_dir(&self.tools)?)
+                .context("no se pudieron preparar los ficheros privados del sandbox")
+        };
+        let (mut options, status, mut filter) = (create()?, create()?, create()?);
+        filter.write_all(&syscall_filter()?)?;
+        let mut bytes = vec![];
         for arg in &self.args {
-            options.write_all(arg.as_bytes())?;
-            options.write_all(b"\0")?;
+            bytes.extend_from_slice(arg.as_bytes());
+            bytes.push(0);
         }
-        options.rewind()?;
-        let status = pipe::Receiver::from_owned_fd(status.into())?;
+        options.write_all(&bytes)?;
 
         let mut command = Command::new(&self.tools.systemd_run);
         clean_env(&mut command);
+        // El directorio actual del daemon tampoco le importa a nadie.
+        command.current_dir("/");
         let Quota { memory_mb, max_tasks, timeout_secs } = self.quota;
         command
             .args(["--user", "--scope", "--quiet", "--collect"])
@@ -407,17 +503,43 @@ impl Sandbox {
             // Respaldo por si el daemon muere sin poder limpiar.
             .arg(format!("--property=RuntimeMaxSec={}", timeout_secs.saturating_add(60)))
             .arg("--")
+            .args(["/usr/bin/setpriv", "--pdeathsig=KILL", "/usr/bin/unshare", "--user"])
+            .args(["--map-current-user", "--pid", "--fork", "--kill-child=KILL", "--mount-proc"])
+            .args(["--", "/bin/sh", "-c", NET_SCRIPT, "sh"]);
+        let (mut blocked, mut ip) = (String::new(), PathBuf::new());
+        if self.network {
+            ensure!(
+                self.tools.pasta.is_file(),
+                "falta pasta ({}): instala el paquete `passt`; sin red aislada no se ejecuta nada",
+                self.tools.pasta.display()
+            );
+            ip = ["/usr/sbin/ip", "/usr/bin/ip", "/sbin/ip"]
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| p.is_file())
+                .context("falta `ip`: instala el paquete `iproute2`")?;
+            let own = public_addresses()?;
+            blocked = PRIVATE
+                .iter()
+                .copied()
+                .chain(own.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ");
+            command.arg(&self.tools.pasta).args(PASTA).arg("--");
+        }
+        command
+            .args(["/bin/sh", "-c", RUN_SCRIPT, "sh"])
+            .args([options.path(), status.path(), filter.path(), &ip])
+            .arg(blocked)
             .arg(&self.tools.bwrap)
-            .arg("--args")
-            .arg(options.as_raw_fd().to_string())
-            .arg("--")
             .args(program)
             .stdin(stdin)
             .stdout(stdout)
             .stderr(stderr);
-        let (child, guard) =
-            spawn(command, self.unit, vec![options.into(), status_writer.into()]).await?;
-        Ok(Running { child, guard, status, _files: self.files })
+        let (child, guard) = spawn(command, self.unit).await?;
+        let path = status.path().to_owned();
+        self.files.extend([options, status, filter]);
+        Ok(Running { child, guard, status: path, _files: self.files })
     }
 }
 
@@ -435,7 +557,8 @@ pub struct Running {
     // El orden importa: el proceso debe morir antes de que `guard` detenga la unidad.
     pub child: Child,
     guard: Guard,
-    status: pipe::Receiver,
+    /// Lo que cuenta `bwrap` en su `--json-status-fd`. El agente no lo ve.
+    status: PathBuf,
     _files: Vec<NamedTempFile>,
 }
 
@@ -444,16 +567,17 @@ impl Running {
     /// mataron desde fuera, por ejemplo por superar la memoria; si el programa no llegó a
     /// ejecutarse, es un error.
     pub async fn wait(&mut self) -> Result<Option<i32>> {
-        let status = self.child.wait().await?;
-        // bwrap ya ha escrito todo; no se espera al cierre por si otro proceso heredó la tubería.
-        let mut json = vec![0; 4096];
-        let len = self.status.try_read(&mut json).unwrap_or(0);
-        let code = json[..len]
-            .split(|b| *b == b'\n')
-            .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
-            .find_map(|status| status["exit-code"].as_i64()?.try_into().ok());
-        // Matarlo desde fuera es la única forma de que `bwrap` termine sin código ni informe.
-        ensure!(code.is_some() || status.code().is_none(), "no se pudo arrancar el sandbox");
+        self.child.wait().await?;
+        let (mut code, mut started, mut bwrap) = (None, false, None);
+        for line in std::fs::read(&self.status)?.split(|b| *b == b'\n') {
+            let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+            code = code.or(event["exit-code"].as_i64().and_then(|c| c.try_into().ok()));
+            started |= event["child-pid"].is_u64();
+            bwrap = bwrap.or(event["bwrap"].as_i64());
+        }
+        // Si `bwrap` acabó por sí mismo sin decir el código es que no llegó a ejecutar nada.
+        let killed = started && bwrap.is_none_or(|c| c > 128);
+        ensure!(code.is_some() || killed, "no se pudo arrancar el sandbox");
         Ok(code)
     }
 
@@ -481,32 +605,27 @@ impl Guard {
     }
 }
 
-/// Lanza la orden desde un hilo propio que vive tanto como ella, porque Landlock se hereda del
-/// hilo que lanza y `--die-with-parent` mata a `bwrap` cuando ese hilo termina.
+/// Lanza la orden desde un hilo propio que vive tanto como ella, porque la señal de
+/// muerte del padre salta cuando termina el hilo que lanza, no el proceso.
 ///
-/// `inherit` son los únicos descriptores, además de 0-2, que recibe.
-async fn spawn(command: Command, unit: String, inherit: Vec<OwnedFd>) -> Result<(Child, Guard)> {
+/// Solo recibe los descriptores 0-2.
+async fn spawn(command: Command, unit: String) -> Result<(Child, Guard)> {
     let handle = Handle::current();
     let (child_tx, child_rx) = oneshot::channel();
     let (stop, stopped) = mpsc::channel::<()>();
     let (done_tx, done) = oneshot::channel();
     thread::Builder::new().name("stardust-sandbox".into()).spawn(move || {
         let runtime = handle.enter();
-        let child = restrict().and_then(|()| {
-            // De uno en uno: marcar los descriptores afecta a todo el proceso.
-            static SPAWNING: Mutex<()> = Mutex::new(());
-            let _lock = SPAWNING.lock();
-            // El daemon puede haber heredado descriptores abiertos de quien lo lanzó.
-            close_fds::set_fds_cloexec(3, &[]);
-            for fd in &inherit {
-                rustix::io::fcntl_setfd(fd, FdFlags::empty())?;
-            }
-            tokio::process::Command::from(command)
-                .kill_on_drop(true)
-                .spawn()
-                .context("no se pudo arrancar el sandbox")
-        });
-        drop(inherit);
+        // De uno en uno: marcar los descriptores afecta a todo el proceso.
+        static SPAWNING: Mutex<()> = Mutex::new(());
+        let lock = SPAWNING.lock();
+        // El daemon puede haber heredado descriptores abiertos de quien lo lanzó.
+        close_fds::set_fds_cloexec(3, &[]);
+        let child = tokio::process::Command::from(command)
+            .kill_on_drop(true)
+            .spawn()
+            .context("no se pudo arrancar el sandbox");
+        drop(lock);
         drop(runtime);
         let started = child.is_ok();
         // Si ya nadie espera, el proceso se suelta y muere aquí mismo.
@@ -520,24 +639,10 @@ async fn spawn(command: Command, unit: String, inherit: Vec<OwnedFd>) -> Result<
     Ok((child, Guard { stop, done }))
 }
 
-/// Restricciones que hereda todo lo que lance este hilo.
-fn restrict() -> Result<()> {
-    // La red es compartida, y con ella los sockets abstractos del equipo. El de X11 suele aceptar
-    // al usuario local sin más: sin esta barrera un agente podría controlar el escritorio.
-    let status = Ruleset::default()
-        .set_compatibility(CompatLevel::HardRequirement)
-        .scope(Scope::AbstractUnixSocket)
-        .and_then(|r| r.create())
-        .and_then(|r| r.restrict_self())
-        .context("el kernel no permite aislar los sockets abstractos (hace falta Linux 6.12)")?;
-    ensure!(status.ruleset == RulesetStatus::FullyEnforced, "Landlock no está activo");
-    seccompiler::apply_filter(&syscall_filter()?).context("no se pudo aplicar seccomp")
-}
-
 /// Niega el llavero del kernel, que no entiende de namespaces, y llamadas con mucha superficie de
 /// ataque que ninguna herramienta de desarrollo necesita. El filtro mata a los programas de otra
 /// arquitectura (32 bits), cuyos números de llamada son distintos.
-fn syscall_filter() -> Result<BpfProgram> {
+fn syscall_filter() -> Result<Vec<u8>> {
     /// La ABI x32 usa los mismos números con este bit y la misma arquitectura.
     const X32: i64 = 0x4000_0000;
     let denied = [
@@ -554,7 +659,14 @@ fn syscall_filter() -> Result<BpfProgram> {
     let rules = denied.into_iter().flat_map(|n| [(n, vec![]), (n | X32, vec![])]).collect();
     let deny = SeccompAction::Errno(libc::EPERM as u32);
     let arch = std::env::consts::ARCH.try_into()?;
-    Ok(SeccompFilter::new(rules, SeccompAction::Allow, deny, arch)?.try_into()?)
+    let program: BpfProgram =
+        SeccompFilter::new(rules, SeccompAction::Allow, deny, arch)?.try_into()?;
+    // `struct sock_filter`, tal como lo lee `bwrap`.
+    let bytes = |op: &seccompiler::sock_filter| {
+        let ([a, b], [c, d, e, f]) = (op.code.to_ne_bytes(), op.k.to_ne_bytes());
+        [a, b, op.jt, op.jf, c, d, e, f]
+    };
+    Ok(program.iter().flat_map(bytes).collect())
 }
 
 /// Quien llama ya ha matado el proceso inicial, así que la unidad no puede aparecer después.
@@ -581,4 +693,13 @@ fn stop_unit(unit: &str) -> Result<()> {
         thread::sleep(Duration::from_millis(100));
     }
     bail!("no se pudo confirmar que {unit} haya terminado")
+}
+
+#[test]
+fn own_public_addresses_are_found() {
+    let table = "Main:\n  +-- 0.0.0.0/0 3 0 5\n     |-- 0.0.0.0\n        /0 universe UNICAST\n\
+        Local:\n     |-- 127.0.0.1\n        /32 host LOCAL\n     |-- 100.71.1.1\n        \
+        /32 host LOCAL\n     |-- 203.0.113.5\n        /32 host LOCAL\n     |-- 203.0.113.9\n        \
+        /32 link BROADCAST\n";
+    assert_eq!(parse_local(table), ["203.0.113.5"]);
 }

@@ -87,8 +87,9 @@ impl Fixture {
             branch: "stardust/wf-1",
             base: "main",
             expected_base: &self.base,
-            title: "--title de @ana",
-            body: "Closes #1\nx\u{202e}y",
+            title: "--title de @ana &lt; &#64;",
+            // Lo que va tras la segunda línea ya viene escapado por stardustd.
+            body: "Closes #1\nx\u{202e}y\n&amp;#x40;ana &lt;b> &num;1",
         };
         change(&mut request);
         open_pull_request_with(&self.gh, &self.root, request).await.map_err(|e| format!("{e:#}"))
@@ -115,8 +116,8 @@ async fn publishes_exactly_the_approved_commit() {
     assert_eq!(f.open(|_| {}).await.unwrap(), "https://github.com/ana/x/pull/7");
     assert_eq!(f.remote_refs(), refs);
     let sent: serde_json::Value = serde_json::from_str(&f.read("cuerpo")).unwrap();
-    assert_eq!(sent["title"], "--title de @\u{200b}ana");
-    assert_eq!(sent["body"], "C\u{200b}loses #1\nx⟨U+202E⟩y");
+    assert_eq!(sent["title"], "--title de @\u{200b}ana &lt; &#64;");
+    assert_eq!(sent["body"], "C\u{200b}loses #1\nx⟨U+202E⟩y\n&amp;#x40;ana &lt;b> &amp;num;1");
     assert_eq!((&sent["draft"], &sent["head"]), (&true.into(), &"stardust/wf-1".into()));
     assert!(!f.read("llamadas").contains("title de"), "el texto no va en los argumentos");
 
@@ -129,6 +130,48 @@ async fn publishes_exactly_the_approved_commit() {
     f.gh(&existing, "");
     assert_eq!(f.open(|_| {}).await.unwrap(), "https://github.com/ana/x/pull/7");
     assert_eq!(git(&f.root, &["for-each-ref", "refs/remotes"]), "");
+}
+
+/// Un secreto guardado en una fase y borrado en otra no sale en el diff aprobado ni en GitHub.
+#[tokio::test]
+async fn intermediate_history_is_never_published() {
+    let mut f = Fixture::new();
+    git(&f.root, &["switch", "-q", "--detach", &f.base]);
+    fs::write(f.root.join(".env"), "CANARIO").unwrap();
+    git(&f.root, &["add", ".env"]);
+    git(&f.root, &["commit", "-q", "-m", "implementar"]);
+    git(&f.root, &["rm", "-q", ".env"]);
+    fs::write(f.root.join("bueno"), "bueno").unwrap();
+    git(&f.root, &["add", "bueno"]);
+    // Con fecha antigua: si el commit compactado llevara la actual, repetirlo daría otro distinto.
+    let old = "@1000000000 +0200";
+    let commit = Command::new("git")
+        .args(["-c", "commit.gpgSign=false", "commit", "-q", "-m", "ajustes"])
+        .envs([("GIT_AUTHOR_DATE", old), ("GIT_COMMITTER_DATE", old)])
+        .current_dir(&f.root)
+        .status();
+    assert!(commit.unwrap().success());
+    f.commit = git(&f.root, &["rev-parse", "HEAD"]);
+    git(&f.root, &["switch", "-q", "main"]);
+
+    f.gh("[]", "");
+    f.open(|_| {}).await.unwrap_err();
+    let refs = f.remote_refs();
+    f.gh("[]", CREATED);
+    f.open(|_| {}).await.unwrap();
+    assert_eq!(f.remote_refs(), refs, "repetirlo sube el mismo commit");
+
+    let show = |dir: &Path, format: &str, commit: &str| {
+        git(dir, &["log", "-1", &format!("--format={format}"), commit])
+    };
+    assert_eq!(show(&f.remote, "%P", "stardust/wf-1"), f.base);
+    assert_eq!(show(&f.remote, "%T", "stardust/wf-1"), show(&f.root, "%T", &f.commit));
+    let who = "%an %ae %ad %cn %ce %cd %B";
+    assert_eq!(show(&f.remote, who, "stardust/wf-1"), show(&f.root, who, &f.commit));
+    // Ni siquiera como objeto suelto.
+    let secret = git(&f.root, &["rev-parse", &format!("{}^:.env", f.commit)]);
+    let objects = ["cat-file", "--batch-all-objects", "--batch-check"];
+    assert!(!git(&f.remote, &objects).contains(&secret));
 }
 
 #[tokio::test]

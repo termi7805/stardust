@@ -14,11 +14,13 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
     let mut args: Vec<String> =
         ["run", "--standalone", "--archived", "--format=json", "--auto"].map(Into::into).into();
     args.extend(model.map(|m| format!("--model={m}")));
+    let (session, long_lived_key) = credentials(session, model)?;
     Ok(Launch {
         args,
         input: super::with_place(prompt),
-        session: (".local/share/opencode/auth.json", credentials(session, model)?),
+        session: (".local/share/opencode/auth.json", session),
         env: vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".into())],
+        long_lived_key,
     })
 }
 
@@ -35,8 +37,8 @@ pub fn providers(source: &Path) -> Result<Map<String, Value>> {
     Ok(all)
 }
 
-/// Solo el proveedor del modelo elegido, sin token de renovación.
-fn credentials(source: &Path, model: Option<&str>) -> Result<Vec<u8>> {
+/// Solo el proveedor del modelo elegido, sin token de renovación, y si es una clave de API.
+fn credentials(source: &Path, model: Option<&str>) -> Result<(Vec<u8>, bool)> {
     let mut all = providers(source)?;
     let provider = match model {
         Some(model) => model.split_once('/').context("escribe el modelo como proveedor/modelo")?.0,
@@ -56,7 +58,8 @@ fn credentials(source: &Path, model: Option<&str>) -> Result<Vec<u8>> {
         );
         one["refresh"] = "".into();
     }
-    Ok(json!({ provider: one }).to_string().into_bytes())
+    let long_lived = one["type"] != "oauth";
+    Ok((json!({ provider: one }).to_string().into_bytes(), long_lived))
 }
 
 /// Desde la versión 2 las sesiones están en SQLite. Una base nueva, como la del sandbox, importa
@@ -170,7 +173,7 @@ mod tests {
         let source = dir.path().join("auth.json");
         let get = |model| {
             credentials(&source, model)
-                .map(|b| String::from_utf8(b).unwrap())
+                .map(|(b, _)| String::from_utf8(b).unwrap())
                 .map_err(|e| e.to_string())
         };
         assert!(get(None).unwrap_err().contains("opencode auth login"));

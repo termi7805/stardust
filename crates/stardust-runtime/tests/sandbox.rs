@@ -275,7 +275,63 @@ git status --porcelain; git log --format=%s; git diff | grep '^[+-][^+-]'
     assert_eq!(f.leftovers(), 0);
 }
 
-/// La red es compartida, pero no los sockets abstractos (X11 los usa).
+/// El agente tiene su propio localhost y no llega al del equipo ni a sus otras direcciones.
+#[tokio::test]
+async fn network_is_isolated_from_the_host() {
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let six = std::net::TcpListener::bind("[::]:0").ok();
+    let port = listener.local_addr().unwrap().port();
+    let port6 = six.as_ref().map_or(port, |l| l.local_addr().unwrap().port());
+    let own = Command::new("ip").args(["-o", "addr"]).output().unwrap();
+    let own: Vec<String> = String::from_utf8(own.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| l.split_whitespace().nth(3).unwrap().split('/').next().unwrap().to_owned())
+        .collect();
+    assert!(own.len() >= 2, "{own:?}");
+    let script = r#"
+import socket, http.server, threading, urllib.request
+for host in @OWN + ['192.0.2.1', '192.0.2.2', '192.0.2.3', '::1', 'localhost']:
+    for port in (@PORT, @PORT6):
+        try:
+            socket.create_connection((host, port), 0.5)
+            print('FALLO: conecta con', host)
+        except OSError:
+            pass
+s = http.server.HTTPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler)
+threading.Thread(target=s.serve_forever, daemon=True).start()
+print(urllib.request.urlopen('http://localhost:%d/' % s.server_port).status)
+"#;
+    let script = script
+        .replace("@OWN", &format!("{own:?}"))
+        .replace("@PORT6", &port6.to_string())
+        .replace("@PORT", &port.to_string());
+    let run = "python3 prueba.py 2>/dev/null; ip route del unreachable 192.168.0.0/16 2>/dev/null && echo FALLO";
+    let f = Fixture::command(&format!("{run}; id -u")).await;
+    fs::write(f.request.worktree.join("prueba.py"), script).unwrap();
+    let uid = rustix::process::getuid();
+    assert_eq!(f.run().await.0.unwrap(), format!("200\n{uid}"));
+    assert!(listener.accept().is_err());
+
+    let mut f = Fixture::command("touch SE_EJECUTÓ").await;
+    f.tools.pasta = "/no/existe".into();
+    let error = f.run().await.0.unwrap_err();
+    assert!(error.contains("instala el paquete `passt`"), "{error}");
+    assert!(!f.request.worktree.join("SE_EJECUTÓ").exists());
+}
+
+/// Resuelve un nombre y completa una negociación TLS, sin enviar datos.
+#[tokio::test]
+#[ignore = "necesita Internet"]
+async fn reaches_the_internet() {
+    let run = "python3 -c \"import socket, ssl\nh = 'www.debian.org'\ns = \
+               socket.create_connection((h, 443), 10)\nprint(ssl.create_default_context()\
+               .wrap_socket(s, server_hostname=h).version())\"";
+    assert!(Fixture::command(run).await.run().await.0.unwrap().starts_with("TLS"));
+}
+
+/// Los sockets abstractos (X11 los usa) tampoco se ven.
 #[tokio::test]
 async fn cannot_reach_abstract_sockets() {
     let name = format!("stardust-test-{}", std::process::id());
@@ -284,7 +340,7 @@ async fn cannot_reach_abstract_sockets() {
     listener.set_nonblocking(true).unwrap();
     let connect = format!(
         "import socket\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect('\\0{name}')\n \
-         print('conectado')\nexcept PermissionError:\n print('denegado')"
+         print('conectado')\nexcept OSError:\n print('denegado')"
     );
     let f = Fixture::command(&format!("python3 -c \"{connect}\"")).await;
     assert_eq!(f.run().await.0.unwrap(), "denegado");
@@ -350,7 +406,9 @@ const VICTIM: &str = "STARDUST_TEST_VICTIM";
 #[tokio::test]
 async fn victim() {
     if let Ok(mark) = std::env::var(VICTIM) {
-        let _ = Fixture::command(&stubborn(&mark)).await.run().await;
+        let mut f = Fixture::command(&stubborn(&mark)).await;
+        f.request.name = format!("victima-{}", mark.replace('.', "-"));
+        let _ = f.run().await;
     }
 }
 
@@ -363,8 +421,19 @@ async fn killing_the_daemon_kills_the_agents() {
         .spawn()
         .unwrap();
     wait_for("arranque", || alive(&format!("sleep\0{mark}")) >= 3).await;
+    // El grupo incluye a pasta y a los intermediarios.
+    let unit = format!("stardust-victima-{}.scope", mark.replace('.', "-"));
+    let show = ["--user", "show", "--property=ControlGroup", "--value", &unit];
+    let group = Command::new("systemctl").args(show).output().unwrap().stdout;
+    let group = format!("/sys/fs/cgroup{}", String::from_utf8(group).unwrap().trim());
+    let members = || fs::read_to_string(format!("{group}/cgroup.procs")).unwrap_or_default();
+    let is_pasta = |pid: &str| {
+        fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.starts_with("pasta"))
+    };
+    assert!(members().lines().any(is_pasta), "pasta debe contar para los límites");
     daemon.kill().unwrap();
     daemon.wait().unwrap();
+    wait_for("fin de pasta", || members().is_empty()).await;
     wait_for("limpieza", || alive(&mark) == 0).await;
 }
 
@@ -529,6 +598,7 @@ async fn inherits_nothing_from_the_daemon() {
         r#"ls -l /proc/self/fd | grep -E ' ([3-9]|[0-9]{2,}) ->' | grep -v /proc/
 for fd in /proc/[0-9]*/fd/*; do readlink "$fd" | grep CANARIO; done 2>/dev/null
 echo "fds de 1: $(ls /proc/1/fd 2>/dev/null | tr '\n' ' ')"
+grep ^Seccomp: /proc/1/status | tr '\t' ' '
 echo "entorno de 1: $(tr '\0' '\n' < /proc/1/environ | cut -d= -f1 | sort | tr '\n' ' ')"
 tr '\0' ' ' < /proc/1/cmdline"#,
     )
@@ -537,8 +607,9 @@ tr '\0' ' ' < /proc/1/cmdline"#,
     assert!(!out.contains("CANARIO") && !out.contains("CARGO") && !out.contains("->"), "{out}");
     assert!(!out.contains(f.request.repo.to_str().unwrap()), "{out}");
     println!("{out}");
+    assert!(out.contains("Seccomp: 2\n"), "el primer proceso también lleva el filtro: {out}");
     let env = out.lines().find_map(|l| l.strip_prefix("entorno de 1: ")).unwrap();
-    let known = ["INVOCATION_ID", "XDG_RUNTIME_DIR"];
+    let known = ["INVOCATION_ID", "PWD", "XDG_RUNTIME_DIR"];
     assert!(env.split_whitespace().all(|key| known.contains(&key)), "{env}");
 }
 
@@ -640,6 +711,13 @@ async fn every_engine_runs_in_the_sandbox() {
     for (backend, content, inside, answer) in [
         (
             Backend::Codex,
+            r#"{"OPENAI_API_KEY":"ACCESO"}"#,
+            "~/.codex/auth.json",
+            r#"{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"TEXTO"}}
+{"type":"turn.completed","usage":{}}"#,
+        ),
+        (
+            Backend::Codex,
             r#"{"tokens":{"access_token":"ACCESO","refresh_token":"RENOVAR"}}"#,
             "~/.codex/auth.json",
             r#"{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"TEXTO"}}
@@ -687,6 +765,8 @@ async fn every_engine_runs_in_the_sandbox() {
             let copy = read("sesion");
             assert!(copy.contains("ACCESO"), "{copy}");
             assert!(!copy.contains("RENOVAR") && !copy.contains("AJENA"), "{copy}");
+            assert_eq!(f.log().contains("clave de API"), content.contains("API_KEY"));
+            assert!(!f.log().contains("ACCESO"));
             assert!(!read("casa").contains(".claude"));
             assert_eq!(f.leftovers(), 0);
         }
