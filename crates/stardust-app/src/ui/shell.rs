@@ -59,6 +59,8 @@ impl Root {
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
             let focus = this.focus.clone();
             window.focus(&focus, cx);
+            // GPUI no repinta por esto, y sin repintar no avisaría de la siguiente pérdida.
+            window.defer(cx, |window, _| window.refresh());
         });
         let answers = Answers::default();
         Self {
