@@ -4,7 +4,7 @@ use gpui::{
     Bounds, Div, ElementId, FontWeight, PathBuilder, Pixels, Point, Rgba, SharedString, Stateful,
     Window, div, point, prelude::*, px, svg,
 };
-use stardust_core::Role;
+use stardust_core::{Role, Session, SessionStatus};
 
 use crate::theme::*;
 
@@ -118,6 +118,15 @@ pub fn cable(
     }
 }
 
+/// Cómo está una sesión, dicho para la persona.
+pub fn session_look(session: &Session) -> (&'static str, Rgba) {
+    match session.status {
+        SessionStatus::Waiting => ("Te toca", COLOR_SEMANTIC_VERIFIED),
+        SessionStatus::Working => ("Trabajando", COLOR_SEMANTIC_RUNNING),
+        SessionStatus::Delivering => ("Entregando", COLOR_SEMANTIC_RUNNING),
+    }
+}
+
 pub fn muted() -> Div {
     div().text_color(COLOR_TEXT_MUTED)
 }
@@ -130,18 +139,6 @@ pub fn boxed(border: Rgba) -> Div {
         .border_1()
         .border_color(border)
         .bg(COLOR_SURFACE_VOID)
-}
-
-/// Opciones excluyentes: la elegida va enmarcada.
-pub fn choice(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    chosen: bool,
-    enabled: bool,
-) -> Stateful<Div> {
-    button(id, label, Look::Outline, enabled).when(chosen, |b| {
-        b.bg(fade(COLOR_ACCENT_CERENKOV, 0.14)).border_color(COLOR_ACCENT_CERENKOV)
-    })
 }
 
 /// Pestaña de una fila.

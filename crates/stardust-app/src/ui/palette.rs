@@ -6,10 +6,10 @@ use gpui::{
     Action, Context, Entity, EventEmitter, Focusable, ScrollStrategy, UniformListScrollHandle,
     Window, div, prelude::*, px, uniform_list,
 };
-use stardust_core::WorkflowId;
+use stardust_core::{SessionId, WorkflowId};
 
 use super::{
-    Confirm, NewJob, SelectDown, SelectUp, ShowGraph, ShowHome, ShowWork, ToggleEvents, act,
+    Confirm, NewSession, SelectDown, SelectUp, ShowGraph, ShowHome, ShowWork, ToggleEvents, act,
     input::{Changed, TextInput},
     widgets::*,
 };
@@ -27,6 +27,7 @@ pub struct Picked(pub Option<Box<dyn Action>>);
 enum Target {
     Action(Box<dyn Action>),
     ToggleRunning,
+    Session(SessionId),
     Workflow(WorkflowId),
     Node(NodeKey),
 }
@@ -52,7 +53,7 @@ impl EventEmitter<Picked> for Palette {}
 
 impl Palette {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| TextInput::new("Buscar un job, una fase o una acción…", 1, cx));
+        let query = cx.new(|cx| TextInput::new("Buscar una sesión, un job o una acción…", 1, cx));
         window.focus(&query.focus_handle(cx), cx);
         cx.subscribe(&query, |this, _, _: &Changed, cx| this.filter(cx)).detach();
         let items = items(model.read(cx));
@@ -86,6 +87,7 @@ impl Palette {
         match &self.items[item].target {
             Target::Action(a) => action = Some(a.boxed_clone()),
             Target::ToggleRunning => act(&self.model, cx, Model::toggle_running),
+            Target::Session(id) => act(&self.model, cx, |m| m.open_session(*id)),
             Target::Workflow(id) => act(&self.model, cx, |m| m.open_workflow(*id)),
             Target::Node(key) => act(&self.model, cx, |m| m.open_node(key.clone(), Tab::Summary)),
         }
@@ -102,7 +104,7 @@ fn items(model: &Model) -> Vec<Item> {
     };
     let running = model.system.is_some_and(|s| s.running);
     let mut items = vec![
-        action("Nuevo job", "Ctrl N", Box::new(NewJob)),
+        action("Nueva sesión", "Ctrl N", Box::new(NewSession)),
         action("Ir a Inicio", "Ctrl H", Box::new(ShowHome)),
         action("Ir a Trabajo", "Ctrl T", Box::new(ShowWork)),
         action("Mostrar u ocultar los eventos", "Ctrl J", Box::new(ToggleEvents)),
@@ -119,6 +121,12 @@ fn items(model: &Model) -> Vec<Item> {
             target: Target::ToggleRunning,
         });
     }
+    items.extend(model.sessions.iter().map(|s| Item {
+        label: s.title.clone(),
+        hint: "sesión",
+        color: session_look(s).1,
+        target: Target::Session(s.id),
+    }));
     items.extend(model.workflows.iter().map(|w| Item {
         label: w.spec.name.clone(),
         hint: "job",

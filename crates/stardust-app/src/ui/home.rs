@@ -4,7 +4,7 @@ use gpui::{
     Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative, svg,
 };
 
-use super::{NewJob, OpenPalette, ShowWork};
+use super::{NewSession, OpenPalette, ShowWork};
 use crate::theme::*;
 
 const STARS: u32 = 70;
@@ -65,7 +65,7 @@ impl Render for Home {
             .justify_center()
             .bg(COLOR_SURFACE_VOID)
             .children(sky())
-            .child(svg().path("star").size(px(44.)).text_color(COLOR_ACCENT_CERENKOV))
+            .child(svg().path("dust").size(px(56.)).text_color(COLOR_ACCENT_CERENKOV))
             .child(
                 div()
                     .mt_5()
@@ -81,7 +81,7 @@ impl Render for Home {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(entry("Nuevo job", "Ctrl N", NewJob))
+                    .child(entry("Nueva sesión", "Ctrl N", NewSession))
                     .child(entry("Trabajo", "Ctrl T", ShowWork))
                     .child(entry("Buscar", "Ctrl K", OpenPalette)),
             )

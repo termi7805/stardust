@@ -8,14 +8,15 @@ use gpui::{
 };
 
 use super::{
-    Dismiss, FocusNext, FocusPrevious, NewJob, OpenPalette, ShowGraph, ShowHome, ShowWork,
+    Dismiss, FocusNext, FocusPrevious, NewSession, OpenPalette, ShowGraph, ShowHome, ShowWork,
     ToggleEvents, act,
     answer::Answers,
     dock::Dock,
     home::Home,
     job::JobView,
-    new_job::{Finished, NewJobForm},
     palette::{Palette, Picked},
+    session::SessionView,
+    session_start::SessionStart,
     sidebar::Sidebar,
     watch,
     widgets::*,
@@ -40,9 +41,10 @@ pub struct Root {
     work: Entity<Work>,
     job: Entity<JobView>,
     dock: Entity<Dock>,
+    session: Entity<SessionView>,
+    /// Se conserva al salir: volver no pierde lo escrito.
+    start: Entity<SessionStart>,
     palette: Option<(Entity<Palette>, Subscription)>,
-    /// Se conserva al salir de él: volver no pierde lo escrito.
-    form: Option<(Entity<NewJobForm>, Subscription)>,
     notice_timer: Task<()>,
     _focus_lost: Subscription,
 }
@@ -75,9 +77,10 @@ impl Root {
             work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
             job: cx.new(|cx| JobView::new(model.clone(), answers, cx)),
             dock: cx.new(|cx| Dock::new(model.clone(), cx)),
+            session: cx.new(|cx| SessionView::new(model.clone(), window, cx)),
+            start: cx.new(|cx| SessionStart::new(model.clone(), cx)),
             model,
             palette: None,
-            form: None,
             notice_timer: Task::ready(()),
             _focus_lost: focus_lost,
         }
@@ -113,26 +116,10 @@ impl Root {
         cx.notify();
     }
 
-    fn new_job(&mut self, _: &NewJob, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
-        if self.form.is_none() {
-            let form = cx.new(|cx| NewJobForm::new(self.model.clone(), window, cx));
-            let finished = cx.subscribe_in(&form, window, |this, _, _: &Finished, window, cx| {
-                this.form = None;
-                window.focus(&this.focus, cx);
-                act(&this.model, cx, |m| {
-                    if m.view == View::New {
-                        m.show(View::Home)
-                    }
-                });
-                cx.notify();
-            });
-            self.form = Some((form, finished));
-        }
-        act(&self.model, cx, |m| {
-            m.read_backends();
-            m.show(View::New)
-        });
+        act(&self.model, cx, |m| m.show(View::NewSession));
+        self.start.update(cx, |start, cx| start.focus(window, cx));
     }
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
@@ -242,10 +229,8 @@ impl Render for Root {
             View::Home => self.home.clone().cached(fill()).into_any_element(),
             View::Work => self.work.clone().cached(fill()).into_any_element(),
             View::Job(_) | View::Graph => self.job.clone().cached(fill()).into_any_element(),
-            View::New => div()
-                .size_full()
-                .children(self.form.as_ref().map(|(form, _)| form.clone().cached(fill())))
-                .into_any_element(),
+            View::Session(_) => self.session.clone().cached(fill()).into_any_element(),
+            View::NewSession => self.start.clone().cached(fill()).into_any_element(),
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone().into_any_element());
         let modal = palette.map(|p| self.overlay(p, cx));
@@ -254,7 +239,7 @@ impl Render for Root {
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_palette))
-            .on_action(cx.listener(Self::new_job))
+            .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
             .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.show(View::Work, cx)))
@@ -362,16 +347,19 @@ impl Render for TopBar {
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Stardust"))
             .child(
                 div().flex_1().flex().justify_center().min_w_0().child(
-                    button("palette", "Buscar un job o una acción…", Look::Outline, true)
-                        .w(px(400.))
-                        .flex_shrink(1.)
-                        .justify_between()
-                        .bg(COLOR_SURFACE_PANEL)
-                        .text_color(COLOR_TEXT_MUTED)
-                        .child(div().font_family(mono()).child("Ctrl K"))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(OpenPalette), cx)
-                        }),
+                    button(
+                        "palette",
+                        "Buscar una sesión, un job o una acción…",
+                        Look::Outline,
+                        true,
+                    )
+                    .w(px(400.))
+                    .flex_shrink(1.)
+                    .justify_between()
+                    .bg(COLOR_SURFACE_PANEL)
+                    .text_color(COLOR_TEXT_MUTED)
+                    .child(div().font_family(mono()).child("Ctrl K"))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx)),
                 ),
             )
             .child(

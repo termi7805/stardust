@@ -13,24 +13,22 @@ use std::{
 };
 
 use stardust_core::{
-    Attention, Engine, Event, FixLoop, Node, NodeId, NodeKind, NodeStatus, Workflow, WorkflowId,
-    WorkflowSpec, WorkflowStatus,
-    protocol::{BackendInfo, Command, Reply, ServerMessage, System},
+    Attention, Conversation, Delivery, Engine, Entry, Event, FixLoop, Node, NodeId, NodeKind,
+    NodeStatus, Session, SessionId, SessionStatus, Update, Workflow, WorkflowId, WorkflowStatus,
+    protocol::{Command, Reply, ServerMessage, System},
 };
 
 use crate::{
     client::{Incoming, Link, SUBSCRIBE_ID, Status},
     diff::DiffText,
     log::LogStore,
-    text::{clean, clean_block},
+    text::{clean, clean_block, reveal},
 };
 
 pub const MAX_EVENTS: usize = 1000;
 const NAME_CHARS: usize = 200;
 const LINE_CHARS: usize = 400;
 const BLOCK_CHARS: usize = 8000;
-/// Una issue se edita y se envía entera: aquí recortar perdería parte de la tarea.
-const ISSUE_CHARS: usize = 40_000;
 
 pub type NodeKey = (WorkflowId, NodeId);
 
@@ -47,11 +45,14 @@ impl Changes {
     pub const DIFF: Self = Self(1 << 5);
     pub const LOG: Self = Self(1 << 6);
     pub const NOTICE: Self = Self(1 << 7);
-    pub const CREATE: Self = Self(1 << 8);
     /// Solo la memoria libre: llega cada pocos segundos y no la usa casi nadie.
     pub const MEMORY: Self = Self(1 << 10);
     /// Ha pasado un segundo con algo en marcha: cambian las duraciones.
     pub const CLOCK: Self = Self(1 << 9);
+
+    pub const SESSIONS: Self = Self(1 << 11);
+    /// Lo hablado en la sesión abierta.
+    pub const TALK: Self = Self(1 << 12);
 
     pub fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -86,7 +87,8 @@ pub enum View {
     Job(Tab),
     /// Las fases del job abierto como grafo.
     Graph,
-    New,
+    Session(SessionId),
+    NewSession,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,20 +105,6 @@ pub struct Groups<'a> {
     pub running: Vec<&'a Workflow>,
     /// Primero lo último que terminó.
     pub done: Vec<&'a Workflow>,
-}
-
-/// Issue de GitHub pedida desde el formulario.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Issue {
-    #[default]
-    Idle,
-    Reading,
-    Ready {
-        title: String,
-        body: String,
-        url: String,
-    },
-    Failed(String),
 }
 
 pub enum DiffState {
@@ -137,6 +125,20 @@ pub struct Diff {
     pub state: DiffState,
     /// La persona acepta decidir con un diff recortado.
     pub accept_truncated: bool,
+}
+
+/// Commit, sus cambios y si están recortados.
+pub type Shown = (String, Rc<RefCell<DiffText>>, bool);
+
+/// La sesión que se está viendo.
+pub struct Open {
+    pub id: SessionId,
+    /// `None` mientras se lee.
+    pub conversation: Option<Conversation>,
+    /// Los cambios que se enseñan y su commit: solo se entrega lo que se ha visto.
+    pub diff: Option<Shown>,
+    /// Commit cuyo diff se ha pedido.
+    reading: Option<String>,
 }
 
 /// Qué falta para poder aprobar el gate cuyo diff se está mostrando.
@@ -181,15 +183,26 @@ enum Pending {
         source: (NodeKey, u32),
         start: u64,
     },
-    Create,
     Answer {
         node: NodeKey,
     },
     Discard {
         workflow: WorkflowId,
     },
-    Issue,
-    Backends,
+    /// Solo se cuenta si falla.
+    Quiet,
+    OpenSession,
+    Conversation {
+        session: SessionId,
+    },
+    Say {
+        session: SessionId,
+        text: String,
+    },
+    SessionDiff {
+        session: SessionId,
+        commit: String,
+    },
     /// Orden sin más seguimiento; el texto se muestra si se acepta.
     Action(String),
 }
@@ -204,23 +217,24 @@ pub struct Model {
     pub workflows: Vec<Workflow>,
     pub events: VecDeque<Event>,
     pub system: Option<System>,
+    /// Ordenadas por id.
+    pub sessions: Vec<Session>,
+    pub open: Option<Open>,
+    /// Se está abriendo una sesión, o por qué no se pudo.
+    pub starting: Create,
+    /// Mensaje que no llegó: vuelve a la caja de texto de su sesión.
+    pub unsent: Option<(SessionId, String)>,
     pub view: View,
     pub active: Option<WorkflowId>,
     pub selected: Option<NodeKey>,
     /// La selección sigue a la fase actual hasta que la persona elige otra.
     follow: bool,
-    /// Job recién creado cuyo estado aún no ha llegado.
-    opening: Option<WorkflowId>,
     pub diff: Option<Diff>,
     /// Aprobaciones enviadas y aún sin reflejar en el estado.
     approving: Vec<(NodeKey, String)>,
     pub log: LogStore,
     /// Preguntas ya contestadas y aún sin reflejar en el estado.
     answering: Vec<NodeKey>,
-    pub create: Create,
-    pub issue: Issue,
-    /// `None` mientras no se sepa.
-    pub backends: Option<Vec<BackendInfo>>,
     pub notice: Option<Notice>,
     /// Job que se ha pedido descartar y falta confirmarlo.
     pub confirming: Option<WorkflowId>,
@@ -239,18 +253,18 @@ impl Model {
             workflows: vec![],
             events: VecDeque::new(),
             system: None,
+            sessions: vec![],
+            open: None,
+            starting: Create::Idle,
+            unsent: None,
             view: View::Home,
             active: None,
             selected: None,
             follow: true,
-            opening: None,
             diff: None,
             approving: vec![],
             log: LogStore::default(),
             answering: vec![],
-            create: Create::Idle,
-            issue: Issue::Idle,
-            backends: None,
             notice: None,
             confirming: None,
             discarding: vec![],
@@ -280,6 +294,16 @@ impl Model {
         let (id, node) = self.selected.as_ref()?;
         let workflow = self.workflow(*id)?;
         Some((workflow, workflow.node(node).ok()?))
+    }
+
+    pub fn session(&self, id: SessionId) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    /// La sesión que se está viendo.
+    pub fn open_one(&self) -> Option<(&Session, &Open)> {
+        let open = self.open.as_ref()?;
+        Some((self.session(open.id)?, open))
     }
 
     pub fn online(&self) -> bool {
@@ -331,15 +355,12 @@ impl Model {
             // Las respuestas pendientes ya no llegarán. El estado completo vendrá al reconectar.
             for (_, pending) in std::mem::take(&mut self.pending) {
                 match pending {
-                    Pending::Create => {
-                        self.create = Create::Failed(
-                            "se perdió la conexión: comprueba si el job se llegó a crear".into(),
-                        );
+                    Pending::OpenSession => {
+                        self.starting = Create::Failed("se perdió la conexión".into());
                     }
-                    Pending::Issue => self.issue = Issue::Failed("se perdió la conexión".into()),
                     _ => continue,
                 }
-                self.changes |= Changes::CREATE;
+                self.changes |= Changes::SESSIONS;
             }
             self.approving.clear();
             self.answering.clear();
@@ -359,7 +380,10 @@ impl Model {
         match message {
             ServerMessage::Hello { .. } => {}
             ServerMessage::Reply { id: SUBSCRIBE_ID, result } => match result {
-                Ok(Reply::State { workflows, events, system }) => {
+                Ok(Reply::State { workflows, events, system, sessions }) => {
+                    self.sessions = sessions.into_iter().map(clean_session).collect();
+                    self.changes |= Changes::SESSIONS;
+                    self.reopen();
                     self.workflows = workflows.into_iter().map(sanitized).collect();
                     self.workflows.sort_by_key(|w| w.id);
                     self.events.clear();
@@ -385,6 +409,31 @@ impl Model {
                 self.workflows.retain(|w| w.id != workflow);
                 self.changes |= Changes::WORKFLOWS;
                 self.reconcile();
+            }
+            ServerMessage::Session { session } => {
+                let session = clean_session(session);
+                match self.sessions.binary_search_by_key(&session.id, |s| s.id) {
+                    Ok(ix) => self.sessions[ix] = session,
+                    Err(ix) => self.sessions.insert(ix, session),
+                }
+                self.changes |= Changes::SESSIONS;
+                self.read_session_diff();
+            }
+            ServerMessage::SessionClosed { session } => {
+                self.sessions.retain(|s| s.id != session);
+                self.changes |= Changes::SESSIONS;
+                if self.view == View::Session(session) {
+                    self.show(View::NewSession);
+                }
+            }
+            ServerMessage::Conversation { session, updates } => {
+                let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
+                // Mientras se lee, la respuesta ya traerá esto.
+                let Some(conversation) = &mut open.conversation else { return };
+                for update in updates {
+                    conversation.apply(clean_update(update));
+                }
+                self.changes |= Changes::TALK;
             }
             ServerMessage::Event { event } => {
                 self.push_event(event);
@@ -464,9 +513,6 @@ impl Model {
             self.confirming = None;
         }
 
-        if let Some(id) = self.opening.take_if(|id| self.workflows.iter().any(|w| w.id == *id)) {
-            self.open_workflow(id);
-        }
         if self.active.is_some_and(|id| self.workflow(id).is_none()) {
             // Se ha descartado, o es de los terminados más antiguos, que ya no se envían.
             self.active = None;
@@ -538,19 +584,6 @@ impl Model {
                     self.changes |= Changes::LOG;
                 }
             }
-            Pending::Create => {
-                self.create = match result {
-                    Ok(Reply::Created { workflow }) => {
-                        self.inform("Job creado".into());
-                        self.opening = Some(workflow);
-                        self.reconcile();
-                        Create::Created
-                    }
-                    Ok(_) => Create::Failed("respuesta inesperada de stardustd".into()),
-                    Err(e) => Create::Failed(e),
-                };
-                self.changes |= Changes::CREATE;
-            }
             Pending::Answer { node } => match result {
                 Ok(_) => self.inform("Respuesta enviada: la fase vuelve a la cola".into()),
                 Err(e) => {
@@ -568,29 +601,58 @@ impl Model {
                     self.fail(format!("No se ha descartado: {e}"));
                 }
             },
-            Pending::Issue => {
-                self.issue = match result {
-                    Ok(Reply::Issue { title, body, url }) => Issue::Ready {
-                        title: clean(&title, NAME_CHARS),
-                        body: clean_block(&body, ISSUE_CHARS),
-                        url: clean(&url, LINE_CHARS),
-                    },
-                    Ok(_) => Issue::Failed("respuesta inesperada de stardustd".into()),
-                    Err(e) => Issue::Failed(e),
-                };
-                self.changes |= Changes::CREATE;
-            }
-            Pending::Backends => match result {
-                Ok(Reply::Backends { mut backends }) => {
-                    for problem in backends.iter_mut().filter_map(|b| b.problem.as_mut()) {
-                        *problem = clean(problem, LINE_CHARS);
+            Pending::OpenSession => {
+                self.starting = match result {
+                    Ok(Reply::SessionOpened { session }) => {
+                        self.open_session(session);
+                        Create::Created
                     }
-                    self.backends = Some(backends);
-                    self.changes |= Changes::CREATE;
+                    Ok(_) => Create::Failed("respuesta inesperada de stardustd".into()),
+                    Err(e) => Create::Failed(e),
+                };
+                self.changes |= Changes::SESSIONS;
+            }
+            Pending::Conversation { session } => {
+                let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
+                match result {
+                    Ok(Reply::Conversation { mut conversation }) => {
+                        conversation.entries.iter_mut().for_each(clean_entry);
+                        open.conversation = Some(conversation);
+                        self.changes |= Changes::TALK;
+                    }
+                    Ok(_) => self.fail("respuesta inesperada de stardustd".into()),
+                    Err(e) => self.fail(e),
                 }
-                Ok(_) => self.fail("respuesta inesperada de stardustd".into()),
-                Err(e) => self.fail(format!("No se sabe qué motores están listos: {e}")),
-            },
+            }
+            Pending::Say { session, text } => {
+                if let Err(e) = result {
+                    self.unsent = Some((session, text));
+                    self.changes |= Changes::TALK;
+                    self.fail(format!("No se ha enviado: {e}"));
+                }
+            }
+            Pending::SessionDiff { session, commit } => {
+                let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
+                if open.reading.as_ref() != Some(&commit) {
+                    return;
+                }
+                open.reading = None;
+                match result {
+                    Ok(Reply::Diff { commit: compared, text, truncated }) => {
+                        let text = Rc::new(RefCell::new(DiffText::parse(&text)));
+                        open.diff = Some((compared, text, truncated));
+                        self.changes |= Changes::TALK;
+                        self.read_session_diff();
+                    }
+                    Ok(_) => self.fail("respuesta inesperada de stardustd".into()),
+                    Err(e) => self.fail(format!("No se pueden leer los cambios: {e}")),
+                }
+            }
+            Pending::Quiet => {
+                if let Err(e) = result {
+                    self.fail(e);
+                }
+            }
             Pending::Action(done) => match result {
                 Ok(_) => self.inform(done),
                 Err(e) => self.fail(e),
@@ -639,8 +701,98 @@ impl Model {
         // Un diff puede ocupar megas: no se guarda fuera de su vista.
         self.diff = None;
         self.confirming = None;
+        self.open = None;
         self.view = view;
         self.changes |= Changes::VIEW | Changes::DIFF;
+    }
+
+    pub fn open_session(&mut self, id: SessionId) {
+        self.show(View::Session(id));
+        self.open = Some(Open { id, conversation: None, diff: None, reading: None });
+        self.changes |= Changes::TALK;
+        let read = Command::ReadConversation { session: id };
+        if self.online()
+            && let Err(e) = self.request(read, Pending::Conversation { session: id })
+        {
+            self.fail(e);
+        }
+        self.read_session_diff();
+    }
+
+    /// Tras reconectar, lo que se veía puede haber cambiado.
+    fn reopen(&mut self) {
+        if let View::Session(id) = self.view {
+            match self.session(id) {
+                Some(_) => self.open_session(id),
+                None => self.show(View::NewSession),
+            }
+        }
+    }
+
+    /// Pide los cambios de la sesión abierta si los que se enseñan ya no son los suyos.
+    fn read_session_diff(&mut self) {
+        let Some((session, open)) = self.open_one() else { return };
+        let (id, commit) = (session.id, session.commit.clone());
+        let shown = open.diff.as_ref().map(|(commit, ..)| commit);
+        if shown == commit.as_ref() || open.reading.is_some() {
+            return;
+        }
+        let Some(commit) = commit else {
+            self.open.as_mut().expect("está abierta").diff = None;
+            self.changes |= Changes::TALK;
+            return;
+        };
+        let pending = Pending::SessionDiff { session: id, commit: commit.clone() };
+        if self.request(Command::ReadSessionDiff { session: id }, pending).is_ok() {
+            self.open.as_mut().expect("está abierta").reading = Some(commit);
+        }
+    }
+
+    pub fn start_session(&mut self, repo: PathBuf, engine: Engine, text: String) {
+        if self.starting == Create::Sending {
+            return;
+        }
+        let command = Command::OpenSession { repo, engine, text };
+        self.starting = match self.request(command, Pending::OpenSession) {
+            Ok(()) => Create::Sending,
+            Err(e) => Create::Failed(e),
+        };
+        self.changes |= Changes::SESSIONS;
+    }
+
+    /// Si no se puede enviar, el texto se queda donde estaba.
+    pub fn say(&mut self, session: SessionId, text: String) -> bool {
+        let command = Command::Say { session, text: text.clone() };
+        let sent = self.request(command, Pending::Say { session, text });
+        if let Err(e) = &sent {
+            self.fail(format!("No se ha enviado: {e}"));
+        }
+        sent.is_ok()
+    }
+
+    pub fn interrupt(&mut self, session: SessionId) {
+        if let Err(e) = self.request(Command::Interrupt { session }, Pending::Quiet) {
+            self.fail(e);
+        }
+    }
+
+    /// Entrega los cambios que se están viendo, y solo esos.
+    pub fn deliver_session(&mut self, delivery: Delivery) {
+        let Some((session, open)) = self.open_one() else { return };
+        let Some((commit, _, false)) = &open.diff else { return };
+        if session.commit.as_ref() != Some(commit) || session.status != SessionStatus::Waiting {
+            return;
+        }
+        let command = Command::Deliver { session: session.id, commit: commit.clone(), delivery };
+        let done = match delivery {
+            Delivery::Merge => "Cambios fusionados",
+            Delivery::PullRequest => "Pull request abierto",
+        };
+        self.action(command, done);
+    }
+
+    pub fn close_session(&mut self, session: SessionId) {
+        self.action(Command::CloseSession { session }, "Sesión cerrada");
     }
 
     pub fn open_workflow(&mut self, id: WorkflowId) {
@@ -668,7 +820,7 @@ impl Model {
             View::Home => {}
             View::Graph => self.show(View::Job(Tab::Summary)),
             View::Job(_) => self.show(View::Work),
-            View::Work | View::New => self.show(View::Home),
+            View::Work | View::Session(_) | View::NewSession => self.show(View::Home),
         }
     }
 
@@ -693,6 +845,7 @@ impl Model {
 
     /// Muestra el diff del nodo seleccionado y lo pide si hace falta.
     pub fn open_diff(&mut self) {
+        self.open = None;
         self.view = View::Job(Tab::Changes);
         self.changes |= Changes::VIEW | Changes::DIFF;
         let Some((key, commit)) = self
@@ -834,53 +987,11 @@ impl Model {
         self.changes |= Changes::WORKFLOWS;
     }
 
-    pub fn read_issue(&mut self, repo: PathBuf, number: u64) {
-        if self.issue == Issue::Reading {
-            return;
-        }
-        self.issue = match self.request(Command::ReadIssue { repo, number }, Pending::Issue) {
-            Ok(()) => Issue::Reading,
-            Err(e) => Issue::Failed(e),
-        };
-        self.changes |= Changes::CREATE;
-    }
-
-    /// Pregunta qué motores están listos: puede cambiar entre un job y el siguiente.
-    pub fn read_backends(&mut self) {
-        if self.online()
-            && let Err(e) = self.request(Command::Backends, Pending::Backends)
-        {
-            self.fail(e);
-        }
-    }
-
     pub fn toggle_running(&mut self) {
         let Some(system) = self.system else { return };
         let running = !system.running;
         let done = if running { "En marcha" } else { "En pausa: no empiezan fases nuevas" };
         self.action(Command::SetRunning { running }, done);
-    }
-
-    pub fn create(&mut self, spec: WorkflowSpec) {
-        if self.create == Create::Sending {
-            return;
-        }
-        let sent = spec
-            .validate()
-            .map_err(|e| e.to_string())
-            .and_then(|()| self.request(Command::Create { spec }, Pending::Create));
-        self.create = match sent {
-            Ok(()) => Create::Sending,
-            Err(e) => Create::Failed(e),
-        };
-        self.changes |= Changes::CREATE;
-    }
-
-    pub fn reset_create(&mut self) {
-        self.issue = Issue::Idle;
-        if self.create != Create::Sending {
-            self.create = Create::Idle;
-        }
     }
 
     /// Pide las líneas visibles que falten. La vista del log lo llama al pintar.
@@ -939,6 +1050,38 @@ pub fn ended_at(workflow: &Workflow) -> u64 {
 pub fn github_url(url: &str) -> bool {
     url.strip_prefix("https://github.com/")
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_graphic()))
+}
+
+fn clean_session(mut session: Session) -> Session {
+    session.title = clean(&session.title, NAME_CHARS);
+    for text in [&mut session.model, &mut session.delivered].into_iter().flatten() {
+        *text = clean(text, LINE_CHARS);
+    }
+    session
+}
+
+fn clean_update(update: Update) -> Update {
+    match update {
+        Update::Add { mut entry } => {
+            clean_entry(&mut entry);
+            Update::Add { entry }
+        }
+        Update::Text { text } => Update::Text { text: reveal(&text) },
+        other => other,
+    }
+}
+
+fn clean_entry(entry: &mut Entry) {
+    match entry {
+        Entry::Person { text } | Entry::Agent { text } | Entry::Note { text } => {
+            *text = reveal(text);
+        }
+        Entry::Problem { text } => *text = clean_block(text, BLOCK_CHARS),
+        Entry::Step { tool, detail, .. } => {
+            *tool = clean(tool, NAME_CHARS);
+            *detail = clean(detail, LINE_CHARS);
+        }
+    }
 }
 
 fn sanitized(mut workflow: Workflow) -> Workflow {
@@ -1027,7 +1170,12 @@ mod tests {
         reply(
             &mut model,
             SUBSCRIBE_ID,
-            Ok(Reply::State { workflows: vec![workflow], events: vec![], system: SYSTEM }),
+            Ok(Reply::State {
+                workflows: vec![workflow],
+                events: vec![],
+                system: SYSTEM,
+                sessions: vec![],
+            }),
         );
         model.open_workflow(WorkflowId(1));
         (model, rx)
@@ -1267,18 +1415,6 @@ mod tests {
         assert!(matches!(request.command, Command::Retry { .. }));
     }
 
-    #[test]
-    fn create_validates_before_sending() {
-        let (mut model, rx) = model(at_gate("aaa1"));
-        model.create(job("relativa").spec());
-        assert!(matches!(&model.create, Create::Failed(e) if e.contains("absoluta")));
-        assert!(sent(&rx).is_empty());
-        model.create(job("/r").spec());
-        assert_eq!(model.create, Create::Sending);
-        reply(&mut model, sent(&rx)[0].id, Err("no es un repositorio".into()));
-        assert_eq!(model.create, Create::Failed("no es un repositorio".into()));
-    }
-
     /// Recién creado, con la primera fase preguntando.
     fn asking() -> Workflow {
         let mut wf = Workflow::new(WorkflowId(1), job("/r").spec(), 0).unwrap();
@@ -1345,18 +1481,6 @@ mod tests {
     }
 
     #[test]
-    fn a_created_job_opens_when_its_state_arrives() {
-        let (mut model, rx) = model(at_gate("aaa1"));
-        model.show(View::New);
-        model.create(job("/r").spec());
-        let id = sent(&rx)[0].id;
-        reply(&mut model, id, Ok(Reply::Created { workflow: WorkflowId(2) }));
-        assert_eq!((model.view, model.active), (View::New, Some(WorkflowId(1))));
-        update(&mut model, Workflow::new(WorkflowId(2), job("/r").spec(), 0).unwrap());
-        assert_eq!((model.view, model.active), (View::Job(Tab::Summary), Some(WorkflowId(2))));
-    }
-
-    #[test]
     fn back_goes_up_one_level_at_a_time() {
         let (mut model, _rx) = model(at_gate("aaa1"));
         model.show(View::Graph);
@@ -1371,9 +1495,75 @@ mod tests {
     #[test]
     fn a_job_the_daemon_forgets_returns_home() {
         let (mut model, _rx) = model(at_gate("aaa1"));
-        let state = Reply::State { workflows: vec![], events: vec![], system: SYSTEM };
+        let state =
+            Reply::State { workflows: vec![], events: vec![], system: SYSTEM, sessions: vec![] };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));
         assert_eq!((model.view, &model.selected), (View::Work, &None));
+    }
+
+    fn session(commit: Option<&str>) -> Session {
+        Session {
+            id: SessionId(3),
+            title: "Resta".into(),
+            repo: "/r".into(),
+            base_branch: "main".into(),
+            engine: Engine::default(),
+            status: SessionStatus::Waiting,
+            model: None,
+            cost_usd: 0.,
+            diff: Default::default(),
+            commit: commit.map(Into::into),
+            delivered: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_session_shows_its_talk_and_delivers_only_what_was_seen() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        let send = |model: &mut Model, m| model.receive(Incoming::Message(m));
+        let sent = || {
+            let requests = rx.try_iter().map(|l| serde_json::from_slice(&l).unwrap());
+            requests.collect::<Vec<Request>>()
+        };
+        send(&mut model, ServerMessage::Session { session: session(None) });
+        model.open_session(SessionId(3));
+        let asked = sent();
+        assert!(matches!(asked.last().unwrap().command, Command::ReadConversation { .. }));
+        let update = |text: &str| ServerMessage::Conversation {
+            session: SessionId(3),
+            updates: vec![Update::Text { text: text.into() }],
+        };
+        // Lo que llega antes que la respuesta ya viene en ella.
+        send(&mut model, update("perdido"));
+        let conversation = Conversation::default();
+        let id = asked.last().unwrap().id;
+        reply(&mut model, id, Ok(Reply::Conversation { conversation }));
+        send(&mut model, update("ho\u{202e}la"));
+        let talk = model.open.as_ref().unwrap().conversation.as_ref().unwrap();
+        assert_eq!(talk.entries, [Entry::Agent { text: "ho‹U+202E›la".into() }]);
+
+        send(&mut model, ServerMessage::Session { session: session(Some("c1")) });
+        let asked = sent();
+        assert!(matches!(asked[0].command, Command::ReadSessionDiff { .. }));
+        model.deliver_session(Delivery::Merge);
+        assert!(sent().is_empty(), "aún no se han visto los cambios");
+        let diff = |commit: &str| Reply::Diff {
+            commit: commit.into(),
+            text: "+a".into(),
+            truncated: false,
+        };
+        reply(&mut model, asked[0].id, Ok(diff("c1")));
+        send(&mut model, ServerMessage::Session { session: session(Some("c2")) });
+        let asked = sent();
+        model.deliver_session(Delivery::Merge);
+        assert!(sent().is_empty(), "lo visto ya no es lo que hay");
+        reply(&mut model, asked[0].id, Ok(diff("c2")));
+        model.deliver_session(Delivery::Merge);
+        assert!(matches!(&sent()[0].command, Command::Deliver { commit, .. } if commit == "c2"));
+
+        send(&mut model, ServerMessage::SessionClosed { session: SessionId(3) });
+        assert_eq!(model.view, View::NewSession);
     }
 
     #[test]

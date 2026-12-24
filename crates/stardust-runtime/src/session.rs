@@ -1,7 +1,7 @@
 //! Sesión interactiva con un agente: un solo proceso, en su sandbox, que recibe un mensaje tras
-//! otro. Prueba de concepto, solo con Claude Code.
+//! otro. De momento, solo con Claude Code.
 
-use std::{path::PathBuf, process::Stdio};
+use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -10,15 +10,19 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     engines,
-    sandbox::{Quota, Sandbox, Tools},
+    run::Limits,
+    sandbox::{Quota, Running, Sandbox, Tools},
     text::{self, Line, Lines},
 };
 
 const MAX_JSON_LINE: usize = 1024 * 1024;
 const MAX_ERROR: usize = 2000;
+/// Aunque nadie la cierre. La conversación sigue con el siguiente mensaje.
+const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct SessionRequest {
@@ -27,7 +31,7 @@ pub struct SessionRequest {
     pub engine: Engine,
     pub repo: PathBuf,
     pub worktree: PathBuf,
-    pub memory_mb: u64,
+    pub limits: Limits,
 }
 
 #[derive(Clone, Debug)]
@@ -59,18 +63,35 @@ pub enum SessionEvent {
     },
 }
 
-/// Mantiene la conversación hasta que se cierre `input` o termine el agente. Al volver no queda
-/// ningún proceso.
+/// Qué herramientas admiten sesiones.
+pub fn supports(backend: Backend) -> bool {
+    backend == Backend::Claude
+}
+
+/// Mantiene la conversación hasta que se cierre `input`, se cancele o termine el agente. Al volver
+/// no queda ningún proceso.
 pub async fn run(
+    request: SessionRequest,
+    input: mpsc::Receiver<Input>,
+    events: mpsc::Sender<SessionEvent>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    run_with(&Tools::detect()?, request, input, events, cancel).await
+}
+
+/// Como [`run`], con los programas indicados.
+pub async fn run_with(
     tools: &Tools,
     request: SessionRequest,
-    mut input: mpsc::Receiver<Input>,
+    input: mpsc::Receiver<Input>,
     events: mpsc::Sender<SessionEvent>,
+    cancel: CancellationToken,
 ) -> Result<()> {
-    if request.engine.backend != Backend::Claude {
+    if !supports(request.engine.backend) {
         bail!("las sesiones con {} aún no están disponibles", request.engine.backend.label());
     }
-    let quota = Quota { memory_mb: request.memory_mb, max_tasks: 512, timeout_secs: 24 * 60 * 60 };
+    let Limits { memory_mb, max_tasks, .. } = request.limits;
+    let quota = Quota { memory_mb, max_tasks, timeout_secs: MAX_LIFE.as_secs() };
     let mut sandbox = Sandbox::new(tools, &request.name, quota)?;
     sandbox.developer()?;
     let mut launch = engines::launch(tools, &request.engine, "")?;
@@ -84,6 +105,20 @@ pub async fn run(
         [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect();
     let mut running =
         sandbox.spawn(&program, Stdio::piped(), Stdio::piped(), Stdio::piped()).await?;
+    let result = tokio::select! {
+        biased;
+        () = cancel.cancelled() => Ok(()),
+        result = talk(&mut running, input, &events) => result,
+    };
+    running.finish().await?;
+    result
+}
+
+async fn talk(
+    running: &mut Running,
+    mut input: mpsc::Receiver<Input>,
+    events: &mpsc::Sender<SessionEvent>,
+) -> Result<()> {
     let mut stdin = running.child.stdin.take().expect("stdin es una tubería");
     let mut stdout = running.child.stdout.take().expect("stdout es una tubería");
     let mut stderr = running.child.stderr.take().expect("stderr es una tubería");
@@ -151,10 +186,8 @@ pub async fn run(
             () = &mut send, if !closed => closed = true,
         }
     };
-    let code = running.wait().await;
-    running.finish().await?;
     result?;
-    match code? {
+    match running.wait().await? {
         Some(0) => Ok(()),
         code => {
             bail!("Claude Code terminó {}\n{}", crate::run::describe_exit(code), text::clean(&tail))

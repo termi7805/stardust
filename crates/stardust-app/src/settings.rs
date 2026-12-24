@@ -1,4 +1,4 @@
-//! Lo último que se escribió en el formulario, para no repetirlo en cada job.
+//! Lo que se recuerda entre una ventana y la siguiente.
 
 use std::{env, fs, io, os::unix::fs::OpenOptionsExt, path::PathBuf};
 
@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Settings {
     pub repo: String,
-    pub setup: String,
-    pub check: String,
+    /// Repositorios de las últimas sesiones, el más reciente primero.
+    pub recent: Vec<String>,
 }
 
 /// `$XDG_STATE_HOME/stardust/app.json`, o su sitio por defecto.
@@ -26,7 +26,6 @@ impl Settings {
         text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
 
-    /// Las órdenes pueden llevar secretos: el archivo es solo de la persona.
     pub fn save(&self) -> io::Result<()> {
         let path = path().ok_or(io::ErrorKind::NotFound)?;
         fs::create_dir_all(path.parent().expect("la ruta tiene directorio"))?;

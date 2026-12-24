@@ -9,10 +9,10 @@ mod home;
 mod input;
 mod job;
 mod log_view;
-mod new_job;
 mod palette;
 mod phases;
 mod session;
+mod session_start;
 mod shell;
 mod sidebar;
 mod widgets;
@@ -22,7 +22,6 @@ use gpui::{App, Context, Entity, EventEmitter, KeyBinding, actions};
 
 use crate::model::{Changes, Model};
 
-pub use session::{Ask, SessionView, Tell};
 pub use shell::Root;
 
 impl EventEmitter<Changes> for Model {}
@@ -53,7 +52,7 @@ actions!(
     stardust,
     [
         OpenPalette,
-        NewJob,
+        NewSession,
         ShowHome,
         ShowWork,
         ShowGraph,
@@ -70,7 +69,7 @@ actions!(
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-k", OpenPalette, None),
-        KeyBinding::new("ctrl-n", NewJob, None),
+        KeyBinding::new("ctrl-n", NewSession, None),
         KeyBinding::new("ctrl-h", ShowHome, None),
         KeyBinding::new("ctrl-t", ShowWork, None),
         KeyBinding::new("ctrl-g", ShowGraph, None),

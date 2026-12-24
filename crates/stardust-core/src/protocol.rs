@@ -7,9 +7,12 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Backend, Event, NodeId, Workflow, WorkflowId, WorkflowSpec};
+use crate::{
+    Backend, Conversation, Delivery, Engine, Event, NodeId, Session, SessionId, Update, Workflow,
+    WorkflowId, WorkflowSpec,
+};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Longitud máxima de una línea; quien reciba una mayor debe cerrar la conexión.
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Líneas de log por petición.
@@ -94,6 +97,38 @@ pub enum Command {
         workflow: WorkflowId,
         node: NodeId,
     },
+    /// Abre una sesión sobre la rama activa del repositorio y le envía el primer mensaje.
+    OpenSession {
+        repo: PathBuf,
+        engine: Engine,
+        text: String,
+    },
+    /// Responde [`Reply::Conversation`]; sus cambios posteriores llegan a quien se suscribió.
+    ReadConversation {
+        session: SessionId,
+    },
+    Say {
+        session: SessionId,
+        text: String,
+    },
+    /// Corta el turno en curso; la conversación sigue.
+    Interrupt {
+        session: SessionId,
+    },
+    /// Los cambios de la sesión respecto a su base.
+    ReadSessionDiff {
+        session: SessionId,
+    },
+    /// Entrega los cambios. `commit` es el que vio la persona.
+    Deliver {
+        session: SessionId,
+        commit: String,
+        delivery: Delivery,
+    },
+    /// Cierra la sesión y borra su worktree: lo no entregado se pierde.
+    CloseSession {
+        session: SessionId,
+    },
     Shutdown,
 }
 
@@ -108,6 +143,13 @@ pub enum Reply {
         workflows: Vec<Workflow>,
         events: Vec<Event>,
         system: System,
+        sessions: Vec<Session>,
+    },
+    SessionOpened {
+        session: SessionId,
+    },
+    Conversation {
+        conversation: Conversation,
     },
     Backends {
         backends: Vec<BackendInfo>,
@@ -163,6 +205,16 @@ pub enum ServerMessage {
     /// El workflow se ha descartado y ya no existe.
     Discarded {
         workflow: WorkflowId,
+    },
+    Session {
+        session: Session,
+    },
+    SessionClosed {
+        session: SessionId,
+    },
+    Conversation {
+        session: SessionId,
+        updates: Vec<Update>,
     },
     Event {
         event: Event,

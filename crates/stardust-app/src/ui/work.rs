@@ -6,7 +6,7 @@ use gpui::{
 use stardust_core::{Attention, AttentionKind, Node, NodeStatus, Workflow};
 
 use super::{
-    NewJob, act,
+    NewSession, act,
     answer::Answers,
     discard::{discard_button, discard_confirmation},
     phases::*,
@@ -288,22 +288,22 @@ impl Work {
                             .text_size(px(20.))
                             .line_height(px(30.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Encarga tu primer job"),
+                            .child("Empieza tu primera sesión"),
                     )
                     .child(muted().child(
-                        "Un job es una tarea para un repositorio, de principio a fin. Los agentes \
-                         trabajan en una copia aislada: tu rama no cambia hasta que lo apruebas.",
+                        "Una sesión es una conversación con un agente sobre un repositorio. Trabaja \
+                         en una copia aislada: tu rama no cambia hasta que lo apruebas.",
                     )),
             )
             .child(step(
                 "1",
-                "Describe la tarea",
-                "Con tus palabras o a partir de una issue de GitHub.",
+                "Di qué quieres",
+                "Con tus palabras, y corrige sobre la marcha.",
             ))
             .child(step(
                 "2",
-                "Los agentes la hacen y la comprueban",
-                "Analizan, implementan, pasan tu comprobación y revisan el resultado.",
+                "El agente trabaja a la vista",
+                "Ves lo que lee, edita y ejecuta, y puedes pararlo cuando quieras.",
             ))
             .child(step(
                 "3",
@@ -314,13 +314,13 @@ impl Work {
                 div().flex().child(
                     button(
                         "first",
-                        "Crear el primer job",
+                        "Empezar una sesión",
                         Look::Solid(COLOR_ACCENT_CERENKOV),
                         true,
                     )
                     .h(px(34.))
                     .px_4()
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(NewJob), cx)),
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(NewSession), cx)),
                 ),
             )
     }

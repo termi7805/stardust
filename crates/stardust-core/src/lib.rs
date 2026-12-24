@@ -2,12 +2,14 @@
 
 pub mod protocol;
 mod schedule;
+mod session;
 mod spec;
 mod template;
 mod text;
 mod workflow;
 
 pub use schedule::{Capacity, ready_nodes};
+pub use session::{Conversation, Entry, Session, SessionId, SessionStatus, Update};
 pub use spec::{
     Backend, Delivery, EdgeSpec, Engine, FixLoop, NodeId, NodeKind, NodeSpec, Role, SpecError,
     WorkflowSpec,

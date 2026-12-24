@@ -36,6 +36,11 @@ use crate::{
     text::{clip, visible_line},
 };
 
+pub use sessions::SessionMsg;
+use sessions::Sessions;
+
+mod sessions;
+
 const NOTIFY_DELAY: Duration = Duration::from_millis(100);
 /// Los cambios sin importancia (log, consumo, herramientas) se guardan agrupados.
 const SOFT_SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -108,6 +113,7 @@ pub enum Msg {
     Backends {
         result: Result<Vec<BackendInfo>>,
     },
+    Session(SessionMsg),
     /// Se ha borrado lo que tenía en disco un workflow descartado, salvo `left`.
     Wiped {
         workflow: WorkflowId,
@@ -141,6 +147,7 @@ pub struct Engine<B> {
     tx: mpsc::Sender<Msg>,
 
     records: BTreeMap<WorkflowId, Record>,
+    sessions: Sessions,
     next_workflow: u32,
     next_event: u64,
     recent: VecDeque<Event>,
@@ -179,7 +186,16 @@ impl<B: Backend> Engine<B> {
         saved: Saved,
         tx: mpsc::Sender<Msg>,
     ) -> Self {
-        let Saved { records, events, running, next_workflow, next_event, warnings } = saved;
+        let Saved {
+            records,
+            sessions,
+            events,
+            running,
+            next_workflow,
+            next_session,
+            next_event,
+            warnings,
+        } = saved;
         let mut records: BTreeMap<_, _> = records.into_iter().map(|r| (r.workflow.id, r)).collect();
 
         let completed: Vec<_> = records
@@ -197,6 +213,7 @@ impl<B: Backend> Engine<B> {
             store,
             tx,
             records,
+            sessions: Sessions::new(sessions, next_session),
             next_workflow,
             next_event,
             recent: events.into(),
@@ -255,13 +272,18 @@ impl<B: Backend> Engine<B> {
         for job in self.jobs.values() {
             job.cancel.cancel();
         }
+        self.sessions.cancel_all();
         let ids: Vec<_> = self.records.keys().copied().collect();
         for id in ids {
             self.fail_running(id);
         }
         self.settle();
         let limit = Instant::now() + SHUTDOWN_LIMIT;
-        while !(self.jobs.is_empty() && self.delivering.is_empty() && self.discarding.is_empty()) {
+        while !(self.jobs.is_empty()
+            && self.delivering.is_empty()
+            && self.discarding.is_empty()
+            && !self.sessions.busy())
+        {
             match timeout_at(limit, rx.recv()).await {
                 Ok(Some(msg)) => self.handle(msg),
                 _ => {
@@ -325,6 +347,7 @@ impl<B: Backend> Engine<B> {
                 }
                 self.backends = result.ok().map(|b| (Instant::now(), b));
             }
+            Msg::Session(msg) => self.session_msg(msg),
             Msg::Wiped { workflow, left } => self.discarded(workflow, &left),
         }
     }
@@ -357,6 +380,20 @@ impl<B: Backend> Engine<B> {
             Command::Discard { workflow } => return self.discard(respond, workflow),
             Command::Backends => return self.list_backends(respond),
             Command::ReadIssue { repo, number } => return self.read_issue(respond, repo, number),
+            Command::OpenSession { repo, engine, text } => {
+                return self.open_session(respond, repo, engine, text);
+            }
+            Command::ReadSessionDiff { session } => return self.session_diff(respond, session),
+            Command::Deliver { session, commit, delivery } => {
+                return self.deliver_session(respond, session, &commit, delivery);
+            }
+            Command::CloseSession { session } => return self.close_session(respond, session),
+            Command::ReadConversation { session } => {
+                let reply = self.conversation(session).map_err(|e| format!("{e:#}"));
+                return respond.send(reply);
+            }
+            Command::Say { session, text } => self.say(session, text),
+            Command::Interrupt { session } => self.interrupt(session),
             Command::Answer { workflow, node, text } => self.answer(workflow, node, text),
             Command::Reject { workflow, node, reason } => self.reject(workflow, node, reason),
             Command::Retry { workflow, node } => self.retry(workflow, node),
@@ -785,6 +822,10 @@ impl<B: Backend> Engine<B> {
             Ok(range) => range,
             Err(e) => return respond.send(Err(format!("{e:#}"))),
         };
+        self.send_diff(respond, target, base, commit);
+    }
+
+    fn send_diff(&self, respond: Responder, target: Target, base: String, commit: String) {
         let backend = self.backend.clone();
         spawn_local(async move {
             let diff = backend.diff(&target, &base, &commit, MAX_RAW_BYTES);
@@ -1216,7 +1257,8 @@ impl<B: Backend> Engine<B> {
     /// Si falla (disco lleno, por ejemplo), lo pendiente se conserva y se reintenta.
     fn save(&mut self) {
         self.save_at = None;
-        // Todo cambio persistente toca un workflow o genera un evento.
+        self.save_sessions();
+        // Todo otro cambio persistente toca un workflow o genera un evento.
         if self.unsaved.is_empty() && self.unsaved_events.is_empty() {
             return;
         }
@@ -1230,6 +1272,24 @@ impl<B: Backend> Engine<B> {
             }
             Err(e) => {
                 eprintln!("stardustd: no se pudo guardar el estado: {e:#}");
+                self.save_at = Some(Instant::now() + TICK);
+            }
+        }
+    }
+
+    fn save_sessions(&mut self) {
+        let sessions = &mut self.sessions;
+        if sessions.unsaved.is_empty() && sessions.removed.is_empty() {
+            return;
+        }
+        let records = sessions.unsaved.iter().filter_map(|id| sessions.record(*id));
+        match self.store.save_sessions(records, &sessions.removed) {
+            Ok(()) => {
+                sessions.unsaved.clear();
+                sessions.removed.clear();
+            }
+            Err(e) => {
+                eprintln!("stardustd: no se pudieron guardar las sesiones: {e:#}");
                 self.save_at = Some(Instant::now() + TICK);
             }
         }
@@ -1258,7 +1318,8 @@ impl<B: Backend> Engine<B> {
         let events: Vec<_> = self.recent.iter().cloned().collect();
         let mut order: Vec<_> = self.records.values().map(|r| &r.workflow).collect();
         order.sort_by_key(|w| (w.status() == WorkflowStatus::Completed, Reverse(w.id)));
-        let mut left = MAX_STATE_BYTES.saturating_sub(json_len(&events));
+        let sessions = self.sessions.list();
+        let mut left = MAX_STATE_BYTES.saturating_sub(json_len(&events) + json_len(&sessions));
         let mut workflows = vec![];
         for wf in order {
             let (wf, len) = fit(wf);
@@ -1269,7 +1330,7 @@ impl<B: Backend> Engine<B> {
             workflows.push(wf);
         }
         workflows.sort_by_key(|w| w.id);
-        Reply::State { workflows, events, system: self.system() }
+        Reply::State { workflows, events, system: self.system(), sessions }
     }
 }
 

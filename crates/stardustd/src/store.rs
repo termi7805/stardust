@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use stardust_core::{Event, NodeId, Workflow, WorkflowId};
+use stardust_core::{Conversation, Event, NodeId, Session, SessionId, Workflow, WorkflowId};
 
 use crate::config;
 
@@ -34,6 +34,19 @@ pub struct Record {
     pub discarding: bool,
 }
 
+/// Una sesión y lo que hace falta para seguirla.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub session: Session,
+    pub conversation: Conversation,
+    /// Commit de la rama base del que parte: `base..tip` es lo que se entrega.
+    pub base: String,
+    /// Punta de la rama de la sesión.
+    pub tip: String,
+    /// Ya tiene worktree.
+    pub prepared: bool,
+}
+
 /// Trozo de log. Un nodo que corrige y repite escribe un fichero por ejecución.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
@@ -51,10 +64,12 @@ pub struct Store {
 /// Lo que había guardado.
 pub struct Saved {
     pub records: Vec<Record>,
+    pub sessions: Vec<SessionRecord>,
     /// Los eventos más recientes, del más antiguo al más nuevo.
     pub events: Vec<Event>,
     pub running: bool,
     pub next_workflow: u32,
+    pub next_session: u32,
     pub next_event: u64,
     /// Avisos para la persona, si algo no se pudo leer.
     pub warnings: Vec<String>,
@@ -120,6 +135,30 @@ impl Store {
         }
         Ok(tx.commit()?)
     }
+
+    pub fn save_sessions<'a>(
+        &mut self,
+        records: impl Iterator<Item = &'a SessionRecord>,
+        removed: &[SessionId],
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for r in records {
+            tx.prepare_cached("INSERT OR REPLACE INTO sessions VALUES (?, ?)")?
+                .execute(params![r.session.id.0, serde_json::to_string(r)?])?;
+        }
+        for id in removed {
+            tx.execute("DELETE FROM sessions WHERE id = ?", [id.0])?;
+        }
+        // Un número usado no se reutiliza: puede quedar en alguna rama.
+        tx.execute(
+            "INSERT OR REPLACE INTO settings
+             SELECT 'last_session', max(coalesce((SELECT max(id) FROM sessions), 0),
+                 coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_session'), 0),
+                 ?)",
+            [removed.iter().map(|id| id.0).max().unwrap_or(0)],
+        )?;
+        Ok(tx.commit()?)
+    }
 }
 
 #[derive(Debug)]
@@ -177,7 +216,8 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
         "CREATE TABLE IF NOT EXISTS workflows (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS unreadable (id INTEGER PRIMARY KEY, data TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS unreadable (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, data TEXT NOT NULL);",
     )?;
 
     let (mut records, mut warnings) = (vec![], vec![]);
@@ -204,6 +244,14 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
             }
         }
     }
+    let mut sessions = vec![];
+    for (id, data) in rows(&tx, "SELECT id, data FROM sessions ORDER BY id")? {
+        // Se queda en la base de datos: no se borra lo que no se entiende.
+        match serde_json::from_slice::<SessionRecord>(&data) {
+            Ok(record) if i64::from(record.session.id.0) == id => sessions.push(record),
+            _ => warnings.push(format!("la sesión S-{id:02} no se pudo leer y no se muestra")),
+        }
+    }
     let query = format!("SELECT seq, data FROM events ORDER BY seq DESC LIMIT {recent_events}");
     let mut events: Vec<Event> = rows(&tx, &query)?
         .into_iter()
@@ -216,15 +264,22 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
              (SELECT id FROM workflows UNION ALL SELECT id FROM unreadable
               UNION ALL SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_discarded')",
     )?;
+    let next_session = next(
+        "SELECT 1 + coalesce(max(id), 0) FROM
+             (SELECT id FROM sessions
+              UNION ALL SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_session')",
+    )?;
     let next_event = next("SELECT 1 + coalesce(max(seq), 0) FROM events")?;
     let paused = next("SELECT count(*) FROM settings WHERE key = 'paused'")? > 0;
     tx.pragma_update(None, "user_version", SCHEMA)?;
     tx.commit()?;
     let saved = Saved {
         records,
+        sessions,
         events,
         running: !paused,
         next_workflow: next_workflow as u32,
+        next_session: next_session as u32,
         next_event: next_event as u64,
         warnings,
     };

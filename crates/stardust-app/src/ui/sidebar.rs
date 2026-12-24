@@ -1,9 +1,9 @@
-//! Navegación: Inicio, Trabajo, un job nuevo y los jobs, en los mismos grupos que Trabajo.
+//! Navegación: Inicio, Trabajo, una sesión nueva, las sesiones y los jobs.
 
 use gpui::{Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
-use stardust_core::Workflow;
+use stardust_core::{Session, Workflow};
 
-use super::{NewJob, ShowHome, ShowWork, act, watch, widgets::*};
+use super::{NewSession, ShowHome, ShowWork, act, watch, widgets::*};
 use crate::{
     model::{Changes, Model, View},
     theme::*,
@@ -39,10 +39,30 @@ fn shortcut(keys: &'static str) -> Div {
     div().flex_none().text_color(COLOR_SYNTAX_COMMENT).child(keys)
 }
 
+fn section(name: &'static str) -> Div {
+    div().flex_none().flex().flex_col().gap_0p5().child(
+        div().px_2().text_color(COLOR_SYNTAX_COMMENT).font_weight(FontWeight::SEMIBOLD).child(name),
+    )
+}
+
 impl Sidebar {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::WORKFLOWS | Changes::VIEW, cx);
+        watch(&model, Changes::WORKFLOWS | Changes::SESSIONS | Changes::VIEW, cx);
         Self { model }
+    }
+
+    fn session(&self, session: &Session, active: bool) -> Stateful<Div> {
+        let (model, id) = (self.model.clone(), session.id);
+        row(("session", id.0), active)
+            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
+            .child(dot(session_look(session).1))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(!active, |d| d.text_color(COLOR_TEXT_MUTED))
+                    .child(session.title.clone()),
+            )
     }
 
     fn job(&self, wf: &Workflow, color: Rgba, active: bool) -> Stateful<Div> {
@@ -63,6 +83,12 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
+        let sessions: Vec<_> = model
+            .sessions
+            .iter()
+            .rev()
+            .map(|s| self.session(s, model.view == View::Session(s.id)))
+            .collect();
         let open = matches!(model.view, View::Job(_) | View::Graph);
         let active = |wf: &Workflow| open && model.active == Some(wf.id);
         let groups = model.groups();
@@ -107,11 +133,13 @@ impl Render for Sidebar {
                             }),
                     )
                     .child(
-                        row("new", model.view == View::New)
+                        row("new", model.view == View::NewSession)
                             .justify_between()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("+ Nuevo job"))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("+ Nueva sesión"))
                             .child(shortcut("Ctrl N"))
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(NewJob), cx)),
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(NewSession), cx)
+                            }),
                     ),
             )
             .child(
@@ -123,22 +151,11 @@ impl Render for Sidebar {
                     .flex()
                     .flex_col()
                     .gap_4()
+                    .when(!sessions.is_empty(), |d| d.child(section("Sesiones").children(sessions)))
                     .children(sections.map(|(name, jobs)| {
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .text_color(COLOR_SYNTAX_COMMENT)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name),
-                            )
-                            .children(
-                                jobs.into_iter().map(|(wf, color)| self.job(wf, color, active(wf))),
-                            )
+                        section(name).children(
+                            jobs.into_iter().map(|(wf, color)| self.job(wf, color, active(wf))),
+                        )
                     })),
             )
     }

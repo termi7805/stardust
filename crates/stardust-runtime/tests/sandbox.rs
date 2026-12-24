@@ -20,6 +20,7 @@ use stardust_runtime::{
     cleanup_stale,
     git::Repo,
     run::{Job, Limits, Outcome, RunEvent, RunRequest, read_log, run_with},
+    session::{self, Input, SessionEvent, SessionRequest},
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -786,4 +787,58 @@ async fn availability_explains_what_is_missing() {
     let now = available_with(&f.tools).await;
     let agy = now.iter().find(|i| i.backend == Backend::Antigravity).unwrap();
     assert!(agy.problem.as_ref().unwrap().contains("llavero"));
+}
+
+#[tokio::test]
+async fn a_session_keeps_one_process_and_leaves_none() {
+    // Contesta a cada mensaje con su número y el PID, y al interrumpirlo acaba el turno.
+    let f = Fixture::agent(
+        r#"n=0
+while read -r line; do
+  case "$line" in *control_request*) error=true;; *) error=false; n=$((n+1)); echo $n >> turnos;; esac
+  echo "{\"type\":\"stream_event\",\"event\":{\"delta\":{\"text\":\"$n-$$\"}}}"
+  echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":$error,\"result\":\"x\",\"total_cost_usd\":0.1}"
+done"#,
+    )
+    .await;
+    let request = SessionRequest {
+        name: f.request.name.clone(),
+        engine: Engine::default(),
+        repo: f.request.repo.clone(),
+        worktree: f.request.worktree.clone(),
+        limits: f.request.limits,
+    };
+    let (input, inputs) = mpsc::channel(8);
+    let (events, mut heard) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    let run = session::run_with(&f.tools, request.clone(), inputs, events, cancel.clone());
+    let talk = async {
+        let mut texts = vec![];
+        for message in
+            [Input::Message("uno".into()), Input::Message("dos".into()), Input::Interrupt]
+        {
+            input.send(message).await.unwrap();
+            let Some(SessionEvent::Text(text)) = heard.recv().await else { panic!() };
+            texts.push(text);
+            let Some(SessionEvent::TurnEnded { error, .. }) = heard.recv().await else { panic!() };
+            assert_eq!(error.is_some(), texts.len() == 3);
+        }
+        let pid = texts[0].strip_prefix("1-").unwrap();
+        assert_eq!(texts[1..], [format!("2-{pid}"), format!("2-{pid}")]);
+        drop(input);
+    };
+    let (result, ()) = tokio::join!(run, talk);
+    result.unwrap();
+    assert_eq!(fs::read_to_string(f.request.worktree.join("turnos")).unwrap(), "1\n2\n");
+
+    // Con la entrada abierta, cancelar lo cierra igual.
+    let (_input, inputs) = mpsc::channel(8);
+    let (events, _heard) = mpsc::channel(8);
+    let run = session::run_with(&f.tools, request, inputs, events, cancel.clone());
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        cancel.cancel();
+    };
+    let (result, ()) = tokio::join!(run, stop);
+    result.unwrap();
 }

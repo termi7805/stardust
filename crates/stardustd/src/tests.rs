@@ -13,15 +13,16 @@ use std::{
 
 use anyhow::{Result, bail};
 use stardust_core::{
-    AttentionKind, Backend as Tool, Delivery, DiffStat, EdgeSpec, Engine, Engines, EventKind,
-    FixLoop, Job, Node, NodeKind, NodeSpec, NodeStatus, Role, Workflow, WorkflowId, WorkflowSpec,
-    WorkflowStatus,
+    AttentionKind, Backend as Tool, Delivery, DiffStat, EdgeSpec, Engine, Engines, Entry,
+    EventKind, FixLoop, Job, Node, NodeKind, NodeSpec, NodeStatus, Role, Session, SessionId,
+    SessionStatus, Workflow, WorkflowId, WorkflowSpec, WorkflowStatus,
     protocol::{self, BackendInfo, Command, Reply, Request, ServerMessage},
 };
 use stardust_runtime::{
     git::{Committed, Worktree},
     github::{Issue, PullRequest},
     run::{self, Outcome, RunEvent, RunRequest},
+    session::{Input, SessionEvent, SessionRequest},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
@@ -77,6 +78,9 @@ struct Fake {
     cleanups: Cell<u32>,
     backend_checks: Cell<u32>,
     github_hangs: Cell<bool>,
+    /// Lo que ha recibido cada agente de una sesión.
+    said: RefCell<Vec<(String, String)>>,
+    talking: Cell<u32>,
 }
 
 impl Fake {
@@ -219,6 +223,50 @@ impl Backend for Fake {
         assert!(free, "dos nodos a la vez en el mismo worktree");
         let result = self.work(&request, &events, &cancel).await;
         self.busy.borrow_mut().remove(&request.worktree);
+        result
+    }
+
+    fn current_branch(&self, repo: &Path) -> Result<String> {
+        Ok(if repo.ends_with("repo") { "main" } else { "missing" }.into())
+    }
+
+    /// Contesta a cada mensaje. Con «cuelga» espera a que lo paren y con «muere» se cae.
+    async fn converse(
+        &self,
+        request: SessionRequest,
+        mut inputs: mpsc::Receiver<Input>,
+        events: mpsc::Sender<SessionEvent>,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        self.talking.set(self.talking.get() + 1);
+        let talk = async {
+            while let Some(input) = inputs.recv().await {
+                let Input::Message(text) = input else { continue };
+                self.said.borrow_mut().push((request.name.clone(), text.clone()));
+                events.send(SessionEvent::Text("Va".into())).await?;
+                let (id, tool) = ("s1".to_owned(), "Bash".to_owned());
+                events.send(SessionEvent::Step { id, tool, detail: "ls".into() }).await?;
+                if text.ends_with("muere") {
+                    bail!("se ha caído");
+                }
+                let mut error = None;
+                if text.ends_with("cuelga") {
+                    while !matches!(inputs.recv().await, Some(Input::Interrupt) | None) {}
+                    error = Some("interrumpido".to_owned());
+                } else {
+                    let id = "s1".to_owned();
+                    events.send(SessionEvent::StepEnded { id, failed: false }).await?;
+                    events.send(SessionEvent::Text("hecho".into())).await?;
+                }
+                events.send(SessionEvent::TurnEnded { cost_usd: 0.5, error }).await?;
+            }
+            Ok(())
+        };
+        let result = tokio::select! {
+            result = talk => result,
+            () = cancel.cancelled() => Ok(()),
+        };
+        self.talking.set(self.talking.get() - 1);
         result
     }
 
@@ -434,6 +482,37 @@ impl Client {
     async fn call(&mut self, command: Command) -> Result<Reply, String> {
         self.send(1, command).await;
         self.reply().await.1
+    }
+
+    async fn open(&mut self, daemon: &Daemon, text: &str) -> SessionId {
+        let (repo, engine) = (daemon.dir.path().join("repo"), Engine::default());
+        match self.call(Command::OpenSession { repo, engine, text: text.into() }).await {
+            Ok(Reply::SessionOpened { session }) => session,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn sessions(&mut self) -> Vec<Session> {
+        match self.call(Command::Subscribe).await {
+            Ok(Reply::State { sessions, .. }) => sessions,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Espera a que le toque a la persona y devuelve la sesión y su conversación.
+    async fn turn(&mut self, id: SessionId) -> (Session, Vec<Entry>) {
+        for _ in 0..500 {
+            let session = self.sessions().await.into_iter().find(|s| s.id == id).unwrap();
+            if session.status == SessionStatus::Waiting {
+                let command = Command::ReadConversation { session: id };
+                let Ok(Reply::Conversation { conversation }) = self.call(command).await else {
+                    panic!()
+                };
+                return (session, conversation.entries.into());
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        panic!("el turno no acaba");
     }
 
     async fn workflow(&mut self) -> Workflow {
@@ -704,7 +783,7 @@ fn restart_recovers_state() {
         d.restart().await;
 
         let mut c = d.client().await;
-        let Ok(Reply::State { workflows, events, system }) = c.call(Command::Subscribe).await
+        let Ok(Reply::State { workflows, events, system, .. }) = c.call(Command::Subscribe).await
         else {
             panic!()
         };
@@ -1349,4 +1428,130 @@ fn interrupted_discard_is_resumed() {
         }
         panic!("no se reanuda");
     });
+}
+
+fn say(session: SessionId, text: &str) -> Command {
+    Command::Say { session, text: text.into() }
+}
+
+fn problem(entries: &[Entry]) -> &str {
+    let Some(Entry::Problem { text }) = entries.last() else { panic!("{entries:?}") };
+    text
+}
+
+#[tokio::test]
+async fn a_session_talks_delivers_and_goes_on() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let id = client.open(&daemon, "Añade la resta\ncon su test").await;
+            let (session, entries) = client.turn(id).await;
+            assert_eq!((session.title.as_str(), session.cost_usd), ("Añade la resta", 0.5));
+            assert_eq!(session.base_branch, "main");
+            let text = |text: &str| Entry::Agent { text: text.into() };
+            assert_eq!((&entries[1], &entries[3]), (&text("Va"), &text("hecho")));
+            assert!(matches!(&entries[2], Entry::Step { failed: Some(false), .. }));
+
+            let commit = session.commit.unwrap();
+            let deliver = |commit: &str, delivery| Command::Deliver {
+                session: id,
+                commit: commit.into(),
+                delivery,
+            };
+            let stale = client.call(deliver("otro", Delivery::Merge)).await;
+            assert!(stale.unwrap_err().contains("revísalos otra vez"));
+            client.call(deliver(&commit, Delivery::PullRequest)).await.unwrap();
+            assert_eq!(client.turn(id).await.0.commit.as_ref(), Some(&commit));
+            client.call(deliver(&commit, Delivery::Merge)).await.unwrap();
+            let (session, _) = client.turn(id).await;
+            assert_eq!((session.commit, session.diff.files), (None, 0));
+            assert_eq!(*daemon.fake.merges.borrow(), [("base".into(), commit)]);
+
+            // El mismo agente recibe el segundo mensaje, y lo nuevo parte de lo fusionado.
+            client.call(say(id, "ahora la división")).await.unwrap();
+            client.turn(id).await;
+            let said = daemon.fake.said.borrow().clone();
+            assert_eq!((said.len(), &said[0].0), (2, &said[1].0));
+            client.call(Command::ReadSessionDiff { session: id }).await.unwrap();
+            assert_eq!(daemon.fake.diffs.borrow().last().unwrap().0, "fusionado");
+
+            client.call(Command::CloseSession { session: id }).await.unwrap();
+            assert!(client.sessions().await.is_empty());
+            assert_eq!(daemon.fake.talking.get(), 0);
+            assert_eq!(*daemon.fake.removed.borrow(), ["stardust/sesion-1"]);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_session_survives_stops_crashes_and_restarts() {
+    LocalSet::new()
+        .run_until(async {
+            let mut daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let id = client.open(&daemon, "cuelga").await;
+            while daemon.fake.said.borrow().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            assert!(client.call(say(id, "y más")).await.unwrap_err().contains("trabajando"));
+            client.call(Command::Interrupt { session: id }).await.unwrap();
+            let (_, entries) = client.turn(id).await;
+            assert!(matches!(entries.last(), Some(Entry::Note { .. })), "{entries:?}");
+            assert!(matches!(&entries[2], Entry::Step { failed: Some(true), .. }));
+
+            client.call(say(id, "muere")).await.unwrap();
+            let (session, entries) = client.turn(id).await;
+            assert_eq!(problem(&entries), "se ha caído");
+            assert!(session.commit.is_some(), "guarda lo que dejó a medias");
+
+            // Otro agente toma el relevo sabiendo lo hablado.
+            client.call(say(id, "cuelga")).await.unwrap();
+            while daemon.fake.said.borrow().len() < 3 {
+                sleep(Duration::from_millis(5)).await;
+            }
+            let (name, text) = daemon.fake.said.borrow()[2].clone();
+            assert_ne!(name, daemon.fake.said.borrow()[1].0);
+            assert!(text.contains("Persona: muere") && text.ends_with("cuelga"));
+
+            daemon.restart().await;
+            assert_eq!(daemon.fake.talking.get(), 0);
+            let mut client = daemon.client().await;
+            let (session, entries) = client.turn(id).await;
+            assert_eq!(session.cost_usd, 0.5);
+            assert!(!problem(&entries).is_empty());
+            client.call(say(id, "sigue")).await.unwrap();
+            assert_eq!(client.turn(id).await.0.cost_usd, 1.);
+
+            client.call(Command::CloseSession { session: id }).await.unwrap();
+            daemon.restart().await;
+            let mut client = daemon.client().await;
+            assert!(client.sessions().await.is_empty());
+            assert_eq!(client.open(&daemon, "otra").await, SessionId(2), "no repite el número");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn sessions_need_a_repository_memory_and_a_known_tool() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let open = |repo: PathBuf, tool| Command::OpenSession {
+                repo,
+                engine: Engine::new(tool, None),
+                text: "hola".into(),
+            };
+            let (dir, repo) = (daemon.dir.path().to_owned(), daemon.dir.path().join("repo"));
+            let error = client.call(open(dir, Tool::Claude)).await.unwrap_err();
+            assert!(error.contains("no existe la rama"), "{error}");
+            let error = client.call(open(repo.clone(), Tool::Codex)).await.unwrap_err();
+            assert!(error.contains("aún no están disponibles"), "{error}");
+            daemon.fake.no_memory.set(true);
+            let error = client.call(open(repo, Tool::Claude)).await.unwrap_err();
+            assert!(error.contains("no hay memoria"), "{error}");
+            assert!(client.sessions().await.is_empty());
+        })
+        .await;
 }

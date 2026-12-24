@@ -155,6 +155,7 @@ impl State {
                     workflows: self.workflows.clone(),
                     events: self.events.clone(),
                     system: self.system,
+                    sessions: vec![],
                 });
             }
             Command::Create { spec } => {
@@ -264,6 +265,15 @@ impl State {
                 let commit = shown.commit.clone().unwrap_or_default();
                 let text = if node.as_str() == "firma" { big_diff() } else { DIFF.into() };
                 return Ok(Reply::Diff { commit, text, truncated: self.truncated });
+            }
+            Command::OpenSession { .. }
+            | Command::ReadConversation { .. }
+            | Command::Say { .. }
+            | Command::Interrupt { .. }
+            | Command::ReadSessionDiff { .. }
+            | Command::Deliver { .. }
+            | Command::CloseSession { .. } => {
+                return Err("el daemon de mentira no tiene sesiones".into());
             }
             Command::Shutdown => std::process::exit(0),
         }

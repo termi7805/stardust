@@ -1,192 +1,89 @@
-//! Sesión con un agente: conversación, pasos y cambios. Prueba de concepto.
+//! Una sesión: la conversación, los pasos del agente y sus cambios.
 
-use std::{ops::Range, rc::Rc, time::Duration};
+use std::{cell::RefCell, ops::Range};
 
-use async_channel::{Receiver, Sender};
 use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable, FollowMode, FontWeight, HighlightStyle,
     ListAlignment, ListState, StyledText, Window, actions, div, list, prelude::*, px, uniform_list,
 };
+use stardust_core::{Delivery, Entry, Session, SessionId, SessionStatus};
 
-use super::{input::TextInput, widgets::*};
+use super::{act, input::TextInput, watch, widgets::*};
 use crate::{
     diff::{DiffText, LineKind},
+    model::{Changes, Model, Shown, github_url},
     theme::*,
 };
 
 actions!(session, [Send]);
 
-const DIFF_W: f32 = 520.;
-const REPAINT: Duration = Duration::from_millis(50);
-
-/// Lo que la vista pide a la sesión.
-pub enum Ask {
-    Message(String),
-    Interrupt,
-}
-
-/// Lo que la sesión cuenta a la vista.
-pub enum Tell {
-    Model(String),
-    Text(String),
-    Step { id: String, tool: String, detail: String },
-    StepEnded { id: String, failed: bool },
-    TurnEnded { cost_usd: f64, error: Option<String> },
-    Diff { files: usize, text: String },
-    Closed(Option<String>),
-}
-
-struct Step {
-    id: String,
-    tool: String,
-    detail: String,
-    /// `None` mientras corre.
-    failed: Option<bool>,
-}
-
-enum Item {
-    Person(String),
-    Agent(String),
-    /// Pasos seguidos, juntos en un solo bloque.
-    Steps(Vec<Step>),
-    Problem(String),
-    /// La persona ha parado el turno.
-    Stopped,
-}
+const DIFF_W: f32 = 500.;
+const TEXT_W: f32 = 760.;
 
 pub struct SessionView {
-    title: String,
-    place: String,
-    model: String,
-    cost: f64,
-    busy: bool,
-    stopping: bool,
-    closed: bool,
-    items: Vec<Item>,
+    model: Entity<Model>,
     list: ListState,
     input: Entity<TextInput>,
-    diff: Option<(usize, Rc<DiffText>)>,
-    ask: Sender<Ask>,
+    /// Sesión cuya conversación tiene `list`, y cuántas entradas olvidadas y presentes conoce.
+    shown: Option<(SessionId, u64, usize)>,
+    /// Lo escrito y sin enviar en las demás sesiones.
+    drafts: Vec<(SessionId, String)>,
+    /// Se ha pedido cerrarla y falta confirmarlo.
+    closing: bool,
 }
 
 impl SessionView {
-    pub fn new(
-        place: String,
-        ask: Sender<Ask>,
-        tell: Receiver<Tell>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let input = cx.new(|cx| TextInput::new("Escribe a Claude…", 3, cx));
-        window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
-        cx.spawn(async move |this, cx| {
-            while let Ok(first) = tell.recv().await {
-                let more = this.update(cx, |this, cx| {
-                    this.receive(first);
-                    // Los trozos de texto llegan a ráfagas: se pintan juntos.
-                    (0..256).map_while(|_| tell.try_recv().ok()).for_each(|t| this.receive(t));
-                    cx.notify();
-                });
-                if more.is_err() {
-                    break;
-                }
-                // Veinte veces por segundo se lee igual de fluido y cuesta mucho menos.
-                cx.background_executor().timer(REPAINT).await;
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        watch(&model, Changes::SESSIONS | Changes::TALK | Changes::STATUS, cx);
+        let input = cx.new(|cx| TextInput::new("Escribe un mensaje…", 3, cx));
+        cx.subscribe_in(&model, window, |this, model, changes, window, cx| {
+            if changes.intersects(Changes::TALK) {
+                this.sync(&model.clone(), window, cx);
             }
         })
         .detach();
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
-        Self {
-            title: "Nueva sesión".into(),
-            place,
-            model: String::new(),
-            cost: 0.,
-            busy: false,
-            stopping: false,
-            closed: false,
-            items: vec![],
-            list,
-            input,
-            diff: None,
-            ask,
-        }
+        Self { model, list, input, shown: None, drafts: vec![], closing: false }
     }
 
-    fn push(&mut self, item: Item) {
-        self.items.push(item);
-        let n = self.items.len();
-        self.list.splice(n - 1..n - 1, 1);
-    }
-
-    /// El último elemento ha cambiado de alto.
-    fn grown(&mut self) {
-        let n = self.items.len();
-        self.list.remeasure_items(n - 1..n);
-    }
-
-    fn receive(&mut self, tell: Tell) {
-        match tell {
-            Tell::Model(model) => self.model = model,
-            Tell::Text(text) => match self.items.last_mut() {
-                Some(Item::Agent(all)) => {
-                    all.push_str(&text);
-                    self.grown();
-                }
-                _ if text.trim().is_empty() => {}
-                _ => self.push(Item::Agent(text)),
-            },
-            Tell::Step { id, tool, detail } => {
-                let step = Step { id, tool, detail, failed: None };
-                match self.items.last_mut() {
-                    Some(Item::Steps(steps)) => {
-                        steps.push(step);
-                        self.grown();
-                    }
-                    _ => self.push(Item::Steps(vec![step])),
-                }
+    /// Ajusta la lista a la conversación del modelo.
+    fn sync(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<Self>) {
+        let read = model.read(cx);
+        let Some(open) = &read.open else { return };
+        let id = open.id;
+        let now = open.conversation.as_ref().map_or((0, 0), |c| (c.forgotten, c.entries.len()));
+        let old = self.shown.replace((id, now.0, now.1));
+        match old {
+            Some((same, forgotten, len)) if same == id && now.1 > 0 && len > 0 => {
+                let gone = ((now.0 - forgotten.min(now.0)) as usize).min(len);
+                self.list.splice(0..gone, 0);
+                let left = len - gone;
+                self.list.splice(left..left, now.1.saturating_sub(left));
+                // La última que había puede haber crecido.
+                self.list.remeasure_items(left.saturating_sub(1)..now.1);
             }
-            Tell::StepEnded { id, failed } => {
-                let steps = self.items.iter_mut().rev().filter_map(|i| match i {
-                    Item::Steps(steps) => Some(steps),
-                    _ => None,
-                });
-                if let Some(step) = steps.flatten().find(|s| s.id == id) {
-                    step.failed = Some(failed);
-                }
-            }
-            Tell::TurnEnded { cost_usd, error } => {
-                self.busy = false;
-                self.cost = self.cost.max(cost_usd);
-                self.stop_steps();
-                // Al parar, el agente termina el turno con un error que no lo es.
-                match error {
-                    Some(_) if self.stopping => self.push(Item::Stopped),
-                    Some(error) => self.push(Item::Problem(error)),
-                    None => {}
-                }
-                self.stopping = false;
-            }
-            Tell::Diff { files, text } => {
-                let mut diff = DiffText::parse(&text);
-                diff.wrap(((DIFF_W - 70.) / 7.3) as usize);
-                self.diff = (files > 0).then(|| (files, Rc::new(diff)));
-            }
-            Tell::Closed(reason) => {
-                (self.busy, self.closed) = (false, true);
-                self.stop_steps();
-                self.push(Item::Problem(
-                    reason.unwrap_or_else(|| "La sesión ha terminado.".into()),
-                ));
+            _ => {
+                self.list.reset(now.1);
+                self.list.set_follow_mode(FollowMode::Tail);
             }
         }
-    }
-
-    fn stop_steps(&mut self) {
-        for item in &mut self.items {
-            if let Item::Steps(steps) = item {
-                steps.iter_mut().filter(|s| s.failed.is_none()).for_each(|s| s.failed = Some(true));
+        if old.is_none_or(|(shown, ..)| shown != id) {
+            if let Some((old, ..)) = old {
+                let text = self.input.read(cx).text().to_owned();
+                self.drafts.retain(|(id, _)| *id != old);
+                self.drafts.push((old, text));
             }
+            let draft = self.drafts.iter().position(|(d, _)| *d == id);
+            let draft = draft.map(|ix| self.drafts.remove(ix).1).unwrap_or_default();
+            self.input.update(cx, |input, cx| input.set_text(draft, cx));
+            self.closing = false;
+            self.focus_input(window, cx);
+        }
+        if let Some((_, text)) = model.update(cx, |m, _| m.unsent.take_if(|(s, _)| *s == id))
+            && self.input.read(cx).text().is_empty()
+        {
+            self.input.update(cx, |input, cx| input.set_text(text, cx));
         }
     }
 
@@ -198,77 +95,136 @@ impl SessionView {
 
     fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().trim().to_owned();
-        if text.is_empty() || self.busy || self.closed {
+        let model = self.model.read(cx);
+        let Some((session, _)) = model.open_one() else { return };
+        if text.is_empty() || session.status != SessionStatus::Waiting || !model.online() {
             return;
         }
-        if self.items.is_empty() {
-            self.title = crate::text::clean(text.lines().next().unwrap_or_default(), 60);
-        }
-        if self.ask.try_send(Ask::Message(text.clone())).is_ok() {
+        let id = session.id;
+        if act(&self.model, cx, |m| m.say(id, text)) {
             self.input.update(cx, |input, cx| input.set_text("", cx));
-            self.push(Item::Person(crate::text::clean_block(&text, 64 * 1024)));
-            self.busy = true;
+            self.list.scroll_to_end();
         }
-        cx.notify();
     }
 
-    fn item(&self, ix: usize) -> AnyElement {
-        let row = div().w_full().flex().justify_center().px_6().py_2();
-        let body = div().w_full().max_w(px(760.)).flex().flex_col().gap_2();
-        let body = match &self.items[ix] {
-            Item::Person(text) => body.items_end().child(
+    fn header(&self, session: &Session, cx: &mut Context<Self>) -> Div {
+        let name = session.repo.file_name().unwrap_or_default().to_string_lossy();
+        let mut agent = session.engine.backend.label().to_owned();
+        if let Some(model) = session.model.as_ref().or(session.engine.model.as_ref()) {
+            agent = format!("{agent} · {model}");
+        }
+        let (label, color) = session_look(session);
+        let id = session.id;
+        let unsaved = session.diff.files > 0;
+        let close = button("close", "Cerrar", Look::Ghost, true).on_click(cx.listener(
+            move |this, _, _, cx| {
+                if unsaved {
+                    this.closing = true;
+                    cx.notify();
+                } else {
+                    act(&this.model, cx, |m| m.close_session(id));
+                }
+            },
+        ));
+        div()
+            .h(px(48.))
+            .flex_none()
+            .px_4()
+            .flex()
+            .items_center()
+            .gap_3()
+            .border_b_1()
+            .border_color(COLOR_BORDER_SUBTLE)
+            .child(
                 div()
-                    .max_w(px(600.))
-                    .px_3p5()
-                    .py_2()
-                    .rounded(px(RADIUS_NODE_CARD))
-                    .bg(COLOR_SURFACE_ELEVATED)
-                    .child(text.clone()),
-            ),
-            Item::Agent(text) => body.children(markdown(text)),
-            Item::Steps(steps) => body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pl_3()
-                    .border_l_1()
-                    .border_color(COLOR_BORDER_STRONG)
-                    .children(steps.iter().map(|step| {
-                        let color = match step.failed {
-                            None => COLOR_SEMANTIC_RUNNING,
-                            Some(false) => COLOR_SEMANTIC_VERIFIED,
-                            Some(true) => COLOR_SEMANTIC_FAULT,
-                        };
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(dot(color))
-                            .child(div().flex_none().child(verb(&step.tool).to_owned()))
-                            .child(
-                                muted()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(mono())
-                                    .child(step.detail.clone()),
-                            )
-                    })),
-            ),
-            Item::Stopped => body.child(muted().child("Has parado aquí.")),
-            Item::Problem(text) => {
-                body.child(boxed(fade(COLOR_SEMANTIC_FAULT, 0.5)).child(text.clone()))
-            }
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(session.title.clone()),
+            )
+            .child(muted().flex_none().child(format!("{name} → {}", session.base_branch)))
+            .child(div().flex_1())
+            .child(muted().flex_none().child(agent))
+            .when(session.cost_usd > 0., |d| {
+                d.child(muted().flex_none().child(format!("${:.2}", session.cost_usd)))
+            })
+            .child(badge(label, color))
+            .child(close)
+    }
+
+    fn confirmation(&self, id: SessionId, cx: &mut Context<Self>) -> Option<Div> {
+        self.closing.then(|| {
+            div()
+                .flex_none()
+                .px_4()
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .bg(fade(COLOR_SEMANTIC_FAULT, 0.12))
+                .child(div().flex_1().child("Se perderán los cambios que no hayas entregado."))
+                .child(button("keep", "Conservar", Look::Outline, true).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.closing = false;
+                        cx.notify();
+                    },
+                )))
+                .child(
+                    button("discard", "Cerrar la sesión", Look::Solid(COLOR_SEMANTIC_FAULT), true)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.closing = false;
+                            act(&this.model, cx, |m| m.close_session(id));
+                        })),
+                )
+        })
+    }
+
+    fn changes(
+        &self,
+        session: &Session,
+        shown: Option<&Shown>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (commit, diff, truncated) = shown?;
+        let title = match session.diff.files {
+            1 => "1 archivo".into(),
+            n => format!("{n} archivos"),
         };
-        row.child(body).into_any_element()
-    }
-
-    fn changes(&self) -> Option<impl IntoElement + use<>> {
-        let (files, diff) = self.diff.clone()?;
-        let title = if files == 1 { "1 archivo".into() } else { format!("{files} archivos") };
-        let rows = uniform_list("diff", diff.len(), move |range: Range<usize>, _, _| {
-            range.map(|ix| diff_row(&diff, ix)).collect()
+        let current = session.commit.as_ref() == Some(commit);
+        let ready = current
+            && !truncated
+            && session.status == SessionStatus::Waiting
+            && self.model.read(cx).online();
+        let deliver = |id, label, look, delivery| {
+            button(id, label, look, ready).on_click(cx.listener(
+                move |this, ev: &gpui::ClickEvent, _, cx| {
+                    if ready && ev.click_count() == 1 {
+                        act(&this.model, cx, |m| m.deliver_session(delivery));
+                    }
+                },
+            ))
+        };
+        let merge = format!("Fusionar en {}", session.base_branch);
+        let actions = div()
+            .flex_none()
+            .p_3()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .border_t_1()
+            .border_color(COLOR_BORDER_SUBTLE)
+            .child(deliver("pr", "Abrir pull request".into(), Look::Outline, Delivery::PullRequest))
+            .child(deliver("merge", merge, Look::Solid(COLOR_SEMANTIC_VERIFIED), Delivery::Merge));
+        let warnings = diff.borrow().warnings.clone();
+        diff.borrow_mut().wrap(((DIFF_W - 60.) / 7.3) as usize);
+        let (rows, text) = (diff.borrow().len(), diff.clone());
+        let rows = uniform_list("diff", rows, move |range: Range<usize>, _, _| {
+            range.map(|ix| diff_row(&text, ix)).collect()
         });
+        let warn = |text: String| {
+            div().px_4().py_1().text_color(COLOR_SEMANTIC_FAULT).child(text).flex_none()
+        };
         Some(
             div()
                 .w(px(DIFF_W))
@@ -289,9 +245,118 @@ impl SessionView {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Cambios"))
                         .child(muted().child(title)),
                 )
-                .child(div().flex_1().min_h_0().child(rows.size_full())),
+                .children(warnings.into_iter().take(4).map(warn))
+                .when(*truncated, |d| {
+                    d.child(warn(
+                        "Son demasiados para verlos enteros: aquí no se pueden entregar.".into(),
+                    ))
+                })
+                .child(div().flex_1().min_h_0().child(rows.size_full()))
+                .child(actions),
         )
     }
+
+    fn composer(&self, session: &Session, cx: &mut Context<Self>) -> Div {
+        let online = self.model.read(cx).online();
+        let id = session.id;
+        let action = if session.status == SessionStatus::Working {
+            button("stop", "Parar", Look::Outline, online).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    act(&this.model, cx, |m| m.interrupt(id));
+                    this.focus_input(window, cx);
+                },
+            ))
+        } else {
+            let ready = online && session.status == SessionStatus::Waiting;
+            button("send", "Enviar", Look::Solid(COLOR_ACCENT_CERENKOV), ready).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.send(cx);
+                    this.focus_input(window, cx);
+                }),
+            )
+        };
+        composer(self.input.clone(), hint("Intro envía · Mayús Intro, línea nueva"), action)
+            .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
+    }
+}
+
+pub fn hint(text: &'static str) -> Div {
+    div().flex_1().text_color(COLOR_SYNTAX_COMMENT).child(text)
+}
+
+/// La caja para escribir, con lo que lleve debajo.
+pub fn composer(
+    input: Entity<TextInput>,
+    under: impl IntoElement,
+    action: impl IntoElement,
+) -> Div {
+    let under = div().flex().items_center().gap_2().child(under).child(action);
+    let body = div().w_full().max_w(px(TEXT_W)).flex().flex_col().gap_2();
+    div()
+        .key_context("Composer")
+        .flex_none()
+        .w_full()
+        .flex()
+        .justify_center()
+        .px_6()
+        .pb_4()
+        .pt_2()
+        .child(body.child(input).child(under))
+}
+
+fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
+    let body = div().w_full().max_w(px(TEXT_W)).flex().flex_col().gap_2();
+    let body = match entry {
+        Entry::Person { text } => body.items_end().child(
+            div()
+                .max_w(px(600.))
+                .px_3p5()
+                .py_2()
+                .rounded(px(RADIUS_NODE_CARD))
+                .bg(COLOR_SURFACE_ELEVATED)
+                .child(text.clone()),
+        ),
+        Entry::Agent { text } => body.children(markdown(text)),
+        Entry::Step { tool, detail, failed, .. } => {
+            let color = match failed {
+                None => COLOR_SEMANTIC_RUNNING,
+                Some(false) => COLOR_SEMANTIC_VERIFIED,
+                Some(true) => COLOR_SEMANTIC_FAULT,
+            };
+            body.child(
+                div()
+                    .py_0p5()
+                    .pl_3()
+                    .border_l_1()
+                    .border_color(COLOR_BORDER_STRONG)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(dot(color))
+                    .child(div().flex_none().child(verb(tool).to_owned()))
+                    .child(muted().min_w_0().truncate().font_family(mono()).child(detail.clone())),
+            )
+        }
+        Entry::Note { text } => {
+            let url = text.rsplit(' ').next().filter(|url| github_url(url)).map(str::to_owned);
+            body.child(match url {
+                None => muted().child(text.clone()).into_any_element(),
+                Some(url) => button("open-pr", text.clone(), Look::Outline, true)
+                    .self_start()
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .into_any_element(),
+            })
+        }
+        Entry::Problem { text } => {
+            body.child(boxed(fade(COLOR_SEMANTIC_FAULT, 0.5)).child(text.clone()))
+        }
+    };
+    let row = div().w_full().flex().justify_center().px_6();
+    // Los pasos seguidos se leen como un solo bloque.
+    row.when(!follows_step, |d| d.pt_2())
+        .when(!precedes_step, |d| d.pb_2())
+        .child(body)
+        .into_any_element()
 }
 
 /// Qué está haciendo, dicho para una persona.
@@ -307,7 +372,8 @@ fn verb(tool: &str) -> &str {
     }
 }
 
-fn diff_row(diff: &DiffText, ix: usize) -> Div {
+fn diff_row(diff: &RefCell<DiffText>, ix: usize) -> Div {
+    let diff = diff.borrow();
     let line = diff.row(ix);
     let (color, background) = match line.kind {
         LineKind::Added => (COLOR_TEXT_PRIMARY, fade(COLOR_SEMANTIC_VERIFIED, 0.13)),
@@ -413,115 +479,50 @@ fn inline(line: &str) -> StyledText {
 
 impl Render for SessionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity();
-        let rows =
-            list(self.list.clone(), move |ix, _: &mut Window, cx: &mut App| this.read(cx).item(ix));
-        let state = if self.closed {
-            ("Cerrada", COLOR_TEXT_MUTED)
-        } else if self.busy {
-            ("Trabajando", COLOR_SEMANTIC_RUNNING)
-        } else {
-            ("Te toca", COLOR_SEMANTIC_VERIFIED)
+        let whole = self.model.clone();
+        let model = whole.read(cx);
+        let Some((session, open)) = model.open_one() else {
+            return div().size_full().child(placeholder("Leyendo la sesión…"));
         };
-        let model = Some(self.model.clone()).filter(|m| !m.is_empty());
-        let agent = model.map_or("Claude Code".into(), |m| format!("Claude Code · {m}"));
-        let header = div()
-            .h(px(52.))
-            .flex_none()
-            .px_4()
-            .flex()
-            .items_center()
-            .gap_3()
-            .border_b_1()
-            .border_color(COLOR_BORDER_SUBTLE)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(TITLE)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title.clone()),
-            )
-            .child(muted().flex_none().child(self.place.clone()))
-            .child(div().flex_1())
-            .child(muted().flex_none().child(agent))
-            .when(self.cost > 0., |d| {
-                d.child(muted().flex_none().child(format!("${:.2}", self.cost)))
-            })
-            .child(badge(state.0, state.1));
-        let action = if self.busy {
-            button("stop", "Parar", Look::Outline, !self.stopping).on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.stopping = this.ask.try_send(Ask::Interrupt).is_ok();
-                    this.focus_input(window, cx);
-                },
-            ))
-        } else {
-            button("send", "Enviar", Look::Solid(COLOR_ACCENT_CERENKOV), !self.closed).on_click(
-                cx.listener(|this, _, window, cx| {
-                    this.send(cx);
-                    this.focus_input(window, cx);
-                }),
-            )
-        };
-        let composer = div()
-            .key_context("Composer")
-            .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
-            .flex_none()
-            .w_full()
-            .flex()
-            .justify_center()
-            .px_6()
-            .pb_5()
-            .pt_2()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(760.))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(self.input.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_color(COLOR_SYNTAX_COMMENT)
-                                    .child("Intro envía · Mayús Intro, línea nueva"),
-                            )
-                            .child(action),
-                    ),
-            );
-        let empty = self.items.is_empty();
+        // `Rc` y copias pequeñas: los botones necesitan `cx`.
+        let session = session.clone();
+        let diff = open.diff.clone();
+        let talk = self.model.clone();
+        let rows = list(self.list.clone(), move |ix, _: &mut Window, cx: &mut App| {
+            let conversation = talk.read(cx).open.as_ref().and_then(|o| o.conversation.as_ref());
+            let entries = conversation.map(|c| &c.entries);
+            let get = |ix: usize| entries.and_then(|e| e.get(ix));
+            let step = |ix: Option<usize>| matches!(ix.and_then(get), Some(Entry::Step { .. }));
+            match get(ix) {
+                Some(shown) => {
+                    let is_step = step(Some(ix));
+                    let (before, after) = (step(ix.checked_sub(1)), step(Some(ix + 1)));
+                    entry(shown, is_step && before, is_step && after)
+                }
+                None => div().into_any_element(),
+            }
+        });
         let conversation = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .when(!empty, |d| d.child(rows.size_full()))
-                    .when(empty, |d| {
-                        d.child(placeholder("¿Qué quieres hacer?").text_size(px(22.)))
-                    }),
-            )
-            .child(composer);
+            .child(div().flex_1().min_h_0().child(rows.size_full()))
+            .child(self.composer(&session, cx));
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(COLOR_SURFACE_VOID)
-            .text_color(COLOR_TEXT_PRIMARY)
             .text_size(TITLE)
             .line_height(px(20.))
-            .font_family(sans())
-            .child(header)
-            .child(div().flex_1().min_h_0().flex().child(conversation).children(self.changes()))
+            .child(self.header(&session, cx))
+            .children(self.confirmation(session.id, cx))
+            .child(div().flex_1().min_h_0().flex().child(conversation).children(self.changes(
+                &session,
+                diff.as_ref(),
+                cx,
+            )))
     }
 }

@@ -6,13 +6,14 @@ use std::{
     rc::Rc,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use stardust_core::{DiffStat, protocol::BackendInfo};
 use stardust_runtime::{
     Tools, backends,
     git::{Committed, Repo, Worktree},
     github::{self, Issue, PullRequest},
     run::{self, Outcome, RunEvent, RunRequest},
+    session::{self, Input, SessionEvent, SessionRequest},
 };
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -35,6 +36,8 @@ pub trait Backend: 'static {
     /// Borra las credenciales temporales de un daemon que murió de golpe. Se llama una vez, con
     /// el bloqueo de instancia única tomado y antes de lanzar nada.
     fn cleanup_stale(&self) -> Result<()>;
+    /// La rama activa del checkout.
+    fn current_branch(&self, repo: &Path) -> Result<String>;
     /// Comprueba el repositorio y devuelve la cabeza de la rama base.
     async fn head(&self, target: &Target) -> Result<String>;
     async fn prepare(
@@ -58,6 +61,14 @@ pub trait Backend: 'static {
         events: mpsc::Sender<RunEvent>,
         cancel: CancellationToken,
     ) -> Result<Outcome>;
+    /// Mantiene una conversación hasta que se cierre `inputs`, se cancele o muera el agente.
+    async fn converse(
+        &self,
+        request: SessionRequest,
+        inputs: mpsc::Receiver<Input>,
+        events: mpsc::Sender<SessionEvent>,
+        cancel: CancellationToken,
+    ) -> Result<()>;
     async fn commit(&self, target: &Target, wt: &Worktree, message: &str) -> Result<Committed>;
     async fn diff_stat(&self, target: &Target, from: &str, to: &str) -> Result<DiffStat>;
     async fn diff(
@@ -103,7 +114,17 @@ impl RealBackend {
 /// los subdirectorios de un repositorio y todos sus worktrees.
 fn shared_git_dir(repo: &Path) -> PathBuf {
     let repo = repo.canonicalize().unwrap_or_else(|_| repo.into());
-    let git_dir = repo.ancestors().find_map(|dir| {
+    let Some(git_dir) = git_dir(&repo) else { return repo };
+    let common = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => git_dir.join(common.trim()),
+        Err(_) => git_dir,
+    };
+    common.canonicalize().unwrap_or(common)
+}
+
+/// Directorio git propio del checkout que contiene `repo`.
+fn git_dir(repo: &Path) -> Option<PathBuf> {
+    repo.ancestors().find_map(|dir| {
         let git = dir.join(".git");
         if git.is_dir() {
             return Some(git);
@@ -113,13 +134,7 @@ fn shared_git_dir(repo: &Path) -> PathBuf {
         }
         // Repositorio sin checkout.
         (dir.join("HEAD").is_file() && dir.join("objects").is_dir()).then(|| dir.into())
-    });
-    let Some(git_dir) = git_dir else { return repo };
-    let common = match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(common) => git_dir.join(common.trim()),
-        Err(_) => git_dir,
-    };
-    common.canonicalize().unwrap_or(common)
+    })
 }
 
 async fn open(target: &Target) -> Result<Repo> {
@@ -129,6 +144,13 @@ async fn open(target: &Target) -> Result<Repo> {
 impl Backend for RealBackend {
     fn cleanup_stale(&self) -> Result<()> {
         stardust_runtime::cleanup_stale(&Tools::detect()?)
+    }
+
+    fn current_branch(&self, repo: &Path) -> Result<String> {
+        let git_dir = git_dir(repo).context("no es un repositorio de git")?;
+        let head = fs::read_to_string(git_dir.join("HEAD"))?;
+        let branch = head.trim().strip_prefix("ref: refs/heads/");
+        Ok(branch.context("el repositorio no tiene una rama activa")?.to_owned())
     }
 
     async fn head(&self, target: &Target) -> Result<String> {
@@ -166,6 +188,16 @@ impl Backend for RealBackend {
         cancel: CancellationToken,
     ) -> Result<Outcome> {
         run::run(request, events, cancel).await
+    }
+
+    async fn converse(
+        &self,
+        request: SessionRequest,
+        inputs: mpsc::Receiver<Input>,
+        events: mpsc::Sender<SessionEvent>,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        session::run(request, inputs, events, cancel).await
     }
 
     async fn commit(&self, target: &Target, wt: &Worktree, message: &str) -> Result<Committed> {

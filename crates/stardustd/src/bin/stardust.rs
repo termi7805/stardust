@@ -298,7 +298,7 @@ impl Client {
 
     async fn state(&mut self) -> Result<(Vec<Workflow>, Vec<Event>, protocol::System)> {
         match self.request(Command::Subscribe).await? {
-            Reply::State { workflows, events, system } => Ok((workflows, events, system)),
+            Reply::State { workflows, events, system, .. } => Ok((workflows, events, system)),
             _ => bail!("respuesta inesperada"),
         }
     }
