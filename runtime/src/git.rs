@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use stardust_core::{DiffStat, protocol::Branch};
+use stardust_core::{Action, DiffStat, Problem, protocol::Branch};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -17,6 +17,7 @@ use tokio::{
 };
 
 use crate::{
+    problem::Because,
     sandbox::{Quota, Running, Sandbox, Tools},
     text,
 };
@@ -118,12 +119,19 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    pub fn ok(self, action: &str) -> Result<String> {
+    pub fn ok(self, action: Action) -> Result<String> {
         if self.code == Some(0) {
             return Ok(self.stdout.trim_end_matches('\n').to_owned());
         }
-        bail!("git no pudo {action}: {}", text::truncate(text::clean(self.stderr.trim()), 2000))
+        bail!(Problem::Git {
+            action,
+            detail: text::truncate(text::clean(self.stderr.trim()), 2000)
+        })
     }
+}
+
+fn run(command: &str) -> Action {
+    Action::Run { command: command.into() }
 }
 
 pub(crate) fn command() -> Command {
@@ -150,7 +158,7 @@ pub(crate) async fn output(cmd: &mut Command) -> Result<Output> {
 
 pub(crate) async fn feed(cmd: &mut Command, input: &[u8]) -> Result<Output> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().context("no se pudo ejecutar git")?;
+    let mut child = cmd.spawn().because(Problem::NoGit)?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (mut stdin, stdout, stderr) =
         (stdin.context("git")?, stdout.context("git")?, stderr.context("git")?);
@@ -167,21 +175,21 @@ pub(crate) async fn feed(cmd: &mut Command, input: &[u8]) -> Result<Output> {
             code: child.wait().await?.code(),
         })
     };
-    timeout(TIMEOUT, work).await.context("git tardó demasiado")?
+    timeout(TIMEOUT, work).await.because(Problem::GitSlow)?
 }
 
 async fn read_capped(stream: impl AsyncRead + Unpin, max: u64) -> Result<Vec<u8>> {
     let mut bytes = vec![];
     stream.take(max + 1).read_to_end(&mut bytes).await?;
-    ensure!(bytes.len() as u64 <= max, "la salida de git es demasiado grande");
+    ensure!(bytes.len() as u64 <= max, Problem::GitOutput);
     Ok(bytes)
 }
 
 fn special_files(root: &Path) -> Result<Vec<PathBuf>> {
     let (mut pending, mut found) = (vec![root.to_owned()], vec![]);
     while let Some(dir) = pending.pop() {
-        let entries = std::fs::read_dir(&dir)
-            .with_context(|| format!("no se puede leer {:?}", dir.display()))?;
+        let entries =
+            std::fs::read_dir(&dir).because(Problem::CannotRead { path: (&dir).into() })?;
         for entry in entries {
             let entry = entry?;
             let (path, kind) = (entry.path(), entry.file_type()?);
@@ -194,7 +202,7 @@ fn special_files(root: &Path) -> Result<Vec<PathBuf>> {
                 !(kind.is_file() || kind.is_symlink())
             };
             if special {
-                ensure!(found.len() < 10_000, "hay demasiados repositorios anidados o tuberías");
+                ensure!(found.len() < 10_000, Problem::TooManyNested);
                 found.push(path.strip_prefix(root)?.to_owned());
             }
         }
@@ -206,7 +214,7 @@ pub(crate) async fn squash(common: &Path, commit: &str, base: &str) -> Result<St
     let git = async |args: &[&str]| {
         let mut cmd = command();
         cmd.args(["-c", "i18n.logOutputEncoding=UTF-8"]).arg("--git-dir").arg(common).args(args);
-        output(&mut cmd).await?.ok("leer el commit aprobado")
+        output(&mut cmd).await?.ok(Action::ReadCommit)
     };
     let show = async |format: &str| {
         git(&["show", "-s", "--date=raw", &format!("--format={format}"), commit]).await
@@ -224,27 +232,25 @@ pub(crate) async fn squash(common: &Path, commit: &str, base: &str) -> Result<St
         cmd.env(format!("GIT_{who}_DATE"), format!("@{}", show(&format!("%{key}d")).await?));
     }
     let message = show("%B").await?;
-    let squashed = feed(&mut cmd, message.as_bytes()).await?.ok("compactar los commits")?;
+    let squashed = feed(&mut cmd, message.as_bytes()).await?.ok(Action::Squash)?;
     let check = git(&["show", "-s", "--format=%T %P", &squashed]).await?;
-    ensure!(check == format!("{tree} {base}"), "el commit compactado no coincide con el aprobado");
+    ensure!(check == format!("{tree} {base}"), Problem::SquashMismatch);
     Ok(squashed)
 }
 
 async fn locate(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
-    let root = root
-        .canonicalize()
-        .with_context(|| format!("no se puede abrir el repositorio {}", root.display()))?;
+    let root = root.canonicalize().because(Problem::CannotOpenRepository)?;
     let rev_parse = async |args: &[&str]| {
         let mut cmd = command();
         cmd.arg("-C").arg(&root).args(["rev-parse", "--path-format=absolute"]).args(args);
         output(&mut cmd).await
     };
     let dir = async |arg| -> Result<PathBuf> {
-        let path = rev_parse(&[arg]).await?.ok("abrir el repositorio")?;
+        let path = rev_parse(&[arg]).await?.ok(Action::OpenRepository)?;
         Ok(PathBuf::from(path).canonicalize()?)
     };
     let (common, git_dir) = (dir("--git-common-dir").await?, dir("--git-dir").await?);
-    let top = match rev_parse(&["--show-toplevel"]).await?.ok("") {
+    let top = match rev_parse(&["--show-toplevel"]).await?.ok(Action::OpenRepository) {
         Ok(top) => PathBuf::from(top).canonicalize()?,
         Err(_) => root,
     };
@@ -259,7 +265,7 @@ pub(crate) async fn safe_config(file: &Path) -> Result<String> {
     let mut cmd = command();
     cmd.current_dir("/").args(["config", "--no-includes", "--null", "--list", "--file"]).arg(file);
     let mut safe = String::new();
-    for entry in output(&mut cmd).await?.ok("leer la configuración")?.split('\0') {
+    for entry in output(&mut cmd).await?.ok(Action::ReadSettings)?.split('\0') {
         let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
         let Some((section, name)) = key.split_once('.') else { continue };
         let known = match section {
@@ -301,17 +307,16 @@ pub(crate) fn check_name(name: &str) -> Result<()> {
         && !name.contains("..")
         && !name.contains("//")
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b));
-    ensure!(valid, "rama o commit no válido: {name:?}");
+    ensure!(valid, Problem::BadRef { name: name.into() });
     Ok(())
 }
 
 fn normalize(path: &Path) -> Result<PathBuf> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        bail!("ruta de worktree no válida: {}", path.display());
+        bail!(Problem::BadWorktreePath { path: path.into() });
     };
-    ensure!(path.is_absolute(), "la ruta del worktree debe ser absoluta: {}", path.display());
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("no se pudo crear {}", parent.display()))?;
+    ensure!(path.is_absolute(), Problem::BadWorktreePath { path: path.into() });
+    std::fs::create_dir_all(parent).because(Problem::CannotCreate { path: parent.into() })?;
     Ok(parent.canonicalize()?.join(name))
 }
 
@@ -330,11 +335,7 @@ impl Repo {
             empty_tree: String::new(),
         };
         repo.empty_tree = repo.git(&["hash-object", "-t", "tree", "/dev/null"]).await?;
-        ensure!(
-            !repo.common.join("objects/info/alternates").exists(),
-            "el repositorio toma objetos de otro (clone --shared o --reference): no se admite; \
-             ejecuta `git repack -ad` y borra .git/objects/info/alternates"
-        );
+        ensure!(!repo.common.join("objects/info/alternates").exists(), Problem::SharedObjects);
         repo.head_of(base_branch).await?;
         Ok(repo)
     }
@@ -437,17 +438,16 @@ impl Repo {
         let Some(tip) = read(&format!("refs/heads/{branch}")).await? else { return Ok(None) };
         ensure!(
             read(&self.mark_of(path, branch).await?).await?.as_ref() == Some(&tip),
-            "la rama {branch} ya existe y no es de este Stardust, o tiene commits ajenos: \
-             renómbrala o bórrala"
+            Problem::ForeignBranch { branch: branch.into() }
         );
         Ok(Some(tip))
     }
 
     async fn mark_of(&self, path: &Path, branch: &str) -> Result<String> {
-        let owner = path.parent().context("ruta de worktree no válida")?;
+        let owner = path.parent().because(Problem::BadWorktreePath { path: path.into() })?;
         let mut cmd = self.command_in(&self.common, None);
         cmd.args(["hash-object", "--stdin"]);
-        let hash = feed(&mut cmd, owner.as_os_str().as_bytes()).await?.ok("calcular un hash")?;
+        let hash = feed(&mut cmd, owner.as_os_str().as_bytes()).await?.ok(run("hash-object"))?;
         Ok(format!("refs/stardust/{hash}/{branch}"))
     }
 
@@ -467,7 +467,9 @@ impl Repo {
         );
         let mut cmd = self.command_in(&self.common, None);
         cmd.args(["update-ref", "--stdin"]);
-        feed(&mut cmd, input.as_bytes()).await?.ok(&format!("actualizar la rama {branch}"))?;
+        feed(&mut cmd, input.as_bytes())
+            .await?
+            .ok(Action::UpdateBranch { branch: branch.into() })?;
         Ok(())
     }
 
@@ -488,25 +490,25 @@ impl Repo {
     }
 
     async fn git(&self, args: &[&str]) -> Result<String> {
-        self.try_git(args).await?.ok(args[0])
+        self.try_git(args).await?.ok(run(args[0]))
     }
 
     async fn resolve(&self, rev: &str) -> Result<String> {
         check_name(rev)?;
         let out = self.try_git(&["rev-parse", "--verify", &format!("{rev}^{{commit}}")]).await?;
-        out.ok(&format!("encontrar el commit {rev}"))
+        out.ok(Action::FindCommit { commit: rev.into() })
     }
 
     pub async fn head_of(&self, branch: &str) -> Result<String> {
         check_name(branch)?;
         self.resolve(&format!("refs/heads/{branch}"))
             .await
-            .with_context(|| format!("no existe la rama {branch}"))
+            .because(Problem::NoBranch { branch: branch.into() })
     }
 
     pub async fn prepare(&self, path: &Path, branch: &str, parents: &[String]) -> Result<Worktree> {
         let Some((first, others)) = parents.split_first() else {
-            bail!("falta el commit de partida del worktree");
+            bail!(Problem::NoStartCommit);
         };
         self.remove(path, branch).await?;
         let path = normalize(path)?;
@@ -524,7 +526,7 @@ impl Repo {
         self.set_branch(&path, branch, Some(&base), None).await?;
         cmd.args(["-c", "core.sparseCheckout=false", "worktree", "add", "--quiet"]);
         cmd.arg(&path).arg(branch);
-        let added = output(&mut cmd).await.and_then(|out| out.ok("crear el worktree"));
+        let added = output(&mut cmd).await.and_then(|out| out.ok(Action::PrepareWorktree));
         if let Err(error) = added {
             let _ = self.remove(&path, branch).await;
             return Err(error);
@@ -534,16 +536,19 @@ impl Repo {
 
     pub async fn reuse(&self, path: &Path, branch: &str, parent: &str) -> Result<Worktree> {
         check_name(branch)?;
-        ensure!(branch != self.base_branch, "la rama de un nodo no puede ser la rama base");
+        ensure!(branch != self.base_branch, Problem::NodeIsBase);
         let path = normalize(path)?;
         let base = self.resolve(parent).await?;
         let old = self.own_branch(&path, branch).await?;
         if let Some((_, other)) = self.checkout_of(branch).await? {
-            ensure!(other == path, "la rama {branch} está en uso en {}", other.display());
+            ensure!(
+                other == path,
+                Problem::BranchInUse { branch: branch.into(), path: other.into() }
+            );
         }
         let cleaned = match git_dir_of(&self.common, &path)? {
             Some(git_dir) => self.clean(&path, &git_dir, &base).await.map(|()| git_dir),
-            None => Err(anyhow::anyhow!("no hay worktree que reutilizar")),
+            None => Err(anyhow::anyhow!(Problem::NoWorktree)),
         };
         let Ok(git_dir) = cleaned else {
             return self.prepare(&path, branch, &[base]).await;
@@ -576,19 +581,16 @@ impl Repo {
         };
         let result = timeout(Duration::from_secs(QUOTA.timeout_secs), work).await;
         running.finish().await?;
-        let (ignored, code) = result.context("git tardó demasiado")??;
-        ensure!(code == Some(0), "git no pudo comprobar qué archivos se ignoran");
+        let (ignored, code) = result.because(Problem::GitSlow)??;
+        ensure!(code == Some(0), Problem::IgnoredUnknown);
         let ignored: HashSet<&[u8]> = ignored.split(|b| *b == 0).collect();
         if let Some(file) = found.iter().find(|f| !ignored.contains(f.as_os_str().as_bytes())) {
             let is_git = file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git"));
-            let (what, file) = match file.parent() {
-                Some(dir) if is_git => ("un repositorio de git anidado", dir),
-                _ => ("una tubería, un socket o un dispositivo", file.as_path()),
+            let problem = match file.parent() {
+                Some(dir) if is_git => Problem::NestedRepository { path: dir.into() },
+                _ => Problem::SpecialFile { path: file.into() },
             };
-            bail!(
-                "{file:?} es {what} y no se puede guardar: bórralo o, si es una dependencia, \
-                 ignóralo en el .gitignore de la rama base"
-            );
+            bail!(problem);
         }
         Ok(())
     }
@@ -598,19 +600,18 @@ impl Repo {
         let mut running = self.contained(path, git_dir, base, true, REUSE_SCRIPT, b"").await?;
         let code = timeout(TIMEOUT, running.wait()).await;
         running.finish().await?;
-        ensure!(code?? == Some(0), "no se pudo limpiar el worktree");
+        ensure!(code?? == Some(0), Problem::CannotClean);
         Ok(())
     }
 
     async fn git_at(&self, git_dir: &Path, args: &[&str]) -> Result<String> {
-        output(self.command_in(git_dir, None).args(args)).await?.ok(args[0])
+        output(self.command_in(git_dir, None).args(args)).await?.ok(run(args[0]))
     }
 
     pub async fn commit(&self, worktree: &Worktree, message: &str) -> Result<Committed> {
         let path = normalize(&worktree.path)?;
         check_name(&worktree.branch)?;
-        let git_dir =
-            git_dir_of(&self.common, &path)?.context("el worktree no pertenece al repositorio")?;
+        let git_dir = git_dir_of(&self.common, &path)?.because(Problem::ForeignWorktree)?;
         let base = self.resolve(&worktree.base).await?;
         self.check_contents(&path, &git_dir, &base).await?;
 
@@ -631,7 +632,7 @@ impl Repo {
             .await?;
         ensure!(
             !changes.lines().any(|line| line.split(' ').nth(1) == Some("160000")),
-            "los cambios incluyen un repositorio anidado o un submódulo: no se puede guardar"
+            Problem::Submodule
         );
         let commit = self.commit_tree(&tree, &[&base], message).await?;
         self.set_branch(&path, &worktree.branch, Some(&commit), Some(&base)).await?;
@@ -658,7 +659,7 @@ impl Repo {
                 if stdout.fill_buf().await?.is_empty() {
                     return Ok((tree, None));
                 }
-                let mut child = import.spawn().context("no se pudo ejecutar git")?;
+                let mut child = import.spawn().because(Problem::NoGit)?;
                 let mut stdin = child.stdin.take().context("git sin entrada")?;
                 let _ = tokio::io::copy_buf(&mut stdout, &mut stdin).await;
                 drop(stdin);
@@ -674,24 +675,21 @@ impl Repo {
             anyhow::Ok((tree, imported, stderr?, running.wait().await?))
         };
         let limit = Duration::from_secs(QUOTA.timeout_secs);
-        let result = timeout(limit, work).await.context("git tardó demasiado en leer el worktree");
+        let result = timeout(limit, work).await.because(Problem::GitSlow);
         running.finish().await?;
         let (tree, imported, stderr, code) = result??;
         ensure!(
             code != Some(90),
-            "hay archivos nuevos de más de {} MiB, o más de {} MiB en total: bórralos o añádelos \
-             a .gitignore",
-            MAX_FILE >> 20,
-            MAX_TOTAL >> 20
+            Problem::BigFiles { file_mb: MAX_FILE >> 20, total_mb: MAX_TOTAL >> 20 }
         );
         let stderr = String::from_utf8_lossy(&stderr).into_owned();
-        Output { code, stdout: String::new(), stderr }.ok("guardar los cambios del worktree")?;
+        Output { code, stdout: String::new(), stderr }.ok(Action::SaveChanges)?;
         if let Some(imported) = imported {
-            imported.ok("importar los cambios del worktree")?;
+            imported.ok(Action::SaveChanges)?;
         }
         ensure!(
             tree.len() == base.len() && tree.bytes().all(|b| b.is_ascii_hexdigit()),
-            "git devolvió un árbol no válido"
+            Problem::BadTree
         );
         Ok(tree)
     }
@@ -707,7 +705,7 @@ impl Repo {
         let (from, to) = (self.resolve(from).await?, self.resolve(to).await?);
         let out = output(&mut self.diff_command("--numstat", &from, &to)).await?;
         let mut stat = DiffStat::default();
-        for line in out.ok("comparar los commits")?.lines() {
+        for line in out.ok(Action::CompareCommits)?.lines() {
             let mut counts = line.split('\t').map(|n| n.parse().unwrap_or(0));
             stat.files += 1;
             stat.added += counts.next().unwrap_or(0);
@@ -723,12 +721,15 @@ impl Repo {
         let mut bytes = vec![];
         let stdout = child.stdout.take().context("git sin salida")?;
         let read = async { stdout.take(max_bytes as u64 + 1).read_to_end(&mut bytes).await };
-        timeout(TIMEOUT, read).await.context("git tardó demasiado")??;
+        timeout(TIMEOUT, read).await.because(Problem::GitSlow)??;
         let mut cut = bytes.len() > max_bytes;
         if cut {
             child.kill().await?;
         } else {
-            ensure!(child.wait().await?.success(), "git no pudo comparar los commits");
+            ensure!(
+                child.wait().await?.success(),
+                Problem::Git { action: Action::CompareCommits, detail: "diff".into() }
+            );
         }
         let mut diff = text::reveal(&String::from_utf8_lossy(&bytes));
         if diff.len() > max_bytes {
@@ -750,13 +751,9 @@ impl Repo {
         let expected = self.resolve(expected_base).await?;
         ensure!(
             self.is_ancestor(&expected, &head).await?,
-            "la rama {base_branch} ya no contiene el commit del que partió el workflow ({expected}): \
-             fusionar recuperaría commits retirados"
+            Problem::BaseRewritten { branch: base_branch.into(), commit: expected.clone() }
         );
-        ensure!(
-            self.is_ancestor(&expected, &commit).await?,
-            "el commit {commit} no parte de la base del workflow"
-        );
+        ensure!(self.is_ancestor(&expected, &commit).await?, Problem::NotFromBase);
         let commit = squash(&self.common, &commit, &expected).await?;
         let checkout = self.checkout_of(base_branch).await?;
         if let Some((git_dir, path)) = &checkout {
@@ -774,11 +771,9 @@ impl Repo {
         let mut cmd = self.command_in(&git_dir, Some(&path));
         cmd.args(["merge", "--quiet", "--ff-only", "--no-overwrite-ignore", "--no-autostash"]);
         cmd.args(["--no-verify-signatures", "--no-stat", &merged]);
-        output(&mut cmd)
-            .await?
-            .ok(&format!("actualizar el checkout de {base_branch} en {}", path.display()))?;
+        output(&mut cmd).await?.ok(Action::UpdateCheckout { branch: base_branch.into() })?;
         let now = self.head_of(base_branch).await?;
-        ensure!(now == merged, "la rama {base_branch} cambió durante la fusión; revísala");
+        ensure!(now == merged, Problem::BaseMoved { branch: base_branch.into() });
         Ok(merged)
     }
 
@@ -800,33 +795,31 @@ impl Repo {
 
     async fn remove_folder(&self, path: &Path, branch: &str) -> Result<(PathBuf, Option<String>)> {
         check_name(branch)?;
-        ensure!(branch != self.base_branch, "la rama de un nodo no puede ser la rama base");
+        ensure!(branch != self.base_branch, Problem::NodeIsBase);
         let path = normalize(path)?;
         ensure!(
             !self.root.starts_with(&path) && !self.common.starts_with(&path),
-            "el worktree {} contiene el repositorio",
-            path.display()
+            Problem::HoldsRepository { path: path.into() }
         );
         let tip = self.own_branch(&path, branch).await?;
         if tip.is_some()
             && let Some((_, other)) = self.checkout_of(branch).await?
         {
-            ensure!(other == path, "la rama {branch} está en uso en {}", other.display());
+            ensure!(
+                other == path,
+                Problem::BranchInUse { branch: branch.into(), path: other.into() }
+            );
         }
         let registered = git_dir_of(&self.common, &path)?.is_some();
         if exists(&path) {
             let empty = std::fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none());
-            ensure!(
-                registered || empty,
-                "{} ya existe y no es un worktree de este repositorio",
-                path.display()
-            );
+            ensure!(registered || empty, Problem::NotOurWorktree { path: path.into() });
             remove_dir(&path).await?;
         }
         if registered {
             let mut cmd = self.command_in(&self.common, None);
             cmd.args(["worktree", "remove", "--force", "--force"]).arg(&path);
-            output(&mut cmd).await?.ok("eliminar el worktree")?;
+            output(&mut cmd).await?.ok(Action::RemoveWorktree)?;
         }
         Ok((path, tip))
     }
@@ -842,7 +835,7 @@ impl Repo {
                 let head = std::fs::read_to_string(dir.join(state).join("head-name"));
                 ensure!(
                     head.map_or(true, |h| h.trim() != full),
-                    "hay un rebase de {branch} en curso; termínalo antes de fusionar"
+                    Problem::RebaseRunning { branch: branch.into() }
                 );
             }
         }
@@ -858,7 +851,7 @@ impl Repo {
             if i > 0 {
                 let path = PathBuf::from(path);
                 let dir = git_dir_of(&self.common, &path)?
-                    .context("worktree de la rama base no válido")?;
+                    .because(Problem::NoCheckout { branch: branch.into() })?;
                 return Ok(Some((dir, path)));
             }
             if self.git_dir == self.common {
@@ -866,7 +859,7 @@ impl Repo {
             }
             ensure!(
                 self.common.file_name() == Some(OsStr::new(".git")),
-                "no se puede localizar el checkout de {branch}"
+                Problem::NoCheckout { branch: branch.into() }
             );
             return Ok(Some((self.common.clone(), path.into())));
         }
@@ -886,18 +879,18 @@ impl Repo {
         for state in states {
             ensure!(
                 !git_dir.join(state).exists(),
-                "hay una operación de git en curso en {} ({state}); termínala antes de fusionar",
-                path.display()
+                Problem::GitBusy { path: path.into(), state: (*state).into() }
             );
         }
         let mut cmd = self.command_in(git_dir, Some(path));
         cmd.args(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]);
-        let changes = output(&mut cmd).await?.ok("comprobar el checkout")?;
+        let changes = output(&mut cmd).await?.ok(Action::CheckCheckout)?;
         ensure!(
             changes.is_empty(),
-            "hay cambios sin guardar en {}; guárdalos o descártalos antes de fusionar:\n{}",
-            path.display(),
-            text::truncate(text::clean(&changes), 1000)
+            Problem::DirtyCheckout {
+                path: path.into(),
+                files: text::truncate(text::clean(&changes), 1000)
+            }
         );
         Ok(())
     }
@@ -907,7 +900,7 @@ impl Repo {
         match out.code {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => out.ok("comparar los commits").map(|_| false),
+            _ => out.ok(Action::CompareCommits).map(|_| false),
         }
     }
 
@@ -919,9 +912,12 @@ impl Repo {
         let out = self.try_git(&args).await?;
         if out.code == Some(1) {
             let files = out.stdout.lines().skip(1).collect::<Vec<_>>().join(", ");
-            bail!("conflicto al fusionar {theirs} en: {}", text::one_line(&files, 1000));
+            bail!(Problem::MergeConflict {
+                commit: theirs.into(),
+                files: text::one_line(&files, 1000)
+            });
         }
-        let tree = out.ok("fusionar los commits")?;
+        let tree = out.ok(Action::Merge)?;
         self.commit_tree(&tree, &[ours, theirs], message).await
     }
 
@@ -940,13 +936,13 @@ impl Repo {
                 cmd.env(format!("GIT_{who}_EMAIL"), "stardust@localhost");
             }
         }
-        feed(&mut cmd, message.as_bytes()).await?.ok("crear el commit")
+        feed(&mut cmd, message.as_bytes()).await?.ok(Action::CreateCommit)
     }
 }
 
 fn ensure_dir(path: &Path) -> Result<()> {
     let is_dir = path.symlink_metadata().is_ok_and(|m| m.is_dir());
-    ensure!(is_dir, "el worktree {} ya no es un directorio", path.display());
+    ensure!(is_dir, Problem::FolderReplaced { path: path.into() });
     Ok(())
 }
 
@@ -960,6 +956,6 @@ async fn remove_dir(path: &Path) -> Result<()> {
         run("chmod", &["-R", "u+rwX"]).await?;
         run("rm", &["-rf"]).await?;
     }
-    ensure!(!exists(path), "no se pudo borrar {}", path.display());
+    ensure!(!exists(path), Problem::CannotDelete { path: path.into() });
     Ok(())
 }

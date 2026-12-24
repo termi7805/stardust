@@ -10,8 +10,8 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
-use stardust_core::{Engine, StepStatus, protocol::MAX_LOG_LINES};
+use anyhow::{Result, bail};
+use stardust_core::{Engine, Problem, StepStatus, protocol::MAX_LOG_LINES};
 use tokio::{
     fs::File,
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter},
@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ask,
     engines::{self, Stream},
+    problem::{Because, describe},
     sandbox::{Quota, Running, SCRIPT, Sandbox, Tools},
     text::{self, Line, Lines},
 };
@@ -91,12 +92,13 @@ pub async fn run_with(
     let mut log = Log::create(&request.log_path, request.limits.max_log_bytes).await?;
     let result = execute(tools, &request, &mut log, &events, &cancel).await;
     let problem = match &result {
-        Err(error) => format!("{error:#}").lines().next().map(str::to_owned),
-        Ok(Outcome::Failed { code, .. }) => Some(format!("la orden terminó con código {code}")),
+        Err(error) => Some(describe(error)),
+        Ok(Outcome::Failed { code, .. }) => Some(ended(Some(*code), "").into()),
         Ok(_) => None,
     };
     if let Some(problem) = problem {
-        log.write(&format!("✗ {problem}")).await?;
+        let text = stardust_texts::failure(&problem);
+        log.write(&format!("✗ {}", text.lines().next().unwrap_or_default())).await?;
     }
     log.flush().await?;
     let _ = events.try_send(RunEvent::LogLines(log.lines));
@@ -111,7 +113,7 @@ async fn execute(
     cancel: &CancellationToken,
 ) -> Result<Outcome> {
     if cancel.is_cancelled() {
-        bail!("cancelado");
+        bail!(Problem::Cancelled);
     }
     let Limits { memory_mb, max_tasks, timeout_secs, .. } = request.limits;
     let quota = Quota { memory_mb, max_tasks, timeout_secs };
@@ -149,8 +151,8 @@ async fn execute(
     let limit = Duration::from_secs(timeout_secs);
     let result = tokio::select! {
         biased;
-        () = cancel.cancelled() => Err(anyhow::anyhow!("cancelado")),
-        () = sleep(limit) => Err(anyhow::anyhow!("tiempo máximo agotado ({} s)", limit.as_secs())),
+        () = cancel.cancelled() => Err(Problem::Cancelled.into()),
+        () = sleep(limit) => Err(Problem::TimedOut { secs: timeout_secs }.into()),
         result = drive(&mut running, plain, agent, log, events) => result,
     };
     running.finish().await?;
@@ -248,7 +250,7 @@ async fn drive(
     pumped?;
     log.flush().await?;
     let tail = log.tail();
-    let code = running.wait().await.with_context(|| tail.clone())?;
+    let code = running.wait().await.because(Problem::Other { detail: tail.clone() })?;
     match (agent, code) {
         (Some(agent), code) => {
             let answer = agent.outcome(code, &tail)?;
@@ -261,18 +263,14 @@ async fn drive(
         }
         (None, Some(0)) => Ok(Outcome::Done(tail)),
         (None, Some(code)) if code != KILLED => Ok(Outcome::Failed { code, tail }),
-        (None, code) => bail!("la orden terminó {}\n{tail}", describe_exit(code)),
+        (None, code) => bail!(ended(code, &tail)),
     }
 }
 
 const KILLED: i32 = 137;
 
-pub(crate) fn describe_exit(code: Option<i32>) -> String {
-    match code {
-        Some(KILLED) => "a la fuerza (código 137): seguramente superó el límite de memoria".into(),
-        Some(code) => format!("con código {code}"),
-        None => "a la fuerza: seguramente superó el límite de memoria".into(),
-    }
+fn ended(code: Option<i32>, tail: &str) -> Problem {
+    Problem::CommandEnded { code, fixes: 0, tail: tail.into() }
 }
 
 struct Log {
@@ -294,7 +292,7 @@ impl Log {
         let file = tokio::fs::OpenOptions::from(options)
             .open(path)
             .await
-            .with_context(|| format!("no se pudo crear el log {}", path.display()))?;
+            .because(Problem::CannotCreate { path: path.into() })?;
         let file = BufWriter::new(file);
         Ok(Self { file, lines: 0, bytes: 0, max_bytes, full: false, last: VecDeque::new() })
     }
@@ -345,7 +343,7 @@ impl Log {
 pub async fn read_log(path: &Path, start: u64, count: u32) -> Result<Vec<String>> {
     let file = match File::open(path).await {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
-        file => file.with_context(|| format!("no se pudo leer el log {}", path.display()))?,
+        file => file.because(Problem::CannotRead { path: path.into() })?,
     };
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let count = count.min(MAX_LOG_LINES) as usize;

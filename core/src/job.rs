@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DeliveryKind, SessionId, WorktreeId,
+    DeliveryKind, Failure, Notice, Problem, SessionId, WorktreeId,
     spec::{JobSpec, NodeId, NodeKind, NodeSpec, SpecError},
 };
 
@@ -93,7 +93,7 @@ pub struct Node {
     pub diff: DiffStat,
     pub commit: Option<String>,
     pub summary: String,
-    pub error: Option<String>,
+    pub error: Option<Failure>,
     #[serde(default)]
     pub questions: Vec<String>,
     pub log_lines: u64,
@@ -189,13 +189,23 @@ pub struct Event {
     pub at: u64,
     pub about: Subject,
     pub kind: EventKind,
-    pub message: String,
+    pub notice: Notice,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verb {
+    Start,
+    Approve,
+    Reject,
+    Retry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TransitionError {
     UnknownNode(NodeId),
-    Invalid { node: NodeId, status: NodeStatus, action: &'static str },
+    Invalid { node: NodeId, status: NodeStatus, action: Verb },
     StaleAttempt,
     DownstreamRunning(NodeId),
     AlreadyDelivered,
@@ -203,15 +213,7 @@ pub enum TransitionError {
 
 impl fmt::Display for TransitionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownNode(id) => write!(f, "no existe el nodo {id}"),
-            Self::Invalid { node, status, action } => {
-                write!(f, "no se puede {action} {node}: está en estado {status:?}")
-            }
-            Self::StaleAttempt => write!(f, "resultado de un intento anterior"),
-            Self::DownstreamRunning(id) => write!(f, "{id} depende de este nodo y está en marcha"),
-            Self::AlreadyDelivered => write!(f, "el job ya está entregado"),
-        }
+        fmt::Debug::fmt(self, f)
     }
 }
 
@@ -305,7 +307,7 @@ impl Job {
     pub fn start(&mut self, id: &NodeId, now: u64) -> Result<u32> {
         if !self.is_ready(id) {
             let status = self.node(id)?.status;
-            return Err(TransitionError::Invalid { node: id.clone(), status, action: "iniciar" });
+            return Err(TransitionError::Invalid { node: id.clone(), status, action: Verb::Start });
         }
         let node = self.node_mut(id)?;
         node.reset();
@@ -345,7 +347,7 @@ impl Job {
         Ok(())
     }
 
-    pub fn fail(&mut self, id: &NodeId, attempt: u32, error: String, now: u64) -> Result {
+    pub fn fail(&mut self, id: &NodeId, attempt: u32, error: Failure, now: u64) -> Result {
         let node = self.running_mut(id, attempt)?;
         node.set_failed(error, now);
         Ok(())
@@ -353,7 +355,7 @@ impl Job {
 
     pub fn ask(&mut self, id: &NodeId, attempt: u32, questions: Vec<String>, now: u64) -> Result {
         let node = self.running_mut(id, attempt)?;
-        node.set_failed("necesita que decidas para continuar".into(), now);
+        node.set_failed(Problem::NeedsDecision.into(), now);
         node.questions = questions;
         Ok(())
     }
@@ -374,7 +376,7 @@ impl Job {
             .min_by_key(|a| (a.kind, a.since))
     }
 
-    fn checkpoint_mut(&mut self, id: &NodeId, action: &'static str) -> Result<&mut Node> {
+    fn checkpoint_mut(&mut self, id: &NodeId, action: Verb) -> Result<&mut Node> {
         let node = self.node_mut(id)?;
         if node.status != NodeStatus::Checkpoint {
             return Err(TransitionError::Invalid { node: id.clone(), status: node.status, action });
@@ -383,14 +385,14 @@ impl Job {
     }
 
     pub fn approve(&mut self, id: &NodeId, now: u64) -> Result {
-        let node = self.checkpoint_mut(id, "aprobar")?;
+        let node = self.checkpoint_mut(id, Verb::Approve)?;
         node.status = NodeStatus::Verified;
         node.ended_at = Some(now);
         Ok(())
     }
 
     pub fn reject(&mut self, id: &NodeId, reason: String, now: u64) -> Result {
-        self.checkpoint_mut(id, "rechazar")?.set_failed(reason, now);
+        self.checkpoint_mut(id, Verb::Reject)?.set_failed(Problem::Rejected { reason }.into(), now);
         Ok(())
     }
 
@@ -400,7 +402,7 @@ impl Job {
             return Err(TransitionError::Invalid {
                 node: id.clone(),
                 status: node.status,
-                action: "reintentar",
+                action: Verb::Retry,
             });
         }
         let delivered =
@@ -439,7 +441,7 @@ impl Job {
         let mut lost = vec![];
         for node in &mut self.nodes {
             if node.status == NodeStatus::Running {
-                node.set_failed("interrumpido al detenerse el daemon".into(), now);
+                node.set_failed(Problem::Interrupted.into(), now);
                 lost.push(node.spec.id.clone());
             }
         }
@@ -468,7 +470,7 @@ impl Node {
         self.log_lines = 0;
     }
 
-    fn set_failed(&mut self, error: String, now: u64) {
+    fn set_failed(&mut self, error: Failure, now: u64) {
         self.status = NodeStatus::Failed;
         self.error = Some(error);
         self.ended_at = Some(now);
@@ -532,7 +534,7 @@ mod tests {
         let mut wf = job();
         let old = wf.start(&id("plan"), 1).unwrap();
         wf.running_mut(&id("plan"), old).unwrap().cost_usd = 0.25;
-        wf.fail(&id("plan"), old, "timeout".into(), 2).unwrap();
+        wf.fail(&id("plan"), old, Failure::other("timeout"), 2).unwrap();
         wf.retry(&id("plan")).unwrap();
         assert_eq!(wf.cost_usd(), 0.25, "reintentar no borra lo gastado");
         let new = wf.start(&id("plan"), 3).unwrap();
@@ -574,7 +576,7 @@ mod tests {
     fn failures_and_gates_ask_for_different_acts() {
         let mut wf = job();
         let attempt = wf.start(&id("plan"), 1).unwrap();
-        wf.fail(&id("plan"), attempt, "timeout".into(), 2).unwrap();
+        wf.fail(&id("plan"), attempt, Failure::other("timeout"), 2).unwrap();
         assert_eq!(wf.attention().unwrap().kind, AttentionKind::Repair);
         wf.retry(&id("plan")).unwrap();
         for n in ["plan", "work", "verify", "gate"] {

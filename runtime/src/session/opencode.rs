@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
-use stardust_core::Engine;
+use stardust_core::{Engine, Failure};
 
 use super::{MAX_ERROR, Provider, SessionEvent};
 use crate::{
@@ -61,7 +61,7 @@ impl Provider for Opencode {
         let mut events = vec![];
         if let Some(id) = event["sessionID"].as_str().filter(|id| !id.is_empty()) {
             if self.resume.get_mut().as_ref().is_some_and(|resume| resume != id) {
-                let error = Some(OTHER.into());
+                let error = Some(Failure::other(OTHER));
                 return vec![SessionEvent::TurnEnded { cost_usd: 0., error }];
             }
             events.push(SessionEvent::Started { id: id.into() });
@@ -94,7 +94,7 @@ impl Provider for Opencode {
                 if let Some(status) = error["status"].as_u64() {
                     reason.push_str(&format!(" ({status})"));
                 }
-                let error = Some(text::truncate(text::clean(&reason), MAX_ERROR));
+                let error = Some(Failure::other(text::truncate(text::clean(&reason), MAX_ERROR)));
                 events.push(SessionEvent::TurnEnded { cost_usd: self.cost_usd, error });
             }
             _ => {}
@@ -173,8 +173,8 @@ mod tests {
         let Some(SessionEvent::TurnEnded { error: Some(error), .. }) = events.last() else {
             panic!("{events:?}")
         };
-        assert_eq!(error, "Invalid API key. (401)");
-        assert!(!opencode.lost(error));
+        assert_eq!(*error, Failure::other("Invalid API key. (401)"));
+        assert!(!opencode.lost(&error.raw()));
     }
 
     #[test]
@@ -185,7 +185,7 @@ mod tests {
         let Some(SessionEvent::TurnEnded { error: Some(error), .. }) = events.first() else {
             panic!("{events:?}")
         };
-        assert!(opencode.lost(error));
+        assert!(opencode.lost(&error.raw()));
         assert_eq!(replay(&mut opencode, recording!("broken-database.jsonl")), []);
         assert!(opencode.lost("[cause]: SQLiteError: file is not a database"));
         for other in ["429 rate limit", "fetch failed", "Model unavailable: a/b"] {

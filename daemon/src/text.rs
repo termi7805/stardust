@@ -1,4 +1,25 @@
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use stardust_core::is_deceptive;
+
+pub fn map_text<T: Clone + Serialize + DeserializeOwned>(
+    value: &T,
+    change: &dyn Fn(&str) -> String,
+) -> T {
+    fn walk(value: &mut Value, change: &dyn Fn(&str) -> String) {
+        match value {
+            Value::String(s) => *s = change(s),
+            Value::Array(all) => all.iter_mut().for_each(|v| walk(v, change)),
+            Value::Object(all) => all.values_mut().for_each(|v| walk(v, change)),
+            _ => {}
+        }
+    }
+    let changed = serde_json::to_value(value).and_then(|mut v| {
+        walk(&mut v, change);
+        serde_json::from_value(v)
+    });
+    changed.unwrap_or_else(|_| value.clone())
+}
 
 pub fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {

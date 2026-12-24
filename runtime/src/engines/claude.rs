@@ -112,7 +112,7 @@ impl Events {
         let mut errors: Vec<&str> = errors.collect();
         errors.extend((!text.is_empty()).then_some(text));
         if errors.is_empty() {
-            errors.push(event["subtype"].as_str().unwrap_or("motivo desconocido"));
+            errors.push(event["subtype"].as_str().unwrap_or("?"));
         }
         progress.fail(&errors.join("\n"));
     }
@@ -176,7 +176,7 @@ mod tests {
         let run = |line: Value, code| {
             let mut stream = Stream::new(Backend::Claude);
             stream.line(line.to_string().as_bytes());
-            stream.outcome(code, "cola").unwrap_err().to_string()
+            crate::problem::said(stream.outcome(code, "cola").unwrap_err())
         };
         let result = |subtype: &str, text: &str| json!({"type": "result", "subtype": subtype, "is_error": true, "result": text});
         assert!(run(result("success", "límite de uso"), Some(1)).contains("límite de uso"));

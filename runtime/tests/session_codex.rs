@@ -166,7 +166,10 @@ fn show(event: &SessionEvent) -> String {
         SessionEvent::Text(text) => text.trim().into(),
         SessionEvent::Step { tool, .. } => format!("+{tool}"),
         SessionEvent::TurnEnded { error: None, cost_usd } => format!("fin {cost_usd}"),
-        SessionEvent::TurnEnded { error: Some(error), .. } => format!("mal: {error}"),
+        SessionEvent::TurnEnded { error: Some(error), .. } => {
+            stardust_texts::set_lang(stardust_texts::Lang::Es);
+            format!("mal: {}", stardust_texts::failure(error))
+        }
         other => format!("{other:?}"),
     }
 }
@@ -185,7 +188,7 @@ async fn each_message_continues_the_conversation() {
     let started = format!("id {ID}");
     let said = f.talk(None, "", &["uno", "dos", "cuelga", "limite", "tres"]).await;
     assert_eq!(said[..4], [&started, "van 1", "fin 0", "van 2"]);
-    assert_eq!(said[4..7], ["fin 0", "+Bash", "mal: turno interrumpido"]);
+    assert_eq!(said[4..7], ["fin 0", "+Bash", "mal: detenido por ti"]);
     assert_eq!(said[7..], ["mal: You’ve hit your usage limit.", "van 5", "fin 0"]);
     let args = f.read("args");
     let args: Vec<_> = args.lines().collect();

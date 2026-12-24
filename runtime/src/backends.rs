@@ -1,19 +1,23 @@
 use std::time::Duration;
 
-use stardust_core::{Backend, protocol::BackendInfo};
+use stardust_core::{Backend, Problem, protocol::BackendInfo};
 use tokio::{task::spawn_blocking, time::timeout};
 
-use crate::{Tools, engines};
+use crate::{Tools, engines, problem::failure};
 
 pub async fn available() -> Vec<BackendInfo> {
     match Tools::detect() {
         Ok(tools) => available_with(&tools).await,
-        Err(error) => Backend::ALL
-            .map(|backend| {
-                let problem = Some(format!("{error:#}"));
-                BackendInfo { backend, session_problem: problem.clone(), problem }
-            })
-            .into(),
+        Err(error) => {
+            let problem = Some(failure(error));
+            Backend::ALL
+                .map(|backend| BackendInfo {
+                    backend,
+                    problem: problem.clone(),
+                    session_problem: problem.clone(),
+                })
+                .into()
+        }
     }
 }
 
@@ -23,9 +27,9 @@ pub async fn available_with(tools: &Tools) -> Vec<BackendInfo> {
         let tools = tools.clone();
         let check = spawn_blocking(move || {
             [engines::check, engines::check_session]
-                .map(|check| check(&tools, backend).err().map(|e| format!("{e:#}")))
+                .map(|check| check(&tools, backend).err().map(failure))
         });
-        let late = || Some("no se pudo comprobar a tiempo".to_owned());
+        let late = || Some(Problem::CheckTimedOut.into());
         let [problem, session_problem] = match timeout(Duration::from_secs(2), check).await {
             Ok(Ok(problems)) => problems,
             _ => [late(), late()],

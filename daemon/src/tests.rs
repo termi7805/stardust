@@ -12,10 +12,10 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
     Access, AttentionKind, Backend as Tool, Conversation, DeliveryKind, DeliveryState, DiffStat,
-    EdgeSpec, Engine, Engines, Entry, EventKind, FixLoop, GithubRepo, Job, JobId, JobSpec,
-    JobStatus, Node, NodeKind, NodeSpec, NodeStatus, Place, Project, ProjectDefaults, Role,
-    Session, SessionId, SessionStatus, Workflow, WorkflowOrigin, Worktree as Tree, WorktreeId,
-    WorktreeStatus,
+    EdgeSpec, Engine, Engines, Entry, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId,
+    JobSpec, JobStatus, Node, NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project,
+    ProjectDefaults, Role, Session, SessionId, SessionStatus, Workflow, WorkflowOrigin,
+    Worktree as Tree, WorktreeId, WorktreeStatus,
     protocol::{
         self, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, Request, ServerMessage,
     },
@@ -46,6 +46,16 @@ use crate::{
 
 const WF: JobId = JobId(1);
 const GIT_LIMIT: Duration = Duration::from_secs(3);
+
+fn said(failure: &Failure) -> String {
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    stardust_texts::failure(failure)
+}
+
+fn told(event: &Event) -> String {
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    stardust_texts::notice(&event.notice)
+}
 
 #[derive(Default)]
 struct Fake {
@@ -264,7 +274,7 @@ impl Backend for Fake {
                 let mut error = None;
                 if text.ends_with("cuelga") {
                     while !matches!(inputs.recv().await, Some(Input::Interrupt) | None) {}
-                    error = Some("interrumpido".to_owned());
+                    error = Some(Failure::other("interrumpido"));
                 } else {
                     let id = "s1".to_owned();
                     events.send(SessionEvent::StepEnded { id, failed: false }).await?;
@@ -374,7 +384,7 @@ impl Backend for Fake {
         sleep(Duration::from_millis(50)).await;
         vec![BackendInfo {
             backend: Tool::Codex,
-            problem: Some("sin sesión".into()),
+            problem: Some(Failure::other("sin sesión")),
             session_problem: None,
         }]
     }
@@ -546,7 +556,7 @@ impl Client {
     async fn reply(&mut self) -> (u64, Result<Reply, String>) {
         loop {
             match self.receive().await.expect("conexión cerrada") {
-                ServerMessage::Reply { id, result } => return (id, result),
+                ServerMessage::Reply { id, result } => return (id, result.map_err(|e| said(&e))),
                 other => self.seen.push(other),
             }
         }
@@ -849,7 +859,7 @@ fn cancel_stops_running_and_keeps_worktree() {
         c.until_node("work", NodeStatus::Running).await;
         c.call(Command::Cancel { job: WF }).await.unwrap();
         let wf = c.job().await;
-        assert_eq!(node(&wf, "work").error.as_deref(), Some("detenido por ti"));
+        assert_eq!(node(&wf, "work").error, Some(Problem::Stopped.into()));
         assert!(c.call(Command::Cancel { job: WF }).await.is_err(), "ya no hay nada en marcha");
         assert!(d.dir.path().join("data/worktrees/wf-1/plan").exists());
         assert!(d.fake.removed.borrow().is_empty());
@@ -1076,7 +1086,7 @@ fn second_instance_is_refused() {
         let d = Daemon::new(Fake::default()).await;
         d.client().await;
         let error = start(d.dir.path(), &d.fake).1.await.unwrap().unwrap_err();
-        assert!(error.to_string().contains("otro stardustd"));
+        assert!(matches!(error.downcast_ref(), Some(Problem::AlreadyRunning)));
         assert_eq!(d.fake.cleanups.get(), 1);
         d.client().await;
     });
@@ -1235,7 +1245,7 @@ fn fixing_gives_up_and_ignores_infrastructure_errors() {
         let mut c = d.client().await;
         c.create(d.fixing(2)).await;
         let wf = c.until_node("verify", NodeStatus::Failed).await;
-        assert!(node(&wf, "verify").error.as_ref().unwrap().contains("tras 2 correcciones"));
+        assert!(said(node(&wf, "verify").error.as_ref().unwrap()).contains("tras 2 correcciones"));
         assert_eq!(d.fake.runs().len(), 2 + 3 + 2);
 
         d.fake.commands_error.set(true);
@@ -1244,7 +1254,7 @@ fn fixing_gives_up_and_ignores_infrastructure_errors() {
             let n = node(wf, "verify");
             n.attempt == 2 && n.status == NodeStatus::Failed
         });
-        assert!(node(&wf.await, "verify").error.as_ref().unwrap().contains("tiempo máximo"));
+        assert!(said(node(&wf.await, "verify").error.as_ref().unwrap()).contains("tiempo máximo"));
         assert_eq!(d.fake.runs().last().unwrap(), "wf1-verify-2", "sin agente de corrección");
     });
 }
@@ -1261,7 +1271,7 @@ fn cancelling_a_fix_stops_the_loop() {
         sleep(Duration::from_millis(100)).await;
         assert!(d.fake.runs().last().unwrap().ends_with("-f1"), "no repite la comprobación");
         let wf = c.job().await;
-        assert_eq!(node(&wf, "verify").error.as_deref(), Some("detenido por ti"));
+        assert_eq!(node(&wf, "verify").error, Some(Problem::Stopped.into()));
         assert_eq!(d.fake.commits.get(), 1, "no guarda la corrección a medias");
         d.fake.commands_fail.set(0);
         c.call(retry("verify")).await.unwrap();
@@ -1323,7 +1333,7 @@ fn hung_git_can_be_cancelled_and_expires() {
         c.until("segundo intento", |wf| node(wf, "plan").attempt == 2).await;
         sleep(GIT_LIMIT).await;
         let wf = c.until_node("plan", NodeStatus::Failed).await;
-        assert!(node(&wf, "plan").error.as_ref().unwrap().contains("sin respuesta"));
+        assert!(said(node(&wf, "plan").error.as_ref().unwrap()).contains("sin respuesta"));
 
         c.call(retry("plan")).await.unwrap();
         c.until_node("plan", NodeStatus::Running).await;
@@ -1353,7 +1363,7 @@ fn event_flood_is_bounded() {
         sleep(Duration::from_millis(500)).await;
         let Ok(Reply::State { events, .. }) = c.call(Command::Subscribe).await else { panic!() };
         assert!(events.iter().any(|e| e.kind == EventKind::Spawn));
-        assert!(events.iter().any(|e| e.message.contains("demasiadas llamadas")));
+        assert!(events.iter().any(|e| e.notice == Notice::ToolsSkipped));
     });
 }
 
@@ -1387,7 +1397,7 @@ fn backends_are_checked_once_and_github_does_not_block() {
         c.send(2, Command::Backends).await;
         for _ in 0..2 {
             let Ok(Reply::Backends { backends }) = c.reply().await.1 else { panic!() };
-            assert_eq!(backends[0].problem.as_deref(), Some("sin sesión"));
+            assert_eq!(backends[0].problem, Some(Failure::other("sin sesión")));
         }
         c.call(Command::Backends).await.unwrap();
         assert_eq!(d.fake.backend_checks.get(), 1);
@@ -1424,7 +1434,7 @@ fn unreadable_state_does_not_prevent_startup() {
             panic!()
         };
         assert_eq!(jobs.iter().map(|w| w.id.0).collect::<Vec<_>>(), [2]);
-        assert!(events.iter().any(|e| e.message.contains("J-01 no se pudo leer")));
+        assert!(events.iter().any(|e| told(e).contains("J-01 no se pudo leer")));
         let Ok(Reply::Created { job }) = c.call(Command::Create { spec: d.spec() }).await else {
             panic!()
         };
@@ -1450,7 +1460,7 @@ fn discard_waits_for_the_dying_and_forgets_everything() {
         sleep(Duration::from_millis(50)).await;
         assert!(d.fake.removed.borrow().is_empty(), "el agente aún no ha muerto");
         let wf = b.job().await;
-        assert_eq!(node(&wf, "work").error.as_deref(), Some("detenido por ti"));
+        assert_eq!(node(&wf, "work").error, Some(Problem::Stopped.into()));
         for command in [retry("work"), answer("work", "x"), Command::Cancel { job: WF }] {
             assert!(b.call(command).await.is_err(), "ya no admite órdenes");
         }
@@ -1512,7 +1522,7 @@ fn discard_without_repository_says_what_is_left() {
         assert!(jobs.is_empty());
         let last = events.last().unwrap();
         assert_eq!(last.kind, EventKind::Fault);
-        assert!(last.message.contains("stardust/wf-1/gate"), "{}", last.message);
+        assert!(told(last).contains("stardust/wf-1/gate"), "{}", told(last));
     });
 }
 
@@ -1556,9 +1566,9 @@ fn say(session: SessionId, text: &str) -> Command {
     Command::Say { session, text: text.into() }
 }
 
-fn problem(entries: &[Entry]) -> &str {
-    let Some(Entry::Problem { text }) = entries.last() else { panic!("{entries:?}") };
-    text
+fn problem(entries: &[Entry]) -> String {
+    let Some(Entry::Problem { failure }) = entries.last() else { panic!("{entries:?}") };
+    said(failure)
 }
 
 #[tokio::test]

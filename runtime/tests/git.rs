@@ -14,6 +14,11 @@ use stardust_core::DiffStat;
 use stardust_runtime::git::Repo;
 use tempfile::TempDir;
 
+fn said(error: anyhow::Error) -> String {
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    stardust_runtime::problem::explain(&error)
+}
+
 struct Fixture {
     dir: TempDir,
     root: PathBuf,
@@ -142,7 +147,7 @@ async fn merges_parents_or_fails_cleanly() {
     assert_eq!(fs::read_to_string(wt.path.join("b.txt")).unwrap(), "de b\n");
     assert_eq!(git(&f.root, &["rev-parse", "sd/ab"]), wt.base);
 
-    let error = repo.prepare(&f.path("ac"), "sd/ac", &[a, clash]).await.unwrap_err().to_string();
+    let error = said(repo.prepare(&f.path("ac"), "sd/ac", &[a, clash]).await.unwrap_err());
     assert!(error.contains("conflicto") && error.contains("a.txt"), "{error}");
     assert!(!f.path("ac").exists());
     assert_eq!(git(&f.root, &["branch", "--list", "sd/ac"]), "");
@@ -178,8 +183,7 @@ async fn never_overwrites_user_changes() {
     let commit = f.node("n", std::slice::from_ref(&base), "nuevo.txt", "agente\n").await;
     let repo = f.open().await;
     let refused = async |why: &str| {
-        let error =
-            repo.merge_into_base("main", &commit, "x", &base).await.unwrap_err().to_string();
+        let error = said(repo.merge_into_base("main", &commit, "x", &base).await.unwrap_err());
         assert!(error.contains(why), "{error}");
         assert_eq!(f.head(), base);
     };
@@ -212,8 +216,9 @@ async fn conflicting_merge_changes_nothing() {
     fs::write(f.root.join("a.txt"), "usuario\n").unwrap();
     git(&f.root, &["commit", "-q", "-am", "usuario"]);
     let head = f.head();
-    let error = f.open().await.merge_into_base("main", &commit, "x", &base).await.unwrap_err();
-    assert!(error.to_string().contains("a.txt"), "{error}");
+    let error =
+        said(f.open().await.merge_into_base("main", &commit, "x", &base).await.unwrap_err());
+    assert!(error.contains("a.txt"), "{error}");
     assert_eq!(f.head(), head);
     assert_eq!(git(&f.root, &["status", "--porcelain"]), "");
     assert!(!f.root.join(".git/MERGE_HEAD").exists());
@@ -321,7 +326,7 @@ async fn nested_repositories_are_rejected() {
     let repo = f.open().await;
     let wt = repo.prepare(&f.path("n"), "sd/n", &[base]).await.unwrap();
     nest(&wt.path.join("dep"));
-    let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+    let error = said(repo.commit(&wt, "x").await.unwrap_err());
     assert!(error.contains("dep"), "{error}");
 
     let gitlink = format!("160000,{},sub", f.head());
@@ -334,7 +339,7 @@ async fn nested_repositories_are_rejected() {
     nest(&wt.path.join("sub"));
     fs::write(wt.path.join(".gitmodules"), "[submodule \"sub\"]\npath=sub\nurl=x\nignore=none\n")
         .unwrap();
-    assert!(repo.commit(&wt, "x").await.unwrap_err().to_string().contains("sub"));
+    assert!(said(repo.commit(&wt, "x").await.unwrap_err()).contains("sub"));
     assert!(!mark.exists());
 }
 
@@ -410,7 +415,7 @@ async fn hidden_repositories_never_run_filters() {
         fs::write(nested.join("z"), "z").unwrap();
         fs::write(nested.join(".git/info/attributes"), "* filter=x\n").unwrap();
         fs::rename(nested.join(".git"), nested.join(dot_git)).unwrap();
-        let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+        let error = said(repo.commit(&wt, "x").await.unwrap_err());
         assert!(error.contains("anidado"), "{error}");
         assert_eq!(git(&f.root, &["rev-parse", "sd/n"]), f.head());
         let wt = repo.reuse(&f.path("n"), "sd/n2", &f.head()).await.unwrap();
@@ -428,7 +433,7 @@ async fn special_and_huge_files_are_refused_quickly() {
     let wt = repo.prepare(&f.path("n"), "sd/n", &[f.head()]).await.unwrap();
     let fifo = wt.path.join(".gitignore");
     assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+    let error = said(repo.commit(&wt, "x").await.unwrap_err());
     assert!(error.contains("tubería"), "{error}");
     fs::remove_file(&fifo).unwrap();
 
@@ -436,13 +441,13 @@ async fn special_and_huge_files_are_refused_quickly() {
         fs::File::create(wt.path.join(name)).unwrap().set_len(mib << 20).unwrap();
     };
     sparse("enorme", 1024);
-    let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+    let error = said(repo.commit(&wt, "x").await.unwrap_err());
     assert!(error.contains("100 MiB"), "{error}");
     fs::remove_file(wt.path.join("enorme")).unwrap();
     for i in 0..4 {
         sparse(&format!("grande{i}"), 90);
     }
-    let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+    let error = said(repo.commit(&wt, "x").await.unwrap_err());
     assert!(error.contains("300 MiB"), "{error}");
     fs::write(wt.path.join(".gitignore"), "grande*\n").unwrap();
     assert_eq!(repo.commit(&wt, "x").await.unwrap().diff.files, 1);
@@ -488,8 +493,8 @@ async fn never_restores_commits_the_user_withdrew() {
     git(&f.root, &["reset", "-q", "--hard", "HEAD~1"]);
     let head = f.head();
     let repo = f.open().await;
-    let error = repo.merge_into_base("main", &commit, "x", &withdrawn).await.unwrap_err();
-    assert!(error.to_string().contains("retirados"), "{error}");
+    let error = said(repo.merge_into_base("main", &commit, "x", &withdrawn).await.unwrap_err());
+    assert!(error.contains("retirados"), "{error}");
     git(&f.root, &["commit", "-q", "--allow-empty", "-m", "nuevo"]);
     let new = f.head();
     assert!(repo.merge_into_base("main", &commit, "x", &new).await.is_err());
@@ -507,8 +512,8 @@ async fn branches_of_others_are_kept() {
     let mine = git(&f.root, &["rev-parse", "sd/n"]);
     let repo = f.open().await;
     let path = f.path("n");
-    let error = repo.prepare(&path, "sd/n", std::slice::from_ref(&base)).await.unwrap_err();
-    assert!(error.to_string().contains("no es de este Stardust"), "{error}");
+    let error = said(repo.prepare(&path, "sd/n", std::slice::from_ref(&base)).await.unwrap_err());
+    assert!(error.contains("no es de este Stardust"), "{error}");
     assert!(repo.remove(&path, "sd/n").await.is_err());
     assert!(repo.reuse(&path, "sd/n", &base).await.is_err());
     assert_eq!(git(&f.root, &["rev-parse", "sd/n"]), mine);
@@ -691,13 +696,13 @@ async fn ignored_folders_may_contain_repositories() {
     let wt = repo.prepare(&f.path("m"), "sd/m", &[f.head()]).await.unwrap();
     nest(wt.path.join("otras/lib"));
     fs::write(wt.path.join(".gitignore"), "otras/\n").unwrap();
-    let error = repo.commit(&wt, "x").await.unwrap_err().to_string();
+    let error = said(repo.commit(&wt, "x").await.unwrap_err());
     assert!(error.contains("otras/lib") && error.contains(".gitignore de la rama base"), "{error}");
 
     let wt = repo.prepare(&f.path("k"), "sd/k", &[f.head()]).await.unwrap();
     nest(wt.path.join("web/deps/lib"));
     fs::write(wt.path.join("web/.gitignore"), "").unwrap();
-    assert!(repo.commit(&wt, "x").await.unwrap_err().to_string().contains("anidado"));
+    assert!(said(repo.commit(&wt, "x").await.unwrap_err()).contains("anidado"));
     assert!(!mark.exists());
 }
 

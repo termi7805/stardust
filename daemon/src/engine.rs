@@ -10,18 +10,23 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use stardust_core::{
-    Backend as Tool, Capacity, DeliveryKind, Event, EventKind, Job, JobId, JobSpec, JobStatus,
-    Node, NodeId, NodeKind, NodeStatus, Project, ProjectId, StepStatus, Subject, ToolStep,
-    is_deceptive,
+    Action, Backend as Tool, Capacity, DeliveryKind, Event, EventKind, Failure, Job, JobId,
+    JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project, ProjectId,
+    SpecError, StepStatus, Subject, ToolStep, is_deceptive,
     protocol::{
         BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply, ServerMessage,
         System,
     },
     ready_nodes,
 };
-use stardust_runtime::{github::PullRequest, run::RunEvent};
+use stardust_runtime::{
+    github::PullRequest,
+    problem::{Because, explain, failure},
+    run::RunEvent,
+};
+use stardust_texts::t;
 use tokio::{
     sync::mpsc,
     task::{spawn_blocking, spawn_local},
@@ -37,7 +42,7 @@ use crate::{
     prompt,
     server::{Outbox, Responder, encode},
     store::{Record, Saved, Segment, Store},
-    text::{clip, visible_line},
+    text::{clip, map_text, visible_line},
 };
 
 pub use clones::CloneMsg;
@@ -75,7 +80,6 @@ const MAX_TOOL_EVENTS: u32 = 500;
 const MAX_QUESTIONS: usize = 10;
 const MAX_QUESTION_BYTES: usize = 1000;
 const MAX_ISSUE_BYTES: usize = 24 * 1024;
-const STOPPED: &str = "detenido por ti";
 pub const RECENT_EVENTS: usize = 200;
 const MAX_RAW_BYTES: usize = MAX_LINE_BYTES / 7;
 const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
@@ -96,7 +100,7 @@ pub enum Msg {
     Clone(CloneMsg),
     Session(SessionMsg),
     Worktree(WorktreeMsg),
-    Wiped { job: JobId, left: Vec<String> },
+    Wiped { job: JobId, left: Vec<Failure> },
 }
 
 struct Run {
@@ -221,8 +225,8 @@ impl<B: Backend> Engine<B> {
             tick_at: None,
         };
         for warning in warnings {
-            eprintln!("stardustd: {warning}");
-            engine.event(Subject::System, EventKind::Fault, &warning);
+            eprintln!("stardustd: {}", stardust_texts::failure(&warning));
+            engine.event(Subject::System, EventKind::Fault, Notice::Failed(warning));
         }
         let ids: Vec<_> = engine.records.keys().copied().collect();
         for id in ids {
@@ -279,7 +283,8 @@ impl<B: Backend> Engine<B> {
             match timeout_at(limit, rx.recv()).await {
                 Ok(Some(msg)) => self.handle(msg),
                 _ => {
-                    eprintln!("stardustd: quedan tareas sin terminar tras {SHUTDOWN_LIMIT:?}");
+                    let secs = SHUTDOWN_LIMIT.as_secs();
+                    eprintln!("stardustd: {}", t!(daemon.unfinished, secs = secs));
                     break;
                 }
             }
@@ -321,9 +326,9 @@ impl<B: Backend> Engine<B> {
         match msg {
             Msg::Request { respond, command } => self.request(respond, command),
             Msg::Checked { respond, mut spec, result } => {
-                let created = result.map_err(|e| format!("{e:#}")).and_then(|repo| {
+                let created = result.map_err(failure).and_then(|repo| {
                     spec.repo = repo;
-                    self.create(spec).map_err(|e| format!("{e:#}"))
+                    self.create(spec).map_err(failure)
                 });
                 respond.send(created.map(|job| Reply::Created { job }));
             }
@@ -332,14 +337,14 @@ impl<B: Backend> Engine<B> {
             Msg::Finished { key, attempt, result } => self.finished(key, attempt, result),
             Msg::Delivered { key, respond, result } => self.delivered(key, respond, result),
             Msg::Backends { result } => {
-                let result = result.map_err(|e| format!("{e:#}"));
+                let result = result.map_err(failure);
                 for respond in self.backends_waiting.drain(..) {
                     respond.send(result.clone().map(|backends| Reply::Backends { backends }));
                 }
                 self.backends = result.ok().map(|b| (Instant::now(), b));
             }
             Msg::Models { backend, result } => {
-                let result = result.map_err(|e| format!("{e:#}"));
+                let result = result.map_err(failure);
                 for respond in self.models_waiting.remove(&backend).unwrap_or_default() {
                     respond.send(result.clone().map(|models| Reply::Models { models }));
                 }
@@ -353,13 +358,13 @@ impl<B: Backend> Engine<B> {
             Msg::Clone(msg) => self.clone_msg(msg),
             Msg::Session(msg) => self.session_msg(msg),
             Msg::Worktree(msg) => self.worktree_msg(msg),
-            Msg::Wiped { job, left } => self.discarded(job, &left),
+            Msg::Wiped { job, left } => self.discarded(job, left),
         }
     }
 
     fn request(&mut self, respond: Responder, command: Command) {
         if self.stopping {
-            return respond.send(Err("el daemon se está apagando".into()));
+            return respond.send(Err(Problem::ShuttingDown.into()));
         }
         let done = match command {
             Command::Subscribe => {
@@ -409,7 +414,7 @@ impl<B: Backend> Engine<B> {
                 self.archive_session(session, archived)
             }
             Command::ReadConversation { session } => {
-                let reply = self.conversation(session).map_err(|e| format!("{e:#}"));
+                let reply = self.conversation(session).map_err(failure);
                 return respond.send(reply);
             }
             Command::CancelClone { dest } => self.cancel_clone(&dest),
@@ -427,8 +432,8 @@ impl<B: Backend> Engine<B> {
             Command::SetRunning { running } => {
                 if self.running != running {
                     self.running = running;
-                    let text = if running { "ejecución reanudada" } else { "ejecución en pausa" };
-                    self.event(Subject::System, EventKind::System, text);
+                    let notice = if running { Notice::Running } else { Notice::Paused };
+                    self.event(Subject::System, EventKind::System, notice);
                     self.urgent = true;
                 }
                 Ok(())
@@ -438,19 +443,18 @@ impl<B: Backend> Engine<B> {
                 Ok(())
             }
         };
-        respond.send(done.map(|()| Reply::Done).map_err(|e| format!("{e:#}")));
+        respond.send(done.map(|()| Reply::Done).map_err(failure));
     }
 
     fn check(&self, respond: Responder, spec: JobSpec) {
         if let Err(e) = check_limits(&spec) {
-            return respond.send(Err(format!("{e:#}")));
+            return respond.send(Err(failure(e)));
         }
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let target = Target { repo: spec.repo.clone(), base: spec.base_branch.clone() };
-            let result = guard(limited(READ_LIMIT, "abrir el repositorio", async move {
-                let repo =
-                    target.repo.canonicalize().context("no se puede abrir el repositorio")?;
+            let result = guard(limited(READ_LIMIT, Action::OpenRepository, async move {
+                let repo = target.repo.canonicalize().because(Problem::CannotOpenRepository)?;
                 backend.head(&Target { repo: repo.clone(), ..target }).await?;
                 Ok(repo)
             }));
@@ -472,7 +476,7 @@ impl<B: Backend> Engine<B> {
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let work = async move { Ok(backend.backends().await) };
-            let result = guard(limited(READ_LIMIT, "comprobar las herramientas", work)).await;
+            let result = guard(limited(READ_LIMIT, Action::CheckTools, work)).await;
             let _ = tx.send(Msg::Backends { result }).await;
         });
     }
@@ -491,7 +495,7 @@ impl<B: Backend> Engine<B> {
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let work = async move { backend.models(tool).await };
-            let result = guard(limited(MODELS_LIMIT, "leer los modelos", work)).await;
+            let result = guard(limited(MODELS_LIMIT, Action::ReadModels, work)).await;
             let _ = tx.send(Msg::Models { backend: tool, result }).await;
         });
     }
@@ -501,12 +505,12 @@ impl<B: Backend> Engine<B> {
         spawn_local(async move {
             let work = async {
                 if !repo.is_absolute() {
-                    bail!("la ruta del repositorio debe ser absoluta");
+                    bail!(Problem::Spec(SpecError::RelativeRepo));
                 }
-                let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
+                let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
                 backend.read_issue(&repo, number).await
             };
-            let issue = limited(READ_LIMIT, "leer la issue", work).await;
+            let issue = limited(READ_LIMIT, Action::ReadIssue, work).await;
             respond.send(
                 issue
                     .map(|i| Reply::Issue {
@@ -514,7 +518,7 @@ impl<B: Backend> Engine<B> {
                         body: clip(&i.body, MAX_ISSUE_BYTES),
                         url: clip(&i.url, 500),
                     })
-                    .map_err(|e| format!("{e:#}")),
+                    .map_err(failure),
             );
         });
     }
@@ -522,7 +526,7 @@ impl<B: Backend> Engine<B> {
     fn create(&mut self, spec: JobSpec) -> Result<JobId> {
         let active = |r: &&Record| r.job.status() != JobStatus::Completed;
         if self.records.values().filter(active).count() >= MAX_ACTIVE_JOBS {
-            bail!("hay demasiados jobs sin terminar");
+            bail!(Problem::TooManyJobs);
         }
         while self.worktrees(JobId(self.next_job)).exists() {
             self.next_job += 1;
@@ -540,14 +544,14 @@ impl<B: Backend> Engine<B> {
             discarding: false,
         };
         self.records.insert(id, record);
-        self.event(id, EventKind::Spawn, &format!("job creado: {name}"));
+        self.event(id, EventKind::Spawn, Notice::JobCreated { name });
         self.touch(id);
         Ok(id)
     }
 
     fn approve(&mut self, respond: Responder, id: JobId, node: NodeId, seen: &str) {
         match self.try_approve(id, &node, seen) {
-            Err(e) => respond.send(Err(format!("{e:#}"))),
+            Err(e) => respond.send(Err(failure(e))),
             Ok(None) => respond.send(Ok(Reply::Done)),
             Ok(Some(shipment)) => {
                 self.delivering.insert(id);
@@ -567,10 +571,10 @@ impl<B: Backend> Engine<B> {
         let wf = &mut record.job;
         let gate = wf.node(node)?;
         if gate.status != NodeStatus::Checkpoint {
-            bail!("{node} no está esperando aprobación");
+            bail!(Problem::NotWaiting { node: node.clone() });
         }
         if gate.commit.as_deref() != Some(seen) {
-            bail!("el contenido de {node} ha cambiado desde que lo revisaste; vuelve a revisarlo");
+            bail!(Problem::ContentChanged { node: node.clone() });
         }
         if wf.delivers_on_approve(node) {
             let (title, body) = match wf.spec.delivery {
@@ -582,7 +586,7 @@ impl<B: Backend> Engine<B> {
             return Ok(Some(Shipment {
                 target: target(wf),
                 kind: wf.spec.delivery,
-                base: record.base.clone().context("el job no tiene commit de partida")?,
+                base: record.base.clone().because(Problem::NoStartCommit)?,
                 commit: seen.to_owned(),
                 branch: delivery::branch(id, &wf.spec.name),
                 title,
@@ -590,7 +594,7 @@ impl<B: Backend> Engine<B> {
             }));
         }
         wf.approve(node, now_ms())?;
-        self.event((id, node), EventKind::Gate, "aprobado");
+        self.event((id, node), EventKind::Gate, Notice::Approved);
         self.touch(id);
         Ok(None)
     }
@@ -603,22 +607,24 @@ impl<B: Backend> Engine<B> {
             let what = clip(&visible_line(&what), 500);
             wf.delivered = Some(what.clone());
             Ok(match wf.spec.delivery {
-                DeliveryKind::Merge => format!("fusionado en {}: {what}", wf.spec.base_branch),
-                DeliveryKind::PullRequest => format!("pull request abierto: {what}"),
+                DeliveryKind::Merge => {
+                    Notice::Merged { base: wf.spec.base_branch.clone(), commit: what }
+                }
+                DeliveryKind::PullRequest => Notice::PullRequest { url: what },
             })
         });
         match result {
-            Ok(text) => {
-                self.event((id, &node), EventKind::Merged, &text);
+            Ok(notice) => {
+                self.event((id, &node), EventKind::Merged, notice);
                 self.touch(id);
                 self.clean_up(id);
                 respond.send(Ok(Reply::Done));
             }
             Err(e) => {
-                let text = clip(&format!("no se pudo entregar: {e:#}"), MAX_TEXT_BYTES);
-                self.event((id, &node), EventKind::Fault, &text);
+                let error = clipped(&failure(e).under(Problem::NotDelivered));
+                self.event((id, &node), EventKind::Fault, Notice::Failed(error.clone()));
                 self.touch(id);
-                respond.send(Err(text));
+                respond.send(Err(error));
             }
         }
     }
@@ -627,14 +633,14 @@ impl<B: Backend> Engine<B> {
         check_text(&reason)?;
         self.ensure_free(id)?;
         self.record(id)?.job.reject(&node, reason.clone(), now_ms())?;
-        self.event((id, &node), EventKind::Gate, &format!("rechazado: {reason}"));
+        self.event((id, &node), EventKind::Gate, Notice::Rejected { reason });
         self.touch(id);
         Ok(())
     }
 
     fn retry(&mut self, id: JobId, node: NodeId) -> Result<()> {
         self.requeue(id, &node)?;
-        self.event((id, &node), EventKind::Retry, "de nuevo en cola");
+        self.event((id, &node), EventKind::Retry, Notice::Requeued);
         Ok(())
     }
 
@@ -642,7 +648,7 @@ impl<B: Backend> Engine<B> {
         check_text(&text)?;
         let n = self.record(id)?.job.node(&node)?;
         if n.status != NodeStatus::Failed || n.questions.is_empty() {
-            bail!("{node} no tiene preguntas pendientes");
+            bail!(Problem::NoQuestions { node });
         }
         let questions = n.questions.clone();
         self.requeue(id, &node)?;
@@ -653,7 +659,7 @@ impl<B: Backend> Engine<B> {
         let directives = &mut record.job.node_mut(&node)?.directives;
         directives.push(format!("Respuesta a tus preguntas: {text}"));
         keep_last(directives, MAX_DIRECTIVES);
-        self.event((id, &node), EventKind::Directive, &format!("respuesta: {text}"));
+        self.event((id, &node), EventKind::Directive, Notice::Answered { text });
         Ok(())
     }
 
@@ -665,8 +671,10 @@ impl<B: Backend> Engine<B> {
             .nodes
             .iter()
             .filter(|n| n.spec.kind == NodeKind::Gate && n.status == NodeStatus::Failed)
-            .filter(|n| n.commit.is_some())
-            .filter_map(|n| Some((n.spec.id.clone(), n.error.clone()?)))
+            .filter_map(|n| match &n.error.as_ref()?.0[..] {
+                [Problem::Rejected { reason }, ..] => Some((n.spec.id.clone(), reason.clone())),
+                _ => None,
+            })
             .collect();
         let affected = record.job.retry(node)?;
         let target = record.job.node_mut(node)?;
@@ -699,7 +707,7 @@ impl<B: Backend> Engine<B> {
             wf.start(node, now_ms())?;
         }
         if !self.stop_nodes(id)? {
-            bail!("no hay nada en marcha en {id}");
+            bail!(Problem::NothingRunning { job: id });
         }
         Ok(())
     }
@@ -713,8 +721,8 @@ impl<B: Backend> Engine<B> {
             .map(|n| (n.spec.id.clone(), n.attempt))
             .collect();
         for (node, attempt) in &running {
-            self.record(id)?.job.fail(node, *attempt, STOPPED.into(), now_ms())?;
-            self.event((id, node), EventKind::Cancelled, STOPPED);
+            self.record(id)?.job.fail(node, *attempt, Problem::Stopped.into(), now_ms())?;
+            self.event((id, node), EventKind::Cancelled, Notice::Stopped);
             if let Some(run) = self.runs.get(&(id, node.clone())) {
                 run.cancel.cancel();
             }
@@ -728,7 +736,7 @@ impl<B: Backend> Engine<B> {
             return waiting.push(respond);
         }
         if let Err(e) = self.ensure_free(id).and_then(|()| self.stop_nodes(id)) {
-            return respond.send(Err(format!("{e:#}")));
+            return respond.send(Err(failure(e)));
         }
         self.records.get_mut(&id).expect("stop_nodes lo ha encontrado").discarding = true;
         self.discarding.insert(id, vec![respond]);
@@ -755,23 +763,23 @@ impl<B: Backend> Engine<B> {
                 left.extend(spawn_blocking(files).await?);
                 Ok(left)
             };
-            let left = guard(work).await.unwrap_or_else(|e| vec![format!("{e:#}")]);
+            let left = guard(work).await.unwrap_or_else(|e| vec![failure(e)]);
             let _ = tx.send(Msg::Wiped { job: id, left }).await;
         });
     }
 
-    fn discarded(&mut self, id: JobId, left: &[String]) {
+    fn discarded(&mut self, id: JobId, left: Vec<Failure>) {
         let Some(record) = self.records.remove(&id) else { return };
         self.changed.remove(&id);
         self.unsaved.remove(&id);
         self.unsaved_discards.push(id);
         let name = clip(&visible_line(&record.job.spec.name), 100);
         if left.is_empty() {
-            self.event(Subject::System, EventKind::System, &format!("{id} descartado: {name}"));
+            self.event(Subject::System, EventKind::System, Notice::JobDiscarded { job: id, name });
         } else {
-            let text = format!("{id} descartado, pero queda sin borrar: {}", left.join("; "));
-            eprintln!("stardustd: {text}");
-            self.event(Subject::System, EventKind::Fault, &text);
+            let notice = Notice::JobLeftovers { job: id, left };
+            eprintln!("stardustd: {}", stardust_texts::notice(&notice));
+            self.event(Subject::System, EventKind::Fault, notice);
         }
         self.forget_job_worktree(id);
         self.broadcast(|| ServerMessage::Discarded { job: id });
@@ -785,17 +793,17 @@ impl<B: Backend> Engine<B> {
         check_text(&text)?;
         let wf = &mut self.record(id)?.job;
         if wf.nodes.iter().map(|n| n.directives.len()).sum::<usize>() >= MAX_JOB_DIRECTIVES {
-            bail!("el job ya tiene demasiadas instrucciones");
+            bail!(Problem::TooManyDirectives);
         }
         let target = wf.node_mut(&node)?;
         if !matches!(target.spec.kind, NodeKind::Agent { .. }) {
-            bail!("{node} no es un agente");
+            bail!(Problem::NotAnAgent { node });
         }
         if target.directives.len() >= MAX_DIRECTIVES {
-            bail!("{node} ya tiene {MAX_DIRECTIVES} instrucciones");
+            bail!(Problem::NodeDirectives { node, max: MAX_DIRECTIVES as u32 });
         }
         target.directives.push(text.clone());
-        self.event((id, &node), EventKind::Directive, &text);
+        self.event((id, &node), EventKind::Directive, Notice::Directive { text });
         self.touch(id);
         Ok(())
     }
@@ -808,7 +816,7 @@ impl<B: Backend> Engine<B> {
         });
         let (attempt, total, segments) = match found {
             Ok(found) => found,
-            Err(e) => return respond.send(Err(format!("{e:#}"))),
+            Err(e) => return respond.send(Err(failure(e))),
         };
         let segments = segments.unwrap_or_else(|| {
             let path = self.logs().join(format!("{}.log", run_name(id, &node, attempt)));
@@ -820,7 +828,7 @@ impl<B: Backend> Engine<B> {
             respond.send(
                 lines
                     .map(|lines| Reply::Log { start, total, lines: fit_lines(lines) })
-                    .map_err(|e| format!("{e:#}")),
+                    .map_err(failure),
             );
         });
     }
@@ -833,13 +841,12 @@ impl<B: Backend> Engine<B> {
             } else {
                 r.node_bases.get(&node).cloned()
             };
-            let (base, commit) =
-                base.zip(n.commit.clone()).context("el nodo aún no tiene resultado")?;
+            let (base, commit) = base.zip(n.commit.clone()).because(Problem::NoResult)?;
             Ok((target(&r.job), base, commit))
         });
         let (target, base, commit) = match range {
             Ok(range) => range,
-            Err(e) => return respond.send(Err(format!("{e:#}"))),
+            Err(e) => return respond.send(Err(failure(e))),
         };
         self.send_diff(respond, target, base, commit);
     }
@@ -848,7 +855,7 @@ impl<B: Backend> Engine<B> {
         let backend = self.backend.clone();
         spawn_local(async move {
             let diff = backend.diff(&target, &base, &commit, MAX_RAW_BYTES);
-            let diff = limited(READ_LIMIT, "leer el diff", diff).await;
+            let diff = limited(READ_LIMIT, Action::ReadDiff, diff).await;
             respond.send(
                 diff.map(|(text, cut)| {
                     let end = text.floor_char_boundary(MAX_RAW_BYTES);
@@ -858,7 +865,7 @@ impl<B: Backend> Engine<B> {
                         truncated: cut || end < text.len(),
                     }
                 })
-                .map_err(|e| format!("{e:#}")),
+                .map_err(failure),
             );
         });
     }
@@ -928,7 +935,7 @@ impl<B: Backend> Engine<B> {
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let head = async move { backend.head(&target).await };
-            let result = guard(limited(READ_LIMIT, "leer la rama base", head)).await;
+            let result = guard(limited(READ_LIMIT, Action::ReadBaseBranch, head)).await;
             let _ = tx.send(Msg::Pinned { job: id, result }).await;
         });
     }
@@ -940,7 +947,7 @@ impl<B: Backend> Engine<B> {
         match result {
             Ok(head) => record.base = Some(head),
             Err(e) => {
-                let error = clip(&format!("{e:#}"), MAX_TEXT_BYTES);
+                let error = clipped(&failure(e));
                 let ready: Vec<_> =
                     wf.nodes.iter().map(|n| n.spec.id.clone()).filter(|n| wf.is_ready(n)).collect();
                 for node in ready {
@@ -949,7 +956,7 @@ impl<B: Backend> Engine<B> {
                         let _ = wf.fail(&node, attempt, error.clone(), now);
                     }
                 }
-                self.event(id, EventKind::Fault, &error);
+                self.event(id, EventKind::Fault, Notice::Failed(error));
             }
         }
         self.touch(id);
@@ -972,20 +979,16 @@ impl<B: Backend> Engine<B> {
                     may_ask: *may_ask,
                     read_only: prompt::is_read_only(n),
                 },
-                format!(
-                    "iniciado con {} {}",
-                    engine.backend.label(),
-                    engine.model.as_deref().unwrap_or("(modelo predeterminado)")
-                ),
+                Notice::Started { engine: Some(engine.clone()), attempt },
             ),
             NodeKind::Command { run, fix } => (
                 Work::Command {
                     run: run.clone(),
                     fix: fix.clone().map(|fix| (fix, prompt::fix(wf, n, run))),
                 },
-                "iniciado".to_owned(),
+                Notice::Started { engine: None, attempt },
             ),
-            NodeKind::Gate => (Work::Gate, "preparando la revisión".to_owned()),
+            NodeKind::Gate => (Work::Gate, Notice::PreparingReview { attempt }),
         };
         let is_gate = matches!(work, Work::Gate);
         let base = record.base.clone().expect("la base se fija antes de lanzar");
@@ -1009,7 +1012,7 @@ impl<B: Backend> Engine<B> {
             git_limit: self.config.git_limit,
             path: path.clone(),
         };
-        self.event((*id, node), EventKind::Started, &format!("{what} ({attempt})"));
+        self.event((*id, node), EventKind::Started, what);
         self.touch(*id);
 
         let cancel = CancellationToken::new();
@@ -1037,11 +1040,11 @@ impl<B: Backend> Engine<B> {
         if let Some((tokens, cost_usd)) = batch.usage {
             (node.tokens, node.cost_usd) = (tokens, cost_usd);
         }
-        let mut messages = vec![];
+        let mut notices = vec![];
         for step in batch.steps {
             match step {
                 RunEvent::StepStarted { id, tool, detail } => {
-                    messages.push(format!("{tool}: {detail}"));
+                    notices.push(Notice::Tool { tool: tool.clone(), detail: detail.clone() });
                     if node.steps.len() >= MAX_STEPS {
                         node.steps.remove(0);
                     }
@@ -1063,17 +1066,17 @@ impl<B: Backend> Engine<B> {
             }
         }
         if batch.omitted {
-            messages.push("demasiadas llamadas seguidas: algunas no se muestran".into());
+            notices.push(Notice::ToolsSkipped);
         }
-        for message in messages {
+        for notice in notices {
             let Some(run) = self.runs.get_mut(key) else { break };
             run.tool_events += 1;
-            let message = match run.tool_events.cmp(&MAX_TOOL_EVENTS) {
-                Ordering::Less => &message,
-                Ordering::Equal => "demasiadas llamadas: las siguientes solo salen en el nodo",
+            let notice = match run.tool_events.cmp(&MAX_TOOL_EVENTS) {
+                Ordering::Less => notice,
+                Ordering::Equal => Notice::ToolsHidden,
                 Ordering::Greater => break,
             };
-            self.event((key.0, &key.1), EventKind::Tool, message);
+            self.event((key.0, &key.1), EventKind::Tool, notice);
         }
         self.touch_softly(key.0);
     }
@@ -1100,15 +1103,12 @@ impl<B: Backend> Engine<B> {
                     .map(|q| clip(q, MAX_QUESTION_BYTES))
                     .collect();
                 if questions.is_empty() {
-                    Err(anyhow!("el agente se detuvo a preguntar, pero sin preguntas"))
+                    Err(anyhow!(Problem::NoQuestionsAsked))
                 } else {
-                    let more = match questions.len() {
-                        1 => String::new(),
-                        n => format!(" (y {} más)", n - 1),
-                    };
-                    let text = format!("necesita que decidas: {}{more}", clip(&questions[0], 300));
+                    let question = clip(&questions[0], 300);
+                    let notice = Notice::Asks { question, more: questions.len() as u32 - 1 };
                     let _ = wf.ask(&node, attempt, questions, now);
-                    Ok((EventKind::Gate, text))
+                    Ok((EventKind::Gate, notice))
                 }
             }
             Ok(Finish::Done { base, commit, diff, summary }) => {
@@ -1117,21 +1117,21 @@ impl<B: Backend> Engine<B> {
                 let review = wf.node(&node).is_ok_and(|n| n.status == NodeStatus::Checkpoint);
                 record.node_bases.insert(node.clone(), base);
                 Ok(if review {
-                    (EventKind::Gate, "esperando aprobación".to_owned())
+                    (EventKind::Gate, Notice::AwaitingApproval)
                 } else {
-                    (EventKind::Handoff, "terminado".to_owned())
+                    (EventKind::Handoff, Notice::Finished)
                 })
             }
             Err(e) => Err(e),
         };
-        let (kind, text) = result.unwrap_or_else(|e| {
-            let error = clip(&format!("{e:#}"), MAX_TEXT_BYTES);
+        let (kind, notice) = result.unwrap_or_else(|e| {
+            let error = clipped(&failure(e));
             if let Ok(record) = self.record(id) {
                 let _ = record.job.fail(&node, attempt, error.clone(), now);
             }
-            (EventKind::Fault, error)
+            (EventKind::Fault, Notice::Failed(error))
         });
-        self.event((id, &node), kind, &text);
+        self.event((id, &node), kind, notice);
         self.touch(id);
     }
 
@@ -1139,7 +1139,7 @@ impl<B: Backend> Engine<B> {
         let Ok(record) = self.record(id) else { return };
         let lost = record.job.recover(now_ms());
         for node in &lost {
-            self.event((id, node), EventKind::Fault, "interrumpido por el daemon");
+            self.event((id, node), EventKind::Fault, Notice::Failed(Problem::Interrupted.into()));
         }
         if !lost.is_empty() {
             self.touch(id);
@@ -1166,8 +1166,8 @@ impl<B: Backend> Engine<B> {
         spawn_local(async move {
             for (path, branch) in owned {
                 let work = backend.remove(&target, &path, &branch);
-                if let Err(e) = limited(limit, "eliminar el worktree", work).await {
-                    eprintln!("stardustd: {}: {e:#}", path.display());
+                if let Err(e) = limited(limit, Action::RemoveWorktree, work).await {
+                    eprintln!("stardustd: {}: {}", path.display(), explain(&e));
                 }
             }
             let _ = fs::remove_dir(root);
@@ -1183,15 +1183,15 @@ impl<B: Backend> Engine<B> {
     }
 
     fn record(&mut self, id: JobId) -> Result<&mut Record> {
-        self.records.get_mut(&id).ok_or_else(|| anyhow!("no existe {id}"))
+        self.records.get_mut(&id).ok_or_else(|| anyhow!(Problem::UnknownJob { job: id }))
     }
 
     fn ensure_free(&self, id: JobId) -> Result<()> {
         if self.discarding.contains_key(&id) {
-            bail!("{id} se está descartando");
+            bail!(Problem::Discarding { job: id });
         }
         if self.delivering.contains(&id) {
-            bail!("ya hay una entrega de {id} en curso");
+            bail!(Problem::DeliveryRunning { job: id });
         }
         Ok(())
     }
@@ -1221,13 +1221,13 @@ impl<B: Backend> Engine<B> {
         self.notify_at.get_or_insert_with(|| Instant::now() + NOTIFY_DELAY);
     }
 
-    fn event(&mut self, about: impl Into<Subject>, kind: EventKind, msg: &str) {
+    fn event(&mut self, about: impl Into<Subject>, kind: EventKind, notice: Notice) {
         let event = Event {
             seq: self.next_event,
             at: now_ms(),
             about: about.into(),
             kind,
-            message: clip(&visible_line(&clip(msg, 500)), 1000),
+            notice: map_text(&notice, &|s| clip(&visible_line(&clip(s, 500)), 1000)),
         };
         self.next_event += 1;
         self.broadcast(|| ServerMessage::Event { event: event.clone() });
@@ -1277,7 +1277,7 @@ impl<B: Backend> Engine<B> {
                 self.unsaved_events.clear();
             }
             Err(e) => {
-                eprintln!("stardustd: no se pudo guardar el estado: {e:#}");
+                eprintln!("stardustd: {}", t!(daemon.unsaved, error = explain(&e)));
                 self.save_at = Some(Instant::now() + TICK);
             }
         }
@@ -1302,7 +1302,7 @@ impl<B: Backend> Engine<B> {
                 worktrees.removed.clear();
             }
             Err(e) => {
-                eprintln!("stardustd: no se pudieron guardar las sesiones: {e:#}");
+                eprintln!("stardustd: {}", t!(daemon.unsaved_sessions, error = explain(&e)));
                 self.save_at = Some(Instant::now() + TICK);
             }
         }
@@ -1354,25 +1354,27 @@ async fn remove_branches<B: Backend>(
     target: &Target,
     owned: &[(PathBuf, String)],
     limit: Duration,
-) -> Vec<String> {
+) -> Vec<Failure> {
     let started = Instant::now();
     let (mut kept, mut cause) = (vec![], None);
     for (path, branch) in owned {
         let rest = limit.saturating_sub(started.elapsed());
         let work = backend.remove(target, path, branch);
-        if let Err(e) = limited(rest, "eliminar el worktree", work).await {
+        if let Err(e) = limited(rest, Action::RemoveWorktree, work).await {
             kept.push(branch.as_str());
             cause.get_or_insert(e);
         }
     }
-    let describe = |e| format!("ramas {} en {}: {e:#}", kept.join(", "), target.repo.display());
-    cause.map(describe).into_iter().collect()
+    let left = Problem::BranchesLeft { branches: kept.join(", "), path: (&target.repo).into() };
+    cause.map(|e| failure(e).under(left)).into_iter().collect()
 }
 
-fn remove_files(root: &Path, logs: &Path, prefix: &str) -> Vec<String> {
+fn remove_files(root: &Path, logs: &Path, prefix: &str) -> Vec<Failure> {
     let mut left = vec![];
     let mut check = |path: &Path, result: io::Result<()>| match result {
-        Err(e) if e.kind() != ErrorKind::NotFound => left.push(format!("{}: {e}", path.display())),
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            left.push(failure(e.into()).under(Problem::CannotDelete { path: path.into() }));
+        }
         _ => {}
     };
     check(root, fs::remove_dir_all(root));
@@ -1393,7 +1395,7 @@ async fn ship<B: Backend>(backend: &B, s: Shipment, git_limit: Duration) -> Resu
     match s.kind {
         DeliveryKind::Merge => {
             let merge = backend.merge(&s.target, &s.base, &s.commit, &s.title);
-            limited(git_limit, "fusionar", merge).await
+            limited(git_limit, Action::Merge, merge).await
         }
         DeliveryKind::PullRequest => {
             let request = PullRequest {
@@ -1405,7 +1407,7 @@ async fn ship<B: Backend>(backend: &B, s: Shipment, git_limit: Duration) -> Resu
                 body: &s.body,
             };
             let open = backend.open_pull_request(&s.target, request);
-            limited(GITHUB_LIMIT, "abrir el pull request", open).await
+            limited(GITHUB_LIMIT, Action::OpenPullRequest, open).await
         }
     }
 }
@@ -1465,7 +1467,9 @@ fn keep_last<T>(items: &mut Vec<T>, max: usize) {
 }
 
 async fn guard<T: 'static>(work: impl Future<Output = Result<T>> + 'static) -> Result<T> {
-    spawn_local(work).await.unwrap_or_else(|e| Err(anyhow!("fallo interno: {e}")))
+    spawn_local(work)
+        .await
+        .unwrap_or_else(|e| Err(anyhow!(Problem::Internal { detail: e.to_string() })))
 }
 
 fn target(wf: &Job) -> Target {
@@ -1480,9 +1484,13 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+fn clipped(error: &Failure) -> Failure {
+    map_text(error, &|s| clip(s, MAX_TEXT_BYTES))
+}
+
 fn check_text(text: &str) -> Result<()> {
     if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
-        bail!("el texto debe tener entre 1 y {MAX_TEXT_BYTES} bytes");
+        bail!(Problem::TextLength { max: MAX_TEXT_BYTES as u32 });
     }
     Ok(())
 }
@@ -1494,18 +1502,18 @@ fn check_limits(spec: &JobSpec) -> Result<()> {
             NodeKind::Agent { prompt, .. } => prompt,
             NodeKind::Command { run, .. } => {
                 if run.chars().any(is_deceptive) {
-                    bail!("la orden de {} contiene caracteres invisibles", node.id);
+                    bail!(Problem::HiddenCharacters { node: node.id.clone() });
                 }
                 run
             }
             NodeKind::Gate => continue,
         };
         if text.len() > MAX_PROMPT_BYTES {
-            bail!("el texto de {} supera {MAX_PROMPT_BYTES} bytes", node.id);
+            bail!(Problem::LongText { node: node.id.clone(), max: MAX_PROMPT_BYTES as u32 });
         }
     }
     if json_len(spec) > MAX_SPEC_BYTES {
-        bail!("el job supera {MAX_SPEC_BYTES} bytes");
+        bail!(Problem::LongJob { max: MAX_SPEC_BYTES as u32 });
     }
     Ok(())
 }
@@ -1525,7 +1533,7 @@ fn fit(wf: &Job) -> (Job, usize) {
         for n in &mut copy.nodes {
             n.summary = clip(&n.summary, 500);
             n.questions.iter_mut().for_each(|q| *q = clip(q, 200));
-            n.error = n.error.as_deref().map(|e| clip(e, 500));
+            n.error = n.error.as_ref().map(|e| map_text(e, &|s| clip(s, 500)));
         }
         len = json_len(&copy);
     }

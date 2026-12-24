@@ -52,7 +52,8 @@ done"#,
 
     script(&tools.codex.path, "echo ruido >&2; echo 'sin conexión' >&2; exit 1");
     let error = list_with(&tools, Backend::Codex).await.unwrap_err();
-    let error = format!("{error:#}");
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    let error = stardust_runtime::problem::explain(&error);
     assert!(error.contains("Codex") && error.contains("sin conexión"), "{error}");
     assert!(list_with(&tools, Backend::Claude).await.is_err());
 }

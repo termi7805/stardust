@@ -11,7 +11,7 @@ use crate::{
     client::Status,
     model::{Changes, Model},
     settings::{Language, Settings},
-    text::live,
+    text::{explain, live},
     theme::*,
 };
 
@@ -86,13 +86,13 @@ impl SettingsView {
         let model = self.model.read(cx);
         let known = model.online() && model.backends.is_some();
         let problem = model.problem(backend);
-        let login = problem.as_ref().is_some_and(|p| p.contains(" login ")) && known;
+        let login = problem.as_ref().is_some_and(|p| p.needs_sign_in()) && known;
         let detail = match &problem {
             _ if !known => t!(account.checking).to_owned(),
             None if backend == Backend::Opencode => t!(account.ready_with_key).to_owned(),
             None => t!(account.ready).to_owned(),
             Some(_) if accounts::tool(backend).is_some() && login => t!(account.signed_out).into(),
-            Some(problem) => problem.replace('`', ""),
+            Some(problem) => explain(problem).replace('`', ""),
         };
         let icon = if known && problem.is_none() {
             logo(backend, 18.)

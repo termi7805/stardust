@@ -4,13 +4,14 @@ use std::{
     process::Stdio,
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use stardust_core::{
-    AttentionKind, Backend, DeliveryKind, DiffStat, Engine, Engines, Event, EventKind, GithubRepo,
-    Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project, Subject, Workflow,
+    AttentionKind, Backend, DeliveryKind, DiffStat, Engine, Engines, Event, EventKind, Failure,
+    GithubRepo, Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project,
+    Subject, Workflow,
     protocol::{self, CloneStage, Command, Reply, Request, ServerMessage},
 };
-use stardust_runtime::{Tools, accounts};
+use stardust_runtime::{Tools, accounts, problem::explain};
 use stardust_texts::t;
 use stardustd::{
     own_uid, read_line,
@@ -35,7 +36,7 @@ fn main() {
         if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == ErrorKind::BrokenPipe) {
             return;
         }
-        eprintln!("stardust: {}", visible(&format!("{e:#}")));
+        eprintln!("stardust: {}", visible(&explain(&e)));
         std::process::exit(1);
     }
 }
@@ -266,7 +267,7 @@ fn clone_command(source: &str, args: &[&str]) -> Result<Command> {
         _ => bail!(t!(cli_clone.usage)),
     };
     ensure!(!folder.is_some_and(|f| f.starts_with('-')), t!(cli_clone.unknown_flag));
-    let repo = GithubRepo::parse(source).map_err(|e| anyhow!(e))?;
+    let repo = GithubRepo::parse(source)?;
     let dest = std::path::absolute(folder.unwrap_or(&repo.name))?;
     let name = name.unwrap_or(&repo.name).to_owned();
     Ok(Command::CloneProject { name, source: source.into(), dest })
@@ -315,7 +316,7 @@ async fn clone(command: Command) -> Result<()> {
     if show {
         eprint!("\r\x1b[K");
     }
-    match result.map_err(|e| anyhow!(e))? {
+    match result? {
         Reply::ProjectCreated { project } => {
             let folder = visible_line(&dest.display().to_string());
             print_line(&t!(cli_clone.done, project = project, folder = folder))
@@ -330,7 +331,7 @@ async fn backends() -> Result<()> {
         bail!(t!(cli.unexpected_reply))
     };
     let line = |b: &protocol::BackendInfo| {
-        let state = b.problem.as_deref().map_or(t!(cli.ready).into(), visible_line);
+        let state = b.problem.as_ref().map_or(t!(cli.ready).into(), failure_line);
         format!("{:<12} {state}\n", b.backend.label())
     };
     print(&backends.iter().map(line).collect::<String>())
@@ -387,7 +388,7 @@ impl Client {
         self.writer.write_all(&line).await?;
         loop {
             if let ServerMessage::Reply { result, .. } = self.receive().await? {
-                return result.map_err(|e| anyhow!(e));
+                return Ok(result?);
             }
         }
     }
@@ -462,7 +463,8 @@ fn attention(jobs: &[Job]) -> String {
                 out += &format!("      stardust approve {id} {node}\n");
             }
             AttentionKind::Repair => {
-                let error = wf.node(node).ok().and_then(|n| n.error.as_deref()).unwrap_or("");
+                let error = wf.node(node).ok().and_then(|n| n.error.as_ref());
+                let error = error.map(stardust_texts::failure).unwrap_or_default();
                 let error = visible_line(error.lines().next().unwrap_or(""));
                 out += &format!("  {id} {:<7}   {name}\n", t!(cli_list.repair));
                 out += &format!("      {node}: {error}\n");
@@ -528,9 +530,13 @@ fn describe(n: &Node) -> String {
         line += &t!(cli_list.usage, tokens = n.tokens, cost = n.cost_usd);
     }
     if let Some(e) = &n.error {
-        line += &format!(" · {}", visible_line(e));
+        line += &format!(" · {}", failure_line(e));
     }
     line.trim_end().to_owned() + "\n"
+}
+
+fn failure_line(failure: &Failure) -> String {
+    visible_line(&stardust_texts::failure(failure))
 }
 
 fn show_event(e: &Event) -> String {
@@ -545,7 +551,7 @@ fn show_event(e: &Event) -> String {
         "{:>6} {about:<6} {node:<14} {}: {}\n",
         e.seq,
         event_label(e.kind),
-        visible_line(&e.message)
+        visible_line(&stardust_texts::notice(&e.notice))
     )
 }
 
@@ -708,6 +714,7 @@ mod tests {
     use stardust_texts::{Lang, set_lang};
 
     use super::*;
+    use stardust_core::Notice;
 
     #[test]
     fn arguments() {
@@ -795,7 +802,7 @@ mod tests {
         let node = node_id("contexto").unwrap();
         let (idle, mut broken, mut asking) = (job(1, "Uno"), job(2, "Dos"), job(3, "Tres"));
         let attempt = broken.start(&node, 1).unwrap();
-        broken.fail(&node, attempt, "tiempo\nmás".into(), 2).unwrap();
+        broken.fail(&node, attempt, Failure::other("tiempo\nmás"), 2).unwrap();
         let attempt = asking.start(&node, 3).unwrap();
         asking.ask(&node, attempt, vec!["¿A\x1b o B?".into()], 4).unwrap();
         let text = attention(&[idle, broken, asking]);
@@ -830,7 +837,7 @@ mod tests {
             at: 0,
             about: Subject::System,
             kind: stardust_core::EventKind::Tool,
-            message: "a\x1b]0;x\x07\n     2 falso".into(),
+            notice: Notice::Text { text: "a\x1b]0;x\x07\n     2 falso".into() },
         };
         let shown = show_event(&event);
         assert!(!shown.contains(['\x1b', '\x07']) && shown.lines().count() == 1, "{shown:?}");

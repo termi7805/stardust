@@ -4,8 +4,11 @@ use std::{
     sync::Arc,
 };
 
-use stardust_core::is_deceptive;
+use stardust_core::{Failure, Notice, is_deceptive};
 use stardust_texts::t;
+
+pub const LINE_CHARS: usize = 400;
+pub const BLOCK_CHARS: usize = 8000;
 
 #[derive(Clone)]
 pub struct Live(Arc<dyn Fn() -> String + Send + Sync>);
@@ -13,6 +16,12 @@ pub struct Live(Arc<dyn Fn() -> String + Send + Sync>);
 impl Live {
     pub fn new(text: impl Fn() -> String + Send + Sync + 'static) -> Self {
         Self(Arc::new(text))
+    }
+}
+
+impl From<Failure> for Live {
+    fn from(failure: Failure) -> Self {
+        Self::new(move || clean(&stardust_texts::failure(&failure), LINE_CHARS))
     }
 }
 
@@ -54,6 +63,14 @@ macro_rules! live {
     };
 }
 pub(crate) use live;
+
+pub fn explain(failure: &Failure) -> String {
+    clean_block(&stardust_texts::failure(failure), BLOCK_CHARS)
+}
+
+pub fn told(notice: &Notice) -> String {
+    clean(&stardust_texts::notice(notice), LINE_CHARS)
+}
 
 pub fn first_line(s: &str) -> String {
     s.lines().next().unwrap_or_default().to_owned()

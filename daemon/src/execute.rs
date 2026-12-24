@@ -1,8 +1,12 @@
 use std::{collections::HashSet, future::Future, path::PathBuf, rc::Rc, time::Duration};
 
-use anyhow::{Context, Result, anyhow, bail};
-use stardust_core::{DiffStat, FixLoop, StepStatus};
-use stardust_runtime::run::{Job, Limits, Outcome, RunEvent, RunRequest};
+use anyhow::{Result, anyhow, bail};
+use stardust_core::{Action, DiffStat, FixLoop, Problem, StepStatus};
+use stardust_runtime::{
+    problem::Because,
+    run::{Job, Limits, Outcome, RunEvent, RunRequest},
+};
+use stardust_texts::t;
 use tokio::{
     sync::mpsc,
     time::{Instant, sleep, sleep_until, timeout},
@@ -71,14 +75,14 @@ pub async fn execute<B: Backend>(
     let Task { target, path, branch, parents, base, git_limit, .. } = &task;
     let git = |action| Git { action, limit: *git_limit, cancel: &cancel };
     if let Some(stale) = &task.stale {
-        git("retirar el worktree anterior").run(backend.remove(target, stale, branch)).await?;
+        git(Action::RetireWorktree).run(backend.remove(target, stale, branch)).await?;
     }
-    let git_prepare = git("preparar el worktree");
+    let git_prepare = git(Action::PrepareWorktree);
     let worktree = if task.reuse {
         git_prepare
             .run(backend.reuse(target, path, branch, &parents[0]))
             .await
-            .context("no se pudo reutilizar el worktree; reintenta desde la primera fase")?
+            .because(Problem::CannotReuse)?
     } else {
         git_prepare.run(backend.prepare(target, path, branch, parents)).await?
     };
@@ -89,7 +93,7 @@ pub async fn execute<B: Backend>(
         Work::Gate => {
             let commit = worktree.base;
             let stat = backend.diff_stat(target, base, &commit);
-            let diff = git("comparar los commits").run(stat).await?;
+            let diff = git(Action::CompareCommits).run(stat).await?;
             return Ok(Finish::Done { base: base.clone(), commit, diff, summary: String::new() });
         }
         Work::Agent { prompt, engine, may_ask, read_only } => {
@@ -98,26 +102,28 @@ pub async fn execute<B: Backend>(
             match runner.run("", None, job).await?.0 {
                 Outcome::Done(summary) => (summary, *read_only),
                 Outcome::Asks(questions) if *may_ask => return Ok(Finish::Asks(questions)),
-                Outcome::Asks(_) => bail!("el agente hizo preguntas en una fase que no lo admite"),
-                Outcome::Failed { code, tail } => bail!("terminó con código {code}\n{tail}"),
+                Outcome::Asks(_) => bail!(Problem::UnexpectedQuestions),
+                Outcome::Failed { code, tail } => {
+                    bail!(Problem::CommandEnded { code: Some(code), fixes: 0, tail })
+                }
             }
         }
         Work::Command { run, fix } => (runner.command(run, fix.as_ref()).await?, false),
     };
     if cancel.is_cancelled() {
-        bail!("cancelado");
+        bail!(Problem::Cancelled);
     }
     if read_only {
         let base = worktree.base;
         return Ok(Finish::Done { commit: base.clone(), base, diff: DiffStat::default(), summary });
     }
     let done =
-        git("guardar los cambios").run(backend.commit(target, &worktree, &task.message)).await?;
+        git(Action::SaveChanges).run(backend.commit(target, &worktree, &task.message)).await?;
     Ok(Finish::Done { base: worktree.base, commit: done.commit, diff: done.diff, summary })
 }
 
 struct Git<'a> {
-    action: &'static str,
+    action: Action,
     limit: Duration,
     cancel: &'a CancellationToken,
 }
@@ -130,18 +136,18 @@ impl Git<'_> {
         };
         let result = tokio::select! {
             result = limited(self.limit, self.action, work) => result,
-            () = expired => Err(anyhow!("cancelado")),
+            () = expired => Err(anyhow!(Problem::Cancelled)),
         };
-        if self.cancel.is_cancelled() { Err(anyhow!("cancelado")) } else { result }
+        if self.cancel.is_cancelled() { Err(anyhow!(Problem::Cancelled)) } else { result }
     }
 }
 
 pub async fn limited<T>(
     limit: Duration,
-    action: &str,
+    action: Action,
     work: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    let late = |_| Err(anyhow!("no se pudo {action}: sin respuesta tras {} s", limit.as_secs()));
+    let late = |_| Err(anyhow!(Problem::NoAnswer { action, secs: limit.as_secs() }));
     timeout(limit, work).await.unwrap_or_else(late)
 }
 
@@ -160,7 +166,7 @@ impl<B: Backend> Runner<'_, B> {
         job: Job,
     ) -> Result<(Outcome, Segment)> {
         if self.cancel.is_cancelled() {
-            bail!("cancelado");
+            bail!(Problem::Cancelled);
         }
         let name = format!("{}{suffix}", self.task.run_name);
         let log_path = self.task.logs.join(format!("{name}.log"));
@@ -187,7 +193,7 @@ impl<B: Backend> Runner<'_, B> {
         let mut fixes: Vec<String> = vec![];
         loop {
             let round = fixes.len() + 1;
-            let title = fix.map(|_| format!("{}, intento {round}", self.task.name));
+            let title = fix.map(|_| t!(attempt.title, name = self.task.name, round = round));
             let step = format!("intento-{round}");
             if let Some(title) = &title {
                 self.reporter.start(&step, title, run).await;
@@ -201,16 +207,14 @@ impl<B: Backend> Runner<'_, B> {
                     return Ok(command_summary(&fixes, &tail));
                 }
                 Outcome::Failed { code, tail } => (code, tail),
-                Outcome::Asks(_) => bail!("resultado inesperado de una orden"),
+                Outcome::Asks(_) => bail!(Problem::UnexpectedQuestions),
             };
             self.reporter.end(&step, StepStatus::Failed).await;
             let Some((spec, prompt)) = fix.filter(|_| fixes.len() < usize::from(max)) else {
-                let after =
-                    if max > 0 { format!(" tras {max} correcciones") } else { String::new() };
-                bail!("la orden terminó con código {code}{after}\n{tail}");
+                bail!(Problem::CommandEnded { code: Some(code), fixes: max.into(), tail });
             };
 
-            let title = format!("Corrección {round}");
+            let title = t!(attempt.fix, round = round);
             let step = format!("correccion-{round}");
             self.reporter.start(&step, &title, spec.engine.backend.label()).await;
             let output = self.output(&log, &tail).await;
@@ -222,9 +226,9 @@ impl<B: Backend> Runner<'_, B> {
             let (outcome, _) = self
                 .run(&format!("-f{round}"), Some(title), job)
                 .await
-                .with_context(|| format!("la corrección {round} no terminó"))?;
+                .because(Problem::FixFailed { round: round as u32 })?;
             let Outcome::Done(summary) = outcome else {
-                bail!("la corrección {round} terminó sin resultado")
+                bail!(Problem::FixEmpty { round: round as u32 })
             };
             self.reporter.end(&step, StepStatus::Ok).await;
             fixes.push(clip(&summary, MAX_FIX_SUMMARY_BYTES));

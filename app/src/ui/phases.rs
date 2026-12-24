@@ -5,7 +5,7 @@ use stardust_texts::t;
 use super::widgets::*;
 use crate::{
     model::stopped,
-    text::{self, first_line},
+    text::{self, explain, first_line},
     theme::*,
 };
 
@@ -59,7 +59,7 @@ pub fn phase(ix: usize, node: &Node, selected: bool) -> Stateful<Div> {
 
 pub fn activity(node: &Node) -> String {
     if let (NodeStatus::Failed, Some(error)) = (node.status, &node.error) {
-        return first_line(error);
+        return first_line(&explain(error));
     }
     if let Some(step) = node.steps.last() {
         return format!("{} · {}", step.tool, step.detail);

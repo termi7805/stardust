@@ -1,6 +1,8 @@
 mod delivery;
 mod github;
 mod job;
+mod notice;
+mod problem;
 mod project;
 pub mod protocol;
 mod schedule;
@@ -15,8 +17,10 @@ pub use delivery::{Delivery, DeliveryKind, DeliveryState};
 pub use github::GithubRepo;
 pub use job::{
     Attention, AttentionKind, DiffStat, Event, EventKind, Job, JobId, JobStatus, Node, NodeStatus,
-    StepStatus, Subject, ToolStep, TransitionError,
+    StepStatus, Subject, ToolStep, TransitionError, Verb,
 };
+pub use notice::Notice;
+pub use problem::{Action, Failure, PathText, Problem};
 pub use project::{Place, Project, ProjectDefaults, ProjectId};
 pub use schedule::{Capacity, ready_nodes};
 pub use session::{

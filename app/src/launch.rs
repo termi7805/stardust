@@ -43,6 +43,7 @@ impl Launcher {
             memfd_create("stardustd-stderr", MemfdFlags::CLOEXEC).map_err(|e| cannot(e.into()))?,
         );
         let child = detached(&path)
+            .env("STARDUST_LANG", lang().code())
             .stdout(Stdio::null())
             .stderr(errors.try_clone().map_err(cannot)?)
             .spawn()

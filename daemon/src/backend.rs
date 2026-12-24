@@ -6,9 +6,9 @@ use std::{
     rc::Rc,
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use stardust_core::{
-    DeliveryState, DiffStat, GithubRepo,
+    DeliveryState, DiffStat, GithubRepo, Problem,
     protocol::{BackendInfo, Branch, CloneStage, ModelInfo},
 };
 use stardust_runtime::{
@@ -16,6 +16,7 @@ use stardust_runtime::{
     git::{Committed, Repo, Worktree},
     github::{self, Issue, PullRequest},
     models,
+    problem::Because,
     run::{self, Outcome, RunEvent, RunRequest},
     session::{self, Input, SessionEvent, SessionRequest},
 };
@@ -145,10 +146,10 @@ impl Backend for RealBackend {
     }
 
     fn current_branch(&self, repo: &Path) -> Result<String> {
-        let git_dir = git_dir(repo).context("no es un repositorio de git")?;
+        let git_dir = git_dir(repo).because(Problem::NotGit)?;
         let head = fs::read_to_string(git_dir.join("HEAD"))?;
         let branch = head.trim().strip_prefix("ref: refs/heads/");
-        Ok(branch.context("el repositorio no tiene una rama activa")?.to_owned())
+        Ok(branch.because(Problem::NoActiveBranch)?.to_owned())
     }
 
     async fn head(&self, target: &Target) -> Result<String> {

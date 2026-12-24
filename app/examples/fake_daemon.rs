@@ -14,9 +14,9 @@ use std::{
 };
 
 use stardust_core::{
-    Backend, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines, Event, EventKind, Job, JobId,
-    JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus, Role, StepStatus, ToolStep, Workflow,
-    WorkflowOrigin,
+    Backend, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines, Event, EventKind, Failure, Job,
+    JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus, Notice, Problem, Role, StepStatus,
+    ToolStep, Workflow, WorkflowOrigin,
     protocol::{
         BackendInfo, Command, ModelInfo, Reply, Request, ServerMessage, System, VERSION,
         socket_path,
@@ -88,7 +88,7 @@ fn serve(mut stream: UnixStream, state: &Mutex<State>) -> io::Result<()> {
         }
         let mut state = state.lock().unwrap();
         let subscribe = matches!(command, Command::Subscribe);
-        let result = state.run(command);
+        let result = state.run(command).map_err(Failure::other);
         send(&mut stream, &ServerMessage::Reply { id, result })?;
         if subscribe {
             state.clients.push(stream.try_clone()?);
@@ -191,7 +191,7 @@ impl State {
                 let ix = position(&self.jobs, job)?;
                 let wf = &mut self.jobs[ix];
                 for node in wf.recover(now()) {
-                    wf.node_mut(&node).unwrap().error = Some("detenido por ti".into());
+                    wf.node_mut(&node).unwrap().error = Some(Problem::Stopped.into());
                 }
                 self.event(job.0, "implementar", EventKind::Cancelled, "detenido por ti");
                 changed = Some(ix);
@@ -222,8 +222,8 @@ impl State {
             Command::Backends => {
                 let info = |(backend, problem): (_, Option<&str>)| BackendInfo {
                     backend,
-                    problem: problem.map(Into::into),
-                    session_problem: problem.map(Into::into),
+                    problem: problem.map(Failure::other),
+                    session_problem: problem.map(Failure::other),
                 };
                 let backends = [
                     (Backend::Claude, None),
@@ -327,7 +327,7 @@ impl State {
             at: now(),
             about: (JobId(job), &id(node)).into(),
             kind,
-            message: message.into(),
+            notice: Notice::Text { text: message.into() },
         };
         self.events.push(event.clone());
         self.broadcast(&ServerMessage::Event { event });
@@ -401,8 +401,10 @@ impl State {
         pass(&mut stripe, "implementar", 11_800, 9_400, (2, 31, 9), "Un cerrojo por evento.");
         let attempt = stripe.start(&id("gate"), now() - 9_800).unwrap();
         stripe.node_mut(&id("gate")).unwrap().log_lines = 1_240;
-        let error = "la orden terminó con código 1 tras 3 correcciones: ERR_DEADLOCK_TIMEOUT\n\
-                     7 de 8 pruebas correctas\n  ✕ 50 entregas a la vez se procesan una sola vez";
+        let tail = "ERR_DEADLOCK_TIMEOUT\n\
+                     7 de 8 pruebas correctas\n  ✕ 50 entregas a la vez se procesan una sola vez"
+            .into();
+        let error = Problem::CommandEnded { code: Some(1), fixes: 3, tail };
         stripe.fail(&id("gate"), attempt, error.into(), now() - 540_000).unwrap();
         state.jobs.push(stripe);
 

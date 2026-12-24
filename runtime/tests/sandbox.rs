@@ -24,6 +24,11 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+fn said(error: anyhow::Error) -> String {
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    stardust_runtime::problem::explain(&error)
+}
+
 struct Fixture {
     _dir: TempDir,
     tools: Tools,
@@ -130,7 +135,7 @@ impl Fixture {
         };
         let (result, events) =
             tokio::join!(run_with(&self.tools, self.request.clone(), tx, cancel), collect);
-        (result.map_err(|e| format!("{e:#}")), events)
+        (result.map_err(said), events)
     }
 
     fn leftovers(&self) -> usize {
@@ -754,7 +759,9 @@ async fn every_engine_runs_in_the_sandbox() {
 async fn availability_explains_what_is_missing() {
     let f = Fixture::agent("").await;
     let problems = available_with(&f.tools).await;
-    let problem = |b| problems.iter().find(|i| i.backend == b).unwrap().problem.clone();
+    let problem = |b| {
+        problems.iter().find(|i| i.backend == b).unwrap().problem.clone().map(|p| said(p.into()))
+    };
     assert_eq!(problem(Backend::Claude), None);
     assert_eq!(problem(Backend::Codex).unwrap(), "Codex no está instalado");
     let agy = &f.tools.antigravity;
@@ -762,7 +769,7 @@ async fn availability_explains_what_is_missing() {
     assert!(problem(Backend::Antigravity).unwrap().contains("no está instalado"));
     let now = available_with(&f.tools).await;
     let agy = now.iter().find(|i| i.backend == Backend::Antigravity).unwrap();
-    let problem = agy.problem.as_ref().unwrap();
+    let problem = said(agy.problem.clone().unwrap().into());
     assert!(problem.contains("falta iniciar sesión") && problem.ends_with(" login agy`"));
 
     let opencode = &f.tools.opencode;

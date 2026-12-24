@@ -1,0 +1,438 @@
+use stardust_core::{
+    Action, Failure, NodeStatus, Notice, Problem, SpecError, TransitionError, Verb, WorktreeError,
+};
+
+use crate::t;
+
+pub fn failure(failure: &Failure) -> String {
+    failure.0.iter().map(problem).collect::<Vec<_>>().join(": ")
+}
+
+fn exit(code: Option<i32>) -> String {
+    match code {
+        Some(code @ 137) => t!(problem.exit_killed, code = code),
+        Some(code) => t!(problem.exit_code, code = code),
+        None => t!(problem.exit_gone).into(),
+    }
+}
+
+fn problem(problem: &Problem) -> String {
+    match problem {
+        Problem::Other { detail } => detail.clone(),
+        Problem::Spec(error) => spec(error),
+        Problem::Transition(error) => transition(error),
+        Problem::Worktree(error) => worktree(error),
+        Problem::StillWorking => t!(problem.still_working).into(),
+        Problem::CommandEnded { code, fixes: 0, tail } => {
+            t!(problem.command_ended, exit = exit(*code), tail = tail)
+        }
+        Problem::CommandEnded { code, fixes, tail } => {
+            t!(problem.command_ended_after, exit = exit(*code), fixes = fixes, tail = tail)
+        }
+        Problem::ToolEnded { tool, code, silent: false, tail } => {
+            t!(problem.tool_ended, tool = tool.label(), exit = exit(*code), tail = tail)
+        }
+        Problem::ToolEnded { tool, code, silent: true, tail } => {
+            t!(problem.tool_silent, tool = tool.label(), exit = exit(*code), tail = tail)
+        }
+        Problem::ToolFailed { tool, code, reason } => {
+            t!(problem.tool_failed, tool = tool.label(), exit = exit(*code), reason = reason)
+        }
+        Problem::ShuttingDown => t!(problem.shutting_down).into(),
+        Problem::NoReply => t!(problem.no_reply).into(),
+        Problem::BadRequest { detail } => t!(problem.bad_request, detail = detail),
+        Problem::Internal { detail } => t!(problem.internal, detail = detail),
+        Problem::NoAnswer { action, secs } => {
+            t!(problem.no_answer, action = doing(action), secs = secs)
+        }
+        Problem::CannotOpenRepository => t!(problem.cannot_open_repository).into(),
+        Problem::TooManyJobs => t!(problem.too_many_jobs).into(),
+        Problem::UnknownJob { job } => t!(problem.unknown_job, job = job),
+        Problem::Discarding { job } => t!(problem.discarding, job = job),
+        Problem::DeliveryRunning { job } => t!(problem.delivery_running, job = job),
+        Problem::NotWaiting { node } => t!(problem.not_waiting, node = node),
+        Problem::ContentChanged { node } => t!(problem.content_changed, node = node),
+        Problem::NoStartCommit => t!(problem.no_start_commit).into(),
+        Problem::NoQuestions { node } => t!(problem.no_questions, node = node),
+        Problem::NothingRunning { job } => t!(problem.nothing_running, job = job),
+        Problem::TooManyDirectives => t!(problem.too_many_directives).into(),
+        Problem::NotAnAgent { node } => t!(problem.not_an_agent, node = node),
+        Problem::NodeDirectives { node, max } => {
+            t!(problem.node_directives, node = node, max = max)
+        }
+        Problem::NoResult => t!(problem.no_result).into(),
+        Problem::NotDelivered => t!(problem.not_delivered).into(),
+        Problem::TextLength { max } => t!(problem.text_length, max = max),
+        Problem::MessageLength { max } => t!(problem.message_length, max = max),
+        Problem::HiddenCharacters { node } => t!(problem.hidden_characters, node = node),
+        Problem::LongText { node, max } => t!(problem.long_text, node = node, max = max),
+        Problem::LongJob { max } => t!(problem.long_job, max = max),
+        Problem::Stopped => t!(problem.stopped).into(),
+        Problem::Cancelled => t!(problem.cancelled).into(),
+        Problem::Interrupted => t!(problem.interrupted).into(),
+        Problem::NeedsDecision => t!(problem.needs_decision).into(),
+        Problem::Rejected { reason } => t!(problem.rejected, reason = reason),
+        Problem::TimedOut { secs } => t!(problem.timed_out, secs = secs),
+        Problem::UnexpectedQuestions => t!(problem.unexpected_questions).into(),
+        Problem::NoQuestionsAsked => t!(problem.no_questions_asked).into(),
+        Problem::QuestionFormat => t!(problem.question_format).into(),
+        Problem::QuestionCount { count, max } => {
+            t!(problem.question_count, count = count, max = max)
+        }
+        Problem::CannotReuse => t!(problem.cannot_reuse).into(),
+        Problem::FixFailed { round } => t!(problem.fix_failed, round = round),
+        Problem::FixEmpty { round } => t!(problem.fix_empty, round = round),
+        Problem::AlreadyCloning => t!(problem.already_cloning).into(),
+        Problem::TooManyClones => t!(problem.too_many_clones).into(),
+        Problem::NoClone => t!(problem.no_clone).into(),
+        Problem::ClonedUnusable { path } => t!(problem.cloned_unusable, path = path),
+        Problem::NotCloned { path } => t!(problem.not_cloned, path = path),
+        Problem::CloneCancelled => t!(problem.clone_cancelled).into(),
+        Problem::CloneSlow { minutes } => t!(problem.clone_slow, minutes = minutes),
+        Problem::CloneFailed { repo, detail } => {
+            t!(problem.clone_failed, repo = repo, detail = detail)
+        }
+        Problem::EmptyRepository { repo } => t!(problem.empty_repository, repo = repo),
+        Problem::BadDestination => t!(problem.bad_destination).into(),
+        Problem::TakenDestination { path } => t!(problem.taken_destination, path = path),
+        Problem::CannotUse { path } => t!(problem.cannot_use, path = path),
+        Problem::CannotWrite { path } => t!(problem.cannot_write, path = path),
+        Problem::CannotCreate { path } => t!(problem.cannot_create, path = path),
+        Problem::CannotRead { path } => t!(problem.cannot_read, path = path),
+        Problem::CannotDelete { path } => t!(problem.cannot_delete, path = path),
+        Problem::UnknownSshHost => t!(problem.unknown_ssh_host).into(),
+        Problem::SshRefused => t!(problem.ssh_refused).into(),
+        Problem::NoSshAccess { repo } => t!(problem.no_ssh_access, repo = repo),
+        Problem::NoAccess { repo, ssh } => t!(problem.no_access, repo = repo, ssh = ssh),
+        Problem::NoConnection => t!(problem.no_connection).into(),
+        Problem::DiskFull => t!(problem.disk_full).into(),
+        Problem::NotARepository => t!(problem.not_a_repository).into(),
+        Problem::AddressWithToken => t!(problem.address_with_token).into(),
+        Problem::OnlyGithub => t!(problem.only_github).into(),
+        Problem::ProjectName { max } => t!(problem.project_name, max = max),
+        Problem::SameProject { name } => t!(problem.same_project, name = name),
+        Problem::TooManyProjects => t!(problem.too_many_projects).into(),
+        Problem::BadDefaults => t!(problem.bad_defaults).into(),
+        Problem::UnknownProject { project } => t!(problem.unknown_project, project = project),
+        Problem::UnknownWorktree { worktree } => t!(problem.unknown_worktree, worktree = worktree),
+        Problem::UnknownSession { session } => t!(problem.unknown_session, session = session),
+        Problem::WorkBranch { branch } => t!(problem.work_branch, branch = branch),
+        Problem::NoSessions { tool } => t!(problem.no_sessions, tool = tool.label()),
+        Problem::TooManySessions => t!(problem.too_many_sessions).into(),
+        Problem::TooManyArchived => t!(problem.too_many_archived).into(),
+        Problem::Paused => t!(problem.paused).into(),
+        Problem::NoMemory { free, needed } => t!(problem.no_memory, free = free, needed = needed),
+        Problem::AgentClosing => t!(problem.agent_closing).into(),
+        Problem::AgentStarting => t!(problem.agent_starting).into(),
+        Problem::NotWorking => t!(problem.not_working).into(),
+        Problem::AgentClosed => t!(problem.agent_closed).into(),
+        Problem::StardustClosed => t!(problem.stardust_closed).into(),
+        Problem::CannotPrepareSession => t!(problem.cannot_prepare_session).into(),
+        Problem::CannotEmptySession => t!(problem.cannot_empty_session).into(),
+        Problem::NotSaved => t!(problem.not_saved).into(),
+        Problem::NotRetired { path } => t!(problem.not_retired, path = path),
+        Problem::BranchesLeft { branches, path } => {
+            t!(problem.branches_left, branches = branches, path = path)
+        }
+        Problem::StateSetAside { path, cause } => {
+            t!(problem.state_set_aside, path = path, cause = failure(cause))
+        }
+        Problem::UnreadableJob { job, path, cause } => {
+            t!(problem.unreadable_job, job = job, path = path, cause = failure(cause))
+        }
+        Problem::UnreadableWorktree { worktree } => {
+            t!(problem.unreadable_worktree, worktree = worktree)
+        }
+        Problem::UnreadableSession { session } => t!(problem.unreadable_session, session = session),
+        Problem::UnreadableProject => t!(problem.unreadable_project).into(),
+        Problem::NewerState { format } => t!(problem.newer_state, format = format),
+        Problem::CannotCopyState => t!(problem.cannot_copy_state).into(),
+        Problem::WrongId => t!(problem.wrong_id).into(),
+        Problem::BadPathText => t!(problem.bad_path_text).into(),
+        Problem::NoRuntimeDir => t!(problem.no_runtime_dir).into(),
+        Problem::NoDataDir => t!(problem.no_data_dir).into(),
+        Problem::MissingVariable { name } => t!(problem.missing_variable, name = name),
+        Problem::PositiveInteger { name } => t!(problem.positive_integer, name = name),
+        Problem::MissingPath { path } => t!(problem.missing_path, path = path),
+        Problem::NotADirectory { path } => t!(problem.not_a_directory, path = path),
+        Problem::ForeignOwner { path } => t!(problem.foreign_owner, path = path),
+        Problem::OpenToOthers { path } => t!(problem.open_to_others, path = path),
+        Problem::MustBePrivate { path } => t!(problem.must_be_private, path = path),
+        Problem::NotASocket { path } => t!(problem.not_a_socket, path = path),
+        Problem::AlreadyRunning => t!(problem.already_running).into(),
+        Problem::NoAccount => t!(problem.no_account).into(),
+        Problem::SignedOut { tool, command } => {
+            t!(problem.signed_out, tool = tool.label(), command = command)
+        }
+        Problem::OpencodeSignedOut => t!(problem.opencode_signed_out).into(),
+        Problem::OpencodeKeys => t!(problem.opencode_keys).into(),
+        Problem::SessionExpired { tool } => t!(problem.session_expired, tool = tool.label()),
+        Problem::CannotPrepareAccount => t!(problem.cannot_prepare_account).into(),
+        Problem::AccountAltered { path } => t!(problem.account_altered, path = path),
+        Problem::CannotReadKey => t!(problem.cannot_read_key).into(),
+        Problem::CannotSaveKey => t!(problem.cannot_save_key).into(),
+        Problem::CannotRemoveKey => t!(problem.cannot_remove_key).into(),
+        Problem::OwnKey { tool } => t!(problem.own_key, tool = tool.label()),
+        Problem::BadKey => t!(problem.bad_key).into(),
+        Problem::NotInstalled { tool } => t!(problem.not_installed, tool = tool.label()),
+        Problem::OpencodeNeedsKey => t!(problem.opencode_needs_key).into(),
+        Problem::DamagedAccount { path } => t!(problem.damaged_account, path = path),
+        Problem::BadOpencodeAccount => t!(problem.bad_opencode_account).into(),
+        Problem::ModelNeedsProvider => t!(problem.model_needs_provider).into(),
+        Problem::SeveralProviders => t!(problem.several_providers).into(),
+        Problem::NoProviderKey { provider } => t!(problem.no_provider_key, provider = provider),
+        Problem::UnknownModel { tool } => t!(problem.unknown_model, tool = tool.label()),
+        Problem::UsageLimit { tool } => t!(problem.usage_limit, tool = tool.label()),
+        Problem::NoReplyInTime { tool } => t!(problem.no_reply_in_time, tool = tool.label()),
+        Problem::TooMuchOutput => t!(problem.too_much_output).into(),
+        Problem::NoModels { tool } => t!(problem.no_models, tool = tool.label()),
+        Problem::NoModelList => t!(problem.no_model_list).into(),
+        Problem::UnreadableModels { tool } => t!(problem.unreadable_models, tool = tool.label()),
+        Problem::CheckTimedOut => t!(problem.check_timed_out).into(),
+        Problem::NotAnIssue { number } => t!(problem.not_an_issue, number = number),
+        Problem::NotAPullRequest => t!(problem.not_a_pull_request).into(),
+        Problem::UnexpectedGithub => t!(problem.unexpected_github).into(),
+        Problem::SameBranch => t!(problem.same_branch).into(),
+        Problem::NoTitle => t!(problem.no_title).into(),
+        Problem::NoGithubBranch { branch } => t!(problem.no_github_branch, branch = branch),
+        Problem::BehindGithub { branch } => t!(problem.behind_github, branch = branch),
+        Problem::NotFromBase => t!(problem.not_from_base).into(),
+        Problem::GithubBranchTaken { branch } => t!(problem.github_branch_taken, branch = branch),
+        Problem::NoOrigin => t!(problem.no_origin).into(),
+        Problem::OriginNotGithub => t!(problem.origin_not_github).into(),
+        Problem::GithubSilent => t!(problem.github_silent).into(),
+        Problem::NoGithubCli => t!(problem.no_github_cli).into(),
+        Problem::GithubRefused { detail } => t!(problem.github_refused, detail = detail),
+        Problem::Git { action, detail } => {
+            t!(problem.git, action = doing(action), detail = detail)
+        }
+        Problem::NoGit => t!(problem.no_git).into(),
+        Problem::GitSlow => t!(problem.git_slow).into(),
+        Problem::GitOutput => t!(problem.git_output).into(),
+        Problem::NotGit => t!(problem.not_git).into(),
+        Problem::NoActiveBranch => t!(problem.no_active_branch).into(),
+        Problem::TooManyNested => t!(problem.too_many_nested).into(),
+        Problem::SquashMismatch => t!(problem.squash_mismatch).into(),
+        Problem::BadRef { name } => t!(problem.bad_ref, name = name),
+        Problem::BadWorktreePath { path } => t!(problem.bad_worktree_path, path = path),
+        Problem::SharedObjects => t!(problem.shared_objects).into(),
+        Problem::ForeignBranch { branch } => t!(problem.foreign_branch, branch = branch),
+        Problem::NoBranch { branch } => t!(problem.no_branch, branch = branch),
+        Problem::NodeIsBase => t!(problem.node_is_base).into(),
+        Problem::BranchInUse { branch, path } => {
+            t!(problem.branch_in_use, branch = branch, path = path)
+        }
+        Problem::NoWorktree => t!(problem.no_worktree).into(),
+        Problem::IgnoredUnknown => t!(problem.ignored_unknown).into(),
+        Problem::NestedRepository { path } => t!(problem.nested_repository, path = path),
+        Problem::SpecialFile { path } => t!(problem.special_file, path = path),
+        Problem::Submodule => t!(problem.submodule).into(),
+        Problem::CannotClean => t!(problem.cannot_clean).into(),
+        Problem::ForeignWorktree => t!(problem.foreign_worktree).into(),
+        Problem::BigFiles { file_mb, total_mb } => {
+            t!(problem.big_files, file_mb = file_mb, total_mb = total_mb)
+        }
+        Problem::BadTree => t!(problem.bad_tree).into(),
+        Problem::BaseRewritten { branch, commit } => {
+            t!(problem.base_rewritten, branch = branch, commit = commit)
+        }
+        Problem::BaseMoved { branch } => t!(problem.base_moved, branch = branch),
+        Problem::HoldsRepository { path } => t!(problem.holds_repository, path = path),
+        Problem::NotOurWorktree { path } => t!(problem.not_our_worktree, path = path),
+        Problem::RebaseRunning { branch } => t!(problem.rebase_running, branch = branch),
+        Problem::NoCheckout { branch } => t!(problem.no_checkout, branch = branch),
+        Problem::GitBusy { path, state } => {
+            t!(problem.git_busy, path = path, state = state)
+        }
+        Problem::DirtyCheckout { path, files } => {
+            t!(problem.dirty_checkout, path = path, files = files)
+        }
+        Problem::MergeConflict { commit, files } => {
+            t!(problem.merge_conflict, commit = commit, files = files)
+        }
+        Problem::FolderReplaced { path } => t!(problem.folder_replaced, path = path),
+        Problem::MissingProgram { program, package } => {
+            t!(problem.missing_program, program = program, package = package)
+        }
+        Problem::NoNetworks => t!(problem.no_networks).into(),
+        Problem::BadRunName { name } => t!(problem.bad_run_name, name = name),
+        Problem::SandboxFiles => t!(problem.sandbox_files).into(),
+        Problem::CannotOpenWorktree => t!(problem.cannot_open_worktree).into(),
+        Problem::BadGitFile => t!(problem.bad_git_file).into(),
+        Problem::HoldsHome => t!(problem.holds_home).into(),
+        Problem::HoldsRuntimeDir => t!(problem.holds_runtime_dir).into(),
+        Problem::SandboxFailed => t!(problem.sandbox_failed).into(),
+        Problem::SandboxDied => t!(problem.sandbox_died).into(),
+        Problem::CannotStop => t!(problem.cannot_stop).into(),
+        Problem::NoSystemctl => t!(problem.no_systemctl).into(),
+        Problem::StillAlive { unit } => t!(problem.still_alive, unit = unit),
+        Problem::OpencodeAccountOnly { provider } => {
+            t!(problem.opencode_account_only, provider = provider)
+        }
+    }
+}
+
+fn spec(error: &SpecError) -> String {
+    match error {
+        SpecError::BadNodeId(id) => t!(spec.bad_node_id, id = id.escape_debug()),
+        SpecError::BadName => t!(spec.bad_name).into(),
+        SpecError::BadBranch(branch) => t!(spec.bad_branch, branch = branch.escape_debug()),
+        SpecError::RelativeRepo => t!(spec.relative_repo).into(),
+        SpecError::NodeCount(count) => t!(spec.node_count, count = count),
+        SpecError::DuplicateNode(node) => t!(spec.duplicate_node, node = node),
+        SpecError::UnknownNode(node) => t!(spec.unknown_node, node = node),
+        SpecError::DuplicateEdge(from, to) => t!(spec.duplicate_edge, from = from, to = to),
+        SpecError::Cycle => t!(spec.cycle).into(),
+        SpecError::EmptyWork(node) => t!(spec.empty_work, node = node),
+        SpecError::TooManyFixes(node, max) => t!(spec.too_many_fixes, node = node, max = max),
+        SpecError::BadModel(model) => t!(spec.bad_model, model = model.escape_debug()),
+    }
+}
+
+fn status(status: NodeStatus) -> &'static str {
+    match status {
+        NodeStatus::Queued => t!(phase.queued),
+        NodeStatus::Running => t!(phase.running),
+        NodeStatus::Checkpoint => t!(phase.checkpoint),
+        NodeStatus::Verified => t!(phase.verified),
+        NodeStatus::Failed => t!(phase.failed),
+    }
+}
+
+fn transition(error: &TransitionError) -> String {
+    match error {
+        TransitionError::UnknownNode(node) => t!(transition.unknown_node, node = node),
+        TransitionError::Invalid { node, status: now, action } => match action {
+            Verb::Start => t!(transition.cannot_start, node = node, status = status(*now)),
+            Verb::Approve => t!(transition.cannot_approve, node = node, status = status(*now)),
+            Verb::Reject => t!(transition.cannot_reject, node = node, status = status(*now)),
+            Verb::Retry => t!(transition.cannot_retry, node = node, status = status(*now)),
+        },
+        TransitionError::StaleAttempt => t!(transition.stale_attempt).into(),
+        TransitionError::DownstreamRunning(node) => t!(transition.downstream_running, node = node),
+        TransitionError::AlreadyDelivered => t!(transition.already_delivered).into(),
+    }
+}
+
+fn worktree(error: &WorktreeError) -> String {
+    match error {
+        WorktreeError::Creating => t!(tree.creating),
+        WorktreeError::Busy => t!(tree.busy),
+        WorktreeError::Saving => t!(tree.saving),
+        WorktreeError::Delivering => t!(tree.delivering),
+        WorktreeError::Retiring => t!(tree.retiring),
+        WorktreeError::NoFolder => t!(tree.no_folder),
+        WorktreeError::NoChanges => t!(tree.no_changes),
+        WorktreeError::Changed => t!(tree.changed),
+        WorktreeError::Unsaved => t!(tree.unsaved),
+        WorktreeError::OfJob(job) => return t!(tree.of_job, job = job),
+    }
+    .into()
+}
+
+fn doing(action: &Action) -> String {
+    match action {
+        Action::OpenRepository => t!(action.open_repository),
+        Action::CheckTools => t!(action.check_tools),
+        Action::ReadModels => t!(action.read_models),
+        Action::ReadIssue => t!(action.read_issue),
+        Action::ReadBaseBranch => t!(action.read_base_branch),
+        Action::ReadBranches => t!(action.read_branches),
+        Action::ReadDiff => t!(action.read_diff),
+        Action::ReadCommit => t!(action.read_commit),
+        Action::ReadSettings => t!(action.read_settings),
+        Action::ReadOrigin => t!(action.read_origin),
+        Action::PrepareWorktree => t!(action.prepare_worktree),
+        Action::UpdateWorktree => t!(action.update_worktree),
+        Action::RemoveWorktree => t!(action.remove_worktree),
+        Action::RetireWorktree => t!(action.retire_worktree),
+        Action::CompareCommits => t!(action.compare_commits),
+        Action::SaveChanges => t!(action.save_changes),
+        Action::Merge => t!(action.merge),
+        Action::Squash => t!(action.squash),
+        Action::CreateCommit => t!(action.create_commit),
+        Action::CheckCheckout => t!(action.check_checkout),
+        Action::OpenPullRequest => t!(action.open_pull_request),
+        Action::PushBranch => t!(action.push_branch),
+        Action::AskGithub => t!(action.ask_github),
+        Action::UpdateBranch { branch } => return t!(action.update_branch, branch = branch),
+        Action::FindCommit { commit } => return t!(action.find_commit, commit = commit),
+        Action::UpdateCheckout { branch } => return t!(action.update_checkout, branch = branch),
+        Action::Run { command } => return t!(action.run, command = command),
+    }
+    .into()
+}
+
+pub fn notice(notice: &Notice) -> String {
+    match notice {
+        Notice::Started { engine: Some(engine), attempt } => {
+            let model = engine.model.as_deref().unwrap_or(t!(notice.default_model));
+            t!(notice.started, tool = engine.backend.label(), model = model, attempt = attempt)
+        }
+        Notice::Started { engine: None, attempt } => {
+            t!(notice.command_started, attempt = attempt)
+        }
+        Notice::PreparingReview { attempt } => t!(notice.preparing, attempt = attempt),
+        Notice::Asks { question, more: 0 } => t!(notice.asks, question = question),
+        Notice::Asks { question, more } => t!(notice.asks_more, question = question, more = more),
+        Notice::JobLeftovers { job, left } => {
+            let left = left.iter().map(failure).collect::<Vec<_>>().join("; ");
+            t!(notice.job_leftovers, job = job, left = left)
+        }
+        Notice::Failed(problem) => failure(problem),
+        Notice::JobCreated { name } => t!(notice.job_created, name = name),
+        Notice::JobDiscarded { job, name } => t!(notice.job_discarded, job = job, name = name),
+        Notice::Approved => t!(notice.approved).into(),
+        Notice::Rejected { reason } => t!(notice.rejected, reason = reason),
+        Notice::Answered { text } => t!(notice.answered, text = text),
+        Notice::Directive { text } => text.clone(),
+        Notice::Requeued => t!(notice.requeued).into(),
+        Notice::Tool { tool, detail } => t!(notice.tool, tool = tool, detail = detail),
+        Notice::ToolsSkipped => t!(notice.tools_skipped).into(),
+        Notice::ToolsHidden => t!(notice.tools_hidden).into(),
+        Notice::AwaitingApproval => t!(notice.awaiting_approval).into(),
+        Notice::Finished => t!(notice.finished).into(),
+        Notice::Stopped => t!(notice.stopped).into(),
+        Notice::Running => t!(notice.running).into(),
+        Notice::Paused => t!(notice.paused).into(),
+        Notice::Cloned { path } => t!(notice.cloned, path = path),
+        Notice::SessionOpened { title } => t!(notice.session_opened, title = title),
+        Notice::SessionArchived => t!(notice.session_archived).into(),
+        Notice::SessionRestored => t!(notice.session_restored).into(),
+        Notice::ConversationDeleted { title } => t!(notice.conversation_deleted, title = title),
+        Notice::TurnFailed => t!(notice.turn_failed).into(),
+        Notice::LimitReached => t!(notice.limit_reached).into(),
+        Notice::TurnStopped => t!(notice.turn_stopped).into(),
+        Notice::AgentReplaced => t!(notice.agent_replaced).into(),
+        Notice::Merged { base, commit } => t!(notice.merged, base = base, commit = commit),
+        Notice::PullRequest { url } => t!(notice.pull_request, url = url),
+        Notice::PullRequestMerged { url } => t!(notice.pull_request_merged, url = url),
+        Notice::PullRequestClosed { url } => t!(notice.pull_request_closed, url = url),
+        Notice::PullRequestReopened { url } => t!(notice.pull_request_reopened, url = url),
+        Notice::Retired => t!(notice.retired).into(),
+        Notice::RetiredKeepingBranch => t!(notice.retired_keeping_branch).into(),
+        Notice::Text { text } => text.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use stardust_core::Backend;
+
+    use super::*;
+    use crate::{Lang, set_lang};
+
+    #[test]
+    fn a_failure_reads_from_the_outside_in() {
+        let slow = Problem::NoAnswer { action: Action::OpenRepository, secs: 30 };
+        let error = Failure::from(slow).under(Problem::NotDelivered);
+        let limit = Failure::other("429").under(Problem::UsageLimit { tool: Backend::Codex });
+        set_lang(Lang::Es);
+        let text = "no se pudo entregar: no se pudo abrir el repositorio: sin respuesta tras 30 s";
+        assert_eq!(failure(&error), text);
+        assert_eq!(failure(&limit), "Codex ha llegado a su límite de uso: 429");
+        set_lang(Lang::En);
+        let text = "it could not be delivered: could not open the repository: no answer after 30 s";
+        assert_eq!(failure(&error), text);
+    }
+}

@@ -2,7 +2,7 @@ use std::{cell::RefCell, collections::HashSet, time::Duration};
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use stardust_core::Engine;
+use stardust_core::{Engine, Failure};
 
 use super::{MAX_ERROR, Provider, SessionEvent};
 use crate::{
@@ -79,7 +79,7 @@ impl Process {
             Some("init") => {
                 let id = event["conversation_id"].as_str().unwrap_or_default();
                 if let Some(old) = self.resume.take().filter(|old| old != id) {
-                    let error = Some(format!("conversation \"{old}\" not found"));
+                    let error = Some(Failure::other(format!("conversation \"{old}\" not found")));
                     return vec![SessionEvent::TurnEnded { cost_usd: 0., error }];
                 }
                 let model = event["init"]["model"].as_str();
@@ -93,7 +93,7 @@ impl Process {
                 let result = &event["result"];
                 let error = (result["status"] != "SUCCESS").then(|| {
                     let reason = result["error"].as_str().or(result["status"].as_str());
-                    text::truncate(text::clean(reason.unwrap_or("motivo desconocido")), MAX_ERROR)
+                    Failure::other(text::truncate(text::clean(reason.unwrap_or("?")), MAX_ERROR))
                 });
                 vec![SessionEvent::TurnEnded { cost_usd: 0., error }]
             }
@@ -157,7 +157,7 @@ mod tests {
 
     fn ended(events: &[SessionEvent]) -> Vec<Option<String>> {
         let error = |e: &SessionEvent| match e {
-            SessionEvent::TurnEnded { error, .. } => Some(error.clone()),
+            SessionEvent::TurnEnded { error, .. } => Some(error.as_ref().map(Failure::raw)),
             _ => None,
         };
         events.iter().filter_map(error).collect()

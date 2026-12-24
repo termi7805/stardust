@@ -6,8 +6,9 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use stardust_runtime::run::Limits;
+use anyhow::{Result, bail, ensure};
+use stardust_core::Problem;
+use stardust_runtime::{problem::Because, run::Limits};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -39,12 +40,10 @@ impl Config {
     }
 
     pub fn from_env() -> Result<Self> {
-        let runtime_dir = absolute_var("XDG_RUNTIME_DIR").context(
-            "XDG_RUNTIME_DIR no está definido o no es absoluto; no hay ruta alternativa segura",
-        )?;
+        let runtime_dir = absolute_var("XDG_RUNTIME_DIR").because(Problem::NoRuntimeDir)?;
         let data_home = absolute_var("XDG_DATA_HOME")
             .or_else(|| Some(absolute_var("HOME")?.join(".local/share")))
-            .context("ni XDG_DATA_HOME ni HOME están definidos")?;
+            .because(Problem::NoDataDir)?;
         let mut config = Self::new(runtime_dir, data_home.join("stardust"));
         set(&mut config.max_running, "STARDUST_MAX_RUNNING")?;
         set(&mut config.reserve_mb, "STARDUST_RESERVE_MB")?;
@@ -65,14 +64,14 @@ fn set<T: FromStr + PartialEq + Default>(target: &mut T, name: &str) -> Result<(
     let Some(value) = std::env::var_os(name) else { return Ok(()) };
     match value.to_str().and_then(|v| v.parse().ok()) {
         Some(v) if v != T::default() => *target = v,
-        _ => bail!("{name} debe ser un entero mayor que 0"),
+        _ => bail!(Problem::PositiveInteger { name: name.into() }),
     }
     Ok(())
 }
 
 pub fn close_inherited_fds() -> Result<()> {
     let open: Vec<i32> = fs::read_dir("/proc/self/fd")
-        .context("no se puede leer /proc/self/fd")?
+        .because(Problem::CannotRead { path: "/proc/self/fd".into() })?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
         .filter(|fd| *fd > 2)
         .collect();
@@ -83,7 +82,7 @@ pub fn close_inherited_fds() -> Result<()> {
 }
 
 pub fn own_uid() -> Result<u32> {
-    Ok(fs::metadata("/proc/self").context("no se puede leer /proc/self")?.uid())
+    Ok(fs::metadata("/proc/self").because(Problem::CannotRead { path: "/proc/self".into() })?.uid())
 }
 
 pub fn private_dir(path: &Path) -> Result<()> {
@@ -91,10 +90,10 @@ pub fn private_dir(path: &Path) -> Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(path)
-        .with_context(|| format!("no se puede crear {}", path.display()))?;
+        .because(Problem::CannotCreate { path: path.into() })?;
     let meta = fs::symlink_metadata(path)?;
-    ensure!(meta.is_dir(), "{} no es un directorio", path.display());
-    ensure!(meta.uid() == own_uid()?, "{} pertenece a otro usuario", path.display());
+    ensure!(meta.is_dir(), Problem::NotADirectory { path: path.into() });
+    ensure!(meta.uid() == own_uid()?, Problem::ForeignOwner { path: path.into() });
     if meta.mode() & 0o777 != 0o700 {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
@@ -105,7 +104,7 @@ pub fn lock(path: &Path) -> Result<fs::File> {
     let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(fs::TryLockError::WouldBlock) => bail!("ya hay otro stardustd en marcha"),
+        Err(fs::TryLockError::WouldBlock) => bail!(Problem::AlreadyRunning),
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }

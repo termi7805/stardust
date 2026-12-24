@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
-use stardust_core::{Access, Backend, Engine, protocol::ModelInfo};
+use stardust_core::{Access, Backend, Engine, Problem, protocol::ModelInfo};
 
 use crate::{
     Tools,
     engines::{self, Launch},
+    problem::Because,
     query::ask,
     text,
 };
@@ -18,7 +19,6 @@ pub async fn list(backend: Backend) -> Result<Vec<ModelInfo>> {
 }
 
 pub async fn list_with(tools: &Tools, backend: Backend) -> Result<Vec<ModelInfo>> {
-    let name = backend.label();
     let output = ask(tools, backend, prepare(tools, backend)?, |_| false).await?;
     let mut models = match backend {
         Backend::Codex => codex(&output)?,
@@ -35,7 +35,7 @@ pub async fn list_with(tools: &Tools, backend: Backend) -> Result<Vec<ModelInfo>
     for model in &mut models {
         model.label = text::one_line(&model.label, 80);
     }
-    ensure!(!models.is_empty(), "{name} no ofrece ningún modelo");
+    ensure!(!models.is_empty(), Problem::NoModels { tool: backend });
     Ok(models)
 }
 
@@ -44,7 +44,7 @@ fn prepare(tools: &Tools, backend: Backend) -> Result<Launch> {
     let args = |args: &[&str]| args.iter().map(|&arg| arg.into()).collect();
     let engine = Engine { backend, model: None };
     Ok(match backend {
-        Backend::Claude => bail!("Claude Code no da su lista de modelos"),
+        Backend::Claude => bail!(Problem::NoModelList),
         Backend::Codex => {
             Launch { args: args(&["debug", "models"]), ..engines::launch(tools, &engine, "")? }
         }
@@ -77,7 +77,8 @@ fn family(label: &str) -> String {
 }
 
 fn codex(output: &str) -> Result<Vec<ModelInfo>> {
-    let all: Value = serde_json::from_str(output).context("la lista de Codex no se entiende")?;
+    let all: Value =
+        serde_json::from_str(output).because(Problem::UnreadableModels { tool: Backend::Codex })?;
     let mut all = all["models"].as_array().cloned().unwrap_or_default();
     all.retain(|model| model["visibility"] == "list");
     all.sort_by_key(|model| model["priority"].as_i64().unwrap_or(i64::MAX));
@@ -97,8 +98,8 @@ fn opencode(output: &str) -> Result<Vec<ModelInfo>> {
     while let Some(at) = rest.find('{') {
         let name = rest[..at].trim().lines().last().unwrap_or_default().to_owned();
         let mut cards = serde_json::Deserializer::from_str(&rest[at..]).into_iter::<Value>();
-        let card = cards.next().context("lista vacía")?;
-        found.push((name, card.context("la lista de OpenCode no se entiende")?));
+        let card = cards.next().because(Problem::UnreadableModels { tool: Backend::Opencode })?;
+        found.push((name, card.because(Problem::UnreadableModels { tool: Backend::Opencode })?));
         rest = &rest[at + cards.byte_offset()..];
     }
     let able = |card: &Value| {

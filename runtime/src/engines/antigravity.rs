@@ -51,7 +51,7 @@ impl Parser for Events {
                 if result["status"] == "SUCCESS" {
                     progress.succeed(result["response"].as_str().unwrap_or_default());
                 } else {
-                    progress.fail(result["error"].as_str().unwrap_or("motivo desconocido"));
+                    progress.fail(result["error"].as_str().unwrap_or("?"));
                 }
             }
             _ => {}
@@ -122,7 +122,8 @@ mod tests {
         assert_eq!(steps(&events), ["+run_command", "ok"]);
         assert_eq!(events.last(), Some(&RunEvent::Usage { tokens: 54693, cost_usd: 0. }));
 
-        let fail = |text| replay(Backend::Antigravity, text, Some(1)).0.unwrap_err().to_string();
+        let fail =
+            |text| crate::problem::said(replay(Backend::Antigravity, text, Some(1)).0.unwrap_err());
         assert!(fail(recording!("usage-limit.synthetic.jsonl")).contains("límite de uso"));
         assert!(fail(recording!("unknown-model.jsonl")).contains("no reconoce el modelo"));
         assert!(fail(recording!("not-logged-in.jsonl")).contains("la sesión de"));

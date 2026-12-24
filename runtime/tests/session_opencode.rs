@@ -1,6 +1,6 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
 
-use stardust_core::{Backend, Engine};
+use stardust_core::{Backend, Engine, Failure, Problem};
 use stardust_runtime::{
     Tools,
     git::Repo,
@@ -97,10 +97,10 @@ fn answer(text: &str) -> SessionEvent {
     SessionEvent::Text(format!("\n\n{text}"))
 }
 
-fn ended(event: Option<&SessionEvent>) -> (f64, &str) {
+fn ended(event: Option<&SessionEvent>) -> (f64, String) {
     match event {
         Some(SessionEvent::TurnEnded { cost_usd, error }) => {
-            (*cost_usd, error.as_deref().unwrap_or_default())
+            (*cost_usd, error.as_ref().map_or(String::new(), Failure::raw))
         }
         other => panic!("{other:?}"),
     }
@@ -165,16 +165,16 @@ async fn each_message_continues_the_saved_conversation() {
         let first = talk.say("uno").await;
         let id = started(&first).unwrap().to_owned();
         assert_eq!(first[1..], [answer("uno,"), first.last().unwrap().clone()]);
-        assert_eq!(ended(first.last()), (0.5, ""));
+        assert_eq!(ended(first.last()), (0.5, String::new()));
 
         key("CLAVE-2");
         let second = talk.say("dos").await;
         assert_eq!((started(&second), &second[0]), (None, &answer("uno,dos,")));
-        assert_eq!(ended(second.last()), (1., ""));
+        assert_eq!(ended(second.last()), (1., String::new()));
 
         let killed = talk.say("muere").await;
         assert_eq!(ended(killed.last()).0, 1.5);
-        assert!(!ended(killed.last()).1.is_empty());
+        assert!(matches!(killed.last(), Some(SessionEvent::TurnEnded { error: Some(_), .. })));
         assert_eq!(talk.say("tres").await[0], answer("uno,dos,muere,tres,"));
 
         let limited = talk.say("limite").await;
@@ -186,7 +186,9 @@ async fn each_message_continues_the_saved_conversation() {
         assert!(alive(&mark) > 0);
         talk.input.send(Input::Interrupt).await.unwrap();
         let interrupted = talk.rest().await;
-        assert_eq!(ended(interrupted.last()), (2.5, "turno interrumpido"));
+        let stopped =
+            SessionEvent::TurnEnded { cost_usd: 2.5, error: Some(Problem::Stopped.into()) };
+        assert_eq!(interrupted.last(), Some(&stopped));
         assert_eq!(alive(&mark), 0);
         assert_eq!(talk.say("fin").await[0], answer("uno,dos,muere,tres,limite,lento,fin,"));
         drop(talk);

@@ -17,6 +17,11 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+fn said(error: anyhow::Error) -> String {
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    stardust_runtime::problem::explain(&error)
+}
+
 const TOKEN: &str = "TOKEN-INVENTADO";
 
 const AGENT: &str = r#"
@@ -141,7 +146,9 @@ impl Chat {
                 SessionEvent::Started { id } => self.id = Some(id),
                 SessionEvent::Relayed => self.relayed = true,
                 SessionEvent::Text(text) if !text.trim().is_empty() => return Some(Ok(text)),
-                SessionEvent::TurnEnded { error, .. } => return Some(Err(error)),
+                SessionEvent::TurnEnded { error, .. } => {
+                    return Some(Err(error.map(|e| said(e.into()))));
+                }
                 _ => {}
             }
         }
@@ -185,7 +192,7 @@ async fn with<T>(
     };
     let (result, value) = tokio::join!(run, talk);
     f.assert_clean();
-    (result.map_err(|e| format!("{e:#}")), value)
+    (result.map_err(said), value)
 }
 
 #[tokio::test]

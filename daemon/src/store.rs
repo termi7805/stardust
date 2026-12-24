@@ -3,21 +3,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stardust_core::{
-    Conversation, Event, Job, JobId, NodeId, Project, ProjectDefaults, ProjectId, Session,
-    SessionId, Worktree, WorktreeId,
+    Conversation, Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults, ProjectId,
+    Session, SessionId, Worktree, WorktreeId,
 };
+
+use stardust_runtime::problem::{Because, failure};
 
 use crate::config;
 
 mod migrate;
 
 const MAX_EVENTS: u64 = 5000;
-const SCHEMA: u32 = 3;
+const SCHEMA: u32 = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
@@ -63,7 +65,7 @@ pub struct Saved {
     pub next_session: u32,
     pub next_worktree: u32,
     pub next_event: u64,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Failure>,
 }
 
 impl Store {
@@ -76,11 +78,8 @@ impl Store {
             Err(e) if is_unusable(&e) => {
                 let aside = set_aside(&path)?;
                 let (db, mut saved) = open_db(&path, recent_events)?;
-                saved.warnings.push(format!(
-                    "no se pudo abrir el estado guardado ({e:#}); se empieza de cero y el anterior \
-                     queda en {}",
-                    aside.display()
-                ));
+                let cause = failure(e);
+                saved.warnings.push(Problem::StateSetAside { path: aside.into(), cause }.into());
                 (db, saved)
             }
             Err(e) => return Err(e),
@@ -125,7 +124,7 @@ impl Store {
     }
 
     pub fn add_project(&mut self, name: String, repo: PathBuf, at: u64) -> Result<Project> {
-        let path = repo.to_str().context("la ruta de la carpeta no es texto válido")?;
+        let path = repo.to_str().because(Problem::BadPathText)?;
         self.db.execute(
             "INSERT INTO projects (name, repo, created_at) VALUES (?, ?, ?)",
             params![name, path, at as i64],
@@ -183,20 +182,9 @@ fn keep_last(db: &Connection, key: &str, table: &str, removed: Option<u32>) -> R
     Ok(())
 }
 
-#[derive(Debug)]
-struct NewerSchema(u32);
-
-impl std::fmt::Display for NewerSchema {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "es de una versión más nueva de Stardust, formato {}", self.0)
-    }
-}
-
-impl std::error::Error for NewerSchema {}
-
 fn is_unusable(e: &anyhow::Error) -> bool {
     let code = e.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code);
-    e.is::<NewerSchema>()
+    matches!(e.downcast_ref(), Some(Problem::NewerState { .. }))
         || matches!(code, Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt))
 }
 
@@ -224,7 +212,7 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     let mut db = Connection::open(path)?;
     let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA {
-        return Err(NewerSchema(version).into());
+        bail!(Problem::NewerState { format: version });
     }
     db.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -254,6 +242,9 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
         migrate::events(&tx)?;
         migrate::sessions(&tx, path.parent().context("la base de datos no tiene carpeta")?)?;
     }
+    if (1..4).contains(&version) {
+        migrate::notices(&tx)?;
+    }
     let (mut records, mut warnings) = (vec![], vec![]);
     for (id, data) in rows(&tx, "SELECT id, data FROM jobs ORDER BY id")? {
         match parse_record(id, &data, version) {
@@ -270,11 +261,8 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
                     [id],
                 )?;
                 tx.execute("DELETE FROM jobs WHERE id = ?", [id])?;
-                warnings.push(format!(
-                    "J-{id:02} no se pudo leer ({e:#}); sus datos quedan en la tabla «unreadable» \
-                     de {} y su trabajo, en los worktrees",
-                    path.display()
-                ));
+                let (job, cause) = (JobId(id as u32), failure(e));
+                warnings.push(Problem::UnreadableJob { job, path: path.into(), cause }.into());
             }
         }
     }
@@ -287,7 +275,8 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
                     worktrees.push(w);
                 }
             }
-            _ => warnings.push(format!("el worktree W-{id:02} no se pudo leer y no se muestra")),
+            _ => warnings
+                .push(Problem::UnreadableWorktree { worktree: WorktreeId(id as u32) }.into()),
         }
     }
     let mut sessions = vec![];
@@ -299,7 +288,7 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
             {
                 sessions.push(record);
             }
-            _ => warnings.push(format!("la sesión S-{id:02} no se pudo leer y no se muestra")),
+            _ => warnings.push(Problem::UnreadableSession { session: SessionId(id as u32) }.into()),
         }
     }
     let mut projects = vec![];
@@ -317,7 +306,7 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     for project in found {
         match project {
             Ok(project) => projects.push(project),
-            Err(e) => warnings.push(format!("un proyecto no se pudo leer y no se muestra: {e}")),
+            Err(e) => warnings.push(failure(e.into()).under(Problem::UnreadableProject)),
         }
     }
     drop(query);
@@ -372,8 +361,8 @@ fn back_up(db: &Connection, path: &Path, version: u32) -> Result<()> {
     if Path::new(&copy).exists() {
         return Ok(());
     }
-    let copy = copy.to_str().context("la ruta de los datos no es texto válido")?;
-    db.execute("VACUUM INTO ?", [copy]).context("no se pudo copiar el estado guardado")?;
+    let copy = copy.to_str().because(Problem::BadPathText)?;
+    db.execute("VACUUM INTO ?", [copy]).because(Problem::CannotCopyState)?;
     Ok(())
 }
 
@@ -402,17 +391,28 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
             }
         }
     }
+    if version < 4
+        && let Some(nodes) = value.pointer_mut("/job/nodes").and_then(Value::as_array_mut)
+    {
+        nodes.iter_mut().for_each(migrate::node_error);
+    }
     let record: Record = serde_json::from_value(value)?;
-    ensure!(i64::from(record.job.id.0) == id, "el identificador no coincide");
+    ensure!(i64::from(record.job.id.0) == id, Problem::WrongId);
     Ok(record)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stardust_core::{Backend, Engine, Entry, Notice};
 
     fn open(dir: &Path) -> (Store, Saved) {
         Store::open(dir, usize::MAX >> 1).unwrap()
+    }
+
+    fn said(failure: &Failure) -> String {
+        stardust_texts::set_lang(stardust_texts::Lang::Es);
+        stardust_texts::failure(failure)
     }
 
     #[test]
@@ -423,7 +423,7 @@ mod tests {
             at: 0,
             about: stardust_core::Subject::System,
             kind: stardust_core::EventKind::System,
-            message: String::new(),
+            notice: stardust_core::Notice::Finished,
         };
         let events: Vec<_> = (1..=MAX_EVENTS + 10).map(event).collect();
         open(dir.path()).0.save(std::iter::empty(), &[], &events, false).unwrap();
@@ -432,7 +432,7 @@ mod tests {
         assert_eq!((saved.running, saved.next_event), (false, MAX_EVENTS + 11));
     }
 
-    const V1: &str = r#"{"workflow":{"id":4,"spec":{"name":"Demo","repo":"/r","base_branch":"main","edges":[{"from":"plan","to":"gate","label":""}]},"nodes":[{"id":"plan","name":"Planner","role":"planner","kind":{"type":"agent","prompt":"x","model":"sonnet"},"status":"verified","attempt":1,"started_at":1,"ended_at":2,"steps":[],"tokens":0,"cost_usd":0.0,"diff":{"files":0,"added":0,"removed":0},"commit":"c1","summary":"","error":null,"log_lines":3,"directives":[]},{"id":"gate","name":"Gate","role":"gate","kind":{"type":"gate"},"status":"checkpoint","attempt":1,"started_at":1,"ended_at":null,"steps":[],"tokens":0,"cost_usd":0.0,"diff":{"files":0,"added":0,"removed":0},"commit":"c1","summary":"","error":null,"log_lines":0,"directives":[]}],"created_at":0},"base":"b","node_bases":{"plan":"b"}}"#;
+    const V1: &str = r#"{"workflow":{"id":4,"spec":{"name":"Demo","repo":"/r","base_branch":"main","edges":[{"from":"plan","to":"gate","label":""}]},"nodes":[{"id":"plan","name":"Planner","role":"planner","kind":{"type":"agent","prompt":"x","model":"sonnet"},"status":"verified","attempt":1,"started_at":1,"ended_at":2,"steps":[],"tokens":0,"cost_usd":0.0,"diff":{"files":0,"added":0,"removed":0},"commit":"c1","summary":"","error":"detenido por ti","log_lines":3,"directives":[]},{"id":"gate","name":"Gate","role":"gate","kind":{"type":"gate"},"status":"checkpoint","attempt":1,"started_at":1,"ended_at":null,"steps":[],"tokens":0,"cost_usd":0.0,"diff":{"files":0,"added":0,"removed":0},"commit":"c1","summary":"","error":null,"log_lines":0,"directives":[]}],"created_at":0},"base":"b","node_bases":{"plan":"b"}}"#;
 
     fn write_v1(dir: &Path) {
         let db = Connection::open(dir.join("stardust.db")).unwrap();
@@ -456,11 +456,13 @@ mod tests {
             assert_eq!(saved.records.len(), 1);
             let kind = serde_json::to_value(&saved.records[0].job.nodes[0].spec.kind).unwrap();
             assert_eq!(kind["engine"], json!({ "backend": "claude", "model": "sonnet" }));
+            assert_eq!(saved.records[0].job.nodes[0].error, Some(Problem::Stopped.into()));
             assert_eq!(saved.next_job, 8, "no reutiliza el número del que no se pudo leer");
             assert_eq!(saved.warnings.len(), warnings, "se avisa una vez");
             let kept = rows(&store.db, "SELECT id, data FROM unreadable").unwrap();
             assert_eq!(kept, [(6, vec![0xff, 0]), (7, b"{\"raro\":1}".to_vec())]);
         }
+        assert!(dir.path().join("stardust.db.formato-1").exists());
     }
 
     #[test]
@@ -476,7 +478,7 @@ mod tests {
             });
             session.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             json!({
-                "session": session, "conversation": { "entries": [], "forgotten": 0 },
+                "session": session, "conversation": { "entries": [{ "type": "problem", "text": "sin red" }], "forgotten": 0 },
                 "base": "b", "tip": "t", "prepared": true, "resume": "abc",
             })
             .to_string()
@@ -506,7 +508,7 @@ mod tests {
         for (seq, job, node) in [(1, Some(4), Some("plan")), (2, None, None)] {
             let event = json!({
                 "seq": seq, "at": 1, "workflow": job, "node": node, "kind": "system",
-                "message": "x",
+                "message": "sesión archivada",
             });
             db.execute("INSERT INTO events VALUES (?, ?)", params![seq, event.to_string()])
                 .unwrap();
@@ -520,6 +522,7 @@ mod tests {
             let plan = "plan".try_into().unwrap();
             assert_eq!(saved.events[0].about, (JobId(4), &plan).into());
             assert_eq!(saved.events[1].about, stardust_core::Subject::System);
+            assert_eq!(saved.events[1].notice, Notice::SessionArchived);
             let w = &saved.worktrees;
             assert_eq!(w[0].path, dir.path().join("worktrees/sesion-1"));
             assert_eq!((w[0].branch.as_str(), w[0].commit()), ("stardust/sesion-1", Some("t")));
@@ -528,10 +531,130 @@ mod tests {
             assert_eq!(w[2].deliveries[0].state, stardust_core::DeliveryState::Merged);
             assert_eq!(saved.sessions[2].session.worktree, WorktreeId(4));
             assert_eq!(saved.sessions[0].resume.as_deref(), Some("abc"));
+            let entry = Entry::Problem { failure: Failure::other("sin red") };
+            assert_eq!(saved.sessions[0].conversation.entries, [entry]);
         }
         let copy = Connection::open(dir.path().join("stardust.db.formato-2")).unwrap();
         let version: u32 = copy.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!((version, rows(&copy, "SELECT id, data FROM sessions").unwrap().len()), (2, 3));
+    }
+
+    #[test]
+    fn version_3_texts_become_notices_and_a_copy_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session {
+            id: SessionId(2),
+            title: "Hola".into(),
+            worktree: WorktreeId(1),
+            engine: Engine::default(),
+            status: stardust_core::SessionStatus::Done,
+            archived: false,
+            model: None,
+            cost_usd: 0.,
+            created_at: 1,
+        };
+        let mut record: Value = serde_json::from_str(V1).unwrap();
+        let mut job = record["workflow"].take();
+        job["nodes"][0]["kind"] = json!({ "type": "agent", "prompt": "x", "engine": {} });
+        job["nodes"][0]["error"] = json!("tiempo máximo agotado");
+        job["nodes"][1]["status"] = json!("failed");
+        job["nodes"][1]["error"] = json!("falta un test");
+        let record = json!({ "job": job, "base": "b", "node_bases": {} });
+        let record = record.to_string();
+        let worktree = json!({
+            "id": 1, "repo": "/r", "path": "/w", "branch": "b", "base_branch": "main",
+            "base": "b", "tip": "t", "diff": { "files": 0, "added": 0, "removed": 0 },
+            "status": "free", "ready": true, "unsaved": false, "deliveries": [], "created_at": 1,
+        });
+        let entries = [
+            ("person", "aprobado"),
+            ("note", "Has parado aquí."),
+            ("note", "Cambios fusionados en main."),
+            ("note", "Pull request abierto: https://x/pull/1"),
+            ("note", "otra nota"),
+            ("problem", "El agente se ha cerrado a mitad."),
+            ("problem", "sin red"),
+        ]
+        .map(|(kind, text)| json!({ "type": kind, "text": text }));
+        let chat = json!({
+            "session": session, "conversation": { "entries": entries, "forgotten": 0 },
+        });
+        let texts = [
+            ("gate", "aprobado", Notice::Approved),
+            ("gate", "rechazado: a: b", Notice::Rejected { reason: "a: b".into() }),
+            ("tool", "Bash: ls: x", Notice::Tool { tool: "Bash".into(), detail: "ls: x".into() }),
+            ("spawn", "job creado: Uno", Notice::JobCreated { name: "Uno".into() }),
+            (
+                "started",
+                "iniciado con Claude Code opus (2)",
+                Notice::Started {
+                    engine: Some(Engine::new(Backend::Claude, Some("opus"))),
+                    attempt: 2,
+                },
+            ),
+            (
+                "started",
+                "iniciado con Codex (modelo predeterminado) (1)",
+                Notice::Started { engine: Some(Engine::new(Backend::Codex, None)), attempt: 1 },
+            ),
+            ("started", "iniciado (3)", Notice::Started { engine: None, attempt: 3 }),
+            ("started", "preparando la revisión (1)", Notice::PreparingReview { attempt: 1 }),
+            (
+                "merged",
+                "fusionado en main: abc",
+                Notice::Merged { base: "main".into(), commit: "abc".into() },
+            ),
+            ("cancelled", "detenido por ti", Notice::Stopped),
+            ("fault", "interrumpido por el daemon", Notice::Failed(Problem::Interrupted.into())),
+            ("fault", "algo: raro", Notice::Failed(Failure::other("algo: raro"))),
+            ("system", "algo: raro", Notice::Text { text: "algo: raro".into() }),
+        ];
+        let db = Connection::open(dir.path().join("stardust.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE sessions (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE worktrees (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        db.execute("INSERT INTO jobs VALUES (4, ?)", [&record]).unwrap();
+        db.execute("INSERT INTO worktrees VALUES (1, ?)", [worktree.to_string()]).unwrap();
+        db.execute("INSERT INTO sessions VALUES (2, ?)", [chat.to_string()]).unwrap();
+        for (seq, (kind, text, _)) in texts.iter().enumerate() {
+            let event = json!({
+                "seq": seq + 1, "at": 1, "about": { "type": "system" }, "kind": kind,
+                "message": text,
+            });
+            db.execute("INSERT INTO events VALUES (?, ?)", params![seq + 1, event.to_string()])
+                .unwrap();
+        }
+        drop(db);
+        for _ in 0..2 {
+            let (_, saved) = open(dir.path());
+            assert_eq!(saved.warnings, []);
+            let nodes = &saved.records[0].job.nodes;
+            assert_eq!(nodes[0].error, Some(Failure::other("tiempo máximo agotado")));
+            let rejected = Problem::Rejected { reason: "falta un test".into() };
+            assert_eq!(nodes[1].error, Some(rejected.into()));
+            let expected = [
+                Entry::Person { text: "aprobado".into() },
+                Entry::Note { notice: Notice::TurnStopped },
+                Entry::Note {
+                    notice: Notice::Merged { base: "main".into(), commit: String::new() },
+                },
+                Entry::Note { notice: Notice::PullRequest { url: "https://x/pull/1".into() } },
+                Entry::Note { notice: Notice::Text { text: "otra nota".into() } },
+                Entry::Problem { failure: Problem::AgentClosed.into() },
+                Entry::Problem { failure: Failure::other("sin red") },
+            ];
+            let entries: Vec<_> = saved.sessions[0].conversation.entries.iter().cloned().collect();
+            assert_eq!(entries, expected);
+            let notices: Vec<_> = saved.events.into_iter().map(|e| e.notice).collect();
+            assert_eq!(notices, texts.clone().map(|(_, _, notice)| notice));
+        }
+        let copy = Connection::open(dir.path().join("stardust.db.formato-3")).unwrap();
+        assert_eq!(rows(&copy, "SELECT id, data FROM jobs").unwrap()[0].1, record.as_bytes());
     }
 
     #[test]
@@ -540,14 +663,14 @@ mod tests {
         let garbage = "esto no es SQLite ".repeat(100);
         std::fs::write(dir.path().join("stardust.db"), &garbage).unwrap();
         let (store, saved) = open(dir.path());
-        assert!(saved.records.is_empty() && saved.warnings[0].contains("apartado-1"));
+        assert!(saved.records.is_empty() && said(&saved.warnings[0]).contains("apartado-1"));
         let aside = std::fs::read_to_string(dir.path().join("stardust.db.apartado-1")).unwrap();
         assert_eq!(aside, garbage);
 
         store.db.pragma_update(None, "user_version", 99).unwrap();
         drop(store);
         let (_, saved) = open(dir.path());
-        assert!(saved.warnings[0].contains("más nueva"));
+        assert!(said(&saved.warnings[0]).contains("más nueva"));
         assert!(dir.path().join("stardust.db.apartado-2").exists());
     }
 }

@@ -115,8 +115,11 @@ mod tests {
             let asked = sent(&rx);
             model.show(View::Work);
             let project = ProjectId(7);
-            let result =
-                if ok { Ok(Reply::ProjectCreated { project }) } else { Err("x\ny".into()) };
+            let result = if ok {
+                Ok(Reply::ProjectCreated { project })
+            } else {
+                Err(Failure::other("x\ny"))
+            };
             reply(&mut model, asked[0].id, result);
             assert_eq!(model.view, View::Work, "no se le mueve de donde está");
             assert_eq!(model.notice.as_ref().unwrap().error, !ok);
@@ -134,7 +137,7 @@ mod tests {
         assert_eq!(asked.len(), 2, "solo se pide una vez");
         assert!(matches!(asked[1].command, Command::CancelClone { .. }));
         reply(&mut model, asked[1].id, Ok(Reply::Done));
-        reply(&mut model, asked[0].id, Err("clonación cancelada".into()));
+        reply(&mut model, asked[0].id, Err(Failure::other("clonación cancelada")));
         assert_eq!((&model.creating, model.cloning.is_none()), (&Create::Idle, true));
 
         start(&mut model);

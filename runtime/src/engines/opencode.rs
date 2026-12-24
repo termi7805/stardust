@@ -1,6 +1,8 @@
+use crate::problem::Because;
+use stardust_core::Problem;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
 
@@ -24,31 +26,26 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
 pub fn providers(source: &Path) -> Result<Map<String, Value>> {
     let all = match from_database(&source.with_file_name("opencode.db")) {
         Some(all) => all,
-        None => read_session(source, "falta iniciar sesión en OpenCode: `opencode auth login`")?
+        None => read_session(source, Problem::OpencodeSignedOut)?
             .as_object()
             .cloned()
-            .context("la sesión de OpenCode no es válida")?,
+            .because(Problem::BadOpencodeAccount)?,
     };
-    ensure!(!all.is_empty(), "falta iniciar sesión en OpenCode: `opencode auth login`");
+    ensure!(!all.is_empty(), Problem::OpencodeSignedOut);
     Ok(all)
 }
 
 fn credentials(source: &Path, model: Option<&str>) -> Result<(Vec<u8>, bool)> {
     let mut all = providers(source)?;
     let provider = match model {
-        Some(model) => model.split_once('/').context("escribe el modelo como proveedor/modelo")?.0,
-        None if all.len() == 1 => all.keys().next().context("sin proveedores")?,
-        None => bail!("OpenCode tiene varios proveedores: elige un modelo como proveedor/modelo"),
+        Some(model) => model.split_once('/').because(Problem::ModelNeedsProvider)?.0,
+        None if all.len() == 1 => all.keys().next().because(Problem::OpencodeSignedOut)?,
+        None => bail!(Problem::SeveralProviders),
     }
     .to_owned();
-    let one = all
-        .remove(&provider)
-        .with_context(|| format!("OpenCode no tiene clave del proveedor {provider}"))?;
-    ensure!(
-        one["type"] == "api",
-        "OpenCode está conectado a {provider} con una cuenta. En Stardust solo se usa con claves \
-         de API: elige otro proveedor o añade una con `opencode auth login`"
-    );
+    let one =
+        all.remove(&provider).because(Problem::NoProviderKey { provider: provider.clone() })?;
+    ensure!(one["type"] == "api", Problem::OpencodeAccountOnly { provider: provider.clone() });
     Ok((json!({ provider: one }).to_string().into_bytes(), true))
 }
 
@@ -105,7 +102,7 @@ impl Parser for Events {
             }
             Some("error") => {
                 let error = &event["error"];
-                let mut text = error["message"].as_str().unwrap_or("motivo desconocido").to_owned();
+                let mut text = error["message"].as_str().unwrap_or("?").to_owned();
                 if let Some(status) = error["status"].as_u64() {
                     text.push_str(&format!(" ({status})"));
                 }
@@ -141,7 +138,8 @@ mod tests {
         let tokens = 5050 + 48 + 145 + 68 + 104 + 3;
         assert_eq!(events.last(), Some(&RunEvent::Usage { tokens, cost_usd: 0. }));
 
-        let fail = |text| replay(Backend::Opencode, text, Some(1)).0.unwrap_err().to_string();
+        let fail =
+            |text| crate::problem::said(replay(Backend::Opencode, text, Some(1)).0.unwrap_err());
         assert!(fail(recording!("concurrency-limit.synthetic.jsonl")).contains("límite de uso"));
         assert!(fail(recording!("model-unavailable.jsonl")).contains("no reconoce el modelo"));
         assert!(fail(recording!("invalid-key.jsonl")).contains("la sesión de"));
@@ -154,7 +152,7 @@ mod tests {
         let get = |model| {
             credentials(&source, model)
                 .map(|(b, _)| serde_json::from_slice::<Value>(&b).unwrap())
-                .map_err(|e| e.to_string())
+                .map_err(crate::problem::said)
         };
         assert!(get(None).unwrap_err().contains("opencode auth login"));
         let all = json!({"uno": {"type": "api", "key": "CLAVE1"},

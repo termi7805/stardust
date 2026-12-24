@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Model, NodeKey, Tab, View, rejected, stopped},
-    text::{self, live, short_commit},
+    text::{self, explain, live, short_commit},
     theme::*,
 };
 
@@ -309,7 +309,7 @@ impl JobView {
         let asking = form.is_some();
         let block = || div().flex().flex_col().gap_1p5();
         let stopped = stopped(node);
-        let error = node.error.clone().filter(|_| !asking && !stopped);
+        let error = node.error.as_ref().filter(|_| !asking && !stopped).map(explain);
         let rejected = rejected(node);
         let running = node.status == NodeStatus::Running;
         let result = if running { t!(job_view.now) } else { t!(job_view.result) };

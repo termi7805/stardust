@@ -8,9 +8,9 @@ use std::{
 };
 
 use stardust_core::{
-    Attention, Backend, Conversation, DeliveryKind, Engine, Entry, Event, FixLoop, Job, JobId,
-    JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project, ProjectDefaults, ProjectId,
-    Session, SessionId, SessionStatus, Subject, Update, Worktree, WorktreeId,
+    Attention, Backend, Conversation, DeliveryKind, Engine, Entry, Event, Failure, FixLoop, Job,
+    JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project, ProjectDefaults,
+    ProjectId, Session, SessionId, SessionStatus, Subject, Update, Worktree, WorktreeId,
     protocol::{BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, ServerMessage, System},
 };
 
@@ -18,7 +18,7 @@ use crate::{
     client::{Incoming, Link, SUBSCRIBE_ID, Status},
     diff::DiffText,
     log::LogStore,
-    text::{Live, clean, clean_block, live, reveal},
+    text::{BLOCK_CHARS, LINE_CHARS, Live, clean, clean_block, live, reveal},
 };
 
 mod clone;
@@ -27,8 +27,6 @@ pub use clone::Cloning;
 
 pub const MAX_EVENTS: usize = 1000;
 const NAME_CHARS: usize = 200;
-const LINE_CHARS: usize = 400;
-const BLOCK_CHARS: usize = 8000;
 
 pub type NodeKey = (JobId, NodeId);
 
@@ -357,7 +355,7 @@ impl Model {
         self.system.map_or(0, |s| s.running_nodes as usize) + talking
     }
 
-    pub fn problem(&self, backend: Backend) -> Option<&String> {
+    pub fn problem(&self, backend: Backend) -> Option<&Failure> {
         let backends = self.backends.as_ref()?;
         backends.iter().find(|b| b.backend == backend)?.session_problem.as_ref()
     }
@@ -458,11 +456,11 @@ impl Model {
                     self.reconcile();
                 }
                 Ok(_) => self.fail(live!(link.unexpected_reply)),
-                Err(e) => self.fail(clean(&e, LINE_CHARS).into()),
+                Err(e) => self.fail(e.into()),
             },
             ServerMessage::Reply { id, result } => {
                 if let Some(pending) = self.pending.remove(&id) {
-                    self.reply(pending, result.map_err(|e| clean(&e, LINE_CHARS).into()));
+                    self.reply(pending, result.map_err(Live::from));
                 }
             }
             ServerMessage::Job { job } => {
@@ -564,8 +562,7 @@ impl Model {
         self.changes |= Changes::JOBS;
     }
 
-    fn push_event(&mut self, mut event: Event) {
-        event.message = clean(&event.message, LINE_CHARS);
+    fn push_event(&mut self, event: Event) {
         if self.events.len() == MAX_EVENTS {
             self.events.pop_front();
         }
@@ -727,10 +724,7 @@ impl Model {
                 self.changes |= Changes::SESSIONS;
             }
             Pending::Backends => match result {
-                Ok(Reply::Backends { mut backends }) => {
-                    for problem in backends.iter_mut().filter_map(|b| b.session_problem.as_mut()) {
-                        *problem = clean(problem, LINE_CHARS);
-                    }
+                Ok(Reply::Backends { backends }) => {
                     self.backends = Some(backends);
                     self.changes |= Changes::SESSIONS;
                 }
@@ -1278,7 +1272,7 @@ pub fn stopped(node: &Node) -> bool {
     node.status == NodeStatus::Failed
         && node.questions.is_empty()
         && !rejected(node)
-        && matches!(node.error.as_deref(), Some("detenido por ti" | "cancelado"))
+        && node.error.as_ref().is_some_and(Failure::is_stop)
 }
 
 pub fn ended_at(job: &Job) -> u64 {
@@ -1326,10 +1320,10 @@ fn clean_update(update: Update) -> Update {
 
 fn clean_entry(entry: &mut Entry) {
     match entry {
-        Entry::Person { text } | Entry::Agent { text } | Entry::Note { text } => {
+        Entry::Person { text } | Entry::Agent { text } => {
             *text = reveal(text);
         }
-        Entry::Problem { text } => *text = clean_block(text, BLOCK_CHARS),
+        Entry::Problem { .. } | Entry::Note { .. } => {}
         Entry::Step { tool, detail, .. } => {
             *tool = clean(tool, NAME_CHARS);
             *detail = clean(detail, LINE_CHARS);
@@ -1367,7 +1361,6 @@ fn sanitized(mut job: Job) -> Job {
             line(&mut step.detail, LINE_CHARS);
         }
         block(&mut node.summary);
-        node.error.iter_mut().for_each(block);
         node.questions.iter_mut().for_each(block);
         node.directives.iter_mut().for_each(block);
         node.commit.take_if(|c| c.len() > 64 || !c.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -1380,7 +1373,8 @@ mod tests {
     use std::sync::mpsc::Receiver;
 
     use stardust_core::{
-        AttentionKind, DiffStat, Engines, EventKind, JobSpec, Origin, Workflow, protocol::Request,
+        AttentionKind, DiffStat, Engines, EventKind, JobSpec, Notice, Origin, Problem, Workflow,
+        protocol::Request,
     };
 
     use super::*;
@@ -1432,7 +1426,7 @@ mod tests {
         (model, rx)
     }
 
-    pub(super) fn reply(model: &mut Model, id: u64, result: Result<Reply, String>) {
+    pub(super) fn reply(model: &mut Model, id: u64, result: Result<Reply, Failure>) {
         model.receive(Incoming::Message(ServerMessage::Reply { id, result }));
     }
 
@@ -1535,7 +1529,7 @@ mod tests {
         let (mut model, rx) = model(at_gate("aaa1"));
         review(&mut model, &rx, false);
         model.approve();
-        reply(&mut model, sent(&rx)[0].id, Err("checkout con cambios".into()));
+        reply(&mut model, sent(&rx)[0].id, Err(Failure::other("checkout con cambios")));
         assert!(model.notice.as_ref().unwrap().error);
         assert!(matches!(model.approval(), Approval::Ready { .. }));
 
@@ -1596,14 +1590,14 @@ mod tests {
                 at: 0,
                 about: Subject::System,
                 kind: EventKind::System,
-                message: "x".into(),
+                notice: Notice::Finished,
             };
             model.receive(Incoming::Message(ServerMessage::Event { event }));
         }
         assert_eq!((model.events.len(), model.events[0].seq), (MAX_EVENTS, 10));
     }
 
-    fn failed(error: &str) -> Job {
+    fn failed(error: impl Into<Failure>) -> Job {
         let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
         let id = wf.nodes[0].spec.id.clone();
         let attempt = wf.start(&id, 1).unwrap();
@@ -1614,7 +1608,7 @@ mod tests {
     #[test]
     fn a_discard_is_confirmed_sent_once_and_leaves_the_job() {
         let id = JobId(1);
-        let (mut model, rx) = model(failed("código 1"));
+        let (mut model, rx) = model(failed(Failure::other("código 1")));
         model.confirm_discard(id);
         assert!(sent(&rx).is_empty(), "preguntar no descarta");
         model.keep();
@@ -1627,7 +1621,7 @@ mod tests {
         assert!(matches!(request.command, Command::Discard { job } if job == id));
         assert_eq!(model.confirming, None);
 
-        reply(&mut model, request.id, Err("ocupado".into()));
+        reply(&mut model, request.id, Err(Failure::other("ocupado")));
         assert!(model.job(id).is_some() && !model.discarding(id));
         model.discard(id);
         assert_eq!(sent(&rx).len(), 1);
@@ -1648,15 +1642,15 @@ mod tests {
 
     #[test]
     fn a_stopped_job_is_not_a_failure() {
-        let is_stopped = |error| stopped(&failed(error).nodes[0]);
-        assert!(is_stopped("detenido por ti") && is_stopped("cancelado"));
-        assert!(!is_stopped("código 1: cancelado"), "un fallo no se disfraza de parada");
+        let is_stopped = |error: Failure| stopped(&failed(error).nodes[0]);
+        assert!(is_stopped(Problem::Stopped.into()) && is_stopped(Problem::Cancelled.into()));
+        assert!(!is_stopped(Failure::other("cancelado")), "un fallo no se disfraza de parada");
         let mut refused = at_gate("aaa1");
         refused.reject(&gate().1, "cancelado".into(), 3).unwrap();
         let node = refused.node(&gate().1).unwrap();
         assert!(rejected(node) && !stopped(node), "un rechazo es un rechazo, diga lo que diga");
 
-        let (mut model, rx) = model(failed("detenido por ti"));
+        let (mut model, rx) = model(failed(Problem::Stopped));
         model.resume(JobId(1));
         let [request] = &sent(&rx)[..] else { panic!("se repite solo la fase detenida") };
         assert!(matches!(request.command, Command::Retry { .. }));
@@ -1680,7 +1674,7 @@ mod tests {
         let [request] = &sent(&rx)[..] else { panic!("debe salir una sola respuesta") };
         assert!(matches!(&request.command, Command::Answer { text, .. } if text == "A"));
         assert!(model.answering(&key));
-        reply(&mut model, request.id, Err("entrega en curso".into()));
+        reply(&mut model, request.id, Err(Failure::other("entrega en curso")));
         assert!(!model.answering(&key) && model.notice.as_ref().unwrap().error);
 
         model.answer(key.clone(), "A".into());

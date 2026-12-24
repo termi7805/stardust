@@ -7,10 +7,10 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use stardust_core::Backend;
+use anyhow::{Result, bail, ensure};
+use stardust_core::{Backend, Problem};
 
-use crate::Tools;
+use crate::{Tools, problem::Because};
 
 pub(crate) struct Mount {
     pub source: PathBuf,
@@ -129,7 +129,7 @@ pub(crate) enum Account {
 }
 
 pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
-    let layout = layout(backend).context("esta herramienta no usa una cuenta propia")?;
+    let layout = layout(backend).because(Problem::NoAccount)?;
     let folder = tools.accounts.join(layout.folder);
     if let (Some(variable), Some(key)) = (layout.key, read_key(&folder)?) {
         return Ok(Account::Key(variable, key.into()));
@@ -143,11 +143,10 @@ pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
     };
     ensure!(
         layout.sessions.iter().any(used),
-        "falta iniciar sesión en {} para Stardust. Se hace una vez y con su propio programa, en \
-         una terminal: `{} login {}`",
-        backend.label(),
-        command().display(),
-        name(backend)
+        Problem::SignedOut {
+            tool: backend,
+            command: format!("{} login {}", command().display(), name(backend))
+        }
     );
     let source = folder.join(layout.mounted);
     prepare(&source, layout)?;
@@ -173,7 +172,7 @@ fn prepare(source: &Path, layout: &Layout) -> Result<()> {
     let folder = |path: &Path| -> Result<()> {
         match DirBuilder::new().mode(0o700).create(path) {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => {
-                Err(e).with_context(|| format!("no se puede crear {}", path.display()))
+                Err(e).because(Problem::CannotCreate { path: path.into() })
             }
             _ => {
                 ensure!(path.symlink_metadata()?.is_dir(), altered(path));
@@ -199,37 +198,35 @@ fn prepare(source: &Path, layout: &Layout) -> Result<()> {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 ensure!(path.symlink_metadata()?.is_file(), altered(&path));
             }
-            Err(e) => return Err(e).context("no se puede preparar la carpeta de la cuenta"),
+            Err(e) => return Err(e).because(Problem::CannotPrepareAccount),
         }
     }
     Ok(())
 }
 
-fn altered(path: &Path) -> String {
-    format!(
-        "{} no es lo que debería: puede haberlo cambiado un agente. Revísalo, borra esa carpeta de \
-         cuenta y vuelve a iniciar sesión",
-        path.display()
-    )
+fn altered(path: &Path) -> Problem {
+    Problem::AccountAltered { path: path.into() }
 }
 
 fn read_key(folder: &Path) -> Result<Option<String>> {
     match fs::read_to_string(folder.join(KEY)) {
         Ok(key) => Ok(Some(key)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).context("no se puede leer la clave de API guardada"),
+        Err(e) => Err(e).because(Problem::CannotReadKey),
     }
 }
 
 fn folder_of(tools: &Tools, backend: Backend) -> Result<(&'static Layout, PathBuf)> {
-    let layout = layout(backend)
-        .context("OpenCode usa las claves de API que le pongas con `opencode auth login`")?;
+    let layout = layout(backend).because(Problem::OpencodeKeys)?;
     let path = &tools.program(backend).path;
-    ensure!(path.exists(), "{} no está instalado", backend.label());
+    ensure!(path.exists(), Problem::NotInstalled { tool: backend });
     let folder = tools.accounts.join(layout.folder);
     DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
     let meta = folder.symlink_metadata()?;
-    ensure!(meta.is_dir() && meta.mode() & 0o077 == 0, "{} debe ser privada", folder.display());
+    ensure!(
+        meta.is_dir() && meta.mode() & 0o077 == 0,
+        Problem::MustBePrivate { path: folder.into() }
+    );
     let mounted = folder.join(layout.mounted);
     DirBuilder::new().recursive(true).mode(0o700).create(&mounted)?;
     prepare(&mounted, layout)?;
@@ -284,20 +281,20 @@ pub fn logout(tools: &Tools, backend: Backend) -> Result<Command> {
 pub fn save_key(tools: &Tools, backend: Backend, key: &str) -> Result<()> {
     let (layout, folder) = folder_of(tools, backend)?;
     if layout.key.is_none() {
-        bail!("{} guarda él mismo la clave: usa su propia opción", backend.label());
+        bail!(Problem::OwnKey { tool: backend });
     }
     let key = key.trim();
     let valid = (8..=500).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic());
-    ensure!(valid, "eso no parece una clave de API");
+    ensure!(valid, Problem::BadKey);
     let mut file = tempfile::Builder::new().prefix(".clave-").tempfile_in(&folder)?;
     file.write_all(key.as_bytes())?;
-    file.persist(folder.join(KEY)).context("no se puede guardar la clave")?;
+    file.persist(folder.join(KEY)).because(Problem::CannotSaveKey)?;
     Ok(())
 }
 
 fn remove_key(folder: &Path) -> Result<()> {
     match fs::remove_file(folder.join(KEY)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(e).context("no se puede quitar la clave"),
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e).because(Problem::CannotRemoveKey),
         _ => Ok(()),
     }
 }
@@ -307,6 +304,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+    use crate::problem::said;
 
     fn tools(dir: &Path) -> Tools {
         let mut tools = Tools::detect().unwrap();
@@ -326,7 +324,7 @@ mod tests {
             (Backend::Codex, "CODEX_HOME", "auth.json"),
             (Backend::Antigravity, "HOME", ".gemini/antigravity-cli/antigravity-oauth-token"),
         ] {
-            let error = open(&tools, backend).err().unwrap().to_string();
+            let error = said(open(&tools, backend).err().unwrap());
             assert!(error.contains(&format!("login {}`", name(backend))), "{error}");
             let login = login(&tools, backend, &[]).unwrap();
             let home = login.get_envs().find(|(k, _)| *k == variable).unwrap().1.unwrap();
@@ -365,7 +363,7 @@ mod tests {
         fs::write(folder.join("auth.json"), "x").unwrap();
         fs::remove_dir(folder.join("rules")).unwrap();
         symlink(&outside, folder.join("rules")).unwrap();
-        assert!(open(&tools, Backend::Codex).err().unwrap().to_string().contains("agente"));
+        assert!(said(open(&tools, Backend::Codex).err().unwrap()).contains("agente"));
         fs::remove_file(folder.join("rules")).unwrap();
         fs::remove_file(folder.join("config.toml")).unwrap();
         symlink(outside.join("nuevo"), folder.join("config.toml")).unwrap();

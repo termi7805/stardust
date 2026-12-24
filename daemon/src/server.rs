@@ -10,7 +10,11 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use stardust_core::protocol::{self, MAX_LINE_BYTES, Reply, Request, ServerMessage};
+use stardust_core::{
+    Failure, Problem,
+    protocol::{self, MAX_LINE_BYTES, Reply, Request, ServerMessage},
+};
+use stardust_runtime::problem::Because;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
@@ -37,19 +41,18 @@ pub struct Socket {
 impl Socket {
     pub fn bind(runtime_dir: &Path) -> Result<Self> {
         let uid = config::own_uid()?;
-        let meta = fs::metadata(runtime_dir)
-            .with_context(|| format!("no existe {}", runtime_dir.display()))?;
+        let meta =
+            fs::metadata(runtime_dir).because(Problem::MissingPath { path: runtime_dir.into() })?;
         ensure!(
             meta.is_dir() && meta.uid() == uid && meta.mode() & 0o022 == 0,
-            "{} debe ser un directorio del usuario en el que nadie más pueda escribir",
-            runtime_dir.display()
+            Problem::OpenToOthers { path: runtime_dir.into() }
         );
         let path = protocol::socket_path(runtime_dir);
         let dir = path.parent().context("ruta de socket sin directorio")?;
         config::private_dir(dir)?;
         let lock = config::lock(&dir.join("stardustd.lock"))?;
         if let Ok(meta) = fs::symlink_metadata(&path) {
-            ensure!(meta.file_type().is_socket(), "{} no es un socket", path.display());
+            ensure!(meta.file_type().is_socket(), Problem::NotASocket { path: (&path).into() });
             fs::remove_file(&path)?;
         }
         let listener = UnixListener::bind(&path)?;
@@ -130,7 +133,7 @@ async fn read_requests(
                     id: u64,
                 }
                 let OnlyId { id } = serde_json::from_slice(&line).unwrap_or_default();
-                respond(id).send(Err(format!("petición no válida: {e}")));
+                respond(id).send(Err(Problem::BadRequest { detail: e.to_string() }.into()));
             }
         }
     }
@@ -219,11 +222,11 @@ impl Responder {
         self.outbox.as_ref()
     }
 
-    pub fn send(mut self, result: Result<Reply, String>) {
+    pub fn send(mut self, result: Result<Reply, Failure>) {
         self.reply(result);
     }
 
-    fn reply(&mut self, result: Result<Reply, String>) {
+    fn reply(&mut self, result: Result<Reply, Failure>) {
         if let Some(outbox) = self.outbox.take() {
             outbox.send(&ServerMessage::Reply { id: self.id, result });
         }
@@ -232,6 +235,6 @@ impl Responder {
 
 impl Drop for Responder {
     fn drop(&mut self) {
-        self.reply(Err("error interno o daemon apagándose".into()));
+        self.reply(Err(Problem::NoReply.into()));
     }
 }

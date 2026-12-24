@@ -13,6 +13,8 @@ pub mod text;
 use std::rc::Rc;
 
 use anyhow::Result;
+use stardust_runtime::problem::explain;
+use stardust_texts::t;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -31,7 +33,7 @@ async fn serve<B: backend::Backend>(
     let socket = server::Socket::bind(&config.runtime_dir)?;
     let (store, saved) = store::Store::open(&config.data_dir, engine::RECENT_EVENTS)?;
     if let Err(e) = backend.cleanup_stale() {
-        eprintln!("stardustd: no se pudieron borrar credenciales temporales antiguas: {e:#}");
+        eprintln!("stardustd: {}", t!(daemon.stale_credentials, error = explain(&e)));
     }
     let (tx, rx) = mpsc::channel(256);
     let engine = engine::Engine::new(config, backend, store, saved, tx.clone());

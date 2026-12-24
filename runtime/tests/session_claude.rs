@@ -17,6 +17,11 @@ use tempfile::TempDir;
 use tokio::{sync::mpsc, time::timeout};
 use tokio_util::sync::CancellationToken;
 
+fn said(error: anyhow::Error) -> String {
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    stardust_runtime::problem::explain(&error)
+}
+
 const ID: &str = "20ae039a-cb6a-409e-9d70-ef825d042228";
 const OTHER: &str = "11111111-2222-3333-4444-555555555555";
 
@@ -151,7 +156,7 @@ impl Fixture {
             assert!(!content.contains("FALSO") && !content.contains("RENOVAR"), "{file:?}");
             assert!(file.starts_with(self.request.state.join(".claude/projects")), "{file:?}");
         }
-        (result.map_err(|e| format!("{e:#}")), events)
+        (result.map_err(said), events)
     }
 }
 

@@ -2,7 +2,7 @@ use std::{cell::Cell, collections::HashSet};
 
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::Engine;
+use stardust_core::{Engine, Failure};
 
 use super::{MAX_ERROR, Provider, SessionEvent};
 use crate::{
@@ -71,8 +71,8 @@ impl Provider for Codex {
             },
             Some("turn.completed") => ended(None),
             Some("turn.failed") => {
-                let reason = event["error"]["message"].as_str().unwrap_or("motivo desconocido");
-                ended(Some(text::truncate(text::clean(reason), MAX_ERROR)))
+                let reason = event["error"]["message"].as_str().unwrap_or("?");
+                ended(Some(Failure::other(text::truncate(text::clean(reason), MAX_ERROR))))
             }
             _ => vec![],
         }
@@ -181,6 +181,7 @@ mod tests {
         let Some(SessionEvent::TurnEnded { error: Some(limit), .. }) = limit.last() else {
             panic!("{limit:?}");
         };
+        let limit = &limit.raw();
         assert!(limit.contains("usage limit"));
         for other in [
             limit,

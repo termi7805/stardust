@@ -1,4 +1,5 @@
 use anyhow::Result;
+use stardust_runtime::problem::explain;
 use stardustd::{Config, close_inherited_fds};
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -6,7 +7,14 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-fn main() -> Result<()> {
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("stardustd: {}", explain(&e));
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
     close_inherited_fds()?;
     let config = Config::from_env()?;
     let runtime = tokio::runtime::Builder::new_current_thread()

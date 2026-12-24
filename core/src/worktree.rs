@@ -64,7 +64,8 @@ pub enum Entry {
     Create,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WorktreeError {
     Creating,
     Busy,
@@ -80,21 +81,7 @@ pub enum WorktreeError {
 
 impl fmt::Display for WorktreeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Creating => "el worktree se está creando: inténtalo en un momento",
-            Self::Busy => "espera a que terminen los agentes que lo usan",
-            Self::Saving => "se están guardando los cambios: inténtalo en un momento",
-            Self::Delivering => "se están entregando los cambios",
-            Self::Retiring => "el worktree se está retirando",
-            Self::NoFolder => "el worktree está retirado: abre una sesión en él para retomarlo",
-            Self::NoChanges => "no hay cambios que entregar",
-            Self::Changed => "los cambios ya no son los que has visto: revísalos otra vez",
-            Self::Unsaved => {
-                "hay cambios que no se llegaron a guardar: envía otro mensaje al agente para \
-                 guardarlos"
-            }
-            Self::OfJob(job) => return write!(f, "este worktree es de {job}"),
-        })
+        fmt::Debug::fmt(self, f)
     }
 }
 

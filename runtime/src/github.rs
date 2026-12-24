@@ -4,13 +4,13 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use regex::Regex;
 use serde_json::{Value, json};
-use stardust_core::DeliveryState;
+use stardust_core::{Action, DeliveryState, Problem};
 use tokio::{process::Command, time::timeout};
 
-use crate::{git, text};
+use crate::{git, problem::Because, text};
 
 const MAX_TITLE: usize = 250;
 const MAX_BODY: usize = 60_000;
@@ -38,7 +38,7 @@ pub async fn read_issue(repo: &Path, number: u64) -> Result<Issue> {
 pub async fn read_issue_with(gh: &Path, repo: &Path, number: u64) -> Result<Issue> {
     let origin = Origin::of(gh, repo).await?;
     let issue = origin.api("GET", &format!("issues/{number}"), None).await?;
-    ensure!(issue["pull_request"].is_null(), "#{number} es un pull request, no una issue");
+    ensure!(issue["pull_request"].is_null(), Problem::NotAnIssue { number });
     let url = origin.checked_url(&issue["html_url"], &format!("issues/{number}"))?;
     let field = |key: &str| issue[key].as_str().unwrap_or_default();
     Ok(Issue {
@@ -54,13 +54,13 @@ pub async fn pull_request_state(repo: &Path, url: &str) -> Result<DeliveryState>
 
 pub async fn pull_request_state_with(gh: &Path, repo: &Path, url: &str) -> Result<DeliveryState> {
     let number = url.rsplit_once("/pull/").and_then(|(_, n)| n.parse::<u64>().ok());
-    let path = format!("pulls/{}", number.context("no es la dirección de un pull request")?);
+    let path = format!("pulls/{}", number.because(Problem::NotAPullRequest)?);
     let pull = Origin::of(gh, repo).await?.api("GET", &path, None).await?;
     Ok(match (pull["merged"].as_bool(), pull["state"].as_str()) {
         (Some(true), _) => DeliveryState::Merged,
         (_, Some("open")) => DeliveryState::Open,
         (_, Some("closed")) => DeliveryState::Closed,
-        _ => bail!("respuesta inesperada de GitHub"),
+        _ => bail!(Problem::UnexpectedGithub),
     })
 }
 
@@ -77,9 +77,9 @@ pub async fn open_pull_request_with(
     for name in [commit, branch, base, expected_base] {
         git::check_name(name)?;
     }
-    ensure!(!branch.eq_ignore_ascii_case(base), "la rama del pull request no puede ser la base");
+    ensure!(!branch.eq_ignore_ascii_case(base), Problem::SameBranch);
     let title = neutralize(&text::one_line(title, MAX_TITLE));
-    ensure!(!title.is_empty(), "el pull request necesita un título");
+    ensure!(!title.is_empty(), Problem::NoTitle);
     let origin = Origin::of(gh, repo).await?;
     let commit = origin.commit(commit).await?;
     let expected = origin.commit(expected_base).await?;
@@ -87,26 +87,22 @@ pub async fn open_pull_request_with(
     let head = origin
         .remote_branch(base)
         .await?
-        .with_context(|| format!("la rama {base} no existe en GitHub"))?;
+        .because(Problem::NoGithubBranch { branch: base.into() })?;
     let refspec = format!("refs/heads/{base}");
     let fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"];
     let mut args = fetch.to_vec();
     args.extend(["--recurse-submodules=no", "--", &origin.remote, &refspec]);
-    origin.git(&args, "leer la rama base de GitHub").await?;
+    origin.git(&args, Action::ReadBaseBranch).await?;
     ensure!(
         origin.is_ancestor(&expected, &head).await?,
-        "la rama {base} de GitHub no contiene el commit del que partió el workflow: súbelo antes o \
-         empieza de nuevo desde lo publicado"
+        Problem::BehindGithub { branch: base.into() }
     );
-    ensure!(
-        origin.is_ancestor(&expected, &commit).await?,
-        "el commit no parte de la base del workflow"
-    );
+    ensure!(origin.is_ancestor(&expected, &commit).await?, Problem::NotFromBase);
     let commit = git::squash(&origin.common, &commit, &expected).await?;
 
     match origin.remote_branch(branch).await? {
         Some(tip) if tip == commit => {}
-        Some(_) => bail!("la rama {branch} ya existe en GitHub con otro contenido"),
+        Some(_) => bail!(Problem::GithubBranchTaken { branch: branch.into() }),
         None => {
             let refspec = format!("{commit}:refs/heads/{branch}");
             let args = [
@@ -120,7 +116,7 @@ pub async fn open_pull_request_with(
                 &origin.remote,
                 &refspec,
             ];
-            origin.git(&args, "subir la rama a GitHub").await?;
+            origin.git(&args, Action::PushBranch).await?;
         }
     }
 
@@ -138,7 +134,7 @@ pub async fn open_pull_request_with(
             origin.api("POST", "pulls", Some(&new)).await?
         }
     };
-    let number = pull["number"].as_u64().context("GitHub no devolvió el número")?;
+    let number = pull["number"].as_u64().because(Problem::UnexpectedGithub)?;
     origin.checked_url(&pull["html_url"], &format!("pull/{number}"))
 }
 
@@ -190,12 +186,8 @@ impl Origin {
         let common = git::common_dir(repo).await?;
         let mut cmd = git::command();
         cmd.arg("--git-dir").arg(&common).args(["config", "--get", "remote.origin.url"]);
-        let url = git::output(&mut cmd)
-            .await?
-            .ok("leer `origin`")
-            .context("el repositorio no tiene un remoto `origin`")?;
-        let (remote, owner, name) =
-            parse_url(&url).context("`origin` no es un repositorio de github.com")?;
+        let url = git::output(&mut cmd).await?.ok(Action::ReadOrigin).because(Problem::NoOrigin)?;
+        let (remote, owner, name) = parse_url(&url).because(Problem::OriginNotGithub)?;
         Ok(Self { gh: gh.into(), common, remote, owner, name })
     }
 
@@ -207,13 +199,13 @@ impl Origin {
         git::output(&mut cmd).await
     }
 
-    async fn git(&self, args: &[&str], action: &str) -> Result<String> {
+    async fn git(&self, args: &[&str], action: Action) -> Result<String> {
         self.run(args).await?.ok(action)
     }
 
     async fn commit(&self, name: &str) -> Result<String> {
         let name = format!("{name}^{{commit}}");
-        self.git(&["rev-parse", "--verify", "--end-of-options", &name], "leer el commit").await
+        self.git(&["rev-parse", "--verify", "--end-of-options", &name], Action::ReadCommit).await
     }
 
     async fn is_ancestor(&self, a: &str, b: &str) -> Result<bool> {
@@ -221,14 +213,14 @@ impl Origin {
         match out.code {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => out.ok("comparar los commits").map(|_| false),
+            _ => out.ok(Action::CompareCommits).map(|_| false),
         }
     }
 
     async fn remote_branch(&self, branch: &str) -> Result<Option<String>> {
         let full = format!("refs/heads/{branch}");
         let args = ["ls-remote", "--quiet", "--", &self.remote, &full];
-        let list = self.git(&args, "consultar GitHub").await?;
+        let list = self.git(&args, Action::AskGithub).await?;
         Ok(list.lines().find_map(|line| {
             let (commit, name) = line.split_once('\t')?;
             (name == full).then(|| commit.to_owned())
@@ -248,13 +240,13 @@ impl Origin {
         let input = body.map(Value::to_string).unwrap_or_default();
         let out = timeout(Duration::from_secs(60), git::feed(&mut cmd, input.as_bytes()))
             .await
-            .context("GitHub no responde")?
-            .context("no se pudo ejecutar `gh`: instala GitHub CLI y ejecuta `gh auth login`")?;
+            .because(Problem::GithubSilent)?
+            .because(Problem::NoGithubCli)?;
         if out.code != Some(0) {
             let detail = format!("{}\n{}", out.stderr.trim(), out.stdout.trim());
-            bail!("GitHub rechazó la petición: {}", text::truncate(text::clean(&detail), 1000));
+            bail!(Problem::GithubRefused { detail: text::truncate(text::clean(&detail), 1000) });
         }
-        serde_json::from_str(&out.stdout).context("respuesta de `gh` no válida")
+        serde_json::from_str(&out.stdout).because(Problem::UnexpectedGithub)
     }
 
     fn checked_url(&self, url: &Value, end: &str) -> Result<String> {
@@ -266,7 +258,7 @@ impl Origin {
                 && name.is_some_and(valid_part)
                 && parts.next() == Some(end)
         });
-        ensure!(valid, "GitHub devolvió una dirección inesperada");
+        ensure!(valid, Problem::UnexpectedGithub);
         Ok(url.into())
     }
 }

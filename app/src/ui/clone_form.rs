@@ -4,7 +4,7 @@ use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Window, div, prelude::*, px,
     relative,
 };
-use stardust_core::{GithubRepo, protocol::CloneStage};
+use stardust_core::{Failure, GithubRepo, protocol::CloneStage};
 use stardust_texts::t;
 
 use super::{
@@ -92,7 +92,7 @@ impl CloneForm {
         }
         self.error = None;
         match GithubRepo::parse(&source) {
-            Err(e) => self.error = Some(Live::from(e.to_owned())),
+            Err(e) => self.error = Some(Failure::from(e).into()),
             Ok(repo) => {
                 let or = |input: &Entity<TextInput>, default: String| {
                     let text = input.read(cx).text().trim();

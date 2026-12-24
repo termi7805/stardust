@@ -73,8 +73,8 @@ impl Sessions {
             if !record.session.status.waiting() {
                 record.session.finish(SessionStatus::Failed);
                 record.conversation.apply(Update::StepsStopped);
-                let text = "Stardust se cerró a mitad. Escribe para seguir donde estaba.".into();
-                record.conversation.apply(Update::Add { entry: Entry::Problem { text } });
+                let failure = Problem::StardustClosed.into();
+                record.conversation.apply(Update::Add { entry: Entry::Problem { failure } });
                 let status = SessionStatus::Failed;
                 let ended = Update::TurnEnded { status, cost_usd: 0., at: now_ms() };
                 record.conversation.apply(ended);
@@ -172,9 +172,13 @@ fn title(text: &str) -> String {
     }
 }
 
+pub(super) fn shown(error: &Failure) -> Failure {
+    map_text(error, &|s| clip(&visible(s), MAX_TEXT_BYTES))
+}
+
 fn check_message(text: &str) -> Result<()> {
     if text.trim().is_empty() || text.len() > MAX_PROMPT_BYTES {
-        bail!("el mensaje debe tener entre 1 y {MAX_PROMPT_BYTES} bytes");
+        bail!(Problem::MessageLength { max: MAX_PROMPT_BYTES as u32 });
     }
     Ok(())
 }
@@ -202,12 +206,12 @@ impl<B: Backend> Engine<B> {
                 let session = self.add_session(worktree, engine, text);
                 return respond.send(Ok(Reply::SessionOpened { session }));
             }
-            Err(e) => return respond.send(Err(format!("{e:#}"))),
+            Err(e) => return respond.send(Err(failure(e))),
         };
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let work = async move { open_repo(&*backend, &repo, base).await };
-            let result = guard(limited(READ_LIMIT, "abrir el repositorio", work)).await;
+            let result = guard(limited(READ_LIMIT, Action::OpenRepository, work)).await;
             let msg = SessionMsg::Opened { respond, engine, text, result };
             let _ = tx.send(Msg::Session(msg)).await;
         });
@@ -219,10 +223,10 @@ impl<B: Backend> Engine<B> {
         self.room_for_agent()?;
         self.room_for_session()?;
         if !engine.valid() {
-            bail!("modelo no válido");
+            bail!(Problem::Spec(SpecError::BadModel(engine.model.clone().unwrap_or_default())));
         }
         if !stardust_runtime::session::supports(engine.backend) {
-            bail!("las sesiones con {} aún no están disponibles", engine.backend.label());
+            bail!(Problem::NoSessions { tool: engine.backend });
         }
         Ok(())
     }
@@ -230,14 +234,14 @@ impl<B: Backend> Engine<B> {
     fn room_for_session(&self) -> Result<()> {
         let active = self.sessions.chats.values().filter(|c| !c.record.session.archived);
         if active.count() >= MAX_SESSIONS {
-            bail!("hay demasiadas sesiones abiertas: archiva alguna");
+            bail!(Problem::TooManySessions);
         }
         Ok(())
     }
 
     fn not_paused(&self) -> Result<()> {
         if !self.running {
-            bail!("Stardust está en pausa: reanúdalo en la barra superior para enviar");
+            bail!(Problem::Paused);
         }
         Ok(())
     }
@@ -246,10 +250,7 @@ impl<B: Backend> Engine<B> {
         let needed = self.config.reserve_mb + self.config.per_node_mb;
         let free = self.free_mb();
         if free < needed {
-            bail!(
-                "no hay memoria para otro agente: quedan {free} MB libres y hacen falta {needed}. \
-                 Cierra alguna sesión u otro programa"
-            );
+            bail!(Problem::NoMemory { free, needed });
         }
         Ok(())
     }
@@ -259,7 +260,7 @@ impl<B: Backend> Engine<B> {
             .chats
             .get_mut(&id)
             .filter(|c| c.closing.is_none())
-            .with_context(|| format!("no existe la sesión {id}"))
+            .because(Problem::UnknownSession { session: id })
     }
 
     pub(super) fn session_msg(&mut self, msg: SessionMsg) {
@@ -271,7 +272,7 @@ impl<B: Backend> Engine<B> {
                     Ok(self.add_session(worktree, engine, text))
                 });
                 let reply = opened.map(|session| Reply::SessionOpened { session });
-                respond.send(reply.map_err(|e| format!("{e:#}")));
+                respond.send(reply.map_err(failure));
             }
             SessionMsg::Events { session, run, events } => self.heard(session, run, events),
             SessionMsg::Ended { session, run, result } => self.agent_ended(session, run, result),
@@ -308,10 +309,10 @@ impl<B: Backend> Engine<B> {
             deleting: false,
         };
         self.sessions.chats.insert(id, chat);
-        self.event(id, EventKind::Spawn, &format!("sesión abierta: {}", title(&text)));
+        self.event(id, EventKind::Spawn, Notice::SessionOpened { title: title(&text) });
         if let Err(e) = self.say(id, text) {
-            let text = clip(&visible(&format!("{e:#}")), MAX_TEXT_BYTES);
-            self.told(id, vec![Update::Add { entry: Entry::Problem { text } }]);
+            let failure = shown(&failure(e));
+            self.told(id, vec![Update::Add { entry: Entry::Problem { failure } }]);
             self.session_changed(id);
         }
         id
@@ -335,7 +336,7 @@ impl<B: Backend> Engine<B> {
         let message = Input::Message(text.clone());
         let sent = ready && live.is_some_and(|live| live.input.try_send(message).is_ok());
         if running && !sent {
-            bail!("el agente se está cerrando: inténtalo de nuevo en un momento");
+            bail!(Problem::AgentClosing);
         }
         if !sent {
             self.room_for_agent()?;
@@ -407,9 +408,9 @@ impl<B: Backend> Engine<B> {
     pub(super) fn interrupt(&mut self, id: SessionId) -> Result<()> {
         let chat = self.chat(id)?;
         if chat.record.session.status.waiting() {
-            bail!("el agente no está trabajando");
+            bail!(Problem::NotWorking);
         }
-        let live = chat.live.as_ref().context("el agente aún está arrancando")?;
+        let live = chat.live.as_ref().because(Problem::AgentStarting)?;
         if chat.stopping || live.input.try_send(Input::Interrupt).is_err() {
             live.cancel.cancel();
         }
@@ -440,9 +441,7 @@ impl<B: Backend> Engine<B> {
                     let chat = self.sessions.chats.get_mut(&id).expect("está viva");
                     chat.record.resume = None;
                     self.sessions.unsaved.insert(id);
-                    let text = "No se ha podido recuperar la conversación del agente: sigue otro, \
-                                que ha recibido lo hablado.";
-                    Update::Add { entry: Entry::Note { text: text.into() } }
+                    Update::Add { entry: Entry::Note { notice: Notice::AgentReplaced } }
                 }
                 SessionEvent::Model(model) => {
                     let chat = self.sessions.chats.get_mut(&id).expect("está viva");
@@ -479,7 +478,7 @@ impl<B: Backend> Engine<B> {
         self.told(id, updates);
     }
 
-    fn end_turn(&mut self, id: SessionId, error: Option<String>) {
+    fn end_turn(&mut self, id: SessionId, error: Option<Failure>) {
         let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
         if chat.record.session.status.waiting() || chat.ending.is_some() {
             return;
@@ -487,11 +486,11 @@ impl<B: Backend> Engine<B> {
         let stopped = std::mem::take(&mut chat.stopping);
         let status = match &error {
             _ if stopped => SessionStatus::Stopped,
-            error => SessionStatus::after(error.as_deref()),
+            error => SessionStatus::after(error.as_ref()),
         };
         let entry = match error {
-            _ if stopped => Some(Entry::Note { text: "Has parado aquí.".into() }),
-            Some(e) => Some(Entry::Problem { text: clip(&visible(&e), MAX_TEXT_BYTES) }),
+            _ if stopped => Some(Entry::Note { notice: Notice::TurnStopped }),
+            Some(e) => Some(Entry::Problem { failure: shown(&e) }),
             None => None,
         };
         chat.ending = Some(status);
@@ -511,9 +510,9 @@ impl<B: Backend> Engine<B> {
         let cost_usd = (chat.record.session.cost_usd - chat.turn_from_usd).max(0.);
         self.told(id, vec![Update::TurnEnded { status, cost_usd, at: now_ms() }]);
         match status {
-            SessionStatus::Failed => self.event(id, EventKind::Fault, "el turno ha fallado"),
+            SessionStatus::Failed => self.event(id, EventKind::Fault, Notice::TurnFailed),
             SessionStatus::Limit => {
-                self.event(id, EventKind::Fault, "se ha agotado el uso de la cuenta");
+                self.event(id, EventKind::Fault, Notice::LimitReached);
             }
             _ => {}
         }
@@ -528,13 +527,13 @@ impl<B: Backend> Engine<B> {
         self.sessions.chats.values().filter(here).map(|c| c.record.session.id).collect()
     }
 
-    pub(super) fn finish_turns_in(&mut self, worktree: WorktreeId, problem: Option<String>) {
+    pub(super) fn finish_turns_in(&mut self, worktree: WorktreeId, problem: Option<Failure>) {
         for id in self.sessions_in(worktree) {
             if self.sessions.chats[&id].ending.is_none() {
                 continue;
             }
-            if let Some(text) = problem.clone() {
-                self.told(id, vec![Update::Add { entry: Entry::Problem { text } }]);
+            if let Some(failure) = problem.clone() {
+                self.told(id, vec![Update::Add { entry: Entry::Problem { failure } }]);
             }
             self.finish_turn(id);
         }
@@ -560,8 +559,8 @@ impl<B: Backend> Engine<B> {
         chat.live = None;
         let (closing, worktree) = (chat.closing.is_some(), chat.record.session.worktree);
         let error = match result {
-            Ok(()) => "El agente se ha cerrado a mitad.".to_owned(),
-            Err(e) => format!("{e:#}"),
+            Ok(()) => Problem::AgentClosed.into(),
+            Err(e) => failure(e),
         };
         self.end_turn(id, Some(error));
         if closing {
@@ -606,7 +605,7 @@ impl<B: Backend> Engine<B> {
     pub(super) fn archive_session(&mut self, id: SessionId, archived: bool) -> Result<()> {
         let kept = self.sessions.chats.values().filter(|c| c.record.session.archived).count();
         if archived && kept >= MAX_ARCHIVED {
-            bail!("hay demasiadas sesiones archivadas: borra alguna");
+            bail!(Problem::TooManyArchived);
         }
         if !archived {
             self.room_for_session()?;
@@ -617,14 +616,14 @@ impl<B: Backend> Engine<B> {
             live.cancel.cancel();
         }
         self.session_changed(id);
-        let text = if archived { "sesión archivada" } else { "sesión recuperada" };
-        self.event(id, EventKind::System, text);
+        let notice = if archived { Notice::SessionArchived } else { Notice::SessionRestored };
+        self.event(id, EventKind::System, notice);
         Ok(())
     }
 
     pub(super) fn delete_session(&mut self, respond: Responder, id: SessionId) {
         let Some(chat) = self.sessions.chats.get_mut(&id) else {
-            return respond.send(Err(format!("no existe la sesión {id}")));
+            return respond.send(Err(Problem::UnknownSession { session: id }.into()));
         };
         if let Some(waiting) = &mut chat.closing {
             return waiting.push(respond);
@@ -651,7 +650,9 @@ impl<B: Backend> Engine<B> {
             if let Ok(Err(e)) = removed
                 && e.kind() != ErrorKind::NotFound
             {
-                eprintln!("stardustd: {id}: no se borra {}: {e}", state.display());
+                let problem = Problem::CannotDelete { path: (&state).into() };
+                let failure = failure(e.into()).under(problem);
+                eprintln!("stardustd: {id}: {}", stardust_texts::failure(&failure));
             }
             let _ = tx.send(Msg::Session(SessionMsg::Deleted { session: id })).await;
         });
@@ -662,8 +663,8 @@ impl<B: Backend> Engine<B> {
         self.sessions.unsaved.remove(&id);
         self.sessions.removed.push(id);
         self.broadcast(|| ServerMessage::SessionDeleted { session: id });
-        let name = &chat.record.session.title;
-        self.event(id, EventKind::System, &format!("conversación borrada: {name}"));
+        let title = chat.record.session.title.clone();
+        self.event(id, EventKind::System, Notice::ConversationDeleted { title });
         for respond in chat.closing.unwrap_or_default() {
             respond.send(Ok(Reply::Done));
         }
@@ -697,7 +698,7 @@ impl Agent {
         if let Some(Checkout { path, branch, base }) = &self.create {
             let base = std::slice::from_ref(base);
             let prepare = backend.prepare(&self.target, path, branch, base);
-            limited(self.git_limit, "preparar el worktree", prepare).await?;
+            limited(self.git_limit, Action::PrepareWorktree, prepare).await?;
             let created = WorktreeMsg::Created { worktree: self.worktree };
             let _ = self.tx.send(Msg::Worktree(created)).await;
         }

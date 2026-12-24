@@ -4,8 +4,10 @@ mod catalog;
 pub mod en;
 pub mod es;
 mod lang;
+mod problem;
 
 pub use lang::{Lang, lang, set_lang};
+pub use problem::{failure, notice};
 
 const _: () = catalog::assert_same_keys(es::KEYS, en::KEYS);
 

@@ -6,9 +6,9 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde_json::Value;
-use stardust_core::{Backend, Engine, Usage};
+use stardust_core::{Backend, Engine, Failure, Problem, Usage};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
@@ -17,7 +17,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     engines::Launch,
-    run::{Limits, describe_exit},
+    problem::Because,
+    run::Limits,
     sandbox::{Quota, Running, Sandbox, Tools},
     text::{self, Line, Lines},
 };
@@ -59,7 +60,7 @@ pub enum SessionEvent {
     Step { id: String, tool: String, detail: String },
     StepEnded { id: String, failed: bool },
     Usage(Usage),
-    TurnEnded { cost_usd: f64, error: Option<String> },
+    TurnEnded { cost_usd: f64, error: Option<Failure> },
 }
 
 trait Provider: Send {
@@ -133,7 +134,7 @@ pub async fn run_with(
     cancel: CancellationToken,
 ) -> Result<()> {
     if !supports(request.engine.backend) {
-        bail!("las sesiones con {} aún no están disponibles", request.engine.backend.label());
+        bail!(Problem::NoSessions { tool: request.engine.backend });
     }
     let provider = provider(request.engine.backend);
     let speaking = false;
@@ -141,7 +142,7 @@ pub async fn run_with(
 }
 
 enum End {
-    Exited { error: Option<String> },
+    Exited { error: Option<Failure> },
     Interrupted,
     Lost,
     Closed,
@@ -206,7 +207,7 @@ impl Talk<'_> {
                     None => return Ok(()),
                 },
                 End::Exited { error } => error,
-                End::Interrupted => Some("turno interrumpido".into()),
+                End::Interrupted => Some(Problem::Stopped.into()),
             };
             let ended = SessionEvent::TurnEnded { cost_usd: self.cost_usd, error };
             if self.events.send(ended).await.is_err() {
@@ -275,7 +276,7 @@ impl Talk<'_> {
                 .recursive(true)
                 .mode(0o700)
                 .create(&own)
-                .context("no se puede preparar la carpeta de la sesión")?;
+                .because(Problem::CannotPrepareSession)?;
             sandbox.keep(&own, &tools.home.join(target));
         }
         sandbox.worktree(&request.repo, &request.worktree, true).await?;
@@ -292,7 +293,7 @@ impl Talk<'_> {
     fn forget(&self) -> Result<()> {
         match std::fs::remove_dir_all(&self.request.state) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(e).context("no se puede vaciar la carpeta de la sesión")
+                Err(e).because(Problem::CannotEmptySession)
             }
             _ => Ok(()),
         }
@@ -396,7 +397,7 @@ impl Talk<'_> {
                             SessionEvent::Started { id }
                         }
                         SessionEvent::TurnEnded { error: Some(error), .. }
-                            if resuming && self.provider.lost(&error) =>
+                            if resuming && self.provider.lost(&error.raw()) =>
                         {
                             return Ok(End::Lost);
                         }
@@ -424,15 +425,14 @@ impl Talk<'_> {
             Some(tail) => tail,
             None => errors.await,
         };
-        let failure = match running.wait().await? {
+        let failure: Option<Failure> = match running.wait().await? {
             Some(0) => None,
             code => {
-                let label = self.request.engine.backend.label();
-                let exit = describe_exit(code);
-                Some(format!("{label} terminó {exit}\n{}", text::clean(&tail)))
+                let (tool, tail) = (self.request.engine.backend, text::clean(&tail));
+                Some(Problem::ToolEnded { tool, code, silent: false, tail }.into())
             }
         };
-        if resuming && failure.as_ref().is_some_and(|e| self.provider.lost(e)) {
+        if resuming && failure.as_ref().is_some_and(|e| self.provider.lost(&e.raw())) {
             return Ok(End::Lost);
         }
         let error = match ended {

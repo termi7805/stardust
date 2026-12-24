@@ -10,6 +10,11 @@ use stardust_runtime::github::{
 };
 use tempfile::TempDir;
 
+fn said(error: anyhow::Error) -> String {
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    stardust_runtime::problem::explain(&error)
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(["-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null"])
@@ -88,7 +93,7 @@ impl Fixture {
             body: "Closes #1\nx\u{202e}y\n&amp;#x40;ana &lt;b> &num;1",
         };
         change(&mut request);
-        open_pull_request_with(&self.gh, &self.root, request).await.map_err(|e| format!("{e:#}"))
+        open_pull_request_with(&self.gh, &self.root, request).await.map_err(said)
     }
 
     fn remote_refs(&self) -> String {
@@ -210,7 +215,7 @@ async fn reads_issues_as_untrusted_text() {
     f.gh(r#"{"title":"x","pull_request":{},"html_url":"https://github.com/ana/x/issues/3"}"#, "");
     assert!(read(3).await.is_err());
     fs::remove_file(&f.gh).unwrap();
-    assert!(format!("{:#}", read(3).await.unwrap_err()).contains("gh auth login"));
+    assert!(said(read(3).await.unwrap_err()).contains("gh auth login"));
 }
 
 #[tokio::test]

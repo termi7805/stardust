@@ -4731,6 +4731,7 @@ dependencies = [
  "seccompiler",
  "serde_json",
  "stardust-core",
+ "stardust-texts",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -4739,6 +4740,9 @@ dependencies = [
 [[package]]
 name = "stardust-texts"
 version = "0.1.0"
+dependencies = [
+ "stardust-core",
+]
 
 [[package]]
 name = "stardustd"

@@ -66,7 +66,7 @@ impl Parser for Events {
                 progress.succeed(&self.last);
             }
             Some("turn.failed") => {
-                progress.fail(event["error"]["message"].as_str().unwrap_or("motivo desconocido"));
+                progress.fail(event["error"]["message"].as_str().unwrap_or("?"));
             }
             Some("error") => progress.say(event["message"].as_str().unwrap_or_default()),
             _ => {}
@@ -115,7 +115,7 @@ mod tests {
 
         let fail = |message: &str| {
             let line = json!({"type": "turn.failed", "error": {"message": message}}).to_string();
-            replay(Backend::Codex, &line, Some(1)).0.unwrap_err().to_string()
+            crate::problem::said(replay(Backend::Codex, &line, Some(1)).0.unwrap_err())
         };
         assert!(fail("You've hit your usage limit").contains("límite de uso"));
         assert!(fail("The 'x' model is not supported when using Codex").contains("modelo"));

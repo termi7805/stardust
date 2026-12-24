@@ -1,3 +1,5 @@
+use crate::Problem;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GithubRepo {
     pub owner: String,
@@ -6,32 +8,31 @@ pub struct GithubRepo {
 }
 
 impl GithubRepo {
-    pub fn parse(text: &str) -> Result<Self, &'static str> {
-        const HELP: &str = "escribe dueño/repositorio o su dirección de github.com";
+    pub fn parse(text: &str) -> Result<Self, Problem> {
         let text = text.trim();
         let (path, ssh) = if let Some(rest) = text.strip_prefix("https://") {
-            let (host, path) = rest.split_once('/').ok_or(HELP)?;
+            let (host, path) = rest.split_once('/').ok_or(Problem::NotARepository)?;
             if host.contains('@') {
-                return Err("quita el usuario o el token de la dirección: no hacen falta");
+                return Err(Problem::AddressWithToken);
             }
             if !host.eq_ignore_ascii_case("github.com") {
-                return Err("solo se puede clonar de github.com");
+                return Err(Problem::OnlyGithub);
             }
             (path, false)
         } else if let Some(path) = text.strip_prefix("git@github.com:") {
             (path, true)
         } else if text.contains([':', '@']) {
-            return Err("solo se puede clonar de github.com, por https o SSH");
+            return Err(Problem::OnlyGithub);
         } else {
             (text, false)
         };
         let path = path.strip_suffix('/').unwrap_or(path);
-        let (owner, name) = path.split_once('/').ok_or(HELP)?;
+        let (owner, name) = path.split_once('/').ok_or(Problem::NotARepository)?;
         let name = name.strip_suffix(".git").unwrap_or(name);
         if valid_owner(owner) && valid_name(name) {
             Ok(Self { owner: owner.into(), name: name.into(), ssh })
         } else {
-            Err(HELP)
+            Err(Problem::NotARepository)
         }
     }
 
@@ -124,6 +125,6 @@ mod tests {
             assert!(GithubRepo::parse(text).is_err(), "{text}");
         }
         let error = GithubRepo::parse("https://ana:SECRETO@github.com/ana/x").unwrap_err();
-        assert!(error.contains("token") && !error.contains("SECRETO"));
+        assert_eq!(error, Problem::AddressWithToken);
     }
 }

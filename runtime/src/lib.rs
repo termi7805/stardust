@@ -6,6 +6,7 @@ mod engines;
 pub mod git;
 pub mod github;
 pub mod models;
+pub mod problem;
 mod query;
 pub mod run;
 mod sandbox;

@@ -1,5 +1,7 @@
 use stardust_core::{GithubRepo, protocol::CloneStage};
 
+use stardust_runtime::problem::describe;
+
 use super::{
     projects::{open_repo, project_name},
     *,
@@ -24,7 +26,7 @@ impl<B: Backend> Engine<B> {
     ) {
         let repo = match self.check_clone(&name, source, &dest) {
             Ok(repo) => repo,
-            Err(e) => return respond.send(Err(format!("{e:#}"))),
+            Err(e) => return respond.send(Err(failure(e))),
         };
         let cancel = CancellationToken::new();
         self.clones.insert(dest.clone(), cancel.clone());
@@ -39,9 +41,9 @@ impl<B: Backend> Engine<B> {
                 };
                 backend.clone_repo(&repo, &target, &progress, &cancel).await?;
                 let open = async { Ok(open_repo(&*backend, &target, None).await?.0) };
-                limited(READ_LIMIT, "abrir el repositorio", open).await.with_context(|| {
-                    format!("se ha clonado en {}, pero no se puede usar", target.display())
-                })
+                limited(READ_LIMIT, Action::OpenRepository, open)
+                    .await
+                    .because(Problem::ClonedUnusable { path: (&target).into() })
             });
             let result = result.await;
             let _ = tx.send(Msg::Clone(CloneMsg::Ended { respond, name, dest, result })).await;
@@ -50,12 +52,12 @@ impl<B: Backend> Engine<B> {
 
     fn check_clone(&self, name: &str, source: &str, dest: &Path) -> Result<GithubRepo> {
         project_name(name)?;
-        let repo = GithubRepo::parse(source).map_err(|e| anyhow!(e))?;
+        let repo = GithubRepo::parse(source)?;
         if self.clones.contains_key(dest) {
-            bail!("ya se está clonando en esa carpeta");
+            bail!(Problem::AlreadyCloning);
         }
         if self.clones.len() >= MAX_CLONES {
-            bail!("hay demasiadas clonaciones en marcha: espera a que acabe alguna");
+            bail!(Problem::TooManyClones);
         }
         self.ensure_new_project(dest)?;
         Ok(repo)
@@ -70,13 +72,14 @@ impl<B: Backend> Engine<B> {
                 let cancelled = self.clones.remove(&dest).is_some_and(|c| c.is_cancelled());
                 match &result {
                     Ok(_) => {
-                        let text = format!("repositorio clonado en {}", dest.display());
-                        self.event(Subject::System, EventKind::System, &text);
+                        let notice = Notice::Cloned { path: (&dest).into() };
+                        self.event(Subject::System, EventKind::System, notice);
                     }
                     Err(_) if cancelled => {}
                     Err(e) => {
-                        let text = format!("no se pudo clonar en {}: {e:#}", dest.display());
-                        self.event(Subject::System, EventKind::Fault, &text);
+                        let problem = Problem::NotCloned { path: (&dest).into() };
+                        let notice = Notice::Failed(describe(e).under(problem));
+                        self.event(Subject::System, EventKind::Fault, notice);
                     }
                 }
                 self.project_checked(respond, name, result);
@@ -85,7 +88,7 @@ impl<B: Backend> Engine<B> {
     }
 
     pub(super) fn cancel_clone(&self, dest: &Path) -> Result<()> {
-        self.clones.get(dest).context("no hay ninguna clonación en marcha ahí")?.cancel();
+        self.clones.get(dest).because(Problem::NoClone)?.cancel();
         Ok(())
     }
 }

@@ -5,8 +5,8 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use stardust_core::Backend;
+use anyhow::{Result, bail, ensure};
+use stardust_core::{Backend, Problem};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     time::timeout,
@@ -15,7 +15,7 @@ use tokio::{
 use crate::{
     Tools,
     engines::Launch,
-    run::describe_exit,
+    problem::Because,
     sandbox::{Quota, Sandbox},
     text,
 };
@@ -35,7 +35,6 @@ pub(crate) async fn ask(
     launch: Launch,
     enough: impl Fn(&str) -> bool,
 ) -> Result<String> {
-    let name = backend.label();
     let path = tools.program(backend).path.canonicalize()?;
     static READS: AtomicU32 = AtomicU32::new(0);
     let number = READS.fetch_add(1, Ordering::Relaxed);
@@ -63,15 +62,15 @@ pub(crate) async fn ask(
         };
         let reason = errors.lines().rfind(|line| !line.trim().is_empty()).unwrap_or_default();
         let reason = text::one_line(reason, 300);
-        let code = running.wait().await.with_context(|| reason.clone())?;
+        let code = running.wait().await.because(Problem::Other { detail: reason.clone() })?;
         anyhow::Ok((output, reason, code))
     })
     .await;
     running.finish().await?;
     let (output, reason, code) =
-        result.ok().with_context(|| format!("{name} no ha contestado a tiempo"))??;
+        result.ok().because(Problem::NoReplyInTime { tool: backend })??;
     if code != Some(0) {
-        bail!("{name} no ha contestado: terminó {} {reason}", describe_exit(code));
+        bail!(Problem::ToolFailed { tool: backend, code, reason });
     }
     Ok(output)
 }
@@ -98,6 +97,6 @@ async fn read_until(
 async fn read(from: impl AsyncRead + Unpin) -> Result<String> {
     let mut bytes = vec![];
     let read = from.take(MAX_OUTPUT).read_to_end(&mut bytes).await?;
-    ensure!((read as u64) < MAX_OUTPUT, "ha escrito demasiado");
+    ensure!((read as u64) < MAX_OUTPUT, Problem::TooMuchOutput);
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

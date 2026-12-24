@@ -1,6 +1,7 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
+use stardust_core::Problem;
 
-use crate::{run::Outcome, text};
+use crate::{problem::Because, run::Outcome, text};
 
 const OPEN: &str = "<preguntas>";
 const CLOSE: &str = "</preguntas>";
@@ -26,7 +27,7 @@ pub fn parse(answer: &str) -> Result<Outcome> {
         .trim()
         .strip_suffix(CLOSE)
         .and_then(|list| serde_json::from_str::<Vec<String>>(list).ok())
-        .context("el agente quiso preguntar algo, pero no con el formato pedido")?;
+        .because(Problem::QuestionFormat)?;
     let questions: Vec<String> = questions
         .iter()
         .map(|q| text::truncate(text::clean(q.trim()), MAX_QUESTION))
@@ -34,8 +35,7 @@ pub fn parse(answer: &str) -> Result<Outcome> {
         .collect();
     ensure!(
         (1..=MAX_QUESTIONS).contains(&questions.len()),
-        "el agente hizo {} preguntas; el máximo es {MAX_QUESTIONS}",
-        questions.len()
+        Problem::QuestionCount { count: questions.len() as u32, max: MAX_QUESTIONS as u32 }
     );
     Ok(Outcome::Asks(questions))
 }

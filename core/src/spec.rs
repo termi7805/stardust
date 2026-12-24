@@ -150,7 +150,8 @@ pub struct JobSpec {
     pub workflow: Workflow,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SpecError {
     BadNodeId(String),
     BadName,
@@ -162,26 +163,13 @@ pub enum SpecError {
     DuplicateEdge(NodeId, NodeId),
     Cycle,
     EmptyWork(NodeId),
-    TooManyFixes(NodeId),
+    TooManyFixes(NodeId, u8),
     BadModel(String),
 }
 
 impl fmt::Display for SpecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::BadNodeId(id) => write!(f, "id de nodo no válido: {id:?} (usa a-z, 0-9 y -)"),
-            Self::BadName => write!(f, "el nombre está vacío, es muy largo o tiene controles"),
-            Self::BadBranch(b) => write!(f, "rama base no válida: {b:?}"),
-            Self::RelativeRepo => write!(f, "la ruta del repositorio debe ser absoluta"),
-            Self::NodeCount(n) => write!(f, "un workflow admite de 1 a 64 nodos, no {n}"),
-            Self::DuplicateNode(id) => write!(f, "nodo repetido: {id}"),
-            Self::UnknownNode(id) => write!(f, "un enlace apunta a un nodo inexistente: {id}"),
-            Self::DuplicateEdge(a, b) => write!(f, "enlace repetido: {a} → {b}"),
-            Self::Cycle => write!(f, "el grafo tiene un ciclo"),
-            Self::EmptyWork(id) => write!(f, "el nodo {id} no tiene prompt ni orden"),
-            Self::TooManyFixes(id) => write!(f, "{id}: como mucho {MAX_FIXES} correcciones"),
-            Self::BadModel(m) => write!(f, "modelo no válido: {m:?}"),
-        }
+        fmt::Debug::fmt(self, f)
     }
 }
 
@@ -251,7 +239,7 @@ impl Workflow {
             let work = match &node.kind {
                 NodeKind::Agent { prompt, .. } => prompt,
                 NodeKind::Command { fix: Some(fix), .. } if fix.max_attempts > MAX_FIXES => {
-                    return Err(SpecError::TooManyFixes(node.id.clone()));
+                    return Err(SpecError::TooManyFixes(node.id.clone(), MAX_FIXES));
                 }
                 NodeKind::Command { run, .. } => run,
                 NodeKind::Gate => continue,

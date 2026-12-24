@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use rustix::process::{Pid, Signal, kill_process_group};
-use stardust_core::{GithubRepo, protocol::CloneStage};
+use stardust_core::{GithubRepo, Problem, protocol::CloneStage};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -19,7 +19,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{git, text};
+use crate::{git, problem::Because, text};
 
 const LIMIT: Duration = Duration::from_secs(60 * 60);
 const MAX_ERRORS: usize = 16 * 1024;
@@ -67,14 +67,14 @@ impl Cloner {
             check.arg("--git-dir").arg(site.copy.join(".git"));
             check.args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
             let head = git::output(&mut check).await?;
-            ensure!(head.code == Some(0), "{repo} está vacío: súbele antes un primer commit");
+            ensure!(head.code == Some(0), Problem::EmptyRepository { repo: repo.to_string() });
             Ok(())
         };
         let done = tokio::select! {
             biased;
-            () = cancel.cancelled() => Err(anyhow::anyhow!("clonación cancelada")),
+            () = cancel.cancelled() => Err(anyhow::anyhow!(Problem::CloneCancelled)),
             done = timeout(self.limit, work) => done.unwrap_or_else(|_| {
-                bail!("la clonación ha tardado más de {} minutos", self.limit.as_secs() / 60)
+                bail!(Problem::CloneSlow { minutes: self.limit.as_secs() / 60 })
             }),
         };
         spawn_blocking(move || match done {
@@ -119,7 +119,7 @@ impl Cloner {
         cmd.args(["clone", "--progress", "--template=", "--origin=origin", "--no-local"]);
         cmd.args(["--no-recurse-submodules", "--", &repo.url()]).arg(copy);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).process_group(0);
-        let mut child = cmd.spawn().context("no se pudo ejecutar git")?;
+        let mut child = cmd.spawn().because(Problem::NoGit)?;
         let mut group = Group(child.id().and_then(|id| Pid::from_raw(id as i32)));
         let mut stderr = child.stderr.take().context("git")?;
         let mut messages = Messages { line: vec![], errors: String::new(), progress };
@@ -195,14 +195,11 @@ impl<F: FnMut(CloneStage, u8)> Messages<F> {
 fn explain(errors: &str, repo: &GithubRepo) -> anyhow::Error {
     static USER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"://[^/\s]*@").unwrap());
     let says = |all: &[&str]| all.iter().any(|s| errors.contains(s));
-    let message = if says(&["Host key verification failed"]) {
-        "SSH aún no conoce a github.com en este equipo\nEjecuta `ssh -T git@github.com` en una \
-         terminal, comprueba la huella y acéptala."
-            .into()
+    let name = repo.to_string();
+    let problem = if says(&["Host key verification failed"]) {
+        Problem::UnknownSshHost
     } else if says(&["Permission denied (", "Too many authentication failures"]) {
-        "GitHub no acepta tu clave SSH\nCompruébalo con `ssh -T git@github.com`. Si la clave tiene \
-         contraseña, cárgala antes con `ssh-add`."
-            .into()
+        Problem::SshRefused
     } else if says(&[
         "Repository not found",
         "could not read Username",
@@ -211,13 +208,12 @@ fn explain(errors: &str, repo: &GithubRepo) -> anyhow::Error {
         "returned error: 401",
         "returned error: 403",
     ]) {
-        let other = if repo.ssh {
-            "tu clave SSH es de una cuenta con acceso (`ssh -T git@github.com`).".into()
+        if repo.ssh {
+            Problem::NoSshAccess { repo: name }
         } else {
-            let ssh = GithubRepo { ssh: true, ..repo.clone() };
-            format!("has iniciado sesión con `gh auth login`, o usa {}.", ssh.url())
-        };
-        format!("{repo} no existe o no tienes acceso\nSi es privado, comprueba que {other}")
+            let ssh = GithubRepo { ssh: true, ..repo.clone() }.url();
+            Problem::NoAccess { repo: name, ssh }
+        }
     } else if says(&[
         "Could not resolve host",
         "Failed to connect",
@@ -227,14 +223,14 @@ fn explain(errors: &str, repo: &GithubRepo) -> anyhow::Error {
         "Network is unreachable",
         "Operation too slow",
     ]) {
-        "no se puede conectar con GitHub\nComprueba la conexión y vuelve a intentarlo.".into()
+        Problem::NoConnection
     } else if says(&["No space left on device"]) {
-        "no queda sitio en el disco".into()
+        Problem::DiskFull
     } else {
         let detail = USER.replace_all(errors.trim(), "://");
-        format!("git no pudo clonar {repo}\n{}", text::truncate(text::clean(&detail), 1000))
+        Problem::CloneFailed { repo: name, detail: text::truncate(text::clean(&detail), 1000) }
     };
-    anyhow::Error::msg(message)
+    problem.into()
 }
 
 struct Site {
@@ -247,11 +243,8 @@ struct Site {
 impl Site {
     fn new(dest: &Path) -> Result<Self> {
         let plain = |c| matches!(c, Component::RootDir | Component::Normal(_));
-        ensure!(
-            dest.is_absolute() && dest.components().all(plain),
-            "la carpeta de destino debe ser una ruta completa, sin «..»"
-        );
-        let parent = dest.parent().context("la carpeta de destino no puede ser la raíz")?;
+        ensure!(dest.is_absolute() && dest.components().all(plain), Problem::BadDestination);
+        let parent = dest.parent().because(Problem::BadDestination)?;
         ensure_free(dest)?;
         let mut site = Self {
             holder: PathBuf::new(),
@@ -260,13 +253,13 @@ impl Site {
             parents: vec![],
         };
         let missing: Vec<_> = parent.ancestors().take_while(|p| !p.exists()).collect();
-        let cannot = |dir: &Path| format!("no se puede escribir en {}", dir.display());
+        let cannot = |dir: &Path| Problem::CannotWrite { path: dir.into() };
         for dir in missing.into_iter().rev() {
-            fs::create_dir(dir).with_context(|| cannot(dir))?;
+            fs::create_dir(dir).because(cannot(dir))?;
             site.parents.push(dir.to_owned());
         }
         let holder = tempfile::Builder::new().prefix(".stardust-").tempdir_in(parent);
-        site.holder = holder.with_context(|| cannot(parent))?.keep();
+        site.holder = holder.because(cannot(parent))?.keep();
         site.copy = site.holder.join("repo");
         Ok(site)
     }
@@ -274,7 +267,7 @@ impl Site {
     fn publish(mut self) -> Result<()> {
         if let Err(e) = fs::rename(&self.copy, &self.dest) {
             ensure_free(&self.dest)?;
-            return Err(e).with_context(|| format!("no se pudo crear {}", self.dest.display()));
+            return Err(e).because(Problem::CannotCreate { path: (&self.dest).into() });
         }
         self.parents.clear();
         Ok(())
@@ -300,11 +293,14 @@ fn ensure_free(dest: &Path) -> Result<()> {
         Ok(meta) if meta.is_dir() => fs::read_dir(dest).is_ok_and(|mut dir| dir.next().is_none()),
         Ok(_) => false,
         Err(e) => {
-            ensure!(e.kind() != io::ErrorKind::PermissionDenied, "no puedes usar {dest:?}: {e}");
+            ensure!(
+                e.kind() != io::ErrorKind::PermissionDenied,
+                Problem::CannotUse { path: dest.into() }
+            );
             true
         }
     };
-    ensure!(free, "{} ya existe y no está vacía\nElige otra carpeta.", dest.display());
+    ensure!(free, Problem::TakenDestination { path: dest.into() });
     Ok(())
 }
 
@@ -315,6 +311,7 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
+    use crate::problem::said;
 
     const REPO: &str = "ana/x";
 
@@ -438,7 +435,8 @@ mod tests {
         std::os::unix::fs::symlink(&dest, f.root.join("enlace")).unwrap();
         for taken in ["x", "enlace", "x/mio"] {
             let error = run(&f.cloner(), REPO, &f.root.join(taken)).await.unwrap_err();
-            assert!(error.to_string().contains("ya existe"), "{error}");
+            let error = said(error);
+            assert!(error.contains("ya existe"), "{error}");
         }
         assert_eq!(fs::read_to_string(dest.join("mio")).unwrap(), "1");
 
@@ -449,7 +447,7 @@ mod tests {
             fs::write(late.join("mio"), "2").unwrap();
         };
         let error = f.cloner().run(&repo, &late, progress, &CancellationToken::new()).await;
-        assert!(error.unwrap_err().to_string().contains("ya existe"));
+        assert!(said(error.unwrap_err()).contains("ya existe"));
         assert_eq!(fs::read_dir(&late).unwrap().count(), 1);
 
         let empty = f.root.join("vacia");
@@ -469,11 +467,13 @@ mod tests {
         fs::create_dir_all(f.root.join("mia/vacia")).unwrap();
         for dest in ["mia/a/b/c", "mia/vacia"] {
             let error = run(&f.cloner(), "ana/vacio", &f.root.join(dest)).await.unwrap_err();
-            assert!(error.to_string().contains("está vacío"), "{error}");
+            let error = said(error);
+            assert!(error.contains("está vacío"), "{error}");
         }
         let strict = Cloner { protocols: "https:ssh", ..f.cloner() };
         let error = run(&strict, REPO, &f.root.join("mia/a/x")).await.unwrap_err();
-        assert!(error.to_string().contains("'file' not allowed"), "{error}");
+        let error = said(error);
+        assert!(error.contains("'file' not allowed"), "{error}");
         assert_eq!(f.entries(), ["mia", "origen", "vacio"]);
         assert!(f.root.join("mia/vacia").is_dir() && !f.root.join("mia/a").exists());
     }
@@ -496,7 +496,7 @@ mod tests {
                 }
             };
             let (result, ()) = tokio::join!(cloner.run(&repo, &dest, |_, _| {}, &cancel), stop);
-            let error = result.unwrap_err().to_string();
+            let error = said(result.unwrap_err());
             assert!(error.contains(if cancelled { "cancelada" } else { "ha tardado" }), "{error}");
             for pid in fs::read_to_string(&pids).unwrap().split_whitespace() {
                 until("queda un proceso", || !alive(pid)).await;
@@ -519,11 +519,11 @@ mod tests {
             (&ssh, "Host key verification failed.", "huella"),
             (&https, "fatal: Could not resolve host: github.com", "conexión"),
         ] {
-            let error = explain(git, repo).to_string();
+            let error = said(explain(git, repo));
             assert!(error.contains(expected) && error.contains('\n'), "{error}");
         }
         let error = explain("fatal: 'https://ana:SECRETO@github.com/': raro\u{1b}[2J", &https);
-        let error = error.to_string();
+        let error = said(error);
         assert!(error.contains("https://github.com/': raro") && !error.contains("SECRETO"));
     }
 }

@@ -14,14 +14,14 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use rustix::process::{getgid, getuid};
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
-use stardust_core::Backend;
+use stardust_core::{Backend, Problem};
 use tempfile::NamedTempFile;
 use tokio::{process::Child, runtime::Handle, sync::oneshot};
 
-use crate::engines::Launch;
+use crate::{engines::Launch, problem::Because};
 
 #[derive(Clone, Debug)]
 pub struct Tools {
@@ -49,7 +49,7 @@ impl Tools {
             std::env::var_os(key)
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
-                .with_context(|| format!("falta la variable {key}"))
+                .because(Problem::MissingVariable { name: key.into() })
         };
         let home = dir("HOME")?.canonicalize()?;
         let mut places = vec![home.join(".local/bin"), "/usr/local/bin".into(), "/usr/bin".into()];
@@ -164,7 +164,7 @@ echo "{\"bwrap\": $?}" >> "$status"
 "#;
 
 fn public_addresses() -> Result<Vec<String>> {
-    let table = std::fs::read_to_string("/proc/net/fib_trie").context("no se ven las redes")?;
+    let table = std::fs::read_to_string("/proc/net/fib_trie").because(Problem::NoNetworks)?;
     Ok(parse_local(&table))
 }
 
@@ -207,8 +207,7 @@ fn private_dir(tools: &Tools) -> Result<PathBuf> {
     let meta = dir.symlink_metadata()?;
     ensure!(
         meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
-        "{} debe ser un directorio privado",
-        dir.display()
+        Problem::MustBePrivate { path: dir.into() }
     );
     Ok(dir)
 }
@@ -240,21 +239,28 @@ impl Sandbox {
     pub fn new(tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
         let valid = (1..=150).contains(&name.len())
             && name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
-        ensure!(valid, "nombre de intento no válido: {name:?}");
+        ensure!(valid, Problem::BadRunName { name: name.into() });
         ensure!(
             tools.bwrap.is_file(),
-            "falta bubblewrap ({}): sin sandbox no se ejecuta nada",
-            tools.bwrap.display()
+            Problem::MissingProgram {
+                program: tools.bwrap.display().to_string(),
+                package: "bubblewrap".into()
+            }
         );
         ensure!(
             tools.systemd_run.is_file(),
-            "falta systemd-run ({}): sin límites no se ejecuta nada",
-            tools.systemd_run.display()
+            Problem::MissingProgram {
+                program: tools.systemd_run.display().to_string(),
+                package: "systemd".into()
+            }
         );
         for (path, package) in
             [("/usr/bin/setpriv", "util-linux"), ("/usr/bin/unshare", "util-linux")]
         {
-            ensure!(Path::new(path).is_file(), "falta {path}: instala el paquete `{package}`");
+            ensure!(
+                Path::new(path).is_file(),
+                Problem::MissingProgram { program: path.into(), package: package.into() }
+            );
         }
         let mut new = Self {
             tools: tools.clone(),
@@ -312,7 +318,7 @@ impl Sandbox {
         let mut file = tempfile::Builder::new()
             .prefix("stardust-")
             .tempfile_in(private_dir(&self.tools)?)
-            .context("no se pudieron preparar los ficheros privados del sandbox")?;
+            .because(Problem::SandboxFiles)?;
         file.write_all(content)?;
         self.args([OsStr::new("--ro-bind"), file.path().as_os_str(), target.as_os_str()]);
         self.files.push(file);
@@ -356,7 +362,7 @@ impl Sandbox {
         }
         for (target, content) in &launch.files {
             let target = home.join(target);
-            let parent = target.parent().context("ruta no válida")?;
+            let parent = target.parent().because(Problem::SandboxFiles)?;
             self.args([
                 OsStr::new("--perms"),
                 OsStr::new("0700"),
@@ -372,31 +378,20 @@ impl Sandbox {
     }
 
     pub async fn worktree(&mut self, repo: &Path, worktree: &Path, writable: bool) -> Result<()> {
-        let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
+        let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
         let common = crate::git::common_dir(&repo).await?;
-        let worktree = worktree.canonicalize().context("no se puede abrir el worktree")?;
-        let git_dir = crate::git::git_dir_of(&common, &worktree)?
-            .context("el worktree no pertenece al repositorio")?;
+        let worktree = worktree.canonicalize().because(Problem::CannotOpenWorktree)?;
+        let git_dir =
+            crate::git::git_dir_of(&common, &worktree)?.because(Problem::ForeignWorktree)?;
         let link = worktree.join(".git");
-        ensure!(
-            link.symlink_metadata().is_ok_and(|m| m.is_file()),
-            "el archivo .git del worktree no es válido"
-        );
-        for (path, name) in
-            [(&repo, "repositorio"), (&common, "repositorio"), (&worktree, "worktree")]
-        {
-            ensure!(
-                !self.tools.home.starts_with(path),
-                "el {name} no puede contener la carpeta personal"
-            );
-            ensure!(
-                !self.tools.runtime_dir.starts_with(path),
-                "el {name} contiene XDG_RUNTIME_DIR"
-            );
+        ensure!(link.symlink_metadata().is_ok_and(|m| m.is_file()), Problem::BadGitFile);
+        for path in [&repo, &common, &worktree] {
+            ensure!(!self.tools.home.starts_with(path), Problem::HoldsHome);
+            ensure!(!self.tools.runtime_dir.starts_with(path), Problem::HoldsRuntimeDir);
         }
         ensure!(
             !repo.starts_with(&worktree) && !common.starts_with(&worktree),
-            "el worktree no puede contener el repositorio"
+            Problem::HoldsRepository { path: worktree.into() }
         );
 
         let mut hidden = vec![&common];
@@ -442,7 +437,7 @@ impl Sandbox {
             tempfile::Builder::new()
                 .prefix("stardust-")
                 .tempfile_in(private_dir(&self.tools)?)
-                .context("no se pudieron preparar los ficheros privados del sandbox")
+                .because(Problem::SandboxFiles)
         };
         let (mut options, status, mut filter) = (create()?, create()?, create()?);
         filter.write_all(&syscall_filter()?)?;
@@ -475,14 +470,19 @@ impl Sandbox {
         if self.network {
             ensure!(
                 self.tools.pasta.is_file(),
-                "falta pasta ({}): instala el paquete `passt`; sin red aislada no se ejecuta nada",
-                self.tools.pasta.display()
+                Problem::MissingProgram {
+                    program: self.tools.pasta.display().to_string(),
+                    package: "passt".into()
+                }
             );
             ip = ["/usr/sbin/ip", "/usr/bin/ip", "/sbin/ip"]
                 .iter()
                 .map(PathBuf::from)
                 .find(|p| p.is_file())
-                .context("falta `ip`: instala el paquete `iproute2`")?;
+                .because(Problem::MissingProgram {
+                    program: "ip".into(),
+                    package: "iproute2".into(),
+                })?;
             let own = public_addresses()?;
             blocked = PRIVATE
                 .iter()
@@ -533,13 +533,13 @@ impl Running {
             bwrap = bwrap.or(event["bwrap"].as_i64());
         }
         let killed = started && bwrap.is_none_or(|c| c > 128);
-        ensure!(code.is_some() || killed, "no se pudo arrancar el sandbox");
+        ensure!(code.is_some() || killed, Problem::SandboxFailed);
         Ok(code)
     }
 
     pub async fn finish(mut self) -> Result<()> {
         let _ = self.child.start_kill();
-        self.child.wait().await.context("no se pudo detener el proceso")?;
+        self.child.wait().await.because(Problem::CannotStop)?;
         self.guard.finish().await
     }
 }
@@ -552,7 +552,7 @@ struct Guard {
 impl Guard {
     async fn finish(self) -> Result<()> {
         drop(self.stop);
-        self.done.await.context("el hilo del sandbox terminó de forma inesperada")?
+        self.done.await.because(Problem::SandboxDied)?
     }
 }
 
@@ -569,7 +569,7 @@ async fn spawn(command: Command, unit: String) -> Result<(Child, Guard)> {
         let child = tokio::process::Command::from(command)
             .kill_on_drop(true)
             .spawn()
-            .context("no se pudo arrancar el sandbox");
+            .because(Problem::SandboxFailed);
         drop(lock);
         drop(runtime);
         let started = child.is_ok();
@@ -579,7 +579,7 @@ async fn spawn(command: Command, unit: String) -> Result<(Child, Guard)> {
             let _ = done_tx.send(stop_unit(&unit));
         }
     })?;
-    let child = child_rx.await.context("el hilo del sandbox terminó de forma inesperada")??;
+    let child = child_rx.await.because(Problem::SandboxDied)??;
     Ok((child, Guard { stop, done }))
 }
 
@@ -619,7 +619,7 @@ fn stop_unit(unit: &str) -> Result<()> {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
-            .context("no se pudo ejecutar systemctl")
+            .because(Problem::NoSystemctl)
     };
     systemctl(&["stop"])?;
     for _ in 0..100 {
@@ -629,7 +629,7 @@ fn stop_unit(unit: &str) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    bail!("no se pudo confirmar que {unit} haya terminado")
+    bail!(Problem::StillAlive { unit: unit.into() })
 }
 
 #[test]

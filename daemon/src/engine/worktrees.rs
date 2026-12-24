@@ -1,12 +1,15 @@
 use stardust_core::{
-    Delivery, DeliveryState, DiffStat, Entry, Origin, SessionId, Update, Worktree, WorktreeId,
+    Delivery, DeliveryState, DiffStat, Entry, Origin, SessionId, Update, Worktree, WorktreeError,
+    WorktreeId,
 };
-use stardust_runtime::git::{OWN, Worktree as Checkout};
+use stardust_runtime::{
+    git::{OWN, Worktree as Checkout},
+    problem::describe,
+};
 
 use std::os::unix::fs::MetadataExt;
 
-use super::*;
-use crate::text::visible;
+use super::{sessions::shown, *};
 
 const COMMIT_MESSAGE: &str = "Sesión de Stardust";
 const FOLLOW_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -113,7 +116,7 @@ pub(super) fn worktree_target(worktree: &Worktree) -> Target {
 
 impl<B: Backend> Engine<B> {
     pub(super) fn worktree(&mut self, id: WorktreeId) -> Result<&mut Worktree> {
-        self.worktrees.all.get_mut(&id).with_context(|| format!("no existe el worktree {id}"))
+        self.worktrees.all.get_mut(&id).because(Problem::UnknownWorktree { worktree: id })
     }
 
     pub(super) fn worktree_changed(&mut self, id: WorktreeId) {
@@ -188,7 +191,7 @@ impl<B: Backend> Engine<B> {
             let limit = self.config.git_limit;
             spawn_local(async move {
                 let work = async move { save(&*backend, &worktree).await };
-                let result = guard(limited(limit, "guardar los cambios", work)).await;
+                let result = guard(limited(limit, Action::SaveChanges, work)).await;
                 let msg = WorktreeMsg::Saved { worktree: id, result };
                 let _ = tx.send(Msg::Worktree(msg)).await;
             });
@@ -198,10 +201,8 @@ impl<B: Backend> Engine<B> {
     }
 
     fn worktree_saved(&mut self, id: WorktreeId, result: Result<(String, DiffStat)>) {
-        let problem = result.as_ref().err().map(|e| {
-            let text = format!("No se han podido guardar los cambios: {e:#}");
-            clip(&visible(&text), MAX_TEXT_BYTES)
-        });
+        let failed = result.as_ref().err();
+        let problem = failed.map(|e| shown(&describe(e).under(Problem::NotSaved)));
         let Ok(worktree) = self.worktree(id) else { return };
         worktree.saved(result.ok());
         self.worktree_changed(id);
@@ -211,12 +212,12 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn worktree_diff(&mut self, respond: Responder, id: WorktreeId) {
         let range = self.worktree(id).and_then(|w| {
-            let commit = w.commit().context("no hay cambios")?.to_owned();
+            let commit = w.commit().because(WorktreeError::NoChanges.into())?.to_owned();
             Ok((worktree_target(w), w.base.clone(), commit))
         });
         match range {
             Ok((target, base, commit)) => self.send_diff(respond, target, base, commit),
-            Err(e) => respond.send(Err(format!("{e:#}"))),
+            Err(e) => respond.send(Err(failure(e))),
         }
     }
 
@@ -234,7 +235,7 @@ impl<B: Backend> Engine<B> {
         });
         let worktree = match ready {
             Ok(worktree) => worktree,
-            Err(e) => return respond.send(Err(format!("{e:#}"))),
+            Err(e) => return respond.send(Err(failure(e))),
         };
         self.worktree_changed(id);
         let shipment = Shipment {
@@ -261,9 +262,9 @@ impl<B: Backend> Engine<B> {
                 let Worktree { path, branch, .. } = worktree;
                 let before = place(&path);
                 let moved = backend.reuse(&target, &path, &branch, &what);
-                let moved = limited(limit, "poner al día el worktree", moved).await;
+                let moved = limited(limit, Action::UpdateWorktree, moved).await;
                 if let Err(e) = &moved {
-                    eprintln!("stardustd: {id}: {e:#}");
+                    eprintln!("stardustd: {id}: {}", explain(e));
                 }
                 let after = match moved {
                     Ok(_) if before.is_some() && before == place(&path) => AfterDelivery::Moved,
@@ -296,18 +297,24 @@ impl<B: Backend> Engine<B> {
                         worktree.restart_from(what.clone(), ready);
                     }
                 }
-                let text = delivered_text(kind, &worktree.base_branch, &what);
+                let notice = match kind {
+                    DeliveryKind::Merge => {
+                        let base = worktree.base_branch.clone();
+                        Notice::Merged { base, commit: what.clone() }
+                    }
+                    DeliveryKind::PullRequest => Notice::PullRequest { url: what.clone() },
+                };
                 worktree.delivered(Some(Delivery::new(kind, commit, what, by, now_ms())));
                 if matches!(after, AfterDelivery::Replaced { .. }) {
                     self.cancel_agents_in(id);
                 }
-                self.event(id, EventKind::Merged, &text);
-                self.tell_sessions_in(id, &Update::Add { entry: Entry::Note { text } });
+                self.event(id, EventKind::Merged, notice.clone());
+                self.tell_sessions_in(id, &Update::Add { entry: Entry::Note { notice } });
                 Ok(Reply::Done)
             }
             Err(e) => {
                 worktree.delivered(None);
-                Err(clip(&format!("no se pudo entregar: {e:#}"), MAX_TEXT_BYTES))
+                Err(clipped(&failure(e).under(Problem::NotDelivered)))
             }
         };
         self.worktree_changed(id);
@@ -323,7 +330,7 @@ impl<B: Backend> Engine<B> {
         }
         self.find_folder(id);
         if let Err(e) = self.start_retiring(id, discard) {
-            return respond.send(Err(format!("{e:#}")));
+            return respond.send(Err(failure(e)));
         }
         if let Some(retiring) = self.worktrees.retiring.get_mut(&id) {
             retiring.respond.push(respond);
@@ -353,7 +360,7 @@ impl<B: Backend> Engine<B> {
         let limit = self.config.git_limit;
         spawn_local(async move {
             let work = async move { retire(&*backend, worktree, discard).await };
-            let result = guard(limited(limit, "retirar el worktree", work)).await;
+            let result = guard(limited(limit, Action::RetireWorktree, work)).await;
             let msg = WorktreeMsg::Retired { worktree: id, result };
             let _ = tx.send(Msg::Worktree(msg)).await;
         });
@@ -368,22 +375,21 @@ impl<B: Backend> Engine<B> {
             Ok(Retirement::Kept { tip, diff }) => {
                 (worktree.tip, worktree.diff) = (tip, diff);
                 worktree.retired(true);
-                self.event(id, EventKind::System, "retirado: sus cambios siguen en la rama");
+                self.event(id, EventKind::System, Notice::RetiredKeepingBranch);
                 Ok(Reply::Done)
             }
             Ok(Retirement::Gone) => {
                 worktree.discarded();
                 forget = !used;
-                self.event(id, EventKind::System, "retirado");
+                self.event(id, EventKind::System, Notice::Retired);
                 Ok(Reply::Done)
             }
             Err(e) => {
                 worktree.retired(false);
-                let path = worktree.path.display();
-                let text = format!("no se ha podido retirar el worktree {path}: {e:#}");
-                let text = clip(&text, MAX_TEXT_BYTES);
-                self.event(id, EventKind::Fault, &text);
-                Err(text)
+                let problem = Problem::NotRetired { path: (&worktree.path).into() };
+                let error = clipped(&failure(e).under(problem));
+                self.event(id, EventKind::Fault, Notice::Failed(error.clone()));
+                Err(error)
             }
         };
         if forget {
@@ -439,12 +445,12 @@ impl<B: Backend> Engine<B> {
         spawn_local(async move {
             for (worktree, target, url) in open {
                 let state = backend.pull_request_state(&target, &url);
-                match limited(READ_LIMIT, "consultar GitHub", state).await {
+                match limited(READ_LIMIT, Action::AskGithub, state).await {
                     Ok(state) => {
                         let msg = WorktreeMsg::Followed { worktree, url, state };
                         let _ = tx.send(Msg::Worktree(msg)).await;
                     }
-                    Err(e) => eprintln!("stardustd: {worktree}: {url}: {e:#}"),
+                    Err(e) => eprintln!("stardustd: {worktree}: {url}: {}", explain(&e)),
                 }
             }
         });
@@ -456,13 +462,14 @@ impl<B: Backend> Engine<B> {
         if !same.any(|d| d.follow(state)) {
             return;
         }
-        let (kind, what) = match state {
-            DeliveryState::Merged => (EventKind::Merged, "pull request fusionado"),
-            DeliveryState::Closed => (EventKind::Cancelled, "pull request cerrado sin fusionar"),
-            DeliveryState::Open => (EventKind::Retry, "pull request abierto de nuevo"),
+        let url = url.to_owned();
+        let (kind, notice) = match state {
+            DeliveryState::Merged => (EventKind::Merged, Notice::PullRequestMerged { url }),
+            DeliveryState::Closed => (EventKind::Cancelled, Notice::PullRequestClosed { url }),
+            DeliveryState::Open => (EventKind::Retry, Notice::PullRequestReopened { url }),
         };
         self.worktree_changed(id);
-        self.event(id, kind, &format!("{what}: {url}"));
+        self.event(id, kind, notice);
         self.tidy(id);
     }
 
@@ -507,13 +514,6 @@ impl<B: Backend> Engine<B> {
         if let Some(id) = self.worktrees.of_job(job) {
             self.forget_worktree(id);
         }
-    }
-}
-
-fn delivered_text(kind: DeliveryKind, base: &str, what: &str) -> String {
-    match kind {
-        DeliveryKind::Merge => format!("Cambios fusionados en {base}."),
-        DeliveryKind::PullRequest => format!("Pull request abierto: {what}"),
     }
 }
 

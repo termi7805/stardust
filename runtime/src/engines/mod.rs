@@ -1,11 +1,12 @@
 use std::{collections::HashSet, ffi::OsString, path::Path};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, ensure};
 use serde_json::Value;
-use stardust_core::{Backend, Engine, StepStatus};
+use stardust_core::{Backend, Engine, Failure, Problem, StepStatus};
 
 use crate::{
     accounts::{self, Account, Mount},
+    problem::Because,
     run::RunEvent,
     sandbox::Tools,
     text,
@@ -57,11 +58,7 @@ pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
 pub fn check_session(tools: &Tools, backend: Backend) -> Result<()> {
     check(tools, backend)?;
     if backend == Backend::Opencode {
-        ensure!(
-            !key_providers(tools)?.is_empty(),
-            "las sesiones con OpenCode necesitan un proveedor con clave de API: las cuentas \
-             conectadas de otra forma solo sirven para jobs"
-        );
+        ensure!(!key_providers(tools)?.is_empty(), Problem::OpencodeNeedsKey);
     }
     Ok(())
 }
@@ -85,7 +82,7 @@ fn enter(tools: &Tools, backend: Backend, launch: Launch) -> Result<Launch> {
 }
 
 fn installed(tools: &Tools, backend: Backend) -> Result<()> {
-    ensure!(tools.program(backend).path.exists(), "{} no está instalado", backend.label());
+    ensure!(tools.program(backend).path.exists(), Problem::NotInstalled { tool: backend });
     Ok(())
 }
 
@@ -93,11 +90,9 @@ pub(crate) fn with_place(prompt: &str) -> String {
     format!("{PLACE}\n\n{prompt}")
 }
 
-fn read_session(path: &Path, missing: &str) -> Result<Value> {
-    let raw = std::fs::read(path).ok().with_context(|| missing.to_owned())?;
-    serde_json::from_slice(&raw)
-        .ok()
-        .with_context(|| format!("la sesión guardada en {} está dañada", path.display()))
+fn read_session(path: &Path, missing: Problem) -> Result<Value> {
+    let raw = std::fs::read(path).ok().because(missing)?;
+    serde_json::from_slice(&raw).ok().because(Problem::DamagedAccount { path: path.into() })
 }
 
 #[derive(Default)]
@@ -206,22 +201,24 @@ impl Stream {
     }
 
     pub fn outcome(self, code: Option<i32>, tail: &str) -> Result<String> {
-        let name = self.backend.label();
+        let tool = self.backend;
+        let failed = |raw: &str, problem: Failure| match explain(tool, raw) {
+            Some(cause) => Err(problem.under(cause).into()),
+            None => Err(problem.into()),
+        };
         match self.progress.result {
             Some(Ok(text)) if code == Some(0) => Ok(text),
-            Some(Err(error)) => bail!("{}{error}", self::explain(self.backend, &error)),
-            result => bail!(
-                "{}{name} terminó {}{}\n{tail}",
-                self::explain(self.backend, tail),
-                crate::run::describe_exit(code),
-                if result.is_none() { " sin dar un resultado" } else { "" }
-            ),
+            Some(Err(error)) => failed(&error, Failure::other(error.as_str())),
+            result => {
+                let (silent, tail) = (result.is_none(), tail.to_owned());
+                failed(&tail, Problem::ToolEnded { tool, code, silent, tail: tail.clone() }.into())
+            }
         }
     }
 }
 
-fn explain(backend: Backend, error: &str) -> String {
-    let (name, error) = (backend.label(), error.to_lowercase());
+fn explain(tool: Backend, error: &str) -> Option<Problem> {
+    let error = error.to_lowercase();
     let has = |list: &[&str]| list.iter().any(|s| error.contains(s));
     let code = |code: &str| error.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == code);
     if has(&[
@@ -233,11 +230,11 @@ fn explain(backend: Backend, error: &str) -> String {
         "not recognized as a known model",
         "model is not supported",
     ]) {
-        format!("{name} no reconoce el modelo elegido: ")
+        Some(Problem::UnknownModel { tool })
     } else if code("429")
         || has(&["usage limit", "hit your limit", "rate limit", "quota", "resource_exhausted"])
     {
-        format!("{name} ha llegado a su límite de uso: ")
+        Some(Problem::UsageLimit { tool })
     } else if code("401")
         || has(&[
             "authentication_error",
@@ -251,12 +248,9 @@ fn explain(backend: Backend, error: &str) -> String {
             "invalid api key",
         ])
     {
-        format!(
-            "la sesión de {name} falta o ha caducado: vuelve a iniciarla desde Stardust, en el \
-             menú de agentes: "
-        )
+        Some(Problem::SessionExpired { tool })
     } else {
-        String::new()
+        None
     }
 }
 

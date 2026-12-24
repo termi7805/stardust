@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Model, Tab, current, ended_at, github_url, rejected, stopped},
-    text::{self, first_line, short_commit},
+    text::{self, explain, first_line, short_commit},
     theme::*,
 };
 
@@ -113,7 +113,9 @@ impl Work {
             }
         };
         let error = match attention.kind {
-            AttentionKind::Repair if !stopped(node) => node.error.as_deref().map(first_line),
+            AttentionKind::Repair if !stopped(node) => {
+                node.error.as_ref().map(|e| first_line(&explain(e)))
+            }
             _ => None,
         };
         let confirmation = discard_confirmation(&self.model, wf, cx);

@@ -9,7 +9,7 @@ use stardust_texts::t;
 use super::{act, phases::phase_name, shell::sheet, widgets::*};
 use crate::{
     model::{Changes, Model, Tab},
-    text,
+    text::{self, told},
     theme::*,
 };
 
@@ -136,7 +136,7 @@ impl Render for EventBus {
                                     .child(kind),
                             )
                             .child(cell(100.).children(phase))
-                            .child(div().flex_1().min_w_0().truncate().child(event.message.clone()))
+                            .child(div().flex_1().min_w_0().truncate().child(told(&event.notice)))
                             .when_some(key, |d, key| {
                                 d.cursor_pointer().hover(|s| s.bg(veil(0.06))).on_click(
                                     move |_, _, cx| {

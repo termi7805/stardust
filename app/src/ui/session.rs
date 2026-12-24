@@ -6,7 +6,7 @@ use gpui::{
     font, list, prelude::*, px, uniform_list,
 };
 use stardust_core::{
-    DeliveryKind, DeliveryState, Entry, Session, SessionId, SessionStatus, Turn, Worktree,
+    DeliveryKind, DeliveryState, Entry, Notice, Session, SessionId, SessionStatus, Turn, Worktree,
     WorktreeError, WorktreeId,
 };
 use stardust_texts::t;
@@ -21,7 +21,7 @@ use super::{
 use crate::{
     diff::{DiffText, LineKind},
     model::{Changes, Model, Shown, github_url},
-    text::{self, Live},
+    text::{self, LINE_CHARS, Live, clean, explain, told},
     theme::*,
 };
 
@@ -610,7 +610,16 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
                     ),
             )
         }
-        Entry::Note { text } => {
+        Entry::Note { notice } => {
+            let text = match notice {
+                Notice::Merged { base, .. } => {
+                    clean(&t!(session.merged_into, branch = base), LINE_CHARS)
+                }
+                Notice::PullRequest { url } => {
+                    clean(&t!(session.opened_pull_request, url = url), LINE_CHARS)
+                }
+                other => told(other),
+            };
             let url = text.rsplit(' ').next().filter(|url| github_url(url)).map(str::to_owned);
             body.child(match url {
                 None => muted().child(text.clone()).into_any_element(),
@@ -620,7 +629,7 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
                     .into_any_element(),
             })
         }
-        Entry::Problem { text } => body.child(fault(text)),
+        Entry::Problem { failure } => body.child(fault(&explain(failure))),
     };
     let row = div().w_full().flex().justify_center().px_6();
     row.when(!follows_step, |d| d.pt_2())

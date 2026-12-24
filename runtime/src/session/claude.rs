@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use stardust_core::Engine;
+use stardust_core::{Engine, Failure};
 
 use super::{MAX_ERROR, Provider, SessionEvent};
 use crate::{
@@ -143,8 +143,9 @@ fn parse(event: &Value) -> Vec<SessionEvent> {
                 .as_str()
                 .or(event["errors"][0].as_str())
                 .or(event["subtype"].as_str());
-            let error =
-                failed.then(|| text::truncate(text::clean(reason.unwrap_or("?")), MAX_ERROR));
+            let error = failed.then(|| {
+                Failure::other(text::truncate(text::clean(reason.unwrap_or("?")), MAX_ERROR))
+            });
             vec![SessionEvent::TurnEnded { cost_usd: usd(&event["total_cost_usd"]), error }]
         }
         _ => vec![],
@@ -166,7 +167,7 @@ mod tests {
             SessionEvent::Step { id: "t1".into(), tool: "Bash".into(), detail: "ls".into() };
         assert_eq!(parse(&step), [expected]);
         let limit = json!({"type": "result", "subtype": "success", "is_error": true, "result": "You've hit your limit", "total_cost_usd": 0.5});
-        let error = Some("You've hit your limit".to_owned());
+        let error = Some(Failure::other("You've hit your limit"));
         assert_eq!(parse(&limit), [SessionEvent::TurnEnded { cost_usd: 0.5, error }]);
     }
 
@@ -214,6 +215,7 @@ mod tests {
         let events =
             replay(&mut claude, include_str!("../../tests/fixtures/sessions/claude/missing.jsonl"));
         let [SessionEvent::TurnEnded { error: Some(error), .. }] = &events[..] else { panic!() };
+        let error = &error.raw();
         assert!(claude.lost(error));
         assert!(claude.lost(&format!("Claude Code terminó con código 1\n{error}")));
         for error in [

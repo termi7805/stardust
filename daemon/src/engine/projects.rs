@@ -9,7 +9,7 @@ const MAX_NAME_CHARS: usize = 80;
 pub(super) fn project_name(name: &str) -> Result<String> {
     let name = visible_line(name.trim());
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
-        bail!("el nombre del proyecto debe tener entre 1 y {MAX_NAME_CHARS} caracteres");
+        bail!(Problem::ProjectName { max: MAX_NAME_CHARS as u32 });
     }
     Ok(name)
 }
@@ -18,12 +18,12 @@ impl<B: Backend> Engine<B> {
     pub(super) fn create_project(&self, respond: Responder, name: String, repo: PathBuf) {
         let name = match project_name(&name) {
             Ok(name) => name,
-            Err(e) => return respond.send(Err(format!("{e:#}"))),
+            Err(e) => return respond.send(Err(failure(e))),
         };
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
             let work = async move { Ok(open_repo(&*backend, &repo, None).await?.0) };
-            let result = guard(limited(READ_LIMIT, "abrir el repositorio", work)).await;
+            let result = guard(limited(READ_LIMIT, Action::OpenRepository, work)).await;
             let _ = tx.send(Msg::ProjectChecked { respond, name, result }).await;
         });
     }
@@ -42,15 +42,15 @@ impl<B: Backend> Engine<B> {
             self.broadcast(|| ServerMessage::Project { project });
             Ok(Reply::ProjectCreated { project: id })
         });
-        respond.send(created.map_err(|e| format!("{e:#}")));
+        respond.send(created.map_err(failure));
     }
 
     pub(super) fn ensure_new_project(&self, repo: &Path) -> Result<()> {
         if let Some(same) = self.projects.values().find(|p| p.owns(repo)) {
-            bail!("esa carpeta ya es del proyecto «{}»", same.name);
+            bail!(Problem::SameProject { name: same.name.clone() });
         }
         if self.projects.len() >= MAX_PROJECTS {
-            bail!("hay demasiados proyectos: quita alguno");
+            bail!(Problem::TooManyProjects);
         }
         Ok(())
     }
@@ -64,7 +64,7 @@ impl<B: Backend> Engine<B> {
         let mut project = self.project(id)?.clone();
         project.name = project_name(name)?;
         if !defaults.valid() {
-            bail!("la preparación, la comprobación o el modelo no son válidos");
+            bail!(Problem::BadDefaults);
         }
         project.defaults = defaults;
         self.store.update_project(&project)?;
@@ -82,23 +82,23 @@ impl<B: Backend> Engine<B> {
     }
 
     pub(super) fn project(&self, id: ProjectId) -> Result<&Project> {
-        self.projects.get(&id).with_context(|| format!("no existe el proyecto {id}"))
+        self.projects.get(&id).because(Problem::UnknownProject { project: id })
     }
 
     pub(super) fn read_branches(&self, respond: Responder, place: Place) {
         let repo = match self.repo_of(place) {
             Ok(repo) => repo,
-            Err(e) => return respond.send(Err(format!("{e:#}"))),
+            Err(e) => return respond.send(Err(failure(e))),
         };
         let backend = self.backend.clone();
         spawn_local(async move {
             let work = async {
-                let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
+                let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
                 let branches = backend.branches(&repo).await?;
                 Ok(Reply::Branches { current: backend.current_branch(&repo).ok(), branches })
             };
-            let reply = limited(READ_LIMIT, "leer las ramas", work).await;
-            respond.send(reply.map_err(|e| format!("{e:#}")));
+            let reply = limited(READ_LIMIT, Action::ReadBranches, work).await;
+            respond.send(reply.map_err(failure));
         });
     }
 
@@ -108,7 +108,7 @@ impl<B: Backend> Engine<B> {
             Place::Folder { repo } => repo,
             Place::Worktree { worktree } => {
                 let found = self.worktrees.get(worktree);
-                found.with_context(|| format!("no existe el worktree {worktree}"))?.repo.clone()
+                found.because(Problem::UnknownWorktree { worktree })?.repo.clone()
             }
         })
     }
@@ -119,9 +119,9 @@ pub(super) async fn open_repo<B: Backend>(
     repo: &Path,
     base: Option<String>,
 ) -> Result<(PathBuf, String, String)> {
-    let repo = repo.canonicalize().context("no se puede abrir el repositorio")?;
+    let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
     let branch = match base {
-        Some(base) if base.starts_with(OWN) => bail!("{base} es una rama de trabajo de Stardust"),
+        Some(base) if base.starts_with(OWN) => bail!(Problem::WorkBranch { branch: base }),
         Some(base) => base,
         None => backend.current_branch(&repo)?,
     };

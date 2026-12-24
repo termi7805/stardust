@@ -3,11 +3,12 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Access, Backend, Conversation, DeliveryKind, Engine, Event, Job, JobId, JobSpec, NodeId, Place,
-    Project, ProjectDefaults, ProjectId, Session, SessionId, Update, Worktree, WorktreeId,
+    Access, Backend, Conversation, DeliveryKind, Engine, Event, Failure, Job, JobId, JobSpec,
+    NodeId, Place, Project, ProjectDefaults, ProjectId, Session, SessionId, Update, Worktree,
+    WorktreeId,
 };
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -112,9 +113,9 @@ pub enum Reply {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendInfo {
     pub backend: Backend,
-    pub problem: Option<String>,
+    pub problem: Option<Failure>,
     #[serde(default)]
-    pub session_problem: Option<String>,
+    pub session_problem: Option<Failure>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,7 +154,7 @@ pub struct System {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
     Hello { version: u32 },
-    Reply { id: u64, result: Result<Reply, String> },
+    Reply { id: u64, result: Result<Reply, Failure> },
     Job { job: Job },
     Discarded { job: JobId },
     Project { project: Project },

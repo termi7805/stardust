@@ -8,7 +8,8 @@ use gpui::{
     SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 use stardust_core::{
-    Access, Backend, Engine, Place, Project, ProjectId, Worktree, WorktreeId, protocol::ModelInfo,
+    Access, Backend, Engine, Failure, Place, Project, ProjectId, Worktree, WorktreeId,
+    protocol::ModelInfo,
 };
 use stardust_texts::t;
 
@@ -25,7 +26,7 @@ use super::{
 use crate::{
     model::{Changes, Create, Model, Offer},
     settings::Settings,
-    text::{Live, live},
+    text::{Live, explain, live},
     theme::*,
 };
 
@@ -308,9 +309,9 @@ impl SessionStart {
     }
 
     fn problem(&self, backend: Backend, cx: &Context<Self>) -> Option<String> {
-        let problem = self.model.read(cx).problem(backend)?;
+        let problem = explain(self.model.read(cx).problem(backend)?);
         let label = backend.label();
-        Some(if problem.contains(label) { problem.clone() } else { format!("{label}: {problem}") })
+        Some(if problem.contains(label) { problem } else { format!("{label}: {problem}") })
     }
 
     fn offered(&self, backend: Backend, cx: &Context<Self>) -> Vec<ModelInfo> {
@@ -352,7 +353,7 @@ impl SessionStart {
         });
     }
 
-    fn explain(&self, problem: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn describe(&self, problem: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let parts = problem.split('`').enumerate().map(|(ix, part)| {
             if ix % 2 == 0 {
                 let part = part.trim_start_matches(['.', ',', ' ']).trim_end();
@@ -526,6 +527,8 @@ impl SessionStart {
                     cx.notify();
                 }))
         });
+        let problem = self.model.read(cx).problem(self.shown);
+        let signed_out = problem.is_some_and(Failure::needs_sign_in);
         let right = match self.problem(self.shown, cx) {
             Some(problem) => div()
                 .p_2p5()
@@ -544,20 +547,16 @@ impl SessionStart {
                                 .child(t!(start.not_ready, tool = self.shown.label())),
                         ),
                 )
-                .children(self.explain(&problem, cx))
+                .children(self.describe(&problem, cx))
                 .child(
                     div()
                         .flex()
                         .gap_2()
-                        .children(
-                            accounts::tool(self.shown).filter(|_| problem.contains(" login ")).map(
-                                |_| {
-                                    let look = Look::Solid(COLOR_ACCENT_CERENKOV);
-                                    button("login", t!(account.login), look, true)
-                                        .on_click(cx.listener(|this, _, _, cx| this.login(cx)))
-                                },
-                            ),
-                        )
+                        .children(accounts::tool(self.shown).filter(|_| signed_out).map(|_| {
+                            let look = Look::Solid(COLOR_ACCENT_CERENKOV);
+                            button("login", t!(account.login), look, true)
+                                .on_click(cx.listener(|this, _, _, cx| this.login(cx)))
+                        }))
                         .child(
                             button("recheck", t!(start.check_again), Look::Soft, true).on_click(
                                 cx.listener(|this, _, _, cx| {

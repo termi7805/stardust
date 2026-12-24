@@ -2,7 +2,7 @@ use std::{collections::VecDeque, fmt, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Engine, WorktreeId};
+use crate::{Engine, Failure, Notice, WorktreeId};
 
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
@@ -33,18 +33,16 @@ impl SessionStatus {
         self != Self::Working
     }
 
-    pub fn after(error: Option<&str>) -> Self {
-        const LIMIT: [&str; 6] = [
-            "usage limit",
-            "hit your limit",
-            "límite de uso",
-            "out of credits",
-            "quota",
-            "resource_exhausted",
-        ];
+    pub fn after(error: Option<&Failure>) -> Self {
+        const LIMIT: [&str; 5] =
+            ["usage limit", "hit your limit", "out of credits", "quota", "resource_exhausted"];
         let Some(error) = error else { return Self::Done };
-        let error = error.to_lowercase();
-        if LIMIT.iter().any(|sign| error.contains(sign)) { Self::Limit } else { Self::Failed }
+        let raw = error.raw().to_lowercase();
+        if error.is_limit() || LIMIT.iter().any(|sign| raw.contains(sign)) {
+            Self::Limit
+        } else {
+            Self::Failed
+        }
     }
 }
 
@@ -67,7 +65,7 @@ pub struct StillWorking;
 
 impl fmt::Display for StillWorking {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("el agente aún está trabajando")
+        fmt::Debug::fmt(self, f)
     }
 }
 
@@ -102,18 +100,17 @@ pub enum Entry {
     Person { text: String },
     Agent { text: String },
     Step { id: String, tool: String, detail: String, failed: Option<bool> },
-    Problem { text: String },
-    Note { text: String },
+    Problem { failure: Failure },
+    Note { notice: Notice },
 }
 
 impl Entry {
     fn len(&self) -> usize {
         ENTRY_OVERHEAD
             + match self {
-                Self::Person { text }
-                | Self::Agent { text }
-                | Self::Problem { text }
-                | Self::Note { text } => text.len(),
+                Self::Person { text } | Self::Agent { text } => text.len(),
+                Self::Problem { failure } => failure.to_string().len(),
+                Self::Note { .. } => 0,
                 Self::Step { id, tool, detail, .. } => id.len() + tool.len() + detail.len(),
             }
     }
@@ -263,8 +260,18 @@ impl Conversation {
                 Entry::Person { text } => format!("Persona: {text}\n\n"),
                 Entry::Agent { text } => format!("Agente: {}\n\n", text.trim_end()),
                 Entry::Step { tool, detail, .. } => format!("[{tool}: {detail}]\n"),
-                Entry::Note { text } => format!("[{text}]\n"),
-                Entry::Problem { .. } => continue,
+                Entry::Note { notice: Notice::Merged { base, .. } } => {
+                    format!("[Cambios fusionados en {base}.]\n")
+                }
+                Entry::Note { notice: Notice::PullRequest { url } } => {
+                    format!("[Pull request abierto: {url}]\n")
+                }
+                Entry::Note { notice: Notice::TurnStopped } => "[Has parado aquí.]\n".into(),
+                Entry::Note { notice: Notice::AgentReplaced } => {
+                    "[No se ha podido recuperar la conversación del agente: sigue otro, que ha recibido lo hablado.]\n".into()
+                }
+                Entry::Note { notice: Notice::Text { text } } => format!("[{text}]\n"),
+                Entry::Note { .. } | Entry::Problem { .. } => continue,
             };
             bytes += part.len();
             if bytes > max {
@@ -317,10 +324,10 @@ mod tests {
         assert_eq!((s.start(), s.archive(true)), (Err(StillWorking), Err(StillWorking)));
         for (error, status) in [
             (None, Done),
-            (Some("se ha caído"), Failed),
-            (Some("You've hit your limit · resets 3pm"), Limit),
+            (Some(Failure::other("se ha caído")), Failed),
+            (Some(Failure::other("You've hit your limit · resets 3pm")), Limit),
         ] {
-            assert_eq!(SessionStatus::after(error), status);
+            assert_eq!(SessionStatus::after(error.as_ref()), status);
         }
         s.finish(Limit);
         s.archive(true).unwrap();
