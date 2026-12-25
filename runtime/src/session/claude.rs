@@ -117,7 +117,9 @@ impl Provider for Claude {
         if !others.is_empty() {
             content.push(said(&with_paths("", others.into_iter())));
         }
-        content.push(said(text));
+        if content.is_empty() || !text.trim().is_empty() {
+            content.push(said(text));
+        }
         let message = json!({ "type": "user", "message": { "role": "user", "content": content } });
         if !self.ask.take() {
             return format!("{message}\n");
@@ -382,6 +384,8 @@ mod tests {
         let [paths, text] = &content[sent.len() * 2..] else { panic!() };
         assert_eq!(paths["text"], with_paths("", named.iter()));
         assert_eq!(text["text"], "/mio hola");
+        let alone: Value = serde_json::from_str(&claude.message(" ", &files[..1])).unwrap();
+        assert_eq!(alone["message"]["content"].as_array().unwrap().len(), 2);
     }
 
     fn replay(claude: &mut Claude, recording: &str) -> Vec<SessionEvent> {
