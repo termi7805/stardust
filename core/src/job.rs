@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DeliveryKind, Failure, Notice, Problem, SessionId, Spent, ToolStep, WorktreeId,
+    run::{Ask, Id, Need},
     spec::{JobSpec, NodeId, NodeKind, NodeSpec, SpecError},
 };
 
@@ -200,6 +201,24 @@ impl fmt::Display for TransitionError {
 impl std::error::Error for TransitionError {}
 
 type Result<T = (), E = TransitionError> = std::result::Result<T, E>;
+
+impl Node {
+    pub fn need_id(&self) -> Id {
+        u64::from(self.attempt).into()
+    }
+
+    pub fn need(&self) -> Option<Need> {
+        let ask = match self.status {
+            NodeStatus::Checkpoint => Ask::Approve { commit: self.commit.clone() },
+            NodeStatus::Failed if !self.questions.is_empty() => {
+                Ask::Questions { questions: self.questions.clone() }
+            }
+            _ => return None,
+        };
+        let at = self.ended_at.or(self.started_at).unwrap_or_default();
+        Some(Need { id: self.need_id(), at, ask, settled: false })
+    }
+}
 
 impl Job {
     pub fn new(id: JobId, spec: JobSpec, now: u64) -> Result<Self, SpecError> {

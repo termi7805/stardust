@@ -910,6 +910,8 @@ The agents work with it: if you do not want them to have access to your account,
         discarding(job) = "{job} is being discarded";
         delivery_running(job) = "a delivery of {job} is already in progress";
         not_waiting(node) = "{node} is not waiting for approval";
+        unknown_step(step) = "the step {step} does not exist";
+        cannot_do(run) = "{run} cannot do that";
         content_changed(node) = "{node} has changed since you reviewed it; review it again";
         no_start_commit = "the starting commit is missing";
         no_questions(node) = "{node} has no pending questions";

@@ -910,6 +910,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         discarding(job) = "{job} se está descartando";
         delivery_running(job) = "ya hay una entrega de {job} en curso";
         not_waiting(node) = "{node} no está esperando aprobación";
+        unknown_step(step) = "no existe el paso {step}";
+        cannot_do(run) = "{run} no admite esa orden";
         content_changed(node) = "el contenido de {node} ha cambiado desde que lo revisaste; vuelve a revisarlo";
         no_start_commit = "falta el commit de partida";
         no_questions(node) = "{node} no tiene preguntas pendientes";
