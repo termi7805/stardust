@@ -42,6 +42,9 @@ impl Lang {
 }
 
 #[cfg(test)]
+pub(crate) static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::t;
@@ -67,6 +70,7 @@ mod tests {
 
     #[test]
     fn the_language_changes_while_running() {
+        let _turn = TURN.lock();
         set_lang(Lang::Es);
         assert_eq!((lang(), t!(phase.running)), (Lang::Es, "En marcha"));
         assert_eq!(t!(cli_list.delivered, what = "abc"), "entregado: abc");
