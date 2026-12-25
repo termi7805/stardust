@@ -8,7 +8,7 @@ use anyhow::{Context, Error, Result, bail, ensure};
 use stardust_core::{
     AttentionKind, Backend, DeliveryKind, DiffStat, Engine, Engines, Event, EventKind, Failure,
     GithubRepo, Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project,
-    Subject, Workflow,
+    Subject, Workflow, Worktree,
     protocol::{self, CloneStage, Command, Reply, Request, ServerMessage},
 };
 use stardust_runtime::{Tools, accounts, problem::explain};
@@ -414,9 +414,11 @@ impl Client {
         }
     }
 
-    async fn state(&mut self) -> Result<(Vec<Job>, Vec<Event>, protocol::System)> {
+    async fn state(&mut self) -> Result<(Vec<Job>, Vec<Worktree>, Vec<Event>, protocol::System)> {
         match self.request(Command::Subscribe).await? {
-            Reply::State { jobs, events, system, .. } => Ok((jobs, events, system)),
+            Reply::State { jobs, worktrees, events, system, .. } => {
+                Ok((jobs, worktrees, events, system))
+            }
             _ => bail!(t!(cli.unexpected_reply)),
         }
     }
@@ -437,7 +439,7 @@ impl Client {
 }
 
 async fn list() -> Result<()> {
-    let (jobs, _, system) = Client::connect().await?.state().await?;
+    let (jobs, worktrees, _, system) = Client::connect().await?.state().await?;
     let mut out = t!(
         cli_list.summary,
         running = system.running_nodes,
@@ -449,7 +451,7 @@ async fn list() -> Result<()> {
     out += &attention(&jobs);
     for wf in &jobs {
         out += &format!("\n{} {}  {}\n", wf.id, job_label(wf), visible_line(&wf.spec.name));
-        if let Some(what) = &wf.delivered {
+        if let Some(what) = delivered(&worktrees, wf.id) {
             out += &format!("  {}\n", t!(cli_list.delivered, what = visible_line(what)));
         }
         for n in &wf.nodes {
@@ -576,7 +578,7 @@ fn show_event(e: &Event) -> String {
 
 async fn events() -> Result<()> {
     let mut client = Client::connect().await?;
-    let (_, recent, _) = client.state().await?;
+    let (_, _, recent, _) = client.state().await?;
     print(&recent.iter().map(show_event).collect::<String>())?;
     loop {
         if let ServerMessage::Event { event } = client.receive().await? {
@@ -662,15 +664,20 @@ fn confirm(question: &str) -> Result<bool> {
 
 async fn discard(id: JobId, yes: bool) -> Result<()> {
     let mut client = Client::connect().await?;
-    let (jobs, ..) = client.state().await?;
+    let (jobs, worktrees, ..) = client.state().await?;
     let wf = jobs.iter().find(|w| w.id == id).with_context(|| t!(cli.no_job, job = id))?;
-    print(&discard_summary(wf))?;
+    print(&discard_summary(wf, delivered(&worktrees, id)))?;
     ensure!(yes || confirm(t!(cli_discard.question))?, t!(cli_discard.declined));
     client.request(Command::Discard { job: id }).await?;
     print_line(t!(cli_discard.done))
 }
 
-fn discard_summary(wf: &Job) -> String {
+fn delivered(worktrees: &[Worktree], job: JobId) -> Option<&str> {
+    let worktree = worktrees.iter().find(|w| w.job == Some(job))?;
+    worktree.deliveries.last().map(|d| d.result.as_str())
+}
+
+fn discard_summary(wf: &Job, delivered: Option<&str>) -> String {
     let id = wf.id;
     let mut out = format!("{id} {}\n", visible_line(&wf.spec.name));
     let running: Vec<_> = wf
@@ -684,7 +691,7 @@ fn discard_summary(wf: &Job) -> String {
     }
     let branches = format!("stardust/wf-{}/*", id.0);
     out += &(t!(cli_discard.deletes, branches = branches) + "\n");
-    match &wf.delivered {
+    match delivered {
         Some(what) => {
             out += &(t!(cli_discard.keeps_delivered, what = visible_line(what)) + "\n");
         }
@@ -837,17 +844,16 @@ mod tests {
     fn discarding_says_what_is_lost() {
         set_lang(Lang::Es);
         let mut wf = Job::new(JobId(3), spec("Uno", "/".into(), "t".into()), 0).unwrap();
-        assert!(!discard_summary(&wf).contains("se pierde"), "aún no hay trabajo");
+        assert!(!discard_summary(&wf, None).contains("se pierde"), "aún no hay trabajo");
         let node = node_id("contexto").unwrap();
         wf.start(&node, 1).unwrap();
         assert_eq!((job_label(&wf), node_label(&wf.nodes[0])), ("En marcha", "En marcha"));
         wf.node_mut(&node).unwrap().commit = Some("c".into());
-        let text = discard_summary(&wf);
+        let text = discard_summary(&wf, None);
         for part in ["en marcha: contexto", "stardust/wf-3/*", "no se ha entregado"] {
             assert!(text.contains(part), "{part}: {text}");
         }
-        wf.delivered = Some("abc\x1b".into());
-        let text = discard_summary(&wf);
+        let text = discard_summary(&wf, Some("abc\x1b"));
         assert!(text.contains("no se toca: abc") && !text.contains('\x1b'));
     }
 

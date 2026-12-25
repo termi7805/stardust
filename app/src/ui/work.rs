@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
 };
-use stardust_core::{Attention, AttentionKind, Job, Node, NodeStatus, Session};
+use stardust_core::{Attention, AttentionKind, Delivery, Job, Node, NodeStatus, Session};
 use stardust_texts::t;
 
 use super::{
@@ -285,13 +285,12 @@ fn title(wf: &Job) -> Div {
         .child(wf.spec.name.clone())
 }
 
-pub fn delivered(wf: &Job, full: bool) -> Option<AnyElement> {
-    let result = wf.delivered.clone()?;
+pub fn delivered(wf: &Job, delivery: &Delivery) -> AnyElement {
+    let result = delivery.result.clone();
     let branch = &wf.spec.base_branch;
     if github_url(&result) {
         let label = match result.rsplit_once("/pull/") {
-            Some((_, number)) if full => t!(work.pull_request_open, n = number, branch = branch),
-            Some((_, number)) => t!(work.pull_request, n = number),
+            Some((_, number)) => t!(work.pull_request_open, n = number, branch = branch),
             None => t!(work.open_github).to_owned(),
         };
         let open = button(("pr", wf.id.0), label, Look::Soft, true)
@@ -301,14 +300,11 @@ pub fn delivered(wf: &Job, full: bool) -> Option<AnyElement> {
                 cx.stop_propagation();
                 cx.open_url(&result)
             });
-        return Some(open.into_any_element());
+        return open.into_any_element();
     }
     let commit = short_commit(&result).to_owned();
-    if full {
-        let text = t!(work.merged, branch = branch, commit = commit);
-        return Some(badge(text, COLOR_SEMANTIC_VERIFIED).text_size(SMALL).into_any_element());
-    }
-    Some(muted().flex_none().font_family(mono()).text_size(SMALL).child(commit).into_any_element())
+    let text = t!(work.merged, branch = branch, commit = commit);
+    badge(text, COLOR_SEMANTIC_VERIFIED).text_size(SMALL).into_any_element()
 }
 
 fn section(name: &'static str, count: usize, color: Rgba) -> Div {

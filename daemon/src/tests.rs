@@ -17,7 +17,7 @@ use stardust_core::{
     Engine, Engines, Entry, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId, JobSpec,
     JobStatus, Node, NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project,
     ProjectDefaults, Role, Session, SessionId, SessionStatus, Snapshot, Usage, Workflow,
-    WorkflowOrigin, Worktree as Tree, WorktreeId, WorktreeStatus,
+    Worktree as Tree, WorktreeId, WorktreeStatus,
     protocol::{
         self, AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo,
         Reply, Request, ServerMessage,
@@ -533,7 +533,6 @@ impl Daemon {
             delivery: DeliveryKind::Merge,
             workflow: Workflow {
                 name: "Prueba".into(),
-                origin: WorkflowOrigin::Custom,
                 nodes: vec![
                     node("plan", Role::Planner, agent(true)),
                     node("work", Role::Backend, agent(false)),
@@ -837,8 +836,9 @@ fn happy_path_until_merge() {
         assert_eq!(*d.fake.diffs.borrow(), expected);
 
         c.call(approve("c2")).await.unwrap();
-        let wf = c.until_status(JobStatus::Completed).await;
-        assert_eq!(wf.delivered.as_deref(), Some("fusionado"));
+        c.until_status(JobStatus::Completed).await;
+        let delivery = c.worktrees().await[0].delivery().cloned().unwrap();
+        assert_eq!((&delivery.commit[..], &delivery.result[..]), ("c2", "fusionado"));
         let merged = [("base".into(), "c2".into())];
         assert_eq!(*d.fake.merges.borrow(), merged, "se fusiona exactamente lo revisado");
         while d.fake.removed.borrow().len() < 4 {
@@ -863,6 +863,37 @@ fn stale_commit_is_not_approved() {
         assert!(c.call(approve(&old)).await.unwrap_err().contains("ha cambiado"));
         assert!(d.fake.merges.borrow().is_empty());
         assert_eq!(c.job().await.status(), JobStatus::Checkpoint);
+    });
+}
+
+#[test]
+fn a_delivery_saved_by_an_older_version_reaches_its_worktree() {
+    local(async {
+        let mut d = Daemon::new(Fake::default()).await;
+        let mut c = d.client().await;
+        let commit = c.at_gate(&d).await;
+        c.call(approve(&commit)).await.unwrap();
+        let delivered = c.worktrees().await[0].delivery().cloned().unwrap();
+        d.stop.cancel();
+        (&mut d.task).await.unwrap().unwrap();
+        let file = d.dir.path().join("data/stardust.db");
+        let db = rusqlite::Connection::open(&file).unwrap();
+        db.execute_batch(
+            "UPDATE jobs SET data = json_set(data, '$.job.delivered', 'fusionado');
+             DELETE FROM worktrees;
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        drop(db);
+        (d.stop, d.task) = start(d.dir.path(), &d.fake);
+        for _ in 0..2 {
+            let kept = d.client().await.worktrees().await[0].delivery().cloned().unwrap();
+            assert_eq!((kept.commit, kept.result), (commit.clone(), delivered.result.clone()));
+            d.restart().await;
+        }
+        let db = rusqlite::Connection::open(&file).unwrap();
+        let left = "SELECT count(*) FROM jobs WHERE data LIKE '%\"delivered\"%'";
+        assert_eq!(db.query_row(left, [], |r| r.get::<_, u32>(0)).unwrap(), 0);
     });
 }
 
@@ -1230,7 +1261,9 @@ fn job_runs_every_phase_in_one_worktree() {
         d.fake.delivery_error.set(false);
         c.call(approve).await.unwrap();
         let wf = c.job().await;
-        assert_eq!(wf.delivered.as_deref(), Some("https://github.com/a/b/pull/7"));
+        assert_eq!(wf.status(), JobStatus::Completed);
+        let delivery = c.worktrees().await[0].delivery().cloned().unwrap();
+        assert_eq!(delivery.result, "https://github.com/a/b/pull/7");
         assert!(d.fake.merges.borrow().is_empty());
         let [sent, branch, base, title, body] = d.fake.pull_requests.borrow()[0].clone();
         assert_eq!((sent, base.as_str()), (commit, "main"));

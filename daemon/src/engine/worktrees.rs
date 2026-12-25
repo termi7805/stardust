@@ -532,7 +532,20 @@ impl<B: Backend> Engine<B> {
         self.tidy(id);
     }
 
+    pub(super) fn job_delivered(&mut self, job: JobId, delivery: Delivery) {
+        let Some(id) = self.worktrees.of_job(job) else { return };
+        if let Some(worktree) = self.worktrees.all.get_mut(&id) {
+            worktree.delivered(Some(delivery));
+            self.worktree_changed(id);
+        }
+    }
+
     pub(super) fn job_worktree(&mut self, job: JobId) {
+        let Some(record) = self.records.get_mut(&job) else { return };
+        let old = record.delivered.take();
+        if old.is_some() {
+            self.unsaved.insert(job);
+        }
         let Some(record) = self.records.get(&job) else { return };
         let wf = &record.job;
         let gate = wf.nodes.iter().rev().find(|n| wf.delivers_on_approve(&n.spec.id));
@@ -547,8 +560,9 @@ impl<B: Backend> Engine<B> {
             base_branch: wf.spec.base_branch.clone(),
             base: base.clone(),
         };
-        let delivered = wf.delivered.clone().zip(last.commit.clone());
         let (kind, at) = (wf.spec.delivery, last.ended_at.unwrap_or(wf.created_at));
+        let old = old.zip(last.commit.clone());
+        let old = old.map(|(what, commit)| Delivery::new(kind, commit, what, None, at));
         let delivering = self.delivering.contains(&job);
         let id = match self.worktrees.of_job(job) {
             Some(id) => id,
@@ -557,13 +571,11 @@ impl<B: Backend> Engine<B> {
         let worktree = self.worktrees.all.get_mut(&id).expect("existe");
         let before = worktree.clone();
         worktree.base = base;
-        worktree.ready = worktree.path.exists() && delivered.is_none();
-        worktree.follow_job(running, delivering, work);
-        if let Some((commit, what)) = delivered.map(|(what, commit)| (commit, what))
-            && worktree.deliveries.is_empty()
-        {
-            worktree.deliveries.push(Delivery::new(kind, commit, what, None, at));
+        if worktree.deliveries.is_empty() {
+            worktree.deliveries.extend(old);
         }
+        worktree.ready = worktree.path.exists() && worktree.deliveries.is_empty();
+        worktree.follow_job(running, delivering, work);
         if *worktree != before {
             self.worktree_changed(id);
         }
