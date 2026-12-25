@@ -1216,6 +1216,7 @@ The agents work with it: if you do not want them to have access to your account,
         unfinished(secs) = "some work is still unfinished after {secs} s";
         stale_credentials(error) = "old temporary credentials could not be deleted: {error}";
         nothing_to_compact = "There is no conversation to compact yet.";
+        images_unseen(model) = "{model} does not support images: Codex did not show it the ones in your message. Choose another model so it can see them.";
         compacted = "Conversation compacted.";
     }
 }
