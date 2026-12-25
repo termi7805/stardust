@@ -1,4 +1,8 @@
-use std::{cell::RefCell, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet, VecDeque},
+    time::Duration,
+};
 
 use anyhow::Result;
 use serde_json::Value;
@@ -14,9 +18,23 @@ use crate::{
 
 pub const READY: bool = true;
 
+const HIDDEN: &[&str] = &["/browser", "/schedule"];
+const QUESTION: &str = "ask_question";
+const GOAL_MARKS: [&str; 2] = ["<!-- GOAL_COMPLETE -->", "<!-- GOAL_CANCELLED -->"];
+
 #[derive(Default)]
 pub struct Antigravity {
     client: RefCell<Client>,
+    shown: RefCell<Shown>,
+}
+
+#[derive(Default)]
+struct Shown {
+    asked: VecDeque<String>,
+    anything: bool,
+    questions: HashSet<String>,
+    artifacts: HashMap<String, String>,
+    held: String,
 }
 
 impl Provider for Antigravity {
@@ -38,17 +56,25 @@ impl Provider for Antigravity {
         let mut client = Client::for_engine(engine, resume);
         client.cwd = place.path.clone();
         self.client.replace(client);
+        self.shown.take();
         engines::launch(tools, engine, &place.told, "")
     }
 
     fn message(&mut self, text: &str) -> String {
+        self.shown.get_mut().asked.push_back(text.into());
         let client = self.client.get_mut();
         client.prompt(text);
         client.output()
     }
 
+    fn hidden(&self) -> &'static [&'static str] {
+        HIDDEN
+    }
+
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
-        self.client.get_mut().receive(event).into_iter().filter_map(translate).collect()
+        let shown = self.shown.get_mut();
+        let updates = self.client.get_mut().receive(event).into_iter();
+        updates.flat_map(|update| shown.translate(update)).collect()
     }
 
     fn reply(&mut self) -> String {
@@ -76,37 +102,103 @@ impl Provider for Antigravity {
     }
 }
 
-fn translate(update: Update) -> Option<SessionEvent> {
-    Some(match update {
-        Update::Started(id) => SessionEvent::Started { id },
-        Update::Model(model) => SessionEvent::Model(text::one_line(&model, 100)),
-        Update::Text { text, new } => {
-            let text = text::reveal(&text);
-            SessionEvent::Text(if new { format!("\n\n{text}") } else { text })
+impl Shown {
+    fn translate(&mut self, update: Update) -> Vec<SessionEvent> {
+        let mut events = vec![];
+        if !self.held.is_empty() && !matches!(update, Update::Text { new: false, .. }) {
+            events.push(SessionEvent::Text(std::mem::take(&mut self.held)));
         }
-        Update::Commands(all) => {
-            let all = all.iter().map(|(name, about)| (&name[..], about.as_deref()));
-            SessionEvent::Commands(offered('/', all))
+        match update {
+            Update::Started(id) => events.push(SessionEvent::Started { id }),
+            Update::Model(model) => {
+                events.push(SessionEvent::Model(text::one_line(&model, 100)));
+            }
+            Update::Text { text, new } => {
+                self.anything = true;
+                let text = self.unmarked(&text::reveal(&text));
+                events.push(SessionEvent::Text(if new { format!("\n\n{text}") } else { text }));
+            }
+            Update::Commands(all) => {
+                let all = all.iter().map(|(name, about)| (&name[..], about.as_deref()));
+                events.push(SessionEvent::Commands(offered('/', all)));
+            }
+            Update::Tool { id, name, input } => {
+                self.anything = true;
+                let id = text::one_line(&id, 100);
+                if name == QUESTION {
+                    self.questions.insert(id.clone());
+                }
+                if let Some(content) = artifact(&input) {
+                    self.artifacts.insert(id.clone(), content);
+                }
+                let (tool, detail) = (text::one_line(&name, 100), engines::detail(&input));
+                events.push(SessionEvent::Step { id, tool, detail });
+            }
+            Update::ToolEnded { id, failed, .. } => {
+                let id = text::one_line(&id, 100);
+                self.questions.remove(&id);
+                let artifact = self.artifacts.remove(&id).filter(|_| !failed);
+                events.push(SessionEvent::StepEnded { id, failed });
+                events.extend(
+                    artifact.map(|content| {
+                        SessionEvent::Text(format!("\n\n{}", text::reveal(&content)))
+                    }),
+                );
+            }
+            Update::Usage(_) => {}
+            Update::Ended(outcome) => {
+                let Self { asked, anything, questions, .. } = std::mem::take(self);
+                self.asked = asked;
+                let asked = self.asked.pop_front().unwrap_or_default();
+                let ended = |id| SessionEvent::StepEnded { id, failed: false };
+                if outcome.is_ok() {
+                    events.extend(questions.into_iter().map(ended));
+                    if !anything && let Some(command) = asked.strip_prefix('/') {
+                        let (name, detail) =
+                            command.split_once(char::is_whitespace).unwrap_or((command, ""));
+                        let id = text::one_line(name, 100);
+                        let (tool, detail) = (id.clone(), text::one_line(detail, 100));
+                        events.push(SessionEvent::Step { id: id.clone(), tool, detail });
+                        events.push(ended(id));
+                    }
+                }
+                let error = outcome.err().map(|e| text::truncate(text::clean(&e), MAX_ERROR));
+                let error = error.map(Failure::other);
+                events.push(SessionEvent::TurnEnded { cost_usd: 0., error });
+            }
         }
-        Update::Tool { id, name, input } => SessionEvent::Step {
-            id: text::one_line(&id, 100),
-            tool: text::one_line(&name, 100),
-            detail: engines::detail(&input),
-        },
-        Update::ToolEnded { id, failed, .. } => {
-            SessionEvent::StepEnded { id: text::one_line(&id, 100), failed }
+        events
+    }
+
+    fn unmarked(&mut self, text: &str) -> String {
+        let mut text = std::mem::take(&mut self.held) + text;
+        for mark in GOAL_MARKS {
+            text = text.replace(mark, "");
         }
-        Update::Usage(_) => return None,
-        Update::Ended(outcome) => {
-            let error = outcome.err();
-            let error = error.map(|e| Failure::other(text::truncate(text::clean(&e), MAX_ERROR)));
-            SessionEvent::TurnEnded { cost_usd: 0., error }
+        if let Some(at) = text.rfind('<')
+            && GOAL_MARKS.iter().any(|mark| mark.starts_with(&text[at..]))
+        {
+            self.held = text.split_off(at);
         }
-    })
+        text
+    }
+}
+
+fn artifact(input: &Value) -> Option<String> {
+    if input["ArtifactMetadata"]["UserFacing"] != true {
+        return None;
+    }
+    let edits = input["Edits"].as_array().into_iter().flatten();
+    let parts = [&input["Content"], &input["Replacement"]].into_iter();
+    let parts = parts.chain(edits.map(|edit| &edit["Replacement"])).filter_map(Value::as_str);
+    let text = parts.collect::<Vec<_>>().join("\n\n");
+    (!text.trim().is_empty()).then_some(text)
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     macro_rules! recording {
@@ -190,5 +282,89 @@ mod tests {
         let shown = commands.iter().map(|c| (&c.name[..], c.description.as_deref()));
         let shown: Vec<_> = shown.collect();
         assert_eq!(shown, [("/compact", Some("Compact the conversation")), ("/init", None)]);
+    }
+
+    #[test]
+    fn commands_that_do_not_work_here_are_hidden() {
+        assert_eq!(Antigravity::default().hidden(), ["/browser", "/schedule"]);
+    }
+
+    #[test]
+    fn what_a_command_does_is_seen() {
+        let mut agent = Antigravity::default();
+        for text in
+            ["PRIMERO", "/usage", "/compact lo de antes", "/plan", "/goal", "/grill-me", "a"]
+        {
+            agent.message(text);
+        }
+        let events = replay(&mut agent, recording!("commands-run.jsonl"));
+        let events: Vec<_> = events.into_iter().skip(2).collect();
+        let turns: Vec<_> =
+            events.split_inclusive(|e| matches!(e, SessionEvent::TurnEnded { .. })).collect();
+        let text = |text: &str| SessionEvent::Text(text.into());
+        let step = |id: &str, tool: &str, detail: &str| SessionEvent::Step {
+            id: id.into(),
+            tool: tool.into(),
+            detail: detail.into(),
+        };
+        let done = |id: &str| SessionEvent::StepEnded { id: id.into(), failed: false };
+        let end = SessionEvent::TurnEnded { cost_usd: 0., error: None };
+        let [first, usage, compact, plan, goal, question, answer] = turns[..] else {
+            panic!("{turns:?}")
+        };
+        assert_eq!(first, [text("\n\nR1 PRIMERO"), end.clone()]);
+        assert!(matches!(&usage[0], SessionEvent::Text(t) if t.contains("### Session")));
+        assert_eq!(
+            compact,
+            [step("compact", "compact", "lo de antes"), done("compact"), end.clone()]
+        );
+        let [SessionEvent::Step { id, .. }, shown @ ..] = plan else { panic!("{plan:?}") };
+        assert_eq!(shown[..2], [done(id), text("\n\n# Plan\nPrimer paso")]);
+        let said: String = goal
+            .iter()
+            .filter_map(|e| if let SessionEvent::Text(text) = e { Some(&text[..]) } else { None })
+            .collect();
+        assert!(said.trim_end().ends_with("hecho") && !said.contains('<'), "{said}");
+        let [SessionEvent::Step { id, tool, .. }, asked, ended, last] = question else {
+            panic!("{question:?}")
+        };
+        assert_eq!(tool, "ask_question");
+        assert!(matches!(asked, SessionEvent::Text(t) if t.contains("- [1] rojo")));
+        assert_eq!((ended, last), (&done(id), &end));
+        assert!(matches!(answer, [SessionEvent::Text(_), last] if *last == end));
+        assert!(!agent.busy());
+    }
+
+    #[test]
+    fn only_the_goal_marks_are_removed() {
+        let mut agent = Antigravity::default();
+        let mut say = |text: &str| {
+            let update = json!({ "sessionUpdate": "agent_message_chunk", "messageId": "1",
+                "content": { "type": "text", "text": text } });
+            let events = json!({ "method": "session/update", "params": { "update": update } });
+            let events = agent.parse(&events).into_iter();
+            events.map(|e| if let SessionEvent::Text(t) = e { t } else { panic!() }).collect()
+        };
+        let said: Vec<String> = ["a <", "b> <!-", "- x --> <!-- GOAL_", "CANCELLED -->."]
+            .into_iter()
+            .map(&mut say)
+            .collect();
+        assert_eq!(said, ["\n\na ", "<b> ", "<!-- x --> ", "."]);
+    }
+
+    #[test]
+    fn a_failed_or_private_artifact_is_not_shown() {
+        let input = |facing: bool| {
+            json!({ "Path": "/x", "ArtifactMetadata": { "UserFacing": facing },
+                "Edits": [{ "Target": "a", "Replacement": "b" }, { "Target": "c", "Replacement": "d" }] })
+        };
+        assert_eq!(artifact(&input(true)).as_deref(), Some("b\n\nd"));
+        assert_eq!(artifact(&input(false)), None);
+        assert_eq!(artifact(&json!({ "Content": "x" })), None);
+        let mut shown = Shown::default();
+        let (id, name) = ("1".to_owned(), "edit_file".to_owned());
+        shown.translate(Update::Tool { id: id.clone(), name, input: input(true) });
+        let events = shown.translate(Update::ToolEnded { id, output: String::new(), failed: true });
+        assert_eq!(events, [SessionEvent::StepEnded { id: "1".into(), failed: true }]);
     }
 }
