@@ -102,7 +102,6 @@ struct Place {
     path: PathBuf,
     told: String,
     said: String,
-    #[expect(dead_code)]
     files: Vec<Attachment>,
 }
 

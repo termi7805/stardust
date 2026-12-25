@@ -18,3 +18,18 @@ usa la prueba `the_real_program_runs_commands`).
   proveedor, ni los de `opencode.json`. Tampoco los integrados (`/init`, `/review`, `/goal`...).
 - `/compact` abre `opencode acp` solo para ese mensaje. Si el resumen falla, `acp` también contesta
   `end_turn`: el fallo va en `_meta["opencode/compaction"]`. No dice lo que ha costado.
+
+## Adjuntos
+
+Probado igual (`the_real_program_shows_images_to_the_model`).
+
+- Una imagen (PNG, JPEG, GIF o WebP) va con `--file=` y llega como imagen, también con `--continue`.
+  OpenCode la reduce si hace falta (la de 9 MB llegó en 5 MB) y quita las más antiguas si no caben.
+- `--file` con más de 10 MiB o un archivo que falta es un error, y con un `.txt` pega el contenido
+  entero sin mirar si es una imagen. Un binario que no conoce lo descarta sin decirlo.
+- Sin texto contesta «You must provide a message»: Stardust manda entonces la lista de rutas.
+- Una imagen dañada da «Image could not be decoded», y ese mensaje no se guarda en la conversación.
+- Lo demás va por ruta. Con `read`, un PDF llega como PDF si el modelo los admite. Con `--file`, un
+  modelo que no los admite solo recibiría un error, sin saber dónde está el archivo.
+- Si el modelo no admite imágenes, OpenCode cambia la imagen por «ERROR: Cannot read "a.png" (this
+  model does not support image input). Inform the user.»: es el modelo quien avisa.
