@@ -1,9 +1,12 @@
-use std::{collections::HashSet, future::Future, path::PathBuf, rc::Rc, time::Duration};
+use std::{future::Future, path::PathBuf, rc::Rc, time::Duration};
 
 use anyhow::{Result, anyhow, bail};
-use stardust_core::{Action, DiffStat, FixLoop, Problem, Spent};
+use stardust_core::{
+    Action, DiffStat, FixLoop, Problem,
+    run::{Outcome as Ending, Report},
+};
 use stardust_runtime::{
-    problem::Because,
+    problem::{Because, describe},
     run::{Job, Limits, Outcome, RunEvent, RunRequest},
 };
 use stardust_texts::t;
@@ -17,13 +20,15 @@ use crate::{
     backend::{Backend, Target},
     engine::{Key, Msg},
     prompt::FixPrompt,
+    scribe::Scribe,
     store::Segment,
-    text::{clip, clip_start, visible_line},
+    text::{clip, clip_start},
 };
 
 const RELAY_EVERY: Duration = Duration::from_millis(200);
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 const MAX_STEPS_PER_BATCH: usize = 20;
+const MAX_SAID_PER_BATCH: usize = 256 * 1024;
 const MAX_FIX_SUMMARY_BYTES: usize = 2 * 1024;
 const TAIL_LINES: u32 = 200;
 
@@ -58,9 +63,7 @@ pub enum Finish {
 #[derive(Debug, Default)]
 pub struct Batch {
     pub segment: Option<Segment>,
-    pub steps: Vec<RunEvent>,
-    pub model: Option<String>,
-    pub spent: Option<Spent>,
+    pub reports: Vec<Report>,
     pub log_lines: Option<u64>,
     pub omitted: bool,
 }
@@ -88,8 +91,10 @@ pub async fn execute<B: Backend>(
         git_prepare.run(backend.prepare(target, path, branch, parents)).await?
     };
 
-    let reporter = Reporter { key, attempt, tx, spent: Spent::default(), runs: 0 };
-    let mut runner = Runner { backend: &*backend, task: &task, cancel: &cancel, reporter };
+    let step = key.1.as_str().try_into().expect("cabe: el del nodo es más estricto");
+    let mut scribe = Scribe::new(step, attempt);
+    let reporter = Reporter { key, attempt, tx };
+    let runner = Runner { backend: &*backend, task: &task, cancel: &cancel, reporter };
     let (summary, read_only) = match &task.work {
         Work::Gate => {
             let commit = worktree.base;
@@ -100,7 +105,7 @@ pub async fn execute<B: Backend>(
         Work::Agent { prompt, engine, may_ask, read_only } => {
             let job =
                 Job::Agent { prompt: prompt.clone(), engine: engine.clone(), may_ask: *may_ask };
-            match runner.run("", None, job).await?.0 {
+            match runner.run(&mut scribe, "", None, job).await?.0 {
                 Outcome::Done(summary) => (summary, *read_only),
                 Outcome::Asks(questions) if *may_ask => return Ok(Finish::Asks(questions)),
                 Outcome::Asks(_) => bail!(Problem::UnexpectedQuestions),
@@ -109,7 +114,9 @@ pub async fn execute<B: Backend>(
                 }
             }
         }
-        Work::Command { run, fix } => (runner.command(run, fix.as_ref()).await?, false),
+        Work::Command { run, fix } => {
+            (runner.command(&mut scribe, run, fix.as_ref()).await?, false)
+        }
     };
     if cancel.is_cancelled() {
         bail!(Problem::Cancelled);
@@ -161,7 +168,8 @@ struct Runner<'a, B> {
 
 impl<B: Backend> Runner<'_, B> {
     async fn run(
-        &mut self,
+        &self,
+        scribe: &mut Scribe,
         suffix: &str,
         title: Option<String>,
         job: Job,
@@ -172,7 +180,12 @@ impl<B: Backend> Runner<'_, B> {
         let name = format!("{}{suffix}", self.task.run_name);
         let log_path = self.task.logs.join(format!("{name}.log"));
         let mut segment = Segment { title, path: log_path.clone(), lines: 0 };
-        self.reporter.send(Batch { segment: Some(segment.clone()), ..Batch::default() }).await;
+        let reports = match &job {
+            Job::Agent { prompt, .. } => scribe.asked(prompt),
+            Job::Command { .. } => vec![],
+        };
+        let segment_now = Some(segment.clone());
+        self.reporter.send(Batch { segment: segment_now, reports, ..Batch::default() }).await;
         let request = RunRequest {
             name,
             job,
@@ -183,12 +196,17 @@ impl<B: Backend> Runner<'_, B> {
         };
         let (events, received) = mpsc::channel(64);
         let run = self.backend.run(request, events, self.cancel.clone());
-        let (outcome, lines) = tokio::join!(run, self.reporter.relay(received));
+        let (outcome, lines) = tokio::join!(run, self.reporter.relay(scribe, received));
         segment.lines = lines;
         Ok((outcome?, segment))
     }
 
-    async fn command(&mut self, run: &str, fix: Option<&(FixLoop, FixPrompt)>) -> Result<String> {
+    async fn command(
+        &self,
+        scribe: &mut Scribe,
+        run: &str,
+        fix: Option<&(FixLoop, FixPrompt)>,
+    ) -> Result<String> {
         let fix = fix.filter(|(l, _)| l.max_attempts > 0);
         let max = fix.map_or(0, |(l, _)| l.max_attempts);
         let mut fixes: Vec<String> = vec![];
@@ -197,42 +215,48 @@ impl<B: Backend> Runner<'_, B> {
             let title = fix.map(|_| t!(attempt.title, name = self.task.name, round = round));
             let step = format!("intento-{round}");
             if let Some(title) = &title {
-                self.reporter.start(&step, title, run).await;
+                let (id, tool, detail) = (step.clone(), title.clone(), run.to_owned());
+                let started = RunEvent::StepStarted { id, tool, detail };
+                self.reporter.tell(scribe.hear(started)).await;
             }
             let suffix = if round == 1 { String::new() } else { format!("-r{round}") };
             let job = Job::Command { run: run.to_owned() };
-            let (outcome, log) = self.run(&suffix, title, job).await?;
+            let (outcome, log) = self.run(scribe, &suffix, title, job).await?;
+            let failed = !matches!(outcome, Outcome::Done(_));
+            self.reporter.tell(scribe.hear(RunEvent::StepEnded { id: step, failed })).await;
             let (code, tail) = match outcome {
-                Outcome::Done(tail) => {
-                    self.reporter.end(&step, false).await;
-                    return Ok(command_summary(&fixes, &tail));
-                }
+                Outcome::Done(tail) => return Ok(command_summary(&fixes, &tail)),
                 Outcome::Failed { code, tail } => (code, tail),
                 Outcome::Asks(_) => bail!(Problem::UnexpectedQuestions),
             };
-            self.reporter.end(&step, true).await;
             let Some((spec, prompt)) = fix.filter(|_| fixes.len() < usize::from(max)) else {
                 bail!(Problem::CommandEnded { code: Some(code), fixes: max.into(), tail });
             };
 
             let title = t!(attempt.fix, round = round);
-            let step = format!("correccion-{round}");
-            self.reporter.start(&step, &title, spec.engine.backend.label()).await;
+            let (mut fixer, started) = scribe.child(&title, &spec.engine);
+            self.reporter.tell(started).await;
             let output = self.output(&log, &tail).await;
             let job = Job::Agent {
                 prompt: prompt.with_output(&output),
                 engine: spec.engine.clone(),
                 may_ask: false,
             };
-            let (outcome, _) = self
-                .run(&format!("-f{round}"), Some(title), job)
-                .await
-                .because(Problem::FixFailed { round: round as u32 })?;
-            let Outcome::Done(summary) = outcome else {
-                bail!(Problem::FixEmpty { round: round as u32 })
+            let round = round as u32;
+            let fixed = self.run(&mut fixer, &format!("-f{round}"), Some(title), job).await;
+            let fixed = match fixed.because(Problem::FixFailed { round }) {
+                Ok((Outcome::Done(summary), _)) => Ok(clip(&summary, MAX_FIX_SUMMARY_BYTES)),
+                Ok(_) => Err(anyhow!(Problem::FixEmpty { round })),
+                Err(error) => Err(error),
             };
-            self.reporter.end(&step, false).await;
-            fixes.push(clip(&summary, MAX_FIX_SUMMARY_BYTES));
+            let (outcome, error) = match &fixed {
+                Ok(_) => (Ending::Done, None),
+                Err(_) if self.cancel.is_cancelled() => (Ending::Stopped, None),
+                Err(error) => (Ending::after(&describe(error)), Some(describe(error))),
+            };
+            let result = fixed.as_ref().cloned().unwrap_or_default();
+            self.reporter.tell(vec![fixer.ended(outcome, error, result)]).await;
+            fixes.push(fixed?);
         }
     }
 
@@ -262,8 +286,6 @@ struct Reporter {
     key: Key,
     attempt: u32,
     tx: mpsc::Sender<Msg>,
-    spent: Spent,
-    runs: u32,
 }
 
 impl Reporter {
@@ -272,77 +294,50 @@ impl Reporter {
         let _ = self.tx.send(Msg::Progress { key, attempt, batch }).await;
     }
 
-    async fn start(&self, id: &str, tool: &str, detail: &str) {
-        let step = started(id.into(), tool, detail);
-        self.send(Batch { steps: vec![step], ..Batch::default() }).await;
+    async fn tell(&self, reports: Vec<Report>) {
+        self.send(Batch { reports, ..Batch::default() }).await;
     }
 
-    async fn end(&self, id: &str, failed: bool) {
-        let step = RunEvent::StepEnded { id: id.into(), failed };
-        self.send(Batch { steps: vec![step], ..Batch::default() }).await;
-    }
-
-    async fn relay(&mut self, mut events: mpsc::Receiver<RunEvent>) -> u64 {
-        self.runs += 1;
+    async fn relay(&self, scribe: &mut Scribe, mut events: mpsc::Receiver<RunEvent>) -> u64 {
         let mut batch = Batch::default();
-        let mut started_now = 0;
-        let mut open = HashSet::new();
+        let (mut started_now, mut said_now, mut lines) = (0, 0, 0);
+        let mut spent = None;
         let mut flush_at: Option<Instant> = None;
-        let mut total = self.spent;
-        let mut lines = 0;
         loop {
             let event = tokio::select! {
-                event = events.recv() => event,
+                event = events.recv(), if said_now < MAX_SAID_PER_BATCH => event,
                 _ = sleep_until(flush_at.unwrap_or_else(Instant::now)), if flush_at.is_some() => {
+                    batch.reports.extend(spent.take().into_iter().flat_map(|e| scribe.hear(e)));
                     self.send(std::mem::take(&mut batch)).await;
-                    (started_now, flush_at) = (0, None);
+                    (started_now, said_now, flush_at) = (0, 0, None);
                     continue;
                 }
             };
             let Some(event) = event else { break };
             flush_at.get_or_insert_with(|| Instant::now() + RELAY_EVERY);
-            let scoped = |id: &str| format!("{}:{}", self.runs, clip(id, 100));
-            match event {
-                RunEvent::StepStarted { id, tool, detail } => {
-                    if started_now >= MAX_STEPS_PER_BATCH {
-                        batch.omitted = true;
-                        continue;
-                    }
-                    started_now += 1;
-                    if open.len() >= 1000 {
-                        open.clear();
-                    }
-                    open.insert(scoped(&id));
-                    batch.steps.push(started(scoped(&id), &tool, &detail));
+            match &event {
+                RunEvent::StepStarted { .. } if started_now >= MAX_STEPS_PER_BATCH => {
+                    batch.omitted = true;
+                    continue;
                 }
-                RunEvent::StepEnded { id, failed } => {
-                    let id = scoped(&id);
-                    if open.remove(&id) {
-                        batch.steps.push(RunEvent::StepEnded { id, failed });
-                    }
-                }
-                RunEvent::Model(model) => batch.model = Some(clip(&visible_line(&model), 100)),
-                RunEvent::Text(_) => {}
-                RunEvent::Spent(spent) => {
-                    total = self.spent;
-                    total += spent;
-                    batch.spent = Some(total);
+                RunEvent::StepStarted { .. } => started_now += 1,
+                RunEvent::Text(text) => said_now += 1024 + text.len(),
+                RunEvent::Spent(_) => {
+                    spent = Some(event);
+                    continue;
                 }
                 RunEvent::LogLines(n) => {
-                    lines = n;
-                    batch.log_lines = Some(n);
+                    lines = *n;
+                    batch.log_lines = Some(lines);
                 }
+                _ => {}
             }
+            batch.reports.extend(scribe.hear(event));
         }
         if flush_at.is_some() {
+            batch.reports.extend(spent.into_iter().flat_map(|event| scribe.hear(event)));
             self.send(batch).await;
         }
-        self.spent = total;
         lines
     }
-}
-
-fn started(id: String, tool: &str, detail: &str) -> RunEvent {
-    let clean = |s: &str, max| clip(&visible_line(&clip(s, max)), max);
-    RunEvent::StepStarted { id, tool: clean(tool, 80), detail: clean(detail, 200) }
 }

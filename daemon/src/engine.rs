@@ -14,17 +14,18 @@ use anyhow::{Result, anyhow, bail};
 use stardust_core::{
     Action, Backend as Tool, Capacity, Delivery, DeliveryKind, Event, EventKind, Failure, Job,
     JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project,
-    ProjectId, SpecError, Subject, ToolCall, ToolEnd, ToolStep, Usage, UsageRead, is_deceptive,
+    ProjectId, SpecError, Spent, Subject, ToolCall, ToolEnd, ToolStep, Usage, UsageRead,
+    is_deceptive,
     protocol::{
         AgentCommands, BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply,
         ServerMessage, System,
     },
     ready_nodes,
+    run::{self, Change, Content, Id, Report, Write},
 };
 use stardust_runtime::{
     github::PullRequest,
     problem::{Because, explain, failure},
-    run::RunEvent,
     tool_kind,
 };
 use stardust_texts::t;
@@ -113,6 +114,7 @@ struct Run {
     cancel: CancellationToken,
     path: PathBuf,
     tool_events: u32,
+    spent: BTreeMap<Id, Spent>,
 }
 
 struct Shipment {
@@ -1057,7 +1059,8 @@ impl<B: Backend> Engine<B> {
         self.touch(*id);
 
         let cancel = CancellationToken::new();
-        let run = Run { attempt, cancel: cancel.clone(), path, tool_events: 0 };
+        let run =
+            Run { attempt, cancel: cancel.clone(), path, tool_events: 0, spent: BTreeMap::new() };
         self.runs.insert(key.clone(), run);
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
@@ -1069,8 +1072,8 @@ impl<B: Backend> Engine<B> {
     }
 
     fn progress(&mut self, key: &Key, attempt: u32, batch: Batch) {
-        let now = now_ms();
         let Some(record) = self.records.get_mut(&key.0) else { return };
+        let Some(run) = self.runs.get_mut(key) else { return };
         let Ok(node) = record.job.running_mut(&key.1, attempt) else { return };
         let segments = record.logs.entry(key.1.clone()).or_default();
         segments.extend(batch.segment);
@@ -1078,28 +1081,10 @@ impl<B: Backend> Engine<B> {
             last.lines = lines;
         }
         node.log_lines = segments.iter().map(|s| s.lines + u64::from(s.title.is_some())).sum();
-        node.spent = batch.spent.unwrap_or(node.spent);
-        if batch.model.is_some() {
-            node.model = batch.model;
-        }
         let mut notices = vec![];
-        for step in batch.steps {
-            match step {
-                RunEvent::StepStarted { id, tool, detail } => {
-                    notices.push(Notice::Tool { tool: tool.clone(), detail: detail.clone() });
-                    if node.steps.len() >= MAX_STEPS {
-                        node.steps.remove(0);
-                    }
-                    let (kind, started_at) = (tool_kind(&tool), Some(now));
-                    let call = ToolCall { kind, tool, detail, started_at, ended: None };
-                    node.steps.push(ToolStep { id, call });
-                }
-                RunEvent::StepEnded { id, failed } => {
-                    if let Some(step) = node.steps.iter_mut().rev().find(|s| s.id == id) {
-                        step.call.end(ToolEnd { at: Some(now), failed });
-                    }
-                }
-                _ => {}
+        for report in batch.reports {
+            if let Some(call) = tell(node, &mut run.spent, report) {
+                notices.push(Notice::Tool { tool: call.tool, detail: call.detail });
             }
         }
         if batch.omitted {
@@ -1509,11 +1494,64 @@ fn target(wf: &Job) -> Target {
     Target { repo: wf.spec.repo.clone(), base: wf.spec.base_branch.clone() }
 }
 
+fn tell(node: &mut Node, spent: &mut BTreeMap<Id, Spent>, report: Report) -> Option<ToolCall> {
+    let mut begin = |id: String, call: ToolCall| {
+        if node.steps.len() >= MAX_STEPS {
+            node.steps.remove(0);
+        }
+        node.steps.push(ToolStep { id, call: call.clone() });
+        Some(call)
+    };
+    match report {
+        Report::Step { step } => {
+            let detail = step.engine.map_or("", |engine| engine.backend.label());
+            let call = ToolCall {
+                tool: step.name,
+                detail: detail.into(),
+                started_at: Some(now_ms()),
+                ..ToolCall::default()
+            };
+            begin(step.id.into(), call)
+        }
+        Report::Ended { step, at, outcome, .. } => {
+            let end = ToolEnd { at: Some(at), failed: outcome != run::Outcome::Done };
+            end_step(node, step.as_str(), end)
+        }
+        Report::Progress { step, model, tokens, cost_usd, .. } => {
+            if step.as_str() == node.spec.id.as_str() {
+                node.model = model.or(node.model.take());
+            }
+            if (tokens, cost_usd) != (None, None) {
+                spent.insert(step, Spent { tokens, cost_usd });
+                node.spent = Spent::default();
+                spent.values().for_each(|more| node.spent += *more);
+            }
+            None
+        }
+        Report::Write { step, write: Write::Entry { id, change, .. }, .. } => {
+            let id = format!("{step}:{id}");
+            match change {
+                Change::Add { content: Content::Tool(call) } => begin(id, call),
+                Change::ToolEnded { end } => end_step(node, &id, end),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn end_step(node: &mut Node, id: &str, end: ToolEnd) -> Option<ToolCall> {
+    if let Some(step) = node.steps.iter_mut().rev().find(|s| s.id == id) {
+        step.call.end(end);
+    }
+    None
+}
+
 fn branch(id: JobId, node: &NodeId) -> String {
     format!("stardust/wf-{}/{node}", id.0)
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
