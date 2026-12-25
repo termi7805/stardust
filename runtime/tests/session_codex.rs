@@ -124,7 +124,9 @@ impl Fixture {
                     if matches!(event, SessionEvent::Step { .. }) {
                         input.send(Input::Interrupt).await.unwrap();
                     }
-                    said.push(show(&event));
+                    if event != SessionEvent::Commands(vec![]) {
+                        said.push(show(&event));
+                    }
                     if matches!(event, SessionEvent::TurnEnded { .. }) {
                         break;
                     }
@@ -212,6 +214,22 @@ async fn a_command_goes_alone_and_the_next_message_brings_the_place() {
 }
 
 #[tokio::test]
+async fn the_skills_of_the_project_are_offered() {
+    let f = Fixture::new("7306.41").await;
+    let skill = f.request.worktree.join(".agents/skills/revisar");
+    fs::create_dir_all(&skill).unwrap();
+    let head = "---\nname: revisar\ndescription: Mira \u{202e}todo\n---\n";
+    fs::write(skill.join("SKILL.md"), head).unwrap();
+    let said = f.talk(None, "", &["$revisar esto", "dos"]).await;
+    let offered =
+        r#"Commands([AgentCommand { name: "$revisar", description: Some("Mira ⟨U+202E⟩todo") }])"#;
+    assert_eq!(said, [&format!("id {ID}"), offered, "van 1", "fin 0", offered, "van 2", "fin 0"]);
+    let heard = f.read("entrada");
+    assert!(heard.starts_with("Trabajas en un worktree aislado"), "{heard}");
+    assert!(heard.ends_with("\n\n$revisar esto\ndos\n"), "{heard}");
+}
+
+#[tokio::test]
 async fn effort_reaches_new_and_resumed_turns() {
     let mut f = Fixture::new("7304.41").await;
     f.request.engine = f.request.engine.clone().with_effort(Some("xhigh"));
@@ -238,7 +256,10 @@ async fn a_dead_agent_or_daemon_is_resumed() {
     let run = session::run_with(&f.tools, request, inputs, events, CancellationToken::new());
     tokio::select! {
         result = run => panic!("{result:?}"),
-        event = heard.recv() => assert_eq!(show(&event.unwrap()), "+Bash"),
+        () = async {
+            assert_eq!(heard.recv().await, Some(SessionEvent::Commands(vec![])));
+            assert_eq!(show(&heard.recv().await.unwrap()), "+Bash");
+        } => {}
     }
     let start = Instant::now();
     while alive(&f.mark) > 0 {
