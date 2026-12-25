@@ -106,7 +106,7 @@ impl Root {
             welcome: cx.new(|cx| Welcome::new(window, cx)),
             home: cx.new(|cx| Home::new(model.clone(), window, cx)),
             work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
-            job: cx.new(|cx| JobView::new(model.clone(), answers, cx)),
+            job: cx.new(|cx| JobView::new(model.clone(), answers, window, cx)),
             dock: cx.new(|cx| Dock::new(model.clone(), cx)),
             session: cx.new(|cx| SessionView::new(model.clone(), files.clone(), window, cx)),
             project: cx.new(|cx| ProjectView::new(model.clone(), cx)),

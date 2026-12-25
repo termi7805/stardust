@@ -1,162 +1,293 @@
-use std::{collections::HashMap, rc::Rc};
+use std::collections::{HashMap, HashSet};
 
-use stardust_core::{EdgeSpec, JobId, NodeId};
+use gpui::SharedString;
+
+use crate::{
+    graph::Graph,
+    route::{Rect, Spot},
+};
 
 pub const NODE_W: f32 = crate::theme::LAYOUT_WORKFLOW_NODE_WIDTH_PX;
-pub const NODE_H: f32 = 132.;
-pub const GAP_X: f32 = 84.;
-const GAP_Y: f32 = 32.;
-const MARGIN: f32 = 24.;
+pub const SLOT_H: f32 = 96.;
+pub const CARD_H: f32 = 44.;
+pub const GAP_X: f32 = 72.;
+pub const MARGIN: f32 = 24.;
+pub const CHIP_W: f32 = 168.;
+pub const CHIP_H: f32 = 28.;
+pub const CHIPS: usize = 5;
+const CHIP_GAP: f32 = 6.;
+const GAP_Y: f32 = 20.;
+const GAP_BAND: f32 = 40.;
+const TALLEST: usize = 5;
+const INDENT: f32 = 12.;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Layout {
-    pub nodes: Vec<(f32, f32)>,
-    pub levels: usize,
-    pub width: f32,
-    pub height: f32,
+pub fn columns(width: f32) -> usize {
+    (((width - 2. * MARGIN + GAP_X) / (NODE_W + GAP_X)) as usize).max(1)
 }
 
-pub fn layout<'a>(ids: impl IntoIterator<Item = &'a NodeId>, edges: &[EdgeSpec]) -> Layout {
-    let ids: Vec<&NodeId> = ids.into_iter().collect();
-    let index: HashMap<&NodeId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-    let edges: Vec<(usize, usize)> =
-        edges.iter().filter_map(|e| Some((*index.get(&e.from)?, *index.get(&e.to)?))).collect();
-
-    let mut level = vec![0; ids.len()];
-    for _ in 0..ids.len() {
+pub fn levels(steps: usize, links: &[(usize, usize)]) -> (Vec<usize>, Vec<bool>) {
+    let mut back = vec![false; links.len()];
+    let mut seen = vec![0u8; steps];
+    let leaving = |of: usize| links.iter().enumerate().filter(move |(_, l)| l.0 == of);
+    let entered: HashSet<usize> = links.iter().filter(|l| l.0 != l.1).map(|l| l.1).collect();
+    let (first, rest): (Vec<_>, Vec<_>) = (0..steps).partition(|ix| !entered.contains(ix));
+    for root in first.into_iter().chain(rest) {
+        if seen[root] != 0 {
+            continue;
+        }
+        seen[root] = 1;
+        let mut stack = vec![(root, leaving(root).collect::<Vec<_>>().into_iter())];
+        while let Some((at, next)) = stack.last_mut() {
+            match next.next() {
+                Some((link, &(_, to))) if seen[to] == 1 => back[link] = true,
+                Some((_, &(_, to))) if seen[to] == 0 => {
+                    seen[to] = 1;
+                    stack.push((to, leaving(to).collect::<Vec<_>>().into_iter()));
+                }
+                Some(_) => {}
+                None => {
+                    seen[*at] = 2;
+                    stack.pop();
+                }
+            }
+        }
+    }
+    let mut level = vec![0; steps];
+    loop {
         let mut changed = false;
-        for &(a, b) in &edges {
-            if level[b] <= level[a] && level[a] + 1 < ids.len() {
+        for (&(a, b), _) in links.iter().zip(&back).filter(|(_, back)| !**back) {
+            if level[b] <= level[a] {
                 level[b] = level[a] + 1;
                 changed = true;
             }
         }
         if !changed {
-            break;
+            return (level, back);
         }
     }
+}
 
-    let levels = level.iter().max().map_or(0, |l| l + 1);
-    let mut columns: Vec<Vec<usize>> = vec![vec![]; levels];
-    for (node, &l) in level.iter().enumerate() {
-        columns[l].push(node);
-    }
-    let tallest = columns.iter().map(Vec::len).max().unwrap_or(0);
-    let span = |n: usize, size: f32, gap: f32| n as f32 * size + n.saturating_sub(1) as f32 * gap;
-    let height = span(tallest, NODE_H, GAP_Y) + 2. * MARGIN;
-    let mut nodes = vec![(0., 0.); ids.len()];
-    for (l, column) in columns.iter_mut().enumerate() {
-        let weight = |node: usize| {
-            let ys: Vec<f32> = edges.iter().filter(|e| e.1 == node).map(|e| nodes[e.0].1).collect();
-            if ys.is_empty() { 0. } else { ys.iter().sum::<f32>() / ys.len() as f32 }
+pub fn layout(steps: usize, links: &[(usize, usize)], columns: usize) -> Vec<Spot> {
+    let (level, back) = levels(steps, links);
+    let mut row = vec![0.; steps];
+    let mut lines: Vec<Vec<usize>> = vec![];
+    for l in 0..level.iter().max().map_or(0, |l| l + 1) {
+        let weight = |step: usize| {
+            let from = links.iter().zip(&back).filter(|(l, back)| l.1 == step && !**back);
+            let rows: Vec<f32> = from.map(|(l, _)| row[l.0]).collect();
+            rows.iter().sum::<f32>() / rows.len().max(1) as f32
         };
-        let mut order: Vec<(f32, usize)> = column.iter().map(|&n| (weight(n), n)).collect();
+        let here = (0..steps).filter(|&s| level[s] == l);
+        let mut order: Vec<(f32, usize)> = here.map(|s| (weight(s), s)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let top = (height - span(column.len(), NODE_H, GAP_Y)) / 2.;
-        for (row, (_, node)) in order.into_iter().enumerate() {
-            nodes[node] =
-                (MARGIN + l as f32 * (NODE_W + GAP_X), top + row as f32 * (NODE_H + GAP_Y));
+        for part in order.chunks(TALLEST) {
+            for (ix, (_, step)) in part.iter().enumerate() {
+                row[*step] = ix as f32 - (part.len() - 1) as f32 / 2.;
+            }
+            lines.push(part.iter().map(|(_, step)| *step).collect());
         }
     }
-    Layout { nodes, levels, width: span(levels, NODE_W, GAP_X) + 2. * MARGIN, height }
+    let span = |n: usize| n as f32 * SLOT_H + n.saturating_sub(1) as f32 * GAP_Y;
+    let mut at = vec![(0., 0.); steps];
+    let mut top = MARGIN;
+    for band in lines.chunks(columns.max(1)) {
+        let height = span(band.iter().map(Vec::len).max().unwrap_or(0));
+        for (column, line) in band.iter().enumerate() {
+            let above = top + (height - span(line.len())) / 2.;
+            for (ix, step) in line.iter().enumerate() {
+                let x = MARGIN + column as f32 * (NODE_W + GAP_X);
+                at[*step] = (x, above + ix as f32 * (SLOT_H + GAP_Y));
+            }
+        }
+        top += height + GAP_BAND;
+    }
+    at
+}
+
+pub fn slot(at: Spot) -> Rect {
+    Rect { x: at.0, y: at.1, w: NODE_W, h: SLOT_H }
 }
 
 #[derive(Default)]
-pub struct Kept(Option<Placed>);
-
-struct Placed {
-    job: JobId,
-    ids: Vec<NodeId>,
-    edges: Vec<EdgeSpec>,
-    layout: Rc<Layout>,
+pub struct Places {
+    columns: usize,
+    at: HashMap<SharedString, Spot>,
+    moved: HashMap<SharedString, Spot>,
 }
 
-impl Kept {
-    pub fn of<'a>(
-        &mut self,
-        job: JobId,
-        ids: impl Iterator<Item = &'a NodeId> + Clone,
-        edges: &[EdgeSpec],
-    ) -> Rc<Layout> {
-        let same = |p: &Placed| p.job == job && p.edges == edges && p.ids.iter().eq(ids.clone());
-        if let Some(placed) = self.0.as_ref().filter(|p| same(p)) {
-            return placed.layout.clone();
+impl Places {
+    pub fn arrange(&mut self, graph: &Graph, columns: usize, height: f32) {
+        let main: Vec<usize> = graph.main().collect();
+        if self.columns != columns {
+            (self.columns, self.at) = (columns, HashMap::new());
         }
-        let layout = Rc::new(layout(ids.clone(), edges));
-        let (ids, edges) = (ids.cloned().collect(), edges.to_vec());
-        self.0 = Some(Placed { job, ids, edges, layout: layout.clone() });
-        layout
+        if main.iter().all(|&ix| self.at.contains_key(&graph.steps[ix].id)) {
+            return;
+        }
+        let row: HashMap<&str, usize> =
+            main.iter().enumerate().map(|(row, &ix)| (&*graph.steps[ix].id, row)).collect();
+        let links = graph.links.iter();
+        let links: Vec<_> =
+            links.filter_map(|l| Some((*row.get(&*l.from)?, *row.get(&*l.to)?))).collect();
+        let fresh = layout(main.len(), &links, columns);
+        let ids = main.iter().map(|&ix| &graph.steps[ix].id);
+        let known = ids.clone().zip(&fresh).find_map(|(id, new)| Some((self.at.get(id)?, new)));
+        let (dx, dy) = match known {
+            Some((old, new)) => (old.0 - new.0, old.1 - new.1),
+            None => {
+                let bottom = fresh.iter().map(|p| p.1 + SLOT_H + MARGIN).fold(0., f32::max);
+                (0., ((height - bottom) / 2.).max(0.).round())
+            }
+        };
+        let mut taken: Vec<Rect> = ids.clone().filter_map(|id| self.spot(id)).map(slot).collect();
+        for (id, ideal) in ids.zip(&fresh) {
+            if self.at.contains_key(id) {
+                continue;
+            }
+            let mut place = slot(((ideal.0 + dx).max(MARGIN), (ideal.1 + dy).max(MARGIN)));
+            while let Some(hit) = taken.iter().find(|r| r.meets(&place)) {
+                place.y = hit.bottom() + GAP_Y;
+            }
+            taken.push(place);
+            self.at.insert(id.clone(), (place.x, place.y));
+        }
+    }
+
+    pub fn spot(&self, id: &SharedString) -> Option<Spot> {
+        self.moved.get(id).or_else(|| self.at.get(id)).copied()
+    }
+
+    pub fn put(&mut self, id: SharedString, at: Spot) {
+        self.moved.insert(id, at);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Beside,
+    Folded,
+    Over,
+}
+
+pub fn chips(agent: Rect, depths: &[usize], slots: &[Rect], width: f32, open: bool) -> Chips {
+    let rows = depths.len();
+    let shown = if open || rows <= CHIPS { rows } else { CHIPS - 1 };
+    let lines = shown + usize::from(rows > CHIPS);
+    let tall = |lines: usize| lines as f32 * (CHIP_H + CHIP_GAP) - CHIP_GAP;
+    let (x, middle) = (agent.right() + GAP_X * 0.6, agent.middle().1);
+    let beside = |lines: usize| {
+        let y = (middle - tall(lines) / 2.).max(MARGIN);
+        Rect { x, y, w: CHIP_W, h: tall(lines) }
+    };
+    let free = |rect: &Rect| {
+        rect.right() <= width && !slots.iter().any(|s| s.meets(&rect.grown(CHIP_GAP)))
+    };
+    let whole = beside(lines);
+    if free(&whole) {
+        return Chips { side: Side::Beside, rect: whole, shown };
+    }
+    let rect = Rect { x: agent.x + 20., y: agent.bottom() - 8., w: NODE_W - 40., h: CHIP_H };
+    match open {
+        false => Chips { side: Side::Folded, rect, shown: 0 },
+        true => Chips { side: Side::Over, rect: Rect { h: tall(rows + 1), ..rect }, shown: rows },
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chips {
+    pub side: Side,
+    pub rect: Rect,
+    pub shown: usize,
+}
+
+impl Chips {
+    pub fn row(&self, line: usize, depth: usize) -> Rect {
+        let indent = INDENT * depth.min(3) as f32;
+        let y = self.rect.y + line as f32 * (CHIP_H + CHIP_GAP);
+        Rect { x: self.rect.x + indent, y, w: self.rect.w - indent, h: CHIP_H }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::{State::*, sample};
 
-    #[test]
-    fn a_layout_is_kept_until_the_graph_or_the_job_changes() {
-        let id = |s: &str| NodeId::try_from(s).unwrap();
-        let edge = |a, b| EdgeSpec { from: id(a), to: id(b), label: String::new() };
-        let ids = ["a", "b", "c"].map(id);
-        let (line, fork) = ([edge("a", "b"), edge("b", "c")], [edge("a", "b"), edge("a", "c")]);
-        let mut kept = Kept::default();
-        let mut last = kept.of(JobId(1), ids.iter(), &line);
-        assert!(Rc::ptr_eq(&last, &kept.of(JobId(1), ids.iter(), &line)));
-        for (job, ids, edges) in
-            [(1, &ids[..], &fork), (1, &ids[..2], &fork), (2, &ids[..2], &fork)]
-        {
-            let new = kept.of(JobId(job), ids.iter(), edges);
-            assert!(!Rc::ptr_eq(&last, &new));
-            assert_eq!(*new, layout(ids, edges));
-            assert!(Rc::ptr_eq(&new, &kept.of(JobId(job), ids.iter(), edges)));
-            last = new;
+    fn apart(spots: &[Spot]) {
+        for (ix, a) in spots.iter().enumerate() {
+            assert!(a.0 >= MARGIN && a.1 >= MARGIN);
+            assert!(!spots[ix + 1..].iter().any(|b| slot(*a).meets(&slot(*b))), "{spots:?}");
         }
-    }
-
-    fn graph(ids: &[&str], edges: &[(&str, &str)]) -> Layout {
-        let id = |s: &str| NodeId::try_from(s).unwrap();
-        let ids: Vec<NodeId> = ids.iter().map(|s| id(s)).collect();
-        let edges: Vec<EdgeSpec> = edges
-            .iter()
-            .map(|(a, b)| EdgeSpec { from: id(a), to: id(b), label: String::new() })
-            .collect();
-        layout(&ids, &edges)
     }
 
     #[test]
     fn columns_follow_the_longest_path() {
-        let l = graph(
-            &["gate", "plan", "api", "ui", "verify"],
-            &[
-                ("plan", "api"),
-                ("plan", "ui"),
-                ("api", "verify"),
-                ("ui", "verify"),
-                ("verify", "gate"),
-                ("plan", "gate"),
-            ],
-        );
-        let x: Vec<f32> = l.nodes.iter().map(|n| n.0).collect();
-        assert!(x[1] < x[2] && x[2] == x[3] && x[3] < x[4] && x[4] < x[0]);
-        assert_eq!(l.levels, 4);
+        let links = [(1, 2), (1, 3), (2, 4), (3, 4), (4, 0), (1, 0)];
+        let at = layout(5, &links, 9);
+        apart(&at);
+        assert!(at[1].0 < at[2].0 && at[2].0 == at[3].0);
+        assert!(at[3].0 < at[4].0 && at[4].0 < at[0].0);
     }
 
     #[test]
-    fn nodes_never_overlap_and_fit() {
-        let l = graph(&["a", "b", "c", "d", "e"], &[("a", "b"), ("a", "c"), ("a", "d")]);
-        for (i, a) in l.nodes.iter().enumerate() {
-            assert!(a.0 + NODE_W <= l.width && a.1 + NODE_H <= l.height && a.0 >= 0. && a.1 >= 0.);
-            for b in &l.nodes[i + 1..] {
-                assert!((a.0 - b.0).abs() >= NODE_W || (a.1 - b.1).abs() >= NODE_H);
-            }
-        }
+    fn a_narrow_window_folds_the_graph_into_bands() {
+        let links: Vec<_> = (1..6).map(|i| (i - 1, i)).collect();
+        let at = layout(6, &links, 3);
+        apart(&at);
+        assert!(at[0].1 == at[2].1 && at[3].1 > at[2].1 && at[3].0 == at[0].0);
+        let at = layout(6, &links, 1);
+        apart(&at);
+        assert!(at.iter().all(|p| p.0 == MARGIN));
+        assert_eq!([columns(100.), columns(600.), columns(1140.)], [1, 1, 3]);
     }
 
     #[test]
-    fn order_follows_predecessors_and_cycles_terminate() {
-        let l = graph(&["a", "b", "x", "y"], &[("a", "y"), ("b", "x")]);
-        assert!(l.nodes[3].1 < l.nodes[2].1, "«y» cuelga de «a», que está arriba");
-        graph(&["a", "b"], &[("a", "b"), ("b", "a")]);
-        assert_eq!(graph(&[], &[]).nodes, []);
+    fn order_follows_predecessors_and_wide_levels_are_split() {
+        let at = layout(4, &[(0, 3), (1, 2)], 9);
+        assert!(at[3].1 < at[2].1, "el 3 cuelga del 0, que está arriba");
+        let links: Vec<_> = (1..64).map(|i| (0, i)).collect();
+        let at = layout(64, &links, 3);
+        apart(&at);
+        assert_eq!(layout(0, &[], 3), []);
+    }
+
+    #[test]
+    fn a_loop_does_not_push_its_steps_away() {
+        let (level, back) = levels(3, &[(0, 1), (1, 2), (2, 1), (1, 1)]);
+        assert_eq!((level, back), (vec![0, 1, 2], vec![false, false, true, true]));
+        let (level, back) = levels(2, &[(0, 1), (1, 0)]);
+        assert_eq!((level, back), (vec![0, 1], vec![false, true]));
+    }
+
+    #[test]
+    fn new_steps_leave_the_others_where_they_were() {
+        let steps = [("a", Done, None), ("b", Working, None), ("c", Pending, None)];
+        let mut places = Places::default();
+        places.arrange(&sample(&steps[..2], &[("a", "b")]), 3, 700.);
+        places.put("a".into(), (400., 90.));
+        let before = ["a", "b"].map(|id| places.spot(&id.into()));
+        let grown = sample(&steps, &[("a", "b"), ("a", "c")]);
+        places.arrange(&grown, 3, 700.);
+        assert_eq!(["a", "b"].map(|id| places.spot(&id.into())), before);
+        apart(&["a", "b", "c"].map(|id| places.spot(&id.into()).unwrap()));
+        places.arrange(&grown, 1, 700.);
+        assert_eq!(places.spot(&"a".into()), before[0], "lo colocado a mano se respeta");
+    }
+
+    #[test]
+    fn subagents_take_free_room_or_fold_without_moving_anything() {
+        let agent = slot((MARGIN, 300.));
+        let next = slot((MARGIN + NODE_W + GAP_X, 300.));
+        let free = chips(agent, &[0, 0, 1], &[agent], 900., false);
+        assert_eq!((free.side, free.shown), (Side::Beside, 3));
+        assert!(free.row(2, 1).x > free.row(1, 0).x && free.row(2, 1).right() == free.rect.right());
+        let many = chips(agent, &[0; 9], &[agent], 900., false);
+        assert_eq!((many.side, many.shown), (Side::Beside, CHIPS - 1));
+        assert_eq!(chips(agent, &[0; 9], &[agent], 900., true).shown, 9);
+        let tight = chips(agent, &[0; 3], &[agent, next], 900., false);
+        assert_eq!((tight.side, tight.shown), (Side::Folded, 0));
+        assert!(!tight.rect.meets(&slot((MARGIN, 300. + SLOT_H + GAP_BAND))));
+        assert_eq!(chips(agent, &[0; 3], &[agent, next], 900., true).side, Side::Over);
+        assert_eq!(chips(agent, &[0; 3], &[agent], 400., false).side, Side::Folded);
     }
 }

@@ -707,7 +707,18 @@ impl State {
                      7 de 8 pruebas correctas\n  ✕ 50 entregas a la vez se procesan una sola vez"
             .into();
         let error = Problem::CommandEnded { code: Some(1), fixes: 3, tail };
-        stripe.fail(&id("gate"), attempt, error.into(), now() - 540_000).unwrap();
+        stripe.fail(&id("gate"), attempt, error.into(), now() - 116_000).unwrap();
+        let gate = stripe.node_mut(&id("gate")).unwrap();
+        gate.started_at = Some(now() - 270_000);
+        for (round, from) in [(0u32, 270_000), (1, 218_000), (2, 166_000)] {
+            let mut run = step("Comprobar", "pnpm check", now() - from, Some(14_000));
+            run.id = format!("gate:{round}");
+            run.call.ended = Some(ToolEnd { failed: true, ..run.call.ended.unwrap() });
+            gate.steps.push(run);
+            let mut fix = step("Corrección", "Codex", now() - from + 14_000, Some(36_000));
+            fix.id = format!("gate/1/{}", round + 1);
+            gate.steps.push(fix);
+        }
         state.jobs.push(stripe);
 
         let mut export =
@@ -756,6 +767,10 @@ impl State {
             }
             wf.approve(&id("aprobacion"), now() - number as u64 * 1_500_000).unwrap();
             state.jobs.push(wf);
+        }
+
+        if env::args().any(|a| a == "--pasos") {
+            state.jobs.push(long_job());
         }
 
         for (wf, node, kind, message) in [
@@ -820,6 +835,38 @@ fn custom_job(
         workflow: Workflow { name: "A medida".into(), nodes, edges },
     };
     Job::new(JobId(number), spec, now() - 300_000).unwrap()
+}
+
+fn long_job() -> Job {
+    let names: Vec<(String, String)> =
+        (0..64).map(|i| (format!("paso-{i}"), format!("Módulo {i}"))).collect();
+    let nodes: Vec<_> =
+        names.iter().map(|(id, name)| (id.as_str(), name.as_str(), Role::Backend)).collect();
+    let mut edges = vec![];
+    for block in (0..64).step_by(8) {
+        for inner in 1..=5 {
+            edges.push((block, block + inner));
+            edges.push((block + inner, block + 6));
+        }
+        edges.push((block + 6, block + 7));
+        edges.push((block, block + 7));
+        if block > 0 {
+            edges.push((block - 1, block));
+        }
+    }
+    let edges: Vec<_> =
+        edges.iter().map(|&(a, b)| (names[a].0.as_str(), names[b].0.as_str(), "")).collect();
+    let mut job = custom_job(8, "Migrar 64 módulos", &nodes, &edges);
+    for (ix, (node, _)) in names[..25].iter().enumerate() {
+        let ms = 2_000 + ix as u64 * 700 % 9_000;
+        pass(&mut job, node, ms, 900, (1, 9, 2), "Migrado.");
+    }
+    for (ix, (node, _)) in names[25..28].iter().enumerate() {
+        job.start(&id(node), now() - 20_000 - ix as u64 * 9_000).unwrap();
+        let node = job.node_mut(&id(node)).unwrap();
+        node.steps.push(step("Edit", "src/modulo/mod.rs", now() - 9_000, None));
+    }
+    job
 }
 
 fn pass(

@@ -1,0 +1,140 @@
+use gpui::SharedString;
+use stardust_core::DiffStat;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Graph {
+    pub id: SharedString,
+    pub steps: Vec<Step>,
+    pub links: Vec<Link>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub id: SharedString,
+    pub parent: Option<SharedString>,
+    pub name: SharedString,
+    pub icon: &'static str,
+    pub state: State,
+    pub label: SharedString,
+    pub engine: SharedString,
+    pub note: SharedString,
+    pub waits: bool,
+    pub diff: DiffStat,
+    pub attempt: u32,
+    pub tries: Vec<Try>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Try {
+    pub name: SharedString,
+    pub from: u64,
+    pub to: Option<u64>,
+    pub state: State,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub from: SharedString,
+    pub to: SharedString,
+    pub label: SharedString,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Pending,
+    Working,
+    Waiting,
+    Done,
+    Stopped,
+    Failed,
+}
+
+impl State {
+    pub fn open(self) -> bool {
+        matches!(self, Self::Working | Self::Waiting | Self::Failed)
+    }
+}
+
+impl Graph {
+    pub fn index(&self, id: &str) -> Option<usize> {
+        self.steps.iter().position(|s| s.id == id)
+    }
+
+    pub fn main(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.steps.len()).filter(|&ix| self.steps[ix].parent.is_none())
+    }
+
+    pub fn branch(&self, agent: usize) -> Vec<(usize, usize)> {
+        let mut found = vec![];
+        self.descend(agent, 0, &mut found);
+        found
+    }
+
+    fn descend(&self, of: usize, depth: usize, found: &mut Vec<(usize, usize)>) {
+        let id = &self.steps[of].id;
+        for (ix, step) in self.steps.iter().enumerate() {
+            if step.parent.as_ref() == Some(id) && ix != of && !found.iter().any(|f| f.0 == ix) {
+                found.push((ix, depth));
+                self.descend(ix, depth + 1, found);
+            }
+        }
+    }
+}
+
+impl Step {
+    pub fn took(&self, now: u64) -> Option<u64> {
+        let from = self.tries.iter().map(|t| t.from).min()?;
+        let to = self.tries.iter().map(|t| t.to.unwrap_or(now)).max()?;
+        Some(to.saturating_sub(from))
+    }
+}
+
+#[cfg(test)]
+pub fn sample(steps: &[(&str, State, Option<&str>)], links: &[(&str, &str)]) -> Graph {
+    let text = |s: &str| SharedString::from(s.to_owned());
+    let step = |&(id, state, parent): &(&str, State, Option<&str>)| Step {
+        id: text(id),
+        parent: parent.map(text),
+        name: text(id),
+        icon: "tool",
+        state,
+        label: "".into(),
+        engine: "".into(),
+        note: "".into(),
+        waits: false,
+        diff: DiffStat::default(),
+        attempt: 1,
+        tries: vec![],
+    };
+    let link =
+        |&(from, to): &(&str, &str)| Link { from: text(from), to: text(to), label: "".into() };
+    Graph {
+        id: "g".into(),
+        steps: steps.iter().map(step).collect(),
+        links: links.iter().map(link).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{State::*, *};
+
+    #[test]
+    fn a_branch_goes_down_through_the_children_and_ends() {
+        let g = sample(
+            &[
+                ("a", Working, None),
+                ("a1", Working, Some("a")),
+                ("b", Pending, None),
+                ("a11", Done, Some("a1")),
+                ("a2", Done, Some("a")),
+                ("x", Done, Some("y")),
+                ("y", Done, Some("x")),
+            ],
+            &[],
+        );
+        assert_eq!(g.branch(0), [(1, 0), (3, 1), (4, 0)]);
+        assert_eq!(g.main().collect::<Vec<_>>(), [0, 2]);
+        assert!(g.branch(5).len() <= 2, "un ciclo de padres no se queda dando vueltas");
+    }
+}
