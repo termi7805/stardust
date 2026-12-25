@@ -605,6 +605,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         run = "Ejecuta";
         search = "Busca";
         fetch = "Consulta";
+        subagent = "Subagente";
+        subagent_working = "trabajando…";
     }
 
     effort {

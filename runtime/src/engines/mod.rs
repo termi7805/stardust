@@ -283,6 +283,9 @@ fn explain(tool: Backend, error: &str) -> Option<Problem> {
 }
 
 pub(crate) fn detail(input: &Value) -> String {
+    if let (Some(role), Some(prompt)) = (input["Role"].as_str(), input["Prompt"].as_str()) {
+        return text::one_line(&format!("{role}: {prompt}"), 200);
+    }
     let keys = [
         "command",
         "CommandLine",
