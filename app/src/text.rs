@@ -281,12 +281,12 @@ pub fn short_commit(commit: &str) -> &str {
 }
 
 #[cfg(unix)]
-fn raw_path(bytes: Vec<u8>) -> PathBuf {
+pub fn raw_path(bytes: Vec<u8>) -> PathBuf {
     <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into()
 }
 
 #[cfg(not(unix))]
-fn raw_path(bytes: Vec<u8>) -> PathBuf {
+pub fn raw_path(bytes: Vec<u8>) -> PathBuf {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 

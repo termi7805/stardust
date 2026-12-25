@@ -1,4 +1,4 @@
-use std::{env, fmt::Write, fs, os::unix::fs::symlink, path::Path};
+use std::{env, fmt::Write, fs, path::Path};
 
 use serde_json::Value;
 
@@ -15,6 +15,7 @@ fn main() {
         constants(&mut code, group, &json[group]);
     }
     fs::write(Path::new(&out).join("tokens.rs"), code).expect("no se pueden escribir los tokens");
+    #[cfg(target_os = "linux")]
     link_xkbcommon(&out);
 }
 
@@ -68,6 +69,7 @@ fn color(s: &str) -> Option<[f32; 4]> {
     Some([r / 255., g / 255., b / 255., a])
 }
 
+#[cfg(target_os = "linux")]
 fn link_xkbcommon(out: &str) {
     let dirs = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"].map(Path::new);
     if dirs.iter().any(|d| d.join("libxkbcommon-x11.so").exists()) {
@@ -79,6 +81,6 @@ fn link_xkbcommon(out: &str) {
     };
     let link = Path::new(out).join("libxkbcommon-x11.so");
     let _ = fs::remove_file(&link);
-    symlink(lib, link).expect("no se pudo enlazar libxkbcommon-x11");
+    std::os::unix::fs::symlink(lib, link).expect("no se pudo enlazar libxkbcommon-x11");
     println!("cargo:rustc-link-search=native={out}");
 }

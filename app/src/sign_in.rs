@@ -1,10 +1,8 @@
 use std::{
     ffi::OsStr,
-    fs::{self, File},
-    io::{self, Read, Write},
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    fs::File,
+    io::{self, Write},
     path::Path,
-    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -14,22 +12,15 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender};
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    fs::OFlags,
-    process::{Pid, Signal, kill_process},
-    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
-    termios::{LocalModes, OptionalActions, Winsize, tcgetattr, tcsetattr, tcsetwinsize},
-};
 use stardust_core::Backend;
-use stardust_texts::lang;
+use stardust_system::terminal::Terminal;
+use stardust_texts::{lang, t};
 
 use crate::text::clean;
 
 const MAX_LINE: usize = 16 * 1024;
 const MAX_CODE: usize = 2048;
 const STEP: Duration = Duration::from_millis(100);
-const SIZE: Winsize = Winsize { ws_row: 50, ws_col: 4000, ws_xpixel: 0, ws_ypixel: 0 };
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Seen {
@@ -200,37 +191,20 @@ impl Process {
         stardust: &Path,
         args: &[&str],
     ) -> io::Result<(Self, Receiver<Output>)> {
-        let main = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
-        grantpt(&main)?;
-        unlockpt(&main)?;
-        let name = ptsname(&main, vec![])?;
-        let path = OsStr::from_bytes(name.as_bytes());
-        let flags = OFlags::NOCTTY.bits() as i32;
-        let terminal = File::options().read(true).write(true).custom_flags(flags).open(path)?;
-        let mut modes = tcgetattr(&terminal)?;
-        modes.local_modes.remove(LocalModes::ECHO);
-        tcsetattr(&terminal, OptionalActions::Now, &modes)?;
-        tcsetwinsize(&terminal, SIZE)?;
-        close_fds::set_fds_cloexec_threadsafe(3, &[]);
-        let child = Command::new("setsid")
-            .arg("--ctty")
-            .arg(stardust)
-            .args(args)
-            .env("BROWSER", stardust)
-            .env("STARDUST_SIGN_IN", path)
-            .env("STARDUST_LANG", lang().code())
-            .env("TERM", "xterm-256color")
-            .current_dir("/")
-            .stdin(Stdio::from(terminal.try_clone()?))
-            .stdout(Stdio::from(terminal.try_clone()?))
-            .stderr(Stdio::from(terminal))
-            .spawn()?;
-        let main = File::from(main);
+        let variables =
+            [("BROWSER", stardust.as_os_str()), ("STARDUST_LANG", OsStr::new(lang().code()))];
+        let terminal =
+            Terminal::start(stardust, args, "STARDUST_SIGN_IN", &variables).map_err(|e| match e
+                .kind()
+            {
+                io::ErrorKind::Unsupported => io::Error::other(t!(app.not_here)),
+                _ => e,
+            })?;
         let process =
-            Self { input: main.try_clone()?, stop: Arc::default(), answered: Arc::default() };
+            Self { input: terminal.keyboard()?, stop: Arc::default(), answered: Arc::default() };
         let (tx, rx) = async_channel::unbounded();
         let (stop, answered) = (process.stop.clone(), process.answered.clone());
-        thread::spawn(move || follow(child, main, Reader::new(backend), &stop, &answered, &tx));
+        thread::spawn(move || follow(terminal, Reader::new(backend), &stop, &answered, &tx));
         Ok((process, rx))
     }
 
@@ -252,8 +226,7 @@ impl Drop for Process {
 }
 
 fn follow(
-    mut child: Child,
-    mut main: File,
+    mut terminal: Terminal,
     mut reader: Reader,
     stop: &AtomicBool,
     answered: &Mutex<Option<String>>,
@@ -261,32 +234,28 @@ fn follow(
 ) {
     let mut buffer = [0; 4096];
     let mut open = true;
-    let step = Timespec { tv_sec: 0, tv_nsec: STEP.as_nanos() as i64 };
     loop {
         if stop.load(Ordering::SeqCst) {
-            return kill(&mut child);
+            return terminal.kill();
         }
-        let ready = open
-            && poll(&mut [PollFd::new(&main, PollFlags::IN)], Some(&step)).is_ok_and(|n| n > 0);
+        let read = if open { terminal.read(&mut buffer, STEP) } else { Ok(None) };
         if let Some(code) = answered.lock().unwrap_or_else(PoisonError::into_inner).take() {
             reader.answered(&code);
         }
-        if ready {
-            match main.read(&mut buffer) {
-                Ok(n) if n > 0 => {
-                    let before = reader.seen.clone();
-                    reader.feed(&buffer[..n]);
-                    if reader.seen != before {
-                        let _ = tx.send_blocking(Output::Seen(reader.seen.clone()));
-                    }
-                    continue;
+        match read {
+            Ok(Some(n)) if n > 0 => {
+                let before = reader.seen.clone();
+                reader.feed(&buffer[..n]);
+                if reader.seen != before {
+                    let _ = tx.send_blocking(Output::Seen(reader.seen.clone()));
                 }
-                _ => open = false,
+                continue;
             }
+            Ok(None) => {}
+            _ => open = false,
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            family(child.id() as i32).into_iter().for_each(end);
-            let _ = tx.send_blocking(Output::Ended { ok: status.success() });
+        if let Some(ok) = terminal.ended() {
+            let _ = tx.send_blocking(Output::Ended { ok });
             return;
         }
         if !open {
@@ -295,62 +264,8 @@ fn follow(
     }
 }
 
-fn kill(child: &mut Child) {
-    let root = child.id() as i32;
-    if let Some(pid) = Pid::from_raw(root) {
-        let _ = kill_process(pid, Signal::STOP);
-    }
-    for _ in 0..100 {
-        let family = family(root);
-        if family.is_empty() {
-            break;
-        }
-        family.into_iter().for_each(end);
-        thread::sleep(Duration::from_millis(10));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn end(pid: i32) {
-    if let Some(pid) = Pid::from_raw(pid) {
-        let _ = kill_process(pid, Signal::KILL);
-    }
-}
-
-fn family(root: i32) -> Vec<i32> {
-    let all: Vec<_> = fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let pid: i32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
-            let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
-            let stat = String::from_utf8_lossy(&stat);
-            let mut fields = stat.rsplit_once(") ")?.1.split(' ');
-            let alive = !matches!(fields.next()?, "Z" | "X");
-            let parent: i32 = fields.next()?.parse().ok()?;
-            let session: i32 = fields.nth(1)?.parse().ok()?;
-            Some((pid, parent, session, alive))
-        })
-        .collect();
-    let mut found = vec![root];
-    let mut next = 0;
-    while next < found.len() {
-        for (pid, parent, session, _) in &all {
-            if (*parent == found[next] || *session == root) && !found.contains(pid) {
-                found.push(*pid);
-            }
-        }
-        next += 1;
-    }
-    let alive = |pid: &i32| all.iter().any(|(p, .., alive)| p == pid && *alive);
-    found.into_iter().skip(1).filter(alive).collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
-
     use super::*;
 
     const CLAUDE: &str = "Opening browser to sign in…\r\nIf the browser didn't open, visit:\r\n\
@@ -466,70 +381,79 @@ mod tests {
         assert!(reader.seen.refused && reader.seen.trouble.is_none());
     }
 
-    struct Fake {
-        dir: tempfile::TempDir,
-        program: PathBuf,
-    }
+    #[cfg(target_os = "linux")]
+    mod process {
+        use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
-    fn fake(script: &str) -> Fake {
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("stardust");
-        let script = format!("#!/bin/sh\ncd '{}'\n{script}", dir.path().display());
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-        Fake { dir, program }
-    }
+        use super::*;
 
-    fn until(rx: &Receiver<Output>, mut done: impl FnMut(&Output) -> bool) {
-        while !done(&rx.recv_blocking().expect("ha terminado antes de tiempo")) {}
-    }
-
-    #[test]
-    fn the_code_only_reaches_the_program() {
-        let fake = fake(
-            "echo 'https://accounts.google.com/x'\necho 'Paste the authorization code:'\n\
-             read -r code\n[ \"$code\" = secreto-123 ] && echo \"tengo $code\" && exit 0\nexit 1\n",
-        );
-        let (mut process, rx) =
-            Process::start(Backend::Antigravity, &fake.program, &["login", "agy"]).unwrap();
-        until(&rx, |output| matches!(output, Output::Seen(seen) if seen.asks));
-        assert!(!process.answer("con espacio") && !process.answer("\u{3}") && !process.answer(""));
-        assert!(process.answer(" secreto-123\n"));
-        until(&rx, |output| match output {
-            Output::Seen(seen) => {
-                let all = [&seen.link, &seen.untrusted, &seen.code, &seen.said, &seen.trouble];
-                assert!(!all.into_iter().flatten().any(|text| text.contains("secreto")));
-                false
-            }
-            Output::Ended { ok } => *ok,
-        });
-        let written = fs::read_dir(fake.dir.path()).unwrap().count();
-        assert_eq!(written, 1, "no se escribe nada en disco");
-    }
-
-    #[test]
-    fn cancelling_leaves_no_process() {
-        let fake = fake(
-            "sh -c 'echo $$ >> pids; trap \"\" TERM HUP; sleep 300 & echo $! >> pids; wait' &\n\
-             setsid sh -c 'echo $$ >> pids; sleep 300' &\n\
-             echo $$ >> pids\necho listo\nwait\n",
-        );
-        let (process, rx) = Process::start(Backend::Claude, &fake.program, &[]).unwrap();
-        let pids = || -> Vec<i32> {
-            let text = fs::read_to_string(fake.dir.path().join("pids")).unwrap_or_default();
-            text.lines().filter_map(|pid| pid.parse().ok()).collect()
-        };
-        let start = Instant::now();
-        while pids().len() < 4 {
-            assert!(start.elapsed() < Duration::from_secs(20));
-            thread::sleep(Duration::from_millis(20));
+        struct Fake {
+            dir: tempfile::TempDir,
+            program: PathBuf,
         }
-        drop(process);
-        while rx.recv_blocking().is_ok() {}
-        for pid in pids() {
-            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            let gone = stat.is_empty() || [") Z", ") X"].iter().any(|end| stat.contains(end));
-            assert!(gone, "{stat}");
+
+        fn fake(script: &str) -> Fake {
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("stardust");
+            let script = format!("#!/bin/sh\ncd '{}'\n{script}", dir.path().display());
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            Fake { dir, program }
+        }
+
+        fn until(rx: &Receiver<Output>, mut done: impl FnMut(&Output) -> bool) {
+            while !done(&rx.recv_blocking().expect("ha terminado antes de tiempo")) {}
+        }
+
+        #[test]
+        fn the_code_only_reaches_the_program() {
+            let fake = fake(
+                "echo 'https://accounts.google.com/x'\necho 'Paste the authorization code:'\n\
+                 read -r code\n[ \"$code\" = secreto-123 ] && echo \"tengo $code\" && exit 0\nexit 1\n",
+            );
+            let (mut process, rx) =
+                Process::start(Backend::Antigravity, &fake.program, &["login", "agy"]).unwrap();
+            until(&rx, |output| matches!(output, Output::Seen(seen) if seen.asks));
+            assert!(
+                !process.answer("con espacio") && !process.answer("\u{3}") && !process.answer("")
+            );
+            assert!(process.answer(" secreto-123\n"));
+            until(&rx, |output| match output {
+                Output::Seen(seen) => {
+                    let all = [&seen.link, &seen.untrusted, &seen.code, &seen.said, &seen.trouble];
+                    assert!(!all.into_iter().flatten().any(|text| text.contains("secreto")));
+                    false
+                }
+                Output::Ended { ok } => *ok,
+            });
+            let written = fs::read_dir(fake.dir.path()).unwrap().count();
+            assert_eq!(written, 1, "no se escribe nada en disco");
+        }
+
+        #[test]
+        fn cancelling_leaves_no_process() {
+            let fake = fake(
+                "sh -c 'echo $$ >> pids; trap \"\" TERM HUP; sleep 300 & echo $! >> pids; wait' &\n\
+                 setsid sh -c 'echo $$ >> pids; sleep 300' &\n\
+                 echo $$ >> pids\necho listo\nwait\n",
+            );
+            let (process, rx) = Process::start(Backend::Claude, &fake.program, &[]).unwrap();
+            let pids = || -> Vec<i32> {
+                let text = fs::read_to_string(fake.dir.path().join("pids")).unwrap_or_default();
+                text.lines().filter_map(|pid| pid.parse().ok()).collect()
+            };
+            let start = Instant::now();
+            while pids().len() < 4 {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                thread::sleep(Duration::from_millis(20));
+            }
+            drop(process);
+            while rx.recv_blocking().is_ok() {}
+            for pid in pids() {
+                let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+                let gone = stat.is_empty() || [") Z", ") X"].iter().any(|end| stat.contains(end));
+                assert!(gone, "{stat}");
+            }
         }
     }
 }

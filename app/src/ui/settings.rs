@@ -1,5 +1,6 @@
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Window, div, prelude::*, px};
 use stardust_core::Backend;
+use stardust_system::process::LINKS;
 use stardust_texts::t;
 
 use super::{OpenSignIn, accounts, act, watch, widgets::*};
@@ -60,7 +61,7 @@ impl SettingsView {
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.confirming = false;
         self.leaving = self.leaving.filter(|(_, sent)| *sent);
-        self.off_path = !Settings::load().path_notice_closed && !launch::on_path();
+        self.off_path = LINKS && !Settings::load().path_notice_closed && !launch::on_path();
         act(&self.model, cx, Model::read_backends);
         cx.notify();
     }

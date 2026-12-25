@@ -865,6 +865,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     app {
+        not_here = "Todavía no funciona en este sistema";
         no_window = "no se puede abrir la ventana";
     }
 

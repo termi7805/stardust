@@ -4957,14 +4957,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
- "close_fds",
  "gpui",
  "gpui_platform",
  "ignore",
  "image",
  "jiff 0.2.46",
  "regex",
- "rustix",
  "serde",
  "serde_json",
  "stardust-core",
@@ -5010,7 +5008,9 @@ dependencies = [
 name = "stardust-system"
 version = "0.1.0"
 dependencies = [
+ "close_fds",
  "nix",
+ "rustix",
  "socket2",
  "stardust-core",
  "tempfile",
