@@ -843,6 +843,7 @@ fn delete(session: SessionId) -> Command {
 
 fn local(test: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
     LocalSet::new().block_on(&runtime, test);
 }
 

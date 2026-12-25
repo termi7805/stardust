@@ -1123,12 +1123,16 @@ impl Model {
         }
         self.diff = None;
         self.confirming = None;
-        if self.open.take().is_some_and(|open| !open.inside.is_empty()) {
-            self.unwatch();
-        }
+        self.leave_session();
         self.viewing = false;
         self.view = view;
         self.changes |= Changes::VIEW | Changes::DIFF;
+    }
+
+    fn leave_session(&mut self) {
+        if self.open.take().is_some_and(|open| !open.inside.is_empty()) {
+            self.unwatch();
+        }
     }
 
     pub fn on(&self, view: View) -> bool {
@@ -1565,7 +1569,7 @@ impl Model {
     }
 
     pub fn open_diff(&mut self) {
-        self.open = None;
+        self.leave_session();
         self.viewing = false;
         self.view = View::Job(Tab::Changes);
         self.changes |= Changes::VIEW | Changes::DIFF;
@@ -2458,6 +2462,9 @@ mod tests {
         model.open_subagent(id, "a".into());
         model.show(View::Home);
         assert_eq!(asked(), ["a", ""]);
+        model.open_subagent(id, "a".into());
+        model.show(View::Job(Tab::Changes));
+        assert_eq!(asked(), ["a", ""], "ver los cambios de un workflow también lo deja");
     }
 
     #[test]

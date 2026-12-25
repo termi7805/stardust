@@ -76,6 +76,13 @@ pub fn explain(failure: &Failure) -> String {
     clean_block(&worded(failure), BLOCK_CHARS)
 }
 
+pub fn sentence(failure: &Failure) -> String {
+    let text = explain(failure);
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).chain(['.']).collect()
+}
+
 pub fn told(notice: &Notice) -> String {
     clean(&stardust_texts::notice(notice), LINE_CHARS)
 }
@@ -264,7 +271,21 @@ pub fn unescaped(path: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use stardust_core::{Problem, WorktreeError};
+    use stardust_texts::{Lang, set_lang};
+
     use super::*;
+
+    #[test]
+    fn what_stops_a_delivery_is_told_in_a_sentence() {
+        set_lang(Lang::Es);
+        let said = |error: WorktreeError| sentence(&Problem::from(error).into());
+        assert_eq!(said(WorktreeError::Busy), "Espera a que terminen los agentes que lo usan.");
+        for error in [WorktreeError::Unsaved, WorktreeError::NoFolder] {
+            let (raw, said) = (error.to_string(), said(error));
+            assert!(said.contains(' ') && !said.contains(&raw), "{said}");
+        }
+    }
 
     #[test]
     fn strips_ansi_and_reveals_the_rest() {
@@ -336,6 +357,7 @@ mod tests {
 
     #[test]
     fn limits_say_their_period_and_what_is_left() {
+        set_lang(Lang::Es);
         let spans = [(299, "5 horas"), (10_080, "Semana"), (43_200, "Mes"), (1440, "Día")];
         for (minutes, name) in spans {
             assert_eq!(period(Some(minutes)), name);

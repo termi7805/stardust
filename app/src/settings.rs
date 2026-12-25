@@ -1,12 +1,11 @@
 use std::{
     collections::{BTreeSet, HashMap},
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 use stardust_core::{Backend, Engine, ProjectId, SessionId, UsageRead};
-use stardust_system::files::private_file;
 use stardust_texts::{Lang, set_lang};
 
 use crate::frame::Frame;
@@ -60,9 +59,42 @@ impl Settings {
 
     pub fn save(&self) -> io::Result<()> {
         let path = path().ok_or(io::ErrorKind::NotFound)?;
-        fs::create_dir_all(path.parent().expect("la ruta tiene directorio"))?;
-        let mut options = fs::OpenOptions::new();
-        let file = private_file(options.write(true).create(true).truncate(true)).open(path)?;
-        Ok(serde_json::to_writer(file, self)?)
+        self.save_to(&path)
+    }
+
+    fn save_to(&self, path: &Path) -> io::Result<()> {
+        let real = fs::canonicalize(path);
+        let path = real.as_deref().unwrap_or(path);
+        let folder = path.parent().expect("la ruta tiene directorio");
+        fs::create_dir_all(folder)?;
+        let new = tempfile::Builder::new().prefix(".app-").tempfile_in(folder)?;
+        serde_json::to_writer(new.as_file(), self)?;
+        new.as_file().sync_all()?;
+        new.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_never_empties_the_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nueva/app.json");
+        let read = |path: &Path| -> Settings {
+            serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let first = Settings { repo: "/uno".into(), ..Settings::default() };
+        first.save_to(&path).unwrap();
+        let before = dir.path().join("antes.json");
+        fs::hard_link(&path, &before).unwrap();
+
+        let second = Settings { repo: "/dos".into(), changes_hidden: true, ..first.clone() };
+        second.save_to(&path).unwrap();
+        assert_eq!(read(&path), second);
+        assert_eq!(read(&before), first, "se escribe aparte y se cambia de una vez");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 }

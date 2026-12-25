@@ -260,6 +260,7 @@ mod tests {
     #[test]
     fn a_clone_goes_next_to_the_last_project() {
         assert_eq!(home_for(Some(Path::new("/datos/repos/x"))), Path::new("/datos/repos"));
+        stardust_texts::set_lang(stardust_texts::Lang::Es);
         assert!(home_for(None).ends_with("proyectos"));
         assert!(home_for(Some(Path::new("/x"))).ends_with("proyectos"), "no en la raíz");
     }
