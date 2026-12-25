@@ -508,7 +508,7 @@ impl EnginePicker {
             .child(side(div()).flex_1().min_w_0().child(right))
     }
 
-    fn label(&self, cx: &App) -> String {
+    fn label(&self, cx: &App) -> (String, String) {
         let used = self.used.as_deref().filter(|_| self.model_name.is_empty());
         let (name, level) = match used {
             Some(used) => split_model(self.backend, used),
@@ -525,8 +525,15 @@ impl EnginePicker {
         let usual = self.levels(cx).and_then(|(levels, at, _)| levels.get(at?).cloned());
         let effort = self.effort.clone().or(level.map(Into::into)).or(usual);
         let parts = [model, effort.map(|effort| effort_label(&effort))];
-        let agent = self.backend.label().to_owned();
-        parts.into_iter().flatten().fold(agent, |all, part| format!("{all} · {part}"))
+        let chosen = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let agent = self.backend.label();
+        let full = if chosen.is_empty() { agent.into() } else { format!("{agent} · {chosen}") };
+        let short = match self.of {
+            None => full.clone(),
+            Some(_) if chosen.is_empty() => t!(start.default_model).into(),
+            Some(_) => chosen,
+        };
+        (short, full)
     }
 }
 
@@ -554,12 +561,13 @@ pub fn closing(picker: &Entity<EnginePicker>, view: Div, cx: &App) -> Div {
 
 impl Render for EnginePicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let chip = chip("pick-agent", logo(self.backend, 15.), self.label(cx), self.open).on_click(
-            cx.listener(|this, _, window, cx| match this.open {
+        let (short, full) = self.label(cx);
+        let chip = chip("pick-agent", logo(self.backend, 15.), short, self.open)
+            .aria_label(full)
+            .on_click(cx.listener(|this, _, window, cx| match this.open {
                 true => this.close(cx),
                 false => this.show(window, cx),
-            }),
-        );
+            }));
         let list = self.open.then(|| {
             let list = self
                 .menu(cx)
