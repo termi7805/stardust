@@ -2,7 +2,7 @@ use std::{collections::VecDeque, fmt, ops::Range, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Engine, Failure, Notice, WorktreeId};
+use crate::{Engine, Failure, Notice, ToolKind, WorktreeId};
 
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
@@ -75,10 +75,6 @@ pub struct Attachment {
     pub bytes: u64,
 }
 
-pub fn is_subagent(tool: &str) -> bool {
-    matches!(tool, "Agent" | "Task" | "task" | "subagent" | "invoke_subagent")
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StillWorking;
 
@@ -132,6 +128,8 @@ pub enum Entry {
     },
     Step {
         id: String,
+        #[serde(default)]
+        kind: ToolKind,
         tool: String,
         detail: String,
         failed: Option<bool>,
@@ -216,7 +214,7 @@ impl Conversation {
             .iter()
             .skip(start as usize)
             .filter_map(|entry| match entry {
-                Entry::Step { id, tool, detail, failed: None } if is_subagent(tool) => {
+                Entry::Step { id, kind: ToolKind::Subagent, detail, failed: None, .. } => {
                     Some(Subagent { id: id.clone(), detail: detail.clone() })
                 }
                 _ => None,
@@ -377,7 +375,9 @@ mod tests {
 
     fn step(id: &str) -> Update {
         let (tool, detail) = ("Bash".into(), "ls".into());
-        Update::Add { entry: Entry::Step { id: id.into(), tool, detail, failed: None } }
+        Update::Add {
+            entry: Entry::Step { id: id.into(), kind: ToolKind::Run, tool, detail, failed: None },
+        }
     }
 
     #[test]
@@ -437,7 +437,8 @@ mod tests {
         let start = |text: &str| Update::TurnStarted { text: text.into(), files: vec![], at: 0 };
         let agent = |id: &str, tool: &str| {
             let (id, tool, detail) = (id.into(), tool.into(), format!("mira {id}"));
-            Update::Add { entry: Entry::Step { id, tool, detail, failed: None } }
+            let kind = ToolKind::Subagent;
+            Update::Add { entry: Entry::Step { id, kind, tool, detail, failed: None } }
         };
         c.apply(start("uno"));
         c.apply(agent("viejo", "Agent"));

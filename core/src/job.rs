@@ -67,9 +67,25 @@ pub enum StepStatus {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Read,
+    Edit,
+    Write,
+    Run,
+    Search,
+    Fetch,
+    Subagent,
+    #[default]
+    Other,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolStep {
     pub id: String,
+    #[serde(default)]
+    pub kind: ToolKind,
     pub tool: String,
     pub detail: String,
     pub status: StepStatus,

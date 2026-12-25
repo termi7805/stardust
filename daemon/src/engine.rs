@@ -25,6 +25,7 @@ use stardust_runtime::{
     github::PullRequest,
     problem::{Because, explain, failure},
     run::RunEvent,
+    tool_kind,
 };
 use stardust_texts::t;
 use tokio::{
@@ -1073,6 +1074,7 @@ impl<B: Backend> Engine<B> {
                     }
                     node.steps.push(ToolStep {
                         id,
+                        kind: tool_kind(&tool),
                         tool,
                         detail,
                         status: StepStatus::Running,

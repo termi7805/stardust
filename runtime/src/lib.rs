@@ -18,6 +18,8 @@ pub mod run;
 mod sandbox;
 pub mod session;
 mod text;
+mod tool;
 pub mod usage;
 
 pub use sandbox::{ISOLATES, Program, Tools, cleanup_stale};
+pub use tool::tool_kind;
