@@ -157,7 +157,7 @@ fn create(folder: &Path, name: &str) -> Result<(PathBuf, File)> {
     unreachable!()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use stardust_runtime::problem::failure;
     use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};

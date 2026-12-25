@@ -308,6 +308,7 @@ impl Backend for RealBackend {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn repositories_do_not_block_each_other() {
     let dir = tempfile::tempdir().unwrap();

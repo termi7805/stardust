@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "lo usa el aislamiento, que ahí aún no existe")
+)]
+
 pub mod accounts;
 mod acp;
 mod ask;

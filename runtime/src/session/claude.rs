@@ -320,6 +320,7 @@ mod tests {
         assert_eq!(parse(&limit), [SessionEvent::TurnEnded { cost_usd: 0.5, error }]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn images_and_small_pdfs_are_sent_and_the_rest_goes_by_path() {
         let dir = tempfile::tempdir().unwrap();

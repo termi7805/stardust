@@ -457,7 +457,7 @@ fn remove_key(folder: &Path) -> Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 

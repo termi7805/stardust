@@ -327,6 +327,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_real_images_go_apart() {
         let dir = tempfile::tempdir().unwrap();

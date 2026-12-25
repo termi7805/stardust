@@ -116,7 +116,7 @@ fn field(head: &[&str], key: &str) -> Option<String> {
     Some(text[..end.unwrap_or(text.len())].trim_end().into())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 

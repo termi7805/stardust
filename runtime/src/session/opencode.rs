@@ -346,6 +346,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_real_images_go_apart() {
         let dir = tempfile::tempdir().unwrap();
@@ -372,14 +373,7 @@ mod tests {
             assert!(!takes(name, content), "{name}");
         }
         let fifo = dir.path().join("cola.png");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::RUSR,
-            0,
-        )
-        .unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let others = [fifo.as_path(), dir.path(), &dir.path().join("no.png")];
         assert!(!others.into_iter().any(is_image));
     }

@@ -3,11 +3,13 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     future::{Future, pending},
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
@@ -495,7 +497,7 @@ impl Daemon {
     async fn new(fake: Fake) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("run")).unwrap();
-        fs::set_permissions(dir.path().join("run"), fs::Permissions::from_mode(0o700)).unwrap();
+        stardust_system::private_dir(&dir.path().join("run")).unwrap();
         fs::create_dir(dir.path().join("repo")).unwrap();
         let fake = Rc::new(fake);
         let (stop, task) = start(dir.path(), &fake);
@@ -1109,6 +1111,7 @@ fn create_enforces_limits() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn socket_is_private_and_stale_one_is_replaced() {
     local(async {
@@ -1131,6 +1134,7 @@ fn socket_is_private_and_stale_one_is_replaced() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn unsafe_runtime_dir_is_refused() {
     local(async {

@@ -16,7 +16,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
-      CRATES: -p stardust-core -p stardust-texts -p stardust-system -p stardust-app
+      CRATES: -p stardust-core -p stardust-texts -p stardust-system -p stardust-app -p stardust-runtime -p stardustd
     defaults:
       run:
         shell: bash

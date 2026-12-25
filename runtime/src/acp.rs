@@ -610,6 +610,7 @@ mod tests {
         assert!(again.is_empty() && !client.broken());
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_a_plain_file_that_stays_in_place_is_read() {
         let dir = tempfile::tempdir().unwrap();
