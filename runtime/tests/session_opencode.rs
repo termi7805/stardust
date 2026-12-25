@@ -12,8 +12,30 @@ use tokio_util::sync::CancellationToken;
 
 const AGENT: &str = r#"#!/bin/sh
 db=$HOME/.local/share/opencode/$OPENCODE_DB
-message=$(cat)
 printf '%s\n' "$*" >> args
+if [ "$1" = acp ]; then
+  while read -r line; do
+    n=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+    result='{}'
+    case "$line" in
+      *'"initialize"'*) result='{"protocolVersion":1}';;
+      *'"session/set_config_option"'*) echo "$line" >> ajustes;;
+      *'"session/prompt"'*)
+        result='{"stopReason":"end_turn"}'
+        state='{"status":"completed"}'
+        if [ -e falla ]; then
+          state='{"status":"failed","error":{"message":"sin resumen"}}'
+        else
+          id=$(head -n 1 "$db"); printf '%s\nresumen\n' "$id" > "$db"
+        fi
+        meta="{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"opencode/compaction\":$state}}"
+        echo "{\"method\":\"session/update\",\"params\":{\"update\":$meta}}";;
+    esac
+    echo "{\"jsonrpc\":\"2.0\",\"id\":$n,\"result\":$result}"
+  done
+  exit 0
+fi
+message=$(cat)
 cat ~/.config/opencode/opencode.json >> claves; echo >> claves
 if (echo x > ~/.config/opencode/opencode.json) 2>/dev/null; then echo escribible >> claves; fi
 ls -A ~/.local/share/opencode >> carpeta
@@ -62,12 +84,20 @@ fn contains(folder: &Path, secret: &str) -> bool {
 struct Talk {
     input: mpsc::Sender<Input>,
     heard: mpsc::Receiver<SessionEvent>,
+    offered: Vec<String>,
 }
 
 impl Talk {
     async fn hear(&mut self) -> SessionEvent {
-        let heard = tokio::time::timeout(Duration::from_secs(20), self.heard.recv()).await;
-        heard.expect("no contesta").expect("ha terminado")
+        loop {
+            let heard = tokio::time::timeout(Duration::from_secs(20), self.heard.recv()).await;
+            match heard.expect("no contesta").expect("ha terminado") {
+                SessionEvent::Commands(all) => {
+                    self.offered = all.into_iter().map(|command| command.name).collect();
+                }
+                event => return event,
+            }
+        }
     }
 
     async fn say(&mut self, text: &str) -> Vec<SessionEvent> {
@@ -106,10 +136,8 @@ fn ended(event: Option<&SessionEvent>) -> (f64, String) {
     }
 }
 
-#[tokio::test]
-async fn each_message_continues_the_saved_conversation() {
-    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let base = dir.path().canonicalize().unwrap();
+async fn prepare(base: &Path, program: &str, provider: &str) -> (Tools, SessionRequest) {
+    let base = base.canonicalize().unwrap();
     let repo = base.join("repo");
     fs::create_dir(&repo).unwrap();
     let identity = ["-c", "user.name=x", "-c", "user.email=x", "-c", "commit.gpgSign=false"];
@@ -123,53 +151,65 @@ async fn each_message_continues_the_saved_conversation() {
     let head = git.head_of("main").await.unwrap();
     let worktree = git.prepare(&base.join("wt"), "sd/n", &[head]).await.unwrap().path;
 
-    let mark = format!("98{}", std::process::id());
     let mut tools = Tools::detect().unwrap();
     tools.opencode.path = base.join("opencode-falso");
     tools.opencode_keys = base.join("auth.json");
     tools.runtime_dir = base.join("run");
     fs::create_dir(&tools.runtime_dir).unwrap();
-    fs::write(&tools.opencode.path, AGENT.replace("MARCA", &mark)).unwrap();
+    fs::write(&tools.opencode.path, program).unwrap();
     fs::set_permissions(&tools.opencode.path, fs::Permissions::from_mode(0o755)).unwrap();
-    let key = |key: &str| {
-        let auth = format!(r#"{{"a":{{"type":"api","key":"{key}"}}}}"#);
-        fs::write(&tools.opencode_keys, auth).unwrap();
-    };
-    key("CLAVE-1");
+    save_key(&tools, provider, "CLAVE-1");
 
     let name = base.file_name().unwrap().to_str().unwrap().to_lowercase();
-    let state = base.join("estado");
-    let saved = state.join(".local/share/opencode/stardust/opencode.db");
-    let mut request = SessionRequest {
+    let request = SessionRequest {
         name: format!("test-{}", name.trim_start_matches('.')),
         engine: Engine::new(Backend::Opencode, Some("a/modelo")).with_effort(Some("high")),
         repo,
-        worktree: worktree.clone(),
+        worktree,
         trees: None,
-        state: state.clone(),
+        state: base.join("estado"),
         resume: None,
         history: String::new(),
         commands: None,
         limits: Limits { memory_mb: 300, max_tasks: 64, timeout_secs: 30, max_log_bytes: 1 << 20 },
     };
-    let open = |request: &SessionRequest| {
-        let (input, inputs) = mpsc::channel(8);
-        let (events, heard) = mpsc::channel(64);
-        let (tools, request) = (tools.clone(), request.clone());
-        let run = async move {
-            session::run_with(&tools, request, inputs, events, CancellationToken::new()).await
-        };
-        (run, Talk { input, heard })
-    };
+    (tools, request)
+}
 
-    let (run, mut talk) = open(&request);
+fn save_key(tools: &Tools, provider: &str, key: &str) {
+    let auth = format!(r#"{{"{provider}":{{"type":"api","key":"{key}"}}}}"#);
+    fs::write(&tools.opencode_keys, auth).unwrap();
+}
+
+fn open(
+    tools: &Tools,
+    request: &SessionRequest,
+) -> (impl Future<Output = anyhow::Result<()>>, Talk) {
+    let (input, inputs) = mpsc::channel(8);
+    let (events, heard) = mpsc::channel(64);
+    let (tools, request) = (tools.clone(), request.clone());
+    let run = async move {
+        session::run_with(&tools, request, inputs, events, CancellationToken::new()).await
+    };
+    (run, Talk { input, heard, offered: vec![] })
+}
+
+#[tokio::test]
+async fn each_message_continues_the_saved_conversation() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let mark = format!("98{}", std::process::id());
+    let (tools, mut request) = prepare(dir.path(), &AGENT.replace("MARCA", &mark), "a").await;
+    let (worktree, state) = (request.worktree.clone(), request.state.clone());
+    let saved = state.join(".local/share/opencode/stardust/opencode.db");
+
+    let (run, mut talk) = open(&tools, &request);
     let talking = async {
         let first = talk.say("uno").await;
         let id = started(&first).unwrap().to_owned();
         assert_eq!(first[1..], [answer("uno,"), first.last().unwrap().clone()]);
         assert_eq!(ended(first.last()), (0.5, String::new()));
 
-        key("CLAVE-2");
+        save_key(&tools, "a", "CLAVE-2");
         let second = talk.say("dos").await;
         assert_eq!((started(&second), &second[0]), (None, &answer("uno,dos,")));
         assert_eq!(ended(second.last()), (1., String::new()));
@@ -213,7 +253,7 @@ async fn each_message_continues_the_saved_conversation() {
     request.engine.effort = None;
     request.resume = Some(id.clone());
     request.history = "Persona: uno\n".into();
-    let (run, mut talk) = open(&request);
+    let (run, mut talk) = open(&tools, &request);
     let talking = async {
         assert!(
             matches!(&talk.say("sigo").await[0], SessionEvent::Text(t) if t.contains("fin,sigo,"))
@@ -228,13 +268,168 @@ async fn each_message_continues_the_saved_conversation() {
         fs::write(&saved, "dañada").unwrap();
         let relayed = talk.say("rota").await;
         assert_eq!((&relayed[0], &relayed[2]), (&SessionEvent::Relayed, &answer("rota,")));
-        assert!(![&id, &new].contains(&&started(&relayed).unwrap().to_owned()));
+        let last = started(&relayed).unwrap().to_owned();
+        assert!(![&id, &new].contains(&&last));
         drop(talk);
+        last
     };
-    let (result, ()) = tokio::join!(run, talking);
+    let (result, last) = tokio::join!(run, talking);
     result.unwrap();
     assert_eq!(alive(&mark), 0);
     assert!(!contains(&state, "CLAVE"));
     let args = read("args");
     assert!(args.lines().all(|line| line.contains("--model=a/modelo ")), "{args}");
+
+    let own = worktree.join(".opencode/command");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("saluda.md"), "---\nmodel: a/otro\n---\nhola $1").unwrap();
+    fs::write(own.join("concha.md"), "dice !`printf \"it's $((1 + 1))\" >&2` y $ARGUMENTS")
+        .unwrap();
+    fs::remove_file(worktree.join("args")).unwrap();
+    request.engine.effort = Some("high".into());
+    request.resume = Some(last);
+    let (run, mut talk) = open(&tools, &request);
+    let talking = async {
+        assert_eq!(talk.say("/saluda ana").await[0], answer("rota,hola ana,"));
+        assert_eq!(talk.offered, ["/compact", "/concha", "/saluda"]);
+        let shell = talk.say("/concha 'x'").await;
+        assert_eq!(shell[0], answer("rota,hola ana,dice it's 2 y 'x',"));
+
+        let compacted = talk.say("/compact").await;
+        assert!(matches!(&compacted[0], SessionEvent::Text(_)), "{compacted:?}");
+        assert_eq!((compacted.len(), ended(compacted.last()).1), (2, String::new()));
+        assert_eq!(talk.say("sigo").await[0], answer("resumen,sigo,"));
+        fs::write(worktree.join("falla"), "").unwrap();
+        let failed = talk.say("/compact").await;
+        assert_eq!((failed.len(), ended(failed.last()).1), (1, "sin resumen".into()));
+        drop(talk);
+    };
+    let (result, ()) = tokio::join!(run, talking);
+    result.unwrap();
+    assert!(read("ajustes").contains(r#""value":"a/modelo/high""#));
+    let args = read("args");
+    let first = args.lines().next().unwrap();
+    assert!(first.ends_with("--continue") && first.contains("--model=a/otro "), "{args}");
+    assert!(!contains(&state, "CLAVE"));
+
+    request.resume = None;
+    let (run, mut talk) = open(&tools, &request);
+    let talking = async {
+        fs::remove_file(worktree.join("args")).unwrap();
+        let nothing = talk.say("/compact").await;
+        assert!(matches!(&nothing[0], SessionEvent::Text(_)), "{nothing:?}");
+        assert_eq!((nothing.len(), ended(nothing.last()).1), (2, String::new()));
+        assert!(!worktree.join("args").exists());
+        assert_eq!(talk.say("/saluda eva").await[1], answer("hola eva,"));
+        drop(talk);
+    };
+    let (result, ()) = tokio::join!(run, talking);
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "necesita OpenCode instalado"]
+async fn the_real_program_runs_commands() {
+    let real = Tools::detect().unwrap().opencode.path.canonicalize().unwrap();
+    let mark = format!("97{}", std::process::id());
+    let mock = include_str!("fixtures/sessions/opencode/mock.py").replace("MARCA", &mark);
+    let script = format!(
+        r#"#!/bin/sh
+cat > /tmp/mock.py <<'FIN'
+{mock}
+FIN
+/usr/bin/python3 -I /tmp/mock.py >&2 &
+sleep 1
+export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1
+exec ./programa "$@"
+"#
+    );
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (tools, mut request) = prepare(dir.path(), &script, "openai").await;
+    request.engine = Engine::new(Backend::Opencode, Some("openai/gpt-5.5"));
+    request.limits.memory_mb = 1500;
+    request.limits.max_tasks = 256;
+    let project = request.worktree.clone();
+    fs::copy(real, project.join("programa")).unwrap();
+    let write = |path: &str, text: &str| {
+        let path = project.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let settings =
+        r#"{"providers":{"openai":{"settings":{"baseURL":"http://127.0.0.1:8080/v1"}}}}"#;
+    write("opencode.json", settings);
+    write(".opencode/command/mio.md", "---\ndescription: Mío\n---\nPLANTILLA $1, $2");
+    write(".opencode/command/concha.md", "SHELL !`echo $((40 + 2)); pwd` $ARGUMENTS");
+    write(".opencode/command/reparte.md", "SUBAGENTE $ARGUMENTS");
+    write(".opencode/command/espera.md", "LENTO");
+    write(".opencode/command/gasta.md", "CUOTA");
+    write(".claude/skills/clau/SKILL.md", "---\nname: clau\n---\nCUERPO");
+    let asked = || -> Vec<(String, u64, String)> {
+        let all = fs::read_to_string(project.join("pedidos")).unwrap_or_default();
+        all.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    };
+    let last = || asked().pop().unwrap();
+
+    let (run, mut talk) = open(&tools, &request);
+    let talking = async {
+        let first = talk.say("/mio 'ana maria' b c").await;
+        let id = started(&first).unwrap_or_else(|| panic!("{first:?}")).to_owned();
+        assert_eq!(first[1], answer("OK PLANTILLA ana maria, b c"));
+        assert_eq!(ended(first.last()).1, "");
+        assert!(last().2.starts_with("Trabajas en un worktree aislado"), "{:?}", last());
+        let all = ["/compact", "/clau", "/concha", "/espera", "/gasta", "/mio", "/reparte"];
+        assert_eq!(talk.offered, all);
+
+        assert!(matches!(talk.say("/concha x").await[0], SessionEvent::Text(_)));
+        let expected = format!("SHELL 42\n{}\n x", project.display());
+        assert_eq!(last().2.trim(), expected);
+
+        talk.say("/clau con esto").await;
+        let skill = last().2;
+        assert!(skill.starts_with("<skill_content name=\"clau\">\n# Skill: clau\n\nCUERPO\n"));
+        assert!(skill.trim().ends_with("</skill_content>\n\n/clau con esto"), "{skill}");
+
+        let shared = talk.say("/reparte y").await;
+        let said = |event: &SessionEvent| matches!(event, SessionEvent::Text(t) if t.contains("background-result"));
+        assert!(shared.iter().any(said), "{shared:?}");
+        assert!(asked().iter().any(|(_, _, text)| text.contains("hija hecha")));
+        assert!(ended(shared.last()).0 > 0.);
+
+        let spent = talk.say("/gasta").await;
+        assert_eq!(ended(spent.last()).1, "You exceeded your current quota (429)");
+        drop(talk);
+        id
+    };
+    let (result, id) = tokio::join!(run, talking);
+    result.unwrap();
+
+    request.resume = Some(id);
+    let (run, mut talk) = open(&tools, &request);
+    let talking = async {
+        assert_eq!(talk.say("/mio a b").await[0], answer("OK PLANTILLA a, b"));
+        assert!(last().1 > 4);
+
+        talk.input.send(Input::Message("/espera".into())).await.unwrap();
+        let started = async {
+            while alive(&mark) == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), started).await.expect("no empieza");
+        talk.input.send(Input::Interrupt).await.unwrap();
+        let stopped = talk.rest().await;
+        assert!(
+            matches!(stopped.last(), Some(SessionEvent::TurnEnded { error: Some(e), .. }) if *e == Problem::Stopped.into())
+        );
+        assert_eq!(alive(&mark), 0);
+
+        let compacted = talk.say("/compact").await;
+        assert_eq!((compacted.len(), ended(compacted.last()).1), (2, String::new()));
+        assert_eq!(talk.say("sigo").await[0], answer("OK sigo"));
+        assert!(last().1 <= 3, "{:?}", last());
+        drop(talk);
+    };
+    let (result, ()) = tokio::join!(run, talking);
+    result.unwrap();
 }
