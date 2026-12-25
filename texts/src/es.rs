@@ -114,7 +114,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         review = "revisar";
         repair = "reparar";
         diff(files, added, removed) = "{files} fich. +{added} -{removed}";
-        usage(tokens, cost) = "{tokens} tokens, {cost:.2} $";
+        tokens(tokens) = "{tokens} tokens";
+        cost(cost) = "{cost:.2} $";
     }
 
     cli_event {

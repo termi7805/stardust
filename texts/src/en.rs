@@ -114,7 +114,8 @@ The agents work with it: if you do not want them to have access to your account,
         review = "review";
         repair = "repair";
         diff(files, added, removed) = match files { 1 => "{files} file +{added} -{removed}", _ => "{files} files +{added} -{removed}" };
-        usage(tokens, cost) = "{tokens} tokens, ${cost:.2}";
+        tokens(tokens) = "{tokens} tokens";
+        cost(cost) = "${cost:.2}";
     }
 
     cli_event {

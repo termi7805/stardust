@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Attachment, Engine, Failure, ToolKind};
+use stardust_core::{Attachment, Engine, Failure, Spent, ToolKind};
 
 use super::{
     MAX_ERROR, Message, Place, Provider, SessionEvent, offered,
@@ -60,6 +60,7 @@ struct Shown {
     questions: HashSet<String>,
     artifacts: HashMap<String, String>,
     held: String,
+    tokens: Option<u64>,
 }
 
 impl Provider for Antigravity {
@@ -202,9 +203,9 @@ impl Shown {
                     }),
                 );
             }
-            Update::Usage(_) => {}
+            Update::Usage(tokens) => self.tokens = Some(tokens),
             Update::Ended(outcome) => {
-                let Self { asked, anything, questions, .. } = std::mem::take(self);
+                let Self { asked, anything, questions, tokens, .. } = std::mem::take(self);
                 self.asked = asked;
                 let asked = self.asked.pop_front().unwrap_or_default();
                 let ended = |id| SessionEvent::StepEnded { id, failed: false };
@@ -221,7 +222,8 @@ impl Shown {
                 }
                 let error = outcome.err().map(|e| text::truncate(text::clean(&e), MAX_ERROR));
                 let error = error.map(Failure::other);
-                events.push(SessionEvent::TurnEnded { cost_usd: 0., error });
+                let spent = Spent { tokens, cost_usd: None };
+                events.push(SessionEvent::TurnEnded { spent, error });
             }
         }
         events
@@ -369,9 +371,12 @@ mod tests {
         let SessionEvent::Step { id, tool, detail } = &rest[0] else { panic!("{rest:?}") };
         assert_eq!((&tool[..], &detail[..]), ("run_command", "echo hola"));
         let text = || SessionEvent::Text("\n\nrespuesta final".into());
-        let ended = || SessionEvent::TurnEnded { cost_usd: 0., error: None };
+        let ended = |tokens| {
+            let spent = Spent { tokens: Some(tokens), cost_usd: None };
+            SessionEvent::TurnEnded { spent, error: None }
+        };
         let step = SessionEvent::StepEnded { id: id.clone(), failed: false };
-        assert_eq!(rest[1..], [step, text(), ended(), text(), ended()]);
+        assert_eq!(rest[1..], [step, text(), ended(30), text(), ended(15)]);
         assert!(agent.moving() && !agent.busy());
     }
 
@@ -392,7 +397,8 @@ mod tests {
         let details = ["Core Auditor: SUBTAREA uno", "App Auditor: SUBTAREA dos FALLA"];
         assert_eq!(started, [(one, tool, details[0]), (two, tool, details[1])]);
         let ended = |id: &String| SessionEvent::StepEnded { id: id.clone(), failed: false };
-        let end = SessionEvent::TurnEnded { cost_usd: 0., error: None };
+        let spent = Spent { tokens: Some(60), cost_usd: None };
+        let end = SessionEvent::TurnEnded { spent, error: None };
         assert_eq!(events[events.len() - 3..], [ended(one), ended(two), end]);
         let count = events.iter().filter(|e| matches!(e, SessionEvent::StepEnded { .. })).count();
         assert_eq!(count, 2);
@@ -464,7 +470,7 @@ mod tests {
         agent.message("uno", &[]);
         let events = replay(&mut agent, recording!("not-logged-in.jsonl"));
         let error = Some(Failure::other("Authentication required"));
-        assert_eq!(events, [SessionEvent::TurnEnded { cost_usd: 0., error }]);
+        assert_eq!(events, [SessionEvent::TurnEnded { spent: Spent::default(), error }]);
         assert!(agent.broken() && !agent.moving());
     }
 
@@ -501,16 +507,16 @@ mod tests {
             detail: detail.into(),
         };
         let done = |id: &str| SessionEvent::StepEnded { id: id.into(), failed: false };
-        let end = SessionEvent::TurnEnded { cost_usd: 0., error: None };
+        let paid = |tokens| {
+            let spent = Spent { tokens: Some(tokens), cost_usd: None };
+            SessionEvent::TurnEnded { spent, error: None }
+        };
         let [first, usage, compact, plan, goal, question, answer] = turns[..] else {
             panic!("{turns:?}")
         };
-        assert_eq!(first, [text("\n\nR1 PRIMERO"), end.clone()]);
+        assert_eq!(first, [text("\n\nR1 PRIMERO"), paid(15)]);
         assert!(matches!(&usage[0], SessionEvent::Text(t) if t.contains("### Session")));
-        assert_eq!(
-            compact,
-            [step("compact", "compact", "lo de antes"), done("compact"), end.clone()]
-        );
+        assert_eq!(compact, [step("compact", "compact", "lo de antes"), done("compact"), paid(15)]);
         let [SessionEvent::Step { id, .. }, shown @ ..] = plan else { panic!("{plan:?}") };
         assert_eq!(shown[..2], [done(id), text("\n\n# Plan\nPrimer paso")]);
         let said: String = goal
@@ -523,8 +529,8 @@ mod tests {
         };
         assert_eq!(tool, "ask_question");
         assert!(matches!(asked, SessionEvent::Text(t) if t.contains("- [1] rojo")));
-        assert_eq!((ended, last), (&done(id), &end));
-        assert!(matches!(answer, [SessionEvent::Text(_), last] if *last == end));
+        assert_eq!((ended, last), (&done(id), &paid(15)));
+        assert!(matches!(answer, [SessionEvent::Text(_), last] if *last == paid(15)));
         assert!(!agent.busy());
     }
 

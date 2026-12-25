@@ -1,5 +1,7 @@
 use super::*;
-use crate::{Attachment, Backend, DiffStat, Engine, Notice, ToolKind, WorktreeId};
+use crate::{
+    Attachment, Backend, DiffStat, Engine, Notice, ToolCall, ToolEnd, ToolKind, WorktreeId,
+};
 
 const ALL: Abilities = Abilities {
     say: true,
@@ -78,8 +80,13 @@ fn more(step: &str, attempt: u32, position: u64, offset: u64, text: &str) -> Rep
 
 fn tool(step: &str, attempt: u32, position: u64) -> Report {
     let (tool, detail) = ("Bash".into(), "ls".into());
-    let content =
-        Content::Tool { kind: ToolKind::Run, tool, detail, started_at: Some(5), ended: None };
+    let content = Content::Tool(ToolCall {
+        kind: ToolKind::Run,
+        tool,
+        detail,
+        started_at: Some(5),
+        ended: None,
+    });
     entry(step, attempt, position, &format!("e{position}"), Change::Add { content })
 }
 
@@ -335,9 +342,7 @@ fn a_session_is_one_step_that_keeps_its_turns() {
         matches!(&chat_now.entries[0].content, Content::Person { files: f, .. } if *f == files)
     );
     let stopped = Some(ToolEnd { at: Some(9), failed: true });
-    assert!(
-        matches!(&chat_now.entries[1].content, Content::Tool { ended, .. } if *ended == stopped)
-    );
+    assert!(matches!(&chat_now.entries[1].content, Content::Tool(call) if call.ended == stopped));
 
     let other = Some(Engine::new(Backend::Codex, None));
     all(&mut run, [Report::Step { step: chat(other) }]);

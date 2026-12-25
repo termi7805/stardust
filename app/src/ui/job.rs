@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, ScrollHandle,
     StyleRefinement, Window, div, prelude::*, px, relative,
 };
-use stardust_core::{Attention, AttentionKind, Job, JobId, Node, NodeKind, NodeStatus, StepStatus};
+use stardust_core::{Attention, AttentionKind, Job, JobId, Node, NodeKind, NodeStatus};
 use stardust_texts::t;
 
 use super::{
@@ -427,8 +427,8 @@ impl JobView {
             .flex_wrap()
             .items_center()
             .gap_6()
-            .when(node.tokens > 0, |d| {
-                d.child(fact(t!(job_view.tokens), text::count(node.tokens).into_any_element()))
+            .when_some(node.spent.tokens, |d, tokens| {
+                d.child(fact(t!(job_view.tokens), text::count(tokens).into_any_element()))
             })
             .when(node.diff.files > 0, |d| {
                 d.child(fact(t!(changes.title), diff_stat(node).into_any_element()))
@@ -482,10 +482,13 @@ impl JobView {
             .flex_col()
             .when(hidden > 0, |d| d.child(muted().child(t!(job_view.hidden_steps, n = hidden))))
             .children(node.steps.iter().skip(hidden).map(|step| {
-                let color = step_color(step.status);
-                let took = step.ended_at.unwrap_or(end).saturating_sub(step.started_at);
-                let (from, width) = bar(step.started_at.saturating_sub(start), took, span);
-                let failed = step.status == StepStatus::Failed;
+                let call = &step.call;
+                let color = step_color(call.failed());
+                let began = call.started_at.unwrap_or(start);
+                let stopped = call.ended.and_then(|ended| ended.at);
+                let took = stopped.unwrap_or(end).saturating_sub(began);
+                let (from, width) = bar(began.saturating_sub(start), took, span);
+                let failed = call.failed() == Some(true);
                 div()
                     .h(px(32.))
                     .flex_none()
@@ -494,8 +497,8 @@ impl JobView {
                     .gap_3()
                     .font_family(mono())
                     .text_size(SMALL)
-                    .child(div().w(px(120.)).flex_none().truncate().child(step.tool.clone()))
-                    .child(muted().flex_1().min_w_0().truncate().child(step.detail.clone()))
+                    .child(div().w(px(120.)).flex_none().truncate().child(call.tool.clone()))
+                    .child(muted().flex_1().min_w_0().truncate().child(call.detail.clone()))
                     .child(
                         div()
                             .relative()

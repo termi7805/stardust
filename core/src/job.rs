@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DeliveryKind, Failure, Notice, Problem, SessionId, WorktreeId,
+    DeliveryKind, Failure, Notice, Problem, SessionId, Spent, ToolStep, WorktreeId,
     spec::{JobSpec, NodeId, NodeKind, NodeSpec, SpecError},
 };
 
@@ -59,40 +59,6 @@ pub struct DiffStat {
     pub removed: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StepStatus {
-    Running,
-    Ok,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolKind {
-    Read,
-    Edit,
-    Write,
-    Run,
-    Search,
-    Fetch,
-    Subagent,
-    #[default]
-    Other,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolStep {
-    pub id: String,
-    #[serde(default)]
-    pub kind: ToolKind,
-    pub tool: String,
-    pub detail: String,
-    pub status: StepStatus,
-    pub started_at: u64,
-    pub ended_at: Option<u64>,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     #[serde(flatten)]
@@ -102,10 +68,12 @@ pub struct Node {
     pub started_at: Option<u64>,
     pub ended_at: Option<u64>,
     pub steps: Vec<ToolStep>,
-    pub tokens: u64,
-    pub cost_usd: f64,
     #[serde(default)]
-    pub past_cost_usd: f64,
+    pub model: Option<String>,
+    #[serde(flatten)]
+    pub spent: Spent,
+    #[serde(default)]
+    pub past_cost_usd: Option<f64>,
     pub diff: DiffStat,
     pub commit: Option<String>,
     pub summary: String,
@@ -247,9 +215,9 @@ impl Job {
                 started_at: None,
                 ended_at: None,
                 steps: vec![],
-                tokens: 0,
-                cost_usd: 0.,
-                past_cost_usd: 0.,
+                model: None,
+                spent: Spent::default(),
+                past_cost_usd: None,
                 diff: DiffStat::default(),
                 commit: None,
                 summary: String::new(),
@@ -473,8 +441,9 @@ impl Job {
 }
 
 impl Job {
-    pub fn cost_usd(&self) -> f64 {
-        self.nodes.iter().map(|n| n.cost_usd + n.past_cost_usd).sum()
+    pub fn cost_usd(&self) -> Option<f64> {
+        let all = self.nodes.iter().flat_map(|n| [n.spent.cost_usd, n.past_cost_usd]);
+        all.flatten().reduce(|a, b| a + b)
     }
 }
 
@@ -483,8 +452,9 @@ impl Node {
         self.started_at = None;
         self.ended_at = None;
         self.steps.clear();
-        self.tokens = 0;
-        self.past_cost_usd += std::mem::take(&mut self.cost_usd);
+        self.model = None;
+        let now = std::mem::take(&mut self.spent).cost_usd;
+        self.past_cost_usd = self.past_cost_usd.into_iter().chain(now).reduce(|a, b| a + b);
         self.diff = DiffStat::default();
         self.commit = None;
         self.summary.clear();
@@ -498,10 +468,7 @@ impl Node {
         self.error = Some(error);
         self.ended_at = Some(now);
         for step in &mut self.steps {
-            if step.status == StepStatus::Running {
-                step.status = StepStatus::Failed;
-                step.ended_at = Some(now);
-            }
+            step.call.stop(now);
         }
     }
 }
@@ -556,10 +523,10 @@ mod tests {
     fn late_results_from_old_attempts_are_ignored() {
         let mut wf = job();
         let old = wf.start(&id("plan"), 1).unwrap();
-        wf.running_mut(&id("plan"), old).unwrap().cost_usd = 0.25;
+        wf.running_mut(&id("plan"), old).unwrap().spent.cost_usd = Some(0.25);
         wf.fail(&id("plan"), old, Failure::other("timeout"), 2).unwrap();
         wf.retry(&id("plan")).unwrap();
-        assert_eq!(wf.cost_usd(), 0.25, "reintentar no borra lo gastado");
+        assert_eq!(wf.cost_usd(), Some(0.25), "reintentar no borra lo gastado");
         let new = wf.start(&id("plan"), 3).unwrap();
         assert_ne!(old, new);
         let late = wf.finish(&id("plan"), old, "abc".into(), DiffStat::default(), String::new(), 4);

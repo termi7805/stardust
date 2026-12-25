@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde_json::Value;
 use stardust_core::{Backend, Engine};
 
-use super::{Launch, Parser, Progress, enter, sum};
+use super::{Launch, Parser, Progress, enter, sum, usd};
 use crate::{sandbox::Tools, text};
 
 pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
@@ -36,7 +36,7 @@ pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Resu
     enter(tools, Backend::Claude, launch)
 }
 
-fn tokens(usage: &Value) -> u64 {
+pub fn tokens(usage: &Value) -> u64 {
     sum(usage, &["input_tokens", "output_tokens", "cache_creation_input_tokens"])
 }
 
@@ -60,7 +60,10 @@ impl Parser for Events {
     fn event(&mut self, event: &Value, progress: &mut Progress) {
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => progress.model(&event["model"]),
-            Some("assistant") => self.assistant(&event["message"], progress),
+            Some("assistant") => {
+                let own = event["parent_tool_use_id"].is_null();
+                self.assistant(&event["message"], own, progress);
+            }
             Some("user") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] == "tool_result" {
@@ -77,9 +80,10 @@ impl Parser for Events {
 }
 
 impl Events {
-    fn assistant(&mut self, message: &Value, progress: &mut Progress) {
+    fn assistant(&mut self, message: &Value, own: bool, progress: &mut Progress) {
         for block in message["content"].as_array().into_iter().flatten() {
             match block["type"].as_str() {
+                Some("text") if own => progress.speak(block["text"].as_str().unwrap_or_default()),
                 Some("text") => progress.say(block["text"].as_str().unwrap_or_default()),
                 Some("tool_use") => progress.start(
                     block["id"].as_str().unwrap_or_default(),
@@ -96,15 +100,15 @@ impl Events {
                 self.done = self.done.saturating_add(self.current.1);
             }
             self.current = (id, count);
-            progress.usage(self.done.saturating_add(count), 0.);
+            progress.spent(Some(self.done.saturating_add(count)), None);
         }
     }
 
     fn result(&mut self, event: &Value, progress: &mut Progress) {
         let total = tokens(&event["usage"]);
         let seen = self.done.saturating_add(self.current.1);
-        let cost = event["total_cost_usd"].as_f64().unwrap_or(0.);
-        progress.usage(if total > 0 { total } else { seen }, cost);
+        let tokens = [total, seen].into_iter().find(|tokens| *tokens > 0);
+        progress.spent(tokens, usd(&event["total_cost_usd"]));
 
         let text = event["result"].as_str().unwrap_or_default().trim();
         if event["subtype"] == "success" && event["is_error"] != true {
@@ -123,7 +127,7 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use stardust_core::StepStatus;
+    use stardust_core::Spent;
 
     use super::*;
     use crate::{engines::Stream, run::RunEvent};
@@ -170,21 +174,23 @@ mod tests {
         }
         log.push_str(&stream.line(b"no es json").0);
         assert_eq!(log, "modelo: claude-x\nVoy\n▶ Bash: cargo test\n  ✗ falló\nno es json\n");
-        let used = |tokens, cost_usd| RunEvent::Usage { tokens, cost_usd };
+        let used = |tokens, cost_usd| RunEvent::Spent(Spent { tokens: Some(tokens), cost_usd });
         let id = || "t1".to_owned();
         assert_eq!(
             events,
             [
-                used(15, 0.),
+                RunEvent::Model("claude-x".into()),
+                RunEvent::Text("Voy".into()),
+                used(15, None),
                 RunEvent::StepStarted {
                     id: id(),
                     tool: "Bash".into(),
                     detail: "cargo test".into()
                 },
-                used(15, 0.),
-                RunEvent::StepEnded { id: id(), status: StepStatus::Failed },
-                used(30, 0.),
-                used(40, 0.25),
+                used(15, None),
+                RunEvent::StepEnded { id: id(), failed: true },
+                used(30, None),
+                used(40, Some(0.25)),
             ]
         );
         assert_eq!(stream.outcome(Some(0), "").unwrap(), "Listo");

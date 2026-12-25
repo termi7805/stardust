@@ -546,9 +546,11 @@ fn describe(n: &Node) -> String {
         line += " ";
         line += &t!(cli_list.diff, files = files, added = added, removed = removed);
     }
-    if n.tokens > 0 {
-        line += " · ";
-        line += &t!(cli_list.usage, tokens = n.tokens, cost = n.cost_usd);
+    let tokens = n.spent.tokens.map(|n| t!(cli_list.tokens, tokens = n));
+    let cost = n.spent.cost_usd.map(|cost| t!(cli_list.cost, cost = cost));
+    let spent: Vec<_> = tokens.into_iter().chain(cost).collect();
+    if !spent.is_empty() {
+        line += &format!(" · {}", spent.join(", "));
     }
     if let Some(e) = &n.error {
         line += &format!(" · {}", failure_line(e));

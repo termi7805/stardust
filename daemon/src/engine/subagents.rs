@@ -37,15 +37,18 @@ pub fn update(event: SessionEvent) -> Option<Update> {
         SessionEvent::Text(text) => Some(Update::Text { text }),
         SessionEvent::Step { id, tool, detail } => {
             let kind = tool_kind(&tool);
-            Some(Update::Add { entry: Entry::Step { id, kind, tool, detail, failed: None } })
+            let call = ToolCall { kind, tool, detail, started_at: Some(now_ms()), ended: None };
+            Some(Update::Add { entry: Entry::Step(ToolStep { id, call }) })
         }
-        SessionEvent::StepEnded { id, failed } => Some(Update::StepEnded { id, failed }),
+        SessionEvent::StepEnded { id, failed } => {
+            Some(Update::StepEnded { id, end: ToolEnd { at: Some(now_ms()), failed } })
+        }
         _ => None,
     }
 }
 
 fn close(status: SessionStatus, at: u64) -> Vec<Update> {
-    vec![Update::StepsStopped, Update::TurnEnded { status, cost_usd: 0., at }]
+    vec![Update::StepsStopped { at }, Update::TurnEnded { status, cost_usd: None, at }]
 }
 
 impl<B: Backend> Engine<B> {

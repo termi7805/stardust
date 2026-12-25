@@ -14,7 +14,7 @@ use anyhow::{Result, anyhow, bail};
 use stardust_core::{
     Action, Backend as Tool, Capacity, Delivery, DeliveryKind, Event, EventKind, Failure, Job,
     JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project,
-    ProjectId, SpecError, StepStatus, Subject, ToolStep, Usage, UsageRead, is_deceptive,
+    ProjectId, SpecError, Subject, ToolCall, ToolEnd, ToolStep, Usage, UsageRead, is_deceptive,
     protocol::{
         AgentCommands, BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply,
         ServerMessage, System,
@@ -1078,8 +1078,9 @@ impl<B: Backend> Engine<B> {
             last.lines = lines;
         }
         node.log_lines = segments.iter().map(|s| s.lines + u64::from(s.title.is_some())).sum();
-        if let Some((tokens, cost_usd)) = batch.usage {
-            (node.tokens, node.cost_usd) = (tokens, cost_usd);
+        node.spent = batch.spent.unwrap_or(node.spent);
+        if batch.model.is_some() {
+            node.model = batch.model;
         }
         let mut notices = vec![];
         for step in batch.steps {
@@ -1089,19 +1090,13 @@ impl<B: Backend> Engine<B> {
                     if node.steps.len() >= MAX_STEPS {
                         node.steps.remove(0);
                     }
-                    node.steps.push(ToolStep {
-                        id,
-                        kind: tool_kind(&tool),
-                        tool,
-                        detail,
-                        status: StepStatus::Running,
-                        started_at: now,
-                        ended_at: None,
-                    });
+                    let (kind, started_at) = (tool_kind(&tool), Some(now));
+                    let call = ToolCall { kind, tool, detail, started_at, ended: None };
+                    node.steps.push(ToolStep { id, call });
                 }
-                RunEvent::StepEnded { id, status } => {
+                RunEvent::StepEnded { id, failed } => {
                     if let Some(step) = node.steps.iter_mut().rev().find(|s| s.id == id) {
-                        (step.status, step.ended_at) = (status, Some(now));
+                        step.call.end(ToolEnd { at: Some(now), failed });
                     }
                 }
                 _ => {}

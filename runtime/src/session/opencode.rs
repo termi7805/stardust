@@ -2,14 +2,14 @@ use std::{cell::RefCell, collections::HashMap, io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
-use stardust_core::{Attachment, Engine, Failure, ToolKind, protocol::AgentCommand};
+use stardust_core::{Attachment, Engine, Failure, Spent, ToolKind, protocol::AgentCommand};
 use stardust_system::files::peek;
 use stardust_texts::t;
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, with_paths};
 use crate::{
     acp::{Client, Update},
-    engines::{self, Launch},
+    engines::{self, Launch, usd},
     sandbox::Tools,
     text,
     tool::tool_kind,
@@ -37,7 +37,7 @@ pub struct Opencode {
     resume: RefCell<Option<String>>,
     turn: RefCell<Turn>,
     offered: RefCell<Option<Vec<AgentCommand>>>,
-    cost_usd: f64,
+    spent: Spent,
     subagents: Subagents,
 }
 
@@ -220,7 +220,7 @@ impl Provider for Opencode {
     }
 
     fn message(&mut self, text: &str, files: &[Attachment]) -> String {
-        self.cost_usd = 0.;
+        self.spent = Spent::default();
         self.subagents = Subagents::default();
         match self.turn.get_mut() {
             Turn::Said if text.trim().is_empty() => with_paths("", files.iter()),
@@ -271,7 +271,7 @@ impl Provider for Opencode {
         if let Some(id) = event["sessionID"].as_str().filter(|id| !id.is_empty() && !unsaid) {
             if self.resume.get_mut().as_ref().is_some_and(|resume| resume != id) {
                 let error = Some(Failure::other(OTHER));
-                return vec![SessionEvent::TurnEnded { cost_usd: 0., error }];
+                return vec![SessionEvent::TurnEnded { spent: Spent::default(), error }];
             }
             events.push(SessionEvent::Started { id: id.into() });
         }
@@ -304,9 +304,9 @@ impl Provider for Opencode {
                 }
             }
             Some("step_finish") => {
-                let cost = part["cost"].as_f64().filter(|c| c.is_finite());
-                self.cost_usd += cost.unwrap_or(0.).max(0.);
-                events.push(SessionEvent::TurnEnded { cost_usd: self.cost_usd, error: None });
+                let tokens = Some(engines::opencode_tokens(&part["tokens"])).filter(|n| *n > 0);
+                self.spent += Spent { tokens, cost_usd: usd(&part["cost"]) };
+                events.push(SessionEvent::TurnEnded { spent: self.spent, error: None });
             }
             Some("error") if event["error"]["message"] == NOT_STARTED => {}
             Some("error") => {
@@ -316,7 +316,7 @@ impl Provider for Opencode {
                     reason.push_str(&format!(" ({status})"));
                 }
                 let error = Some(Failure::other(text::truncate(text::clean(&reason), MAX_ERROR)));
-                events.push(SessionEvent::TurnEnded { cost_usd: self.cost_usd, error });
+                events.push(SessionEvent::TurnEnded { spent: self.spent, error });
             }
             _ => {}
         }
@@ -357,7 +357,7 @@ fn is_image(path: &Path) -> bool {
 }
 
 fn compacted(update: Update) -> Vec<SessionEvent> {
-    let ended = |error| SessionEvent::TurnEnded { cost_usd: 0., error };
+    let ended = |error| SessionEvent::TurnEnded { spent: Spent::default(), error };
     match update {
         Update::Ended(Ok(_)) => {
             vec![SessionEvent::Text(format!("\n\n{}", t!(daemon.compacted))), ended(None)]
@@ -425,7 +425,10 @@ mod tests {
         let id = "ses_d5733b7e0ffek166vyXuanWxDA";
         let started = || SessionEvent::Started { id: id.into() };
         let text = |text: &str| SessionEvent::Text(format!("\n\n{text}"));
-        let ended = |cost_usd| SessionEvent::TurnEnded { cost_usd, error: None };
+        let ended = |tokens, cost_usd| {
+            let spent = Spent { tokens: Some(tokens), cost_usd: Some(cost_usd) };
+            SessionEvent::TurnEnded { spent, error: None }
+        };
         let step = "prt_2a8cc4e21001JMS4sHRcjKbpoE".to_owned();
         let mut events = replay(&mut opencode, recording!("tools.jsonl"));
         events.dedup_by(|a, b| a == b && *a == started());
@@ -440,16 +443,16 @@ mod tests {
                     detail: "echo SALIDA; sleep 0.2".into()
                 },
                 SessionEvent::StepEnded { id: step, failed: false },
-                ended(0.02),
+                ended(1100, 0.02),
                 text("respuesta a 4"),
-                ended(0.04),
+                ended(2200, 0.04),
             ]
         );
 
         *opencode.resume.get_mut() = Some(id.into());
         let events = replay(&mut opencode, recording!("resumed.jsonl"));
         assert_eq!(events.first(), Some(&started()));
-        assert_eq!(events.last(), Some(&ended(0.02)));
+        assert_eq!(events.last(), Some(&ended(1100, 0.02)));
 
         let events = replay(&mut opencode, recording!("invalid-key.jsonl"));
         let Some(SessionEvent::TurnEnded { error: Some(error), .. }) = events.last() else {
@@ -466,17 +469,20 @@ mod tests {
         let mut events = replay(&mut Opencode::default(), recording);
         events.retain(|event| !matches!(event, SessionEvent::Started { .. }));
         let text = |text: &str| SessionEvent::Text(format!("\n\n{text}"));
-        let paid = |cost_usd| SessionEvent::TurnEnded { cost_usd, error: None };
+        let paid = |tokens, cost_usd| {
+            let spent = Spent { tokens: Some(tokens), cost_usd: Some(cost_usd) };
+            SessionEvent::TurnEnded { spent, error: None }
+        };
         let began =
             SessionEvent::Step { id: step.into(), tool: "subagent".into(), detail: "hija".into() };
         let expected = [
             began.clone(),
-            paid(0.008),
+            paid(1100, 0.008),
             text("OK SUBAGENTE uno"),
-            paid(0.016),
+            paid(2200, 0.016),
             step_ended(step, false),
             text("OK </background-result>"),
-            paid(0.024),
+            paid(3300, 0.024),
         ];
         assert_eq!(events, expected);
 

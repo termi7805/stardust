@@ -2,7 +2,7 @@
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
 
-use stardust_core::{Attachment, Backend, Engine, Failure, Problem};
+use stardust_core::{Attachment, Backend, Engine, Failure, Problem, Spent};
 use stardust_runtime::{
     Tools,
     git::Repo,
@@ -165,10 +165,10 @@ fn answer(text: &str) -> SessionEvent {
     SessionEvent::Text(format!("\n\n{text}"))
 }
 
-fn ended(event: Option<&SessionEvent>) -> (f64, String) {
+fn ended(event: Option<&SessionEvent>) -> (Option<f64>, String) {
     match event {
-        Some(SessionEvent::TurnEnded { cost_usd, error }) => {
-            (*cost_usd, error.as_ref().map_or(String::new(), Failure::raw))
+        Some(SessionEvent::TurnEnded { spent, error }) => {
+            (spent.cost_usd, error.as_ref().map_or(String::new(), Failure::raw))
         }
         other => panic!("{other:?}"),
     }
@@ -268,29 +268,31 @@ async fn each_message_continues_the_saved_conversation() {
         let first = talk.say("uno").await;
         let id = started(&first).unwrap().to_owned();
         assert_eq!(first[1..], [answer("uno,"), first.last().unwrap().clone()]);
-        assert_eq!(ended(first.last()), (0.5, String::new()));
+        assert_eq!(ended(first.last()), (Some(0.5), String::new()));
 
         save_key(&tools, "a", "CLAVE-2");
         let second = talk.say("dos").await;
         assert_eq!((started(&second), &second[0]), (None, &answer("uno,dos,")));
-        assert_eq!(ended(second.last()), (1., String::new()));
+        assert_eq!(ended(second.last()), (Some(0.5), String::new()));
 
         let killed = talk.say("muere").await;
-        assert_eq!(ended(killed.last()).0, 1.5);
+        assert_eq!(ended(killed.last()).0, Some(0.5));
         assert!(matches!(killed.last(), Some(SessionEvent::TurnEnded { error: Some(_), .. })));
         assert_eq!(talk.say("tres").await[0], answer("uno,dos,muere,tres,"));
 
         let limited = talk.say("limite").await;
         assert_eq!(ended(limited.last()).1, "rate limit (429)");
-        assert_eq!(limited.len(), 1);
+        assert_eq!((limited.len(), ended(limited.last()).0), (1, None));
 
         talk.input.send(Input::Message("lento".into())).await.unwrap();
         assert!(matches!(talk.hear().await, SessionEvent::Step { .. }));
         assert!(alive(&mark) > 0);
         talk.input.send(Input::Interrupt).await.unwrap();
         let interrupted = talk.rest().await;
-        let stopped =
-            SessionEvent::TurnEnded { cost_usd: 2.5, error: Some(Problem::Stopped.into()) };
+        let stopped = SessionEvent::TurnEnded {
+            spent: Spent { tokens: None, cost_usd: Some(0.5) },
+            error: Some(Problem::Stopped.into()),
+        };
         assert_eq!(interrupted.last(), Some(&stopped));
         assert_eq!(alive(&mark), 0);
         assert_eq!(talk.say("fin").await[0], answer("uno,dos,muere,tres,limite,lento,fin,"));
@@ -415,8 +417,10 @@ async fn a_subagent_is_seen_while_it_works() {
         talk.input.send(Input::Message("delega".into())).await.unwrap();
         assert_eq!(talk.hear().await, subagent("s", "mira"));
         talk.input.send(Input::Interrupt).await.unwrap();
-        let stopped =
-            SessionEvent::TurnEnded { cost_usd: 3., error: Some(Problem::Stopped.into()) };
+        let stopped = SessionEvent::TurnEnded {
+            spent: Spent { tokens: None, cost_usd: Some(0.5) },
+            error: Some(Problem::Stopped.into()),
+        };
         assert_eq!(talk.rest().await, [stopped]);
         assert!(matches!(talk.say("dos").await[0], SessionEvent::Text(_)));
         drop(talk);
@@ -542,7 +546,7 @@ async fn the_real_program_runs_commands() {
         let said = |event: &SessionEvent| matches!(event, SessionEvent::Text(t) if t.contains("background-result"));
         assert!(shared.iter().any(said), "{shared:?}");
         assert!(asked().iter().any(|(_, _, text)| text.contains("hija hecha")));
-        assert!(ended(shared.last()).0 > 0.);
+        assert!(ended(shared.last()).0 > Some(0.));
 
         let spent = talk.say("/gasta").await;
         assert_eq!(ended(spent.last()).1, "You exceeded your current quota (429)");
