@@ -1,21 +1,28 @@
-use std::collections::HashSet;
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
 use serde_json::Value;
 use stardust_core::{Engine, Failure};
 
-use super::{MAX_ERROR, Place, Provider, SessionEvent};
+use super::{MAX_ERROR, Place, Provider, SessionEvent, offered};
 use crate::{
     engines::{self, Launch},
     sandbox::Tools,
     text,
 };
 
+mod skills;
+
 pub const READY: bool = true;
 
 #[derive(Default)]
 pub struct Codex {
     open: HashSet<String>,
+    project: RefCell<Option<PathBuf>>,
 }
 
 impl Provider for Codex {
@@ -40,6 +47,7 @@ impl Provider for Codex {
             let stdin = launch.args.len() - 1;
             launch.args.splice(stdin..stdin, ["resume".into(), id.into()]);
         }
+        self.project.replace(Some(place.path.clone()));
         Ok(launch)
     }
 
@@ -54,7 +62,9 @@ impl Provider for Codex {
         match event["type"].as_str() {
             Some("thread.started") => {
                 self.open.clear();
-                vec![SessionEvent::Started { id: string(&event["thread_id"], 200) }]
+                let started = SessionEvent::Started { id: string(&event["thread_id"], 200) };
+                let project = self.project.get_mut().take();
+                [started].into_iter().chain(project.map(|project| skills(&project))).collect()
             }
             Some("item.started") => self.step(item).into_iter().collect(),
             Some("item.completed") => match item["type"].as_str() {
@@ -100,6 +110,12 @@ impl Codex {
         let new = self.open.insert(id.clone());
         new.then(|| SessionEvent::Step { id, tool: tool.into(), detail: engines::detail(input) })
     }
+}
+
+fn skills(project: &Path) -> SessionEvent {
+    let all = skills::read(project);
+    let all = all.iter().map(|skill| (&skill.name[..], Some(&skill.description[..])));
+    SessionEvent::Commands(offered('$', all))
 }
 
 fn paragraph(text: &Value) -> Vec<SessionEvent> {
