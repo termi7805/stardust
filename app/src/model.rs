@@ -198,6 +198,7 @@ enum Pending {
     Conversation { session: SessionId },
     Say { session: SessionId, text: String, after: u64 },
     SessionDiff { session: SessionId, commit: String },
+    Engine { session: SessionId, before: Engine },
     Action(Live),
 }
 
@@ -240,7 +241,7 @@ pub struct Model {
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
     pub worktrees: Vec<Worktree>,
-    pub place: Option<WorktreeId>,
+    pub place: Option<(WorktreeId, Option<Engine>)>,
     pub backends: Option<Vec<BackendInfo>>,
     pub models: HashMap<Backend, Offer>,
     commands: Vec<AgentCommands>,
@@ -632,7 +633,10 @@ impl Model {
                 }
             }
             ServerMessage::Session { session } => {
-                let session = clean_session(session);
+                let mut session = clean_session(session);
+                if let Some(chosen) = self.chosen_engine(session.id) {
+                    session.engine = chosen;
+                }
                 self.session_alert(&session);
                 let worked = |s: &Session| s.status == SessionStatus::Working;
                 if !worked(&session) && self.session(session.id).is_some_and(worked) {
@@ -977,6 +981,15 @@ impl Model {
                     Err(e) => self.fail(live!(toast.unreadable_changes, error = e)),
                 }
             }
+            Pending::Engine { session, before } => {
+                if let Err(e) = result {
+                    if let Some(known) = self.sessions.iter_mut().find(|s| s.id == session) {
+                        known.engine = before;
+                    }
+                    self.changes |= Changes::SESSIONS;
+                    self.fail(e);
+                }
+            }
             Pending::Quiet => {
                 if let Err(e) = result {
                     self.fail(e);
@@ -1240,6 +1253,34 @@ impl Model {
         let sent = self.request(command, Pending::Say { session, text, after });
         let Err(e) = sent else { return true };
         self.fail(live!(toast.not_sent, error = e));
+        false
+    }
+
+    pub fn set_engine(&mut self, session: SessionId, engine: Engine) {
+        let Some(at) = self.sessions.iter().position(|s| s.id == session) else { return };
+        let before = self.sessions[at].engine.clone();
+        if engine == before {
+            return;
+        }
+        let command = Command::SetEngine { session, engine: engine.clone() };
+        match self.request(command, Pending::Engine { session, before }) {
+            Ok(()) => drop(self.sessions[at].choose(engine)),
+            Err(e) => self.fail(e),
+        }
+        self.changes |= Changes::SESSIONS;
+    }
+
+    fn chosen_engine(&self, session: SessionId) -> Option<Engine> {
+        let waiting =
+            |p: &Pending| matches!(p, Pending::Engine { session: s, .. } if *s == session);
+        let known = self.session(session)?;
+        self.pending.values().any(waiting).then(|| known.engine.clone())
+    }
+
+    pub fn rename_session(&mut self, session: SessionId, title: String) -> bool {
+        let sent = self.request(Command::RenameSession { session, title }, Pending::Quiet);
+        let Err(e) = sent else { return true };
+        self.fail(e);
         false
     }
 
@@ -2250,6 +2291,34 @@ mod tests {
             read(&mut model, after);
             assert_eq!((model.unsent.is_empty(), model.arrived.len()), (arrives, arrives as usize));
         }
+    }
+
+    #[test]
+    fn the_chosen_engine_waits_for_the_daemon_without_going_back() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        let old = session();
+        let show = |model: &mut Model, session: Session| {
+            model.receive(Incoming::Message(ServerMessage::Session { session }));
+        };
+        show(&mut model, old.clone());
+        rx.try_iter().for_each(drop);
+        let engine = |name| Engine::new(old.engine.backend, Some(name));
+        let now = |model: &Model| model.session(old.id).unwrap().engine.clone();
+        model.set_engine(old.id, old.engine.clone());
+        assert!(sent(&rx).is_empty(), "elegir el mismo no pide nada");
+        model.set_engine(old.id, engine("uno"));
+        model.set_engine(old.id, engine("dos"));
+        show(&mut model, Session { engine: engine("uno"), ..old.clone() });
+        assert_eq!(now(&model), engine("dos"));
+        let asked = sent(&rx);
+        let mut reply = |id, result| {
+            model.receive(Incoming::Message(ServerMessage::Reply { id, result }));
+        };
+        reply(asked[0].id, Ok(Reply::Done));
+        reply(asked[1].id, Err(Failure::other("no")));
+        assert_eq!(now(&model), engine("uno"));
+        show(&mut model, old.clone());
+        assert_eq!(now(&model), old.engine);
     }
 
     #[test]

@@ -4,10 +4,11 @@ use std::{
 };
 
 use gpui::{
-    App, Context, Div, Entity, Focusable, MouseButton, ScrollStrategy, UniformListScrollHandle,
-    Window, deferred, div, prelude::*, px, uniform_list,
+    App, Context, Div, Entity, EventEmitter, Focusable, MouseButton, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window, deferred, div, prelude::*, px, uniform_list,
 };
 use stardust_core::{Backend, protocol::AgentCommand};
+use stardust_texts::t;
 
 use super::{
     Confirm, Dismiss, SelectDown, SelectUp,
@@ -19,9 +20,55 @@ use crate::{fuzzy, model::Model, theme::*};
 const ROW_H: f32 = 32.;
 const MAX_ROWS: usize = 7;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    Model,
+    Effort,
+    Rename,
+    Clear,
+}
+
+impl Own {
+    pub const ALL: [Self; 4] = [Self::Model, Self::Effort, Self::Rename, Self::Clear];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Model => "/model",
+            Self::Effort => "/effort",
+            Self::Rename => "/rename",
+            Self::Clear => "/clear",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Model => t!(commands.model),
+            Self::Effort => t!(commands.effort),
+            Self::Rename => t!(commands.rename),
+            Self::Clear => t!(commands.clear),
+        }
+    }
+
+    pub fn typed(text: &str) -> Option<(Self, &str)> {
+        let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let own = Self::ALL.into_iter().find(|own| own.name() == name)?;
+        Some((own, rest.trim()))
+    }
+}
+
+pub struct Asked(pub Own, pub String);
+
+#[derive(Clone, Copy)]
+struct Offered<'a> {
+    name: &'a str,
+    description: Option<&'a str>,
+    own: Option<Own>,
+}
+
 pub struct CommandMenu {
     model: Entity<Model>,
     input: Entity<TextInput>,
+    owned: &'static [Own],
     backend: Backend,
     repo: PathBuf,
     typed: Option<String>,
@@ -30,8 +77,15 @@ pub struct CommandMenu {
     scroll: UniformListScrollHandle,
 }
 
+impl EventEmitter<Asked> for CommandMenu {}
+
 impl CommandMenu {
-    pub fn new(model: Entity<Model>, input: Entity<TextInput>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        input: Entity<TextInput>,
+        owned: &'static [Own],
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&input, |this, input, _: &Typed, cx| {
             this.typed = typed(input.read(cx).before_cursor()).map(Into::into);
             this.select(0, cx);
@@ -48,13 +102,23 @@ impl CommandMenu {
         .detach();
         let scroll = UniformListScrollHandle::new();
         let (backend, repo) = (Backend::default(), PathBuf::new());
-        Self { model, input, backend, repo, typed: None, selected: 0, dismissed: false, scroll }
+        Self {
+            model,
+            input,
+            owned,
+            backend,
+            repo,
+            typed: None,
+            selected: 0,
+            dismissed: false,
+            scroll,
+        }
     }
 
-    fn matches<'a>(&self, cx: &'a App) -> Vec<&'a AgentCommand> {
+    fn matches<'a>(&'a self, cx: &'a App) -> Vec<Offered<'a>> {
         let typed = self.typed.as_deref().filter(|_| !self.dismissed);
         let known = || self.model.read(cx).commands(self.backend, &self.repo);
-        typed.map_or(vec![], |typed| matching(typed, known()))
+        typed.map_or(vec![], |typed| matching(typed, together(self.owned, known())))
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -76,6 +140,10 @@ impl CommandMenu {
         let Some(command) = all.get(ix).or(all.last()) else { return };
         let input = self.input.read(cx);
         let rest = input.text()[input.before_cursor().len()..].trim_start();
+        if let Some(own) = command.own {
+            let rest = rest.to_owned();
+            return cx.emit(Asked(own, rest));
+        }
         let text = format!("{} {rest}", command.name);
         self.input.update(cx, |input, cx| input.set_text(text, cx));
         window.focus(&self.input.focus_handle(cx), cx);
@@ -135,7 +203,19 @@ fn typed(before: &str) -> Option<&str> {
     command.then_some(before)
 }
 
-fn matching<'a>(typed: &str, mut known: Vec<&'a AgentCommand>) -> Vec<&'a AgentCommand> {
+fn together<'a>(owned: &[Own], known: Vec<&'a AgentCommand>) -> Vec<Offered<'a>> {
+    let own = owned.iter().map(|own| Offered {
+        name: own.name(),
+        description: Some(own.description()),
+        own: Some(*own),
+    });
+    let theirs = known.into_iter().filter(|c| Own::ALL.iter().all(|own| own.name() != c.name));
+    let theirs =
+        theirs.map(|c| Offered { name: &c.name, description: c.description.as_deref(), own: None });
+    own.chain(theirs).collect()
+}
+
+fn matching<'a>(typed: &str, mut known: Vec<Offered<'a>>) -> Vec<Offered<'a>> {
     let Some(sign) = typed.chars().next() else { return vec![] };
     known.retain(|c| c.name.starts_with(sign));
     let names = known.iter().map(|c| &c.name[sign.len_utf8()..]);
@@ -151,25 +231,23 @@ impl Render for CommandMenu {
             len,
             cx.processor(move |this, range: Range<usize>, _, cx| {
                 let selected = this.selected.min(len.saturating_sub(1));
-                let shown: Vec<_> = this.matches(cx).into_iter().cloned().collect();
-                range
-                    .filter_map(|ix| Some((ix, shown.get(ix)?)))
-                    .map(|(ix, command)| {
+                let shown = this.matches(cx).into_iter().map(|command| {
+                    let text = |text: &str| SharedString::from(text.to_owned());
+                    (text(command.name), command.description.map(text))
+                });
+                let shown: Vec<_> = shown.enumerate().skip(range.start).take(range.len()).collect();
+                shown
+                    .into_iter()
+                    .map(|(ix, (name, description))| {
                         row(ix, ix == selected)
                             .tab_stop(false)
                             .w_full()
-                            .aria_label(command.name.clone())
+                            .aria_label(name.clone())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.pick(ix, window, cx);
                             }))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .max_w(px(320.))
-                                    .truncate()
-                                    .child(command.name.clone()),
-                            )
-                            .children(command.description.clone().map(|description| {
+                            .child(div().flex_none().max_w(px(320.)).truncate().child(name))
+                            .children(description.map(|description| {
                                 muted().flex_1().min_w_0().truncate().child(description)
                             }))
                     })
@@ -200,8 +278,9 @@ mod tests {
 
     fn found(typed: &str) -> Vec<String> {
         let command = |name: &str| AgentCommand { name: name.into(), description: None };
-        let known = ["/compact", "/init", "/code-review", "$revisar"].map(command);
-        matching(typed, known.iter().collect()).into_iter().map(|c| c.name.clone()).collect()
+        let known = ["/compact", "/init", "/clear", "/code-review", "$revisar"].map(command);
+        let known = together(&[Own::Clear], known.iter().collect());
+        matching(typed, known).into_iter().map(|c| c.name.to_owned()).collect()
     }
 
     #[test]
@@ -214,8 +293,20 @@ mod tests {
     }
 
     #[test]
+    fn stardust_answers_its_own_commands() {
+        assert_eq!(Own::typed("/model"), Some((Own::Model, "")));
+        assert_eq!(Own::typed("/rename  Otro título "), Some((Own::Rename, "Otro título")));
+        assert_eq!(Own::typed("/clear\n"), Some((Own::Clear, "")));
+        for text in ["", "/", "/models", "/model/x", "usa /model", "/compact"] {
+            assert_eq!(Own::typed(text), None, "{text:?}");
+        }
+        let names = together(&Own::ALL, vec![]).into_iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(names, ["/model", "/effort", "/rename", "/clear"]);
+    }
+
+    #[test]
     fn typing_filters_the_commands_with_the_same_sign() {
-        assert_eq!(found("/"), ["/compact", "/init", "/code-review"]);
+        assert_eq!(found("/"), ["/clear", "/compact", "/init", "/code-review"]);
         assert_eq!(found("/com"), ["/compact"]);
         assert_eq!(found("/review"), ["/code-review"]);
         assert_eq!(found("$"), ["$revisar"]);

@@ -8,6 +8,7 @@ mod diff_view;
 mod discard;
 mod dock;
 mod effort;
+mod engine;
 mod file_view;
 mod folder_picker;
 mod galaxy;

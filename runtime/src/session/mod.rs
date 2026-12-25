@@ -15,13 +15,14 @@ use stardust_core::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     accounts,
     engines::{self, Launch},
-    problem::Because,
+    problem::{Because, describe},
     run::Limits,
     sandbox::{Quota, Running, Sandbox, Tools},
     text::{self, Line, Lines},
@@ -39,6 +40,7 @@ const MAX_COMMANDS: usize = 200;
 const MAX_COMMAND_NAME: usize = 64;
 const MAX_COMMAND_DESCRIPTION: usize = 200;
 const OWED: &str = "contexto-pendiente";
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug)]
@@ -57,6 +59,7 @@ pub struct SessionRequest {
 
 #[derive(Clone, Debug)]
 pub enum Input {
+    Engine(Engine),
     Message(String),
     Interrupt,
 }
@@ -65,6 +68,7 @@ pub enum Input {
 pub enum SessionEvent {
     Started { id: String },
     Relayed,
+    Refused { refused: Engine, kept: Engine },
     Model(String),
     Commands(Vec<AgentCommand>),
     Text(String),
@@ -223,16 +227,27 @@ pub async fn run_with(
         bail!(Problem::NoSessions { tool: request.engine.backend });
     }
     let provider = provider(request.engine.backend);
-    let (speaking, owed) = (false, String::new());
-    Talk { tools, request, provider, input, events, cancel, cost_usd: 0., speaking, owed }
-        .run()
-        .await
+    let talk = Talk {
+        tools,
+        request,
+        provider,
+        input,
+        events,
+        cancel,
+        cost_usd: 0.,
+        speaking: false,
+        owed: String::new(),
+        accepted: None,
+    };
+    talk.run().await
 }
 
 enum End {
     Exited { error: Option<Failure> },
     Interrupted,
     Lost,
+    Refused,
+    Changed { text: String },
     Closed,
 }
 
@@ -246,6 +261,7 @@ struct Talk<'a> {
     cost_usd: f64,
     speaking: bool,
     owed: String,
+    accepted: Option<Engine>,
 }
 
 impl Talk<'_> {
@@ -281,10 +297,18 @@ impl Talk<'_> {
             if resume.is_none() {
                 self.owed = self.introduction();
             }
+            let before = (self.request.history.clone(), self.owed.clone());
             let prompt = self.compose(&text)?;
-            let before = self.request.history.clone();
             self.asked(&text);
-            let mut running = self.spawn(process, resume.as_deref(), &text).await?;
+            let mut running = match self.spawn(process, resume.as_deref(), &text).await {
+                Err(e) if self.refuses(&describe(&e)) => {
+                    (self.request.history, self.owed) = before;
+                    self.go_back().await;
+                    again = Some(text);
+                    continue;
+                }
+                running => running?,
+            };
             let end = self.attend(&mut running, &prompt, &mut resume).await;
             running.finish().await?;
             if let Ok(End::Exited { error: Some(error) }) = &end {
@@ -294,9 +318,19 @@ impl Talk<'_> {
                 End::Closed => return Ok(()),
                 End::Lost => {
                     resume = None;
-                    self.request.history = before;
+                    self.request.history = before.0;
                     self.forget()?;
                     let _ = self.events.send(SessionEvent::Relayed).await;
+                    again = Some(text);
+                    continue;
+                }
+                End::Refused => {
+                    (self.request.history, self.owed) = before;
+                    self.go_back().await;
+                    again = Some(text);
+                    continue;
+                }
+                End::Changed { text } => {
                     again = Some(text);
                     continue;
                 }
@@ -363,6 +397,26 @@ impl Talk<'_> {
         }
     }
 
+    fn choose(&mut self, engine: Engine) {
+        if engine != self.request.engine {
+            let before = std::mem::replace(&mut self.request.engine, engine);
+            let accepted = self.accepted.take().unwrap_or(before);
+            self.accepted = Some(accepted).filter(|accepted| *accepted != self.request.engine);
+        }
+    }
+
+    fn refuses(&self, error: &Failure) -> bool {
+        let backend = self.request.engine.backend;
+        self.accepted.is_some() && engines::rejects_model(backend, error)
+    }
+
+    async fn go_back(&mut self) {
+        if let Some(kept) = self.accepted.take() {
+            let refused = std::mem::replace(&mut self.request.engine, kept.clone());
+            let _ = self.events.send(SessionEvent::Refused { refused, kept }).await;
+        }
+    }
+
     fn asked(&mut self, text: &str) {
         self.note(&format!("Persona: {text}\n\n"));
     }
@@ -401,8 +455,10 @@ impl Talk<'_> {
                 () = self.cancel.cancelled() => None,
                 input = self.input.recv() => input,
             };
-            if let Input::Message(text) = input? {
-                return Some(text);
+            match input? {
+                Input::Message(text) => return Some(text),
+                Input::Engine(engine) => self.choose(engine),
+                Input::Interrupt => {}
             }
         }
     }
@@ -454,6 +510,8 @@ impl Talk<'_> {
         resume: &mut Option<String>,
     ) -> Result<End> {
         let stays = self.provider.stays();
+        let launched = self.request.engine.clone();
+        let (spent, mut changed) = (self.cost_usd, None);
         let mut stdin = running.child.stdin.take().expect("stdin es una tubería");
         let mut stdout = running.child.stdout.take().expect("stdout es una tubería");
         let mut stderr = running.child.stderr.take().expect("stderr es una tubería");
@@ -503,6 +561,11 @@ impl Talk<'_> {
                 }
                 input = self.input.recv(), if listening => {
                     match input {
+                        Some(Input::Engine(engine)) => self.choose(engine),
+                        Some(Input::Message(text)) if stays && self.request.engine != launched => {
+                            (say, listening, changed) = (None, false, Some(text));
+                            deadline.as_mut().reset(Instant::now() + CLOSE_LIMIT);
+                        }
                         Some(Input::Message(text)) => {
                             if let Some(say) = say.as_ref().filter(|_| stays) {
                                 let prompt = self.compose(&text)?;
@@ -526,7 +589,10 @@ impl Talk<'_> {
                     }
                     continue;
                 }
-                () = &mut deadline, if silent => return Ok(End::Lost),
+                () = &mut deadline, if silent || changed.is_some() => match changed {
+                    Some(text) => return Ok(End::Changed { text }),
+                    None => return Ok(End::Lost),
+                },
                 n = stdout.read(&mut buffer) => n?,
             };
             if n == 0 {
@@ -537,7 +603,7 @@ impl Talk<'_> {
                 let Line::Text(line) = line else { continue };
                 let Ok(event) = serde_json::from_slice(&line) else { continue };
                 for event in self.provider.parse(&event) {
-                    let event = match event {
+                    let mut event = match event {
                         SessionEvent::Started { id } => {
                             if !valid_id(&id) || resume.as_ref() == Some(&id) {
                                 continue;
@@ -555,6 +621,11 @@ impl Talk<'_> {
                         {
                             return Ok(End::Lost);
                         }
+                        SessionEvent::TurnEnded { error: Some(error), .. }
+                            if self.refuses(&error) =>
+                        {
+                            return Ok(End::Refused);
+                        }
                         SessionEvent::TurnEnded { cost_usd, error } if !stays => {
                             ended = Some((cost_usd, error));
                             continue;
@@ -567,6 +638,13 @@ impl Talk<'_> {
                         }
                         event => event,
                     };
+                    if let SessionEvent::TurnEnded { cost_usd, error } = &mut event {
+                        self.cost_usd = spent + *cost_usd;
+                        *cost_usd = self.cost_usd;
+                        if error.is_none() {
+                            self.accepted = None;
+                        }
+                    }
                     if let SessionEvent::TurnEnded { error: Some(error), .. } = &event {
                         self.notice(error);
                     }
@@ -584,6 +662,9 @@ impl Talk<'_> {
             }
             silent = silent && !self.provider.moving();
         }
+        if let Some(text) = changed {
+            return Ok(End::Changed { text });
+        }
         let tail = match tail {
             Some(tail) => tail,
             None => errors.await,
@@ -598,9 +679,15 @@ impl Talk<'_> {
         if resuming && failure.as_ref().is_some_and(|e| self.provider.lost(&e.raw())) {
             return Ok(End::Lost);
         }
+        if failure.as_ref().is_some_and(|e| self.refuses(e)) {
+            return Ok(End::Refused);
+        }
         let error = match ended {
             Some((cost_usd, error)) => {
                 self.cost_usd += cost_usd;
+                if error.is_none() {
+                    self.accepted = None;
+                }
                 error.or(failure)
             }
             None => failure,

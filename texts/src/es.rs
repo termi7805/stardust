@@ -594,6 +594,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     session {
+        next_message = "El mensaje en curso sigue como estaba. El cambio vale desde el siguiente.";
         placeholder = "Escribe un mensaje…";
         more = "Más opciones";
         same_worktree = "Nueva sesión en este worktree";
@@ -660,7 +661,15 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         persistent = "Persistente";
     }
 
+    commands {
+        model = "Cambia el modelo";
+        effort = "Cambia el esfuerzo";
+        rename = "Cambia el título de la sesión";
+        clear = "Empieza otra sesión aquí y conserva esta";
+    }
+
     start {
+        needs_session = "Ese comando es para una sesión ya abierta";
         other_folder = "Otra carpeta: ~/proyectos/mi-repo";
         placeholder = "¿Qué quieres hacer?";
         model_name = "Nombre del modelo";
@@ -904,6 +913,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         no_memory(free, needed) = "no hay memoria para otro agente: quedan {free} MB libres y hacen falta {needed}. Cierra alguna sesión u otro programa";
         agent_closing = "el agente se está cerrando: inténtalo de nuevo en un momento";
         agent_starting = "el agente aún está arrancando";
+        other_agent(tool) = "{tool} es el agente de esta sesión y no se puede cambiar";
+        empty_title = "el título no puede estar vacío";
         not_working = "el agente no está trabajando";
         agent_closed = "El agente se ha cerrado a mitad.";
         stardust_closed = "Stardust se cerró a mitad. Escribe para seguir donde estaba.";
@@ -1130,6 +1141,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         conversation_deleted(title) = "conversación borrada: {title}";
         turn_failed = "el turno ha fallado";
         limit_reached = "se ha agotado el uso de la cuenta";
+        model_refused(tool, refused, kept) = "{tool} no ha aceptado {refused}. Tu mensaje ha seguido con {kept}.";
         turn_stopped = "Has parado aquí.";
         agent_replaced = "No se ha podido recuperar la conversación del agente: sigue otro, que ha recibido lo hablado.";
         merged(base, commit) = "fusionado en {base}: {commit}";

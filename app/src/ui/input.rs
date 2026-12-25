@@ -501,7 +501,9 @@ impl Element for TextElement {
             let lines = window.text_system().shape_text(text.clone(), size_px, runs, width, None);
             let lines = lines.unwrap_or_default();
             let used: usize = lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum();
-            size(width.unwrap_or_default(), LINE_H * used.clamp(1, rows) as f32)
+            let widest = lines.iter().map(|line| line.width()).fold(px(0.), Pixels::max).ceil();
+            let natural = if space.width == AvailableSpace::MaxContent { widest } else { px(0.) };
+            size(width.unwrap_or(natural), LINE_H * used.clamp(1, rows) as f32)
         });
         (id, ())
     }

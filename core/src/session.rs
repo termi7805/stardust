@@ -82,6 +82,11 @@ impl Session {
         Ok(())
     }
 
+    pub fn choose(&mut self, engine: Engine) -> Engine {
+        self.model = None;
+        std::mem::replace(&mut self.engine, engine)
+    }
+
     pub fn finish(&mut self, status: SessionStatus) {
         debug_assert!(status.waiting());
         self.status = status;
