@@ -1022,7 +1022,7 @@ impl<B: Backend> Engine<B> {
         let task = Task {
             target: target(wf),
             branch: branch(*id, node),
-            reuse: chain_head(wf, node) != node,
+            reuse: wf.folder_of(node) != node,
             stale: (own_path != path && own_path.exists()).then_some(own_path),
             parents,
             base,
@@ -1200,7 +1200,7 @@ impl<B: Backend> Engine<B> {
     fn owned(&self, wf: &Job, mut nodes: Vec<&NodeId>) -> Vec<(PathBuf, String)> {
         nodes.sort_unstable();
         nodes.dedup();
-        nodes.sort_by_key(|n| chain_head(wf, n) != *n);
+        nodes.sort_by_key(|n| wf.folder_of(n) != *n);
         let root = self.worktrees(wf.id);
         nodes.into_iter().map(|n| (root.join(n.as_str()), branch(wf.id, n))).collect()
     }
@@ -1224,7 +1224,7 @@ impl<B: Backend> Engine<B> {
     }
 
     fn node_worktree(&self, wf: &Job, node: &NodeId) -> PathBuf {
-        self.worktrees(wf.id).join(chain_head(wf, node).as_str())
+        self.worktrees(wf.id).join(wf.folder_of(node).as_str())
     }
 
     fn logs(&self) -> PathBuf {
@@ -1471,18 +1471,6 @@ async fn read_segments<B: Backend>(
         }
     }
     Ok(lines)
-}
-
-fn chain_head<'a>(wf: &'a Job, node: &'a NodeId) -> &'a NodeId {
-    let mut head = node;
-    loop {
-        let mut incoming = wf.spec.edges.iter().filter(|e| e.to == *head);
-        let (Some(edge), None) = (incoming.next(), incoming.next()) else { return head };
-        if wf.spec.edges.iter().filter(|e| e.from == edge.from).count() != 1 {
-            return head;
-        }
-        head = &edge.from;
-    }
 }
 
 fn run_name(id: JobId, node: &NodeId, attempt: u32) -> String {

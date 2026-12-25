@@ -1,4 +1,8 @@
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{App, EntityId, HighlightStyle};
 use stardust_texts::t;
@@ -31,6 +35,13 @@ pub struct Row<'a> {
     pub text: &'a str,
     pub number: Option<u32>,
     pub styles: Vec<(Range<usize>, HighlightStyle)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Target {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    pub deleted: bool,
 }
 
 struct Body {
@@ -175,6 +186,42 @@ impl DiffText {
         self.rows.len()
     }
 
+    pub fn lines(&self) -> usize {
+        self.body.lines.len()
+    }
+
+    pub fn line_of(&self, row: usize) -> Option<usize> {
+        self.rows.get(row).map(|(line, _)| *line as usize)
+    }
+
+    pub fn row_of(&self, line: usize) -> usize {
+        self.rows.partition_point(|(at, _)| (*at as usize) < line)
+    }
+
+    pub fn target(&self, line: usize) -> Option<Target> {
+        let lines = &self.body.lines;
+        let text = |line: &Line| &self.body.text[line.text.clone()];
+        let first = lines.get(..=line)?.iter().rposition(|line| line.kind == LineKind::File)?;
+        let mut path = text(&lines[first]).strip_prefix("diff --git ").and_then(both);
+        let mut deleted = false;
+        let head = |line: &&Line| matches!(line.kind, LineKind::Meta | LineKind::Warning);
+        for line in lines[first + 1..].iter().take_while(head).map(text) {
+            deleted |= line.starts_with("deleted file mode ");
+            let side = ["+++ ", "--- "].iter().find_map(|side| line.strip_prefix(side));
+            let moved = line.strip_prefix("rename to ");
+            let named = side.and_then(sided).or_else(|| moved.map(unquoted));
+            path = named.or(path);
+        }
+        let hunk_at = lines[first..=line].iter().rposition(|line| line.kind == LineKind::Hunk);
+        let at = hunk_at.and_then(|ix| {
+            let (_, start) = hunk(text(&lines[first + ix]))?;
+            let kept = |line: &&Line| matches!(line.kind, LineKind::Added | LineKind::Context);
+            let before = lines[first + ix..line].iter().filter(kept).count();
+            Some((start as usize).saturating_add(before).max(1))
+        });
+        Some(Target { path: path?.into(), line: at, deleted })
+    }
+
     pub fn row(&self, ix: usize) -> Row<'_> {
         let (at, range) = &self.rows[ix];
         let line = &self.body.lines[*at as usize];
@@ -190,14 +237,60 @@ impl DiffText {
     }
 
     pub fn look(&self, rows: &Range<usize>, view: EntityId, cx: &mut App) {
-        let line = |row: usize| self.rows.get(row).map(|(line, _)| *line as usize);
         if rows.len() > 1
             && let (Some(first), Some(last)) =
-                (line(rows.start), line(rows.end.min(self.len()) - 1))
+                (self.line_of(rows.start), self.line_of(rows.end.min(self.len()) - 1))
         {
             self.ink.look(first..last + 1, view, cx);
         }
     }
+}
+
+fn both(paths: &str) -> Option<String> {
+    let (old, new) = (paths.get(..paths.len() / 2)?, paths.get(paths.len() / 2 + 1..)?);
+    match (sided(old), sided(new)) {
+        (Some(old), Some(new)) if old == new => Some(new),
+        _ => sided(&paths[paths.rfind(" \"b/").or_else(|| paths.rfind(" b/"))? + 1..]),
+    }
+}
+
+fn sided(name: &str) -> Option<String> {
+    let name = unquoted(name);
+    let name = name.strip_prefix("a/").or_else(|| name.strip_prefix("b/"))?;
+    Some(name.to_owned())
+}
+
+fn unquoted(name: &str) -> String {
+    let name = name.trim_end_matches(' ');
+    let Some(name) = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')) else {
+        return name.to_owned();
+    };
+    let (mut out, mut rest) = (vec![], name.bytes().peekable());
+    while let Some(byte) = rest.next() {
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        out.push(match rest.next().unwrap_or(b'\\') {
+            digit @ b'0'..=b'7' => {
+                let mut code = u32::from(digit - b'0');
+                for _ in 0..2 {
+                    let next = rest.next_if(|next| (b'0'..=b'7').contains(next));
+                    code = next.map_or(code, |next| code * 8 + u32::from(next - b'0'));
+                }
+                code as u8
+            }
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            other => other,
+        });
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn warning(line: &str) -> Option<Warning> {
@@ -290,6 +383,36 @@ mod tests {
         assert_eq!((&all[11][..], &all[12][..]), (&[(1..10, Comment)][..], &[(1..3, Keyword)][..]));
         assert_eq!(paint(7), all[7..]);
         assert!(!all.iter().flatten().any(|(_, tint)| *tint == Number));
+    }
+
+    #[test]
+    fn every_line_knows_where_its_file_opens() {
+        let diff = DiffText::parse(
+            "diff --git a/a b/x.rs b/a b/x.rs\nindex 1..2 100644\n--- a/a b/x.rs    \n\
+             +++ b/a b/x.rs    \n@@ -3,4 +3,4 @@ fn\n uno\n-dos\n-tres\n+dos y tres\n cuatro\n\
+             @@ -20 +19,0 @@\n-fin\n\
+             diff --git \"a/canci\\303\\263n \\\"1\\\".md\" \"b/canci\\303\\263n \\\"1\\\".md\"\n\
+             index 1..2 100644\nBinary files differ\n\
+             diff --git a/viejo.rs b/nuevo.rs\nsimilarity index 100%\nrename from viejo.rs\n\
+             rename to nuevo.rs\n\
+             diff --git a/fuera b/fuera\ndeleted file mode 100644\nindex 1..0\n--- a/fuera\n\
+             +++ /dev/null\n@@ -1 +0,0 @@\n-x",
+        );
+        let at = |line: usize| {
+            let Target { path, line, deleted } = diff.target(line).unwrap();
+            (path.to_string_lossy().into_owned(), line, deleted)
+        };
+        let code = "a b/x.rs".to_owned();
+        assert_eq!(at(0), (code.clone(), None, false));
+        let lines: Vec<_> = (4..12).map(|line| at(line).1.unwrap()).collect();
+        assert_eq!(lines, [3, 3, 4, 4, 4, 5, 19, 19]);
+        assert_eq!(at(11).0, code);
+        assert_eq!(at(12), ("canción \"1\".md".into(), None, false));
+        assert_eq!(at(15), ("nuevo.rs".into(), None, false));
+        assert_eq!(at(19), ("fuera".into(), None, true));
+        assert_eq!(at(25), ("fuera".into(), Some(1), true));
+        assert_eq!(diff.target(diff.lines()), None);
+        assert_eq!(DiffText::parse("@@ -1 +1 @@\n+a").target(1), None);
     }
 
     #[test]

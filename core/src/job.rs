@@ -294,6 +294,18 @@ impl Job {
             .filter(move |n| self.spec.edges.iter().any(|e| e.from == n.spec.id && e.to == *id))
     }
 
+    pub fn folder_of<'a>(&'a self, node: &'a NodeId) -> &'a NodeId {
+        let mut head = node;
+        loop {
+            let mut incoming = self.spec.edges.iter().filter(|e| e.to == *head);
+            let (Some(edge), None) = (incoming.next(), incoming.next()) else { return head };
+            if self.spec.edges.iter().filter(|e| e.from == edge.from).count() != 1 {
+                return head;
+            }
+            head = &edge.from;
+        }
+    }
+
     pub fn delivers_on_approve(&self, id: &NodeId) -> bool {
         self.node(id).is_ok_and(|n| n.spec.kind == NodeKind::Gate)
             && !self.spec.edges.iter().any(|e| e.from == *id)

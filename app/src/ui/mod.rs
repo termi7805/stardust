@@ -4,6 +4,7 @@ mod clone_form;
 mod comets;
 mod commands;
 mod dag;
+mod diff_list;
 mod diff_view;
 mod discard;
 mod dock;
@@ -120,6 +121,13 @@ pub fn init(cx: &mut App) {
     explorer::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-c", input::Copy, Some("Talk")),
+        KeyBinding::new("up", SelectUp, Some("DiffList")),
+        KeyBinding::new("down", SelectDown, Some("DiffList")),
+        KeyBinding::new("pageup", explorer::PageUp, Some("DiffList")),
+        KeyBinding::new("pagedown", explorer::PageDown, Some("DiffList")),
+        KeyBinding::new("home", explorer::First, Some("DiffList")),
+        KeyBinding::new("end", explorer::Last, Some("DiffList")),
+        KeyBinding::new("enter", Confirm, Some("DiffList")),
         KeyBinding::new("enter", session::Send, Some("Composer > TextArea")),
         KeyBinding::new("shift-enter", input::Newline, Some("Composer > TextArea")),
         KeyBinding::new("up", SelectUp, Some("Commands > TextArea")),

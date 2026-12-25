@@ -1,26 +1,28 @@
-use std::ops::Range;
-
-use gpui::{
-    Context, Div, Entity, FontWeight, ScrollStrategy, StyledText, UniformListScrollHandle, Window,
-    div, font, prelude::*, px, uniform_list,
-};
+use gpui::{Context, Div, Entity, FontWeight, Window, div, prelude::*, px};
 use stardust_core::{DeliveryKind, NodeKind};
 use stardust_texts::t;
 
-use super::{act, input::TextInput, phases::*, shell::center_width, watch, widgets::*};
+use super::{
+    act,
+    diff_list::{DiffList, Owner, Shown},
+    input::TextInput,
+    phases::*,
+    shell::center_width,
+    watch,
+    widgets::*,
+};
 use crate::{
-    diff::{LineKind, Row},
+    files::Root,
     model::{Approval, Changes, DiffState, Model, NodeKey},
     text::short_commit,
     theme::*,
 };
 
-const GUTTER: f32 = 56.;
 const MAX_WARNINGS: usize = 6;
 
 pub struct DiffView {
     model: Entity<Model>,
-    scroll: UniformListScrollHandle,
+    list: Entity<DiffList>,
     rejecting: Option<NodeKey>,
     reason: Entity<TextInput>,
 }
@@ -30,17 +32,18 @@ impl DiffView {
         let mask = Changes::DIFF | Changes::VIEW | Changes::STATUS | Changes::JOBS;
         watch(&model, mask, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
-            if changes.intersects(Changes::VIEW) {
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                if this.rejecting.is_some() && this.rejecting != model.read(cx).selected {
-                    this.rejecting = None;
-                    this.reason.update(cx, |input, cx| input.set_text("", cx));
-                }
+            if changes.intersects(Changes::VIEW)
+                && this.rejecting.is_some()
+                && this.rejecting != model.read(cx).selected
+            {
+                this.rejecting = None;
+                this.reason.update(cx, |input, cx| input.set_text("", cx));
             }
         })
         .detach();
         let reason = cx.new(|cx| TextInput::new(|| t!(review.reason_hint), 2, cx));
-        Self { model, scroll: UniformListScrollHandle::new(), rejecting: None, reason }
+        let list = cx.new(|cx| DiffList::new(model.clone(), cx));
+        Self { model, list, rejecting: None, reason }
     }
 
     fn reload(&self, label: &'static str) -> impl IntoElement + use<> {
@@ -256,22 +259,9 @@ fn ellipsis(s: &str, max: usize) -> String {
     }
 }
 
-fn line_look(kind: LineKind) -> (gpui::Rgba, gpui::Rgba) {
-    let none = fade(COLOR_SURFACE_VOID, 0.);
-    match kind {
-        LineKind::File => (COLOR_TEXT_PRIMARY, COLOR_SURFACE_ELEVATED),
-        LineKind::Meta => (COLOR_SYNTAX_COMMENT, none),
-        LineKind::Warning => (COLOR_SEMANTIC_FAULT, fade(COLOR_SEMANTIC_FAULT, 0.1)),
-        LineKind::Hunk => (COLOR_SYNTAX_KEYWORD, veil(0.03)),
-        LineKind::Added => (COLOR_TEXT_PRIMARY, fade(COLOR_SEMANTIC_VERIFIED, 0.13)),
-        LineKind::Removed => (COLOR_TEXT_PRIMARY, fade(COLOR_SEMANTIC_FAULT, 0.15)),
-        LineKind::Context => (COLOR_TEXT_MUTED, none),
-    }
-}
-
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (gate, view) = (self.gate(cx), cx.entity_id());
+        let gate = self.gate(cx);
         let model = self.model.read(cx);
         let Some((wf, node)) = model.selection() else {
             return placeholder(t!(changes.choose_phase)).into_any_element();
@@ -283,6 +273,7 @@ impl Render for DiffView {
         };
         let stat = diff_stat(node);
         let files = node.diff.files;
+        let commit = node.commit.clone().unwrap_or_default();
         let body = match model.diff.as_ref().map(|d| &d.state) {
             None => placeholder(t!(changes.none_yet)),
             Some(DiffState::Loading) => placeholder(t!(changes.loading)),
@@ -292,39 +283,18 @@ impl Render for DiffView {
             Some(DiffState::Outdated) => {
                 self.retry(t!(changes.outdated).into(), t!(changes.load_current))
             }
+            Some(DiffState::Ready { text, .. }) if text.borrow().lines() == 0 => {
+                placeholder(t!(changes.none))
+            }
             Some(DiffState::Ready { text, truncated }) => {
-                let font_id = window.text_system().resolve_font(&font(mono()));
-                let char_w = window.text_system().ch_advance(font_id, SMALL).unwrap_or(px(8.));
-                let room = center_width(window) - GUTTER - 30.;
-                text.borrow_mut().wrap((room / f32::from(char_w)) as usize);
-                let (rows, truncated, text) = (text.borrow().len(), *truncated, text.clone());
-                if rows == 0 {
-                    placeholder(t!(changes.none))
-                } else {
-                    let list = uniform_list(
-                        "diff",
-                        rows + truncated as usize,
-                        move |range: Range<usize>, _, cx| {
-                            let text = text.borrow();
-                            text.look(&range, view, cx);
-                            range
-                                .map(|ix| {
-                                    if ix >= text.len() {
-                                        let (kind, text) = (LineKind::Hunk, t!(changes.missing));
-                                        return row(Row {
-                                            kind,
-                                            text,
-                                            number: None,
-                                            styles: vec![],
-                                        });
-                                    }
-                                    row(text.row(ix))
-                                })
-                                .collect()
-                        },
-                    );
-                    div().size_full().child(list.track_scroll(&self.scroll).size_full())
-                }
+                let shown = Shown {
+                    owner: Owner::Phase((wf.id, node.spec.id.clone()), commit),
+                    text: text.clone(),
+                    truncated: *truncated,
+                    root: model.phase_folder().map(Root::new),
+                };
+                self.list.update(cx, |list, _| list.show(shown, center_width(window), window));
+                div().size_full().child(self.list.clone())
             }
         };
         div()
@@ -356,25 +326,4 @@ impl Render for DiffView {
             .child(div().flex_1().min_h_0().pb_3().font_family(mono()).text_size(SMALL).child(body))
             .into_any_element()
     }
-}
-
-fn row(line: Row) -> Div {
-    let (color, background) = line_look(line.kind);
-    div()
-        .h(ROW)
-        .w_full()
-        .flex()
-        .whitespace_nowrap()
-        .bg(background)
-        .text_color(color)
-        .child(
-            div()
-                .w(px(GUTTER))
-                .flex_none()
-                .pr_3()
-                .text_right()
-                .text_color(COLOR_SYNTAX_COMMENT)
-                .children(line.number.map(|n| n.to_string())),
-        )
-        .child(StyledText::new(line.text.to_owned()).with_highlights(line.styles))
 }
