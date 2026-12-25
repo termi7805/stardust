@@ -5,6 +5,9 @@ use std::{
     time::Duration,
 };
 
+use relay::Relay;
+pub use relay::history;
+
 use anyhow::{Result, bail};
 use serde_json::Value;
 use stardust_core::{
@@ -30,10 +33,10 @@ mod antigravity;
 mod claude;
 mod codex;
 mod opencode;
+mod relay;
 
 const MAX_JSON_LINE: usize = 1024 * 1024;
 const MAX_ERROR: usize = 2000;
-const MAX_HISTORY: usize = 48 * 1024;
 const MAX_COMMANDS: usize = 200;
 const MAX_COMMAND_NAME: usize = 64;
 const MAX_COMMAND_DESCRIPTION: usize = 200;
@@ -249,7 +252,7 @@ pub async fn run(
 
 pub async fn run_with(
     tools: &Tools,
-    request: SessionRequest,
+    mut request: SessionRequest,
     input: mpsc::Receiver<Input>,
     events: mpsc::Sender<SessionEvent>,
     cancel: CancellationToken,
@@ -258,7 +261,9 @@ pub async fn run_with(
         bail!(Problem::NoSessions { tool: request.engine.backend });
     }
     let provider = provider(request.engine.backend);
+    let relay = Relay::from(std::mem::take(&mut request.history));
     let talk = Talk {
+        relay,
         tools,
         request,
         provider,
@@ -266,7 +271,6 @@ pub async fn run_with(
         events,
         cancel,
         cost_usd: 0.,
-        speaking: false,
         owed: String::new(),
         accepted: None,
     };
@@ -290,9 +294,9 @@ struct Talk<'a> {
     events: mpsc::Sender<SessionEvent>,
     cancel: CancellationToken,
     cost_usd: f64,
-    speaking: bool,
     owed: String,
     accepted: Option<Engine>,
+    relay: Relay,
 }
 
 impl Talk<'_> {
@@ -329,12 +333,12 @@ impl Talk<'_> {
             if resume.is_none() {
                 self.owed = self.introduction();
             }
-            let before = (self.request.history.clone(), self.owed.clone());
+            let before = (self.relay.clone(), self.owed.clone());
             let prompt = self.compose(&text)?;
-            self.asked(&message);
+            self.relay.asked(&message);
             let mut running = match self.spawn(process, resume.as_deref(), &text, &files).await {
                 Err(e) if self.refuses(&describe(&e)) => {
-                    (self.request.history, self.owed) = before;
+                    (self.relay, self.owed) = before;
                     self.go_back().await;
                     again = Some(message);
                     continue;
@@ -343,21 +347,26 @@ impl Talk<'_> {
             };
             let end = self.attend(&mut running, (&prompt, &files), &mut resume).await;
             running.finish().await?;
-            if let Ok(End::Exited { error: Some(error) }) = &end {
-                self.notice(error);
-            }
+            let end = match end {
+                Ok(End::Exited { error: Some(error) }) => {
+                    let error = self.explained(error);
+                    self.notice(&error);
+                    Ok(End::Exited { error: Some(error) })
+                }
+                end => end,
+            };
             let error = match end? {
                 End::Closed => return Ok(()),
                 End::Lost => {
                     resume = None;
-                    self.request.history = before.0;
+                    self.relay = before.0;
                     self.forget()?;
                     let _ = self.events.send(SessionEvent::Relayed).await;
                     again = Some(message);
                     continue;
                 }
                 End::Refused => {
-                    (self.request.history, self.owed) = before;
+                    (self.relay, self.owed) = before;
                     self.go_back().await;
                     again = Some(message);
                     continue;
@@ -389,8 +398,8 @@ impl Talk<'_> {
     }
 
     fn introduction(&self) -> String {
-        let history = match &self.request.history {
-            history if history.is_empty() => String::new(),
+        let history = match self.relay.whole() {
+            history if history.is_empty() => history,
             history => format!(
                 "Continúas una conversación empezada con otro agente. Sus cambios siguen en este \
                  directorio. Esto es lo hablado hasta ahora:\n\n<conversacion>\n\
@@ -420,6 +429,10 @@ impl Talk<'_> {
             _ => {}
         }
         Ok(std::mem::take(&mut self.owed) + text)
+    }
+
+    fn explained(&self, error: Failure) -> Failure {
+        engines::limited(self.request.engine.backend, error)
     }
 
     fn notice(&self, error: &Failure) {
@@ -454,37 +467,6 @@ impl Talk<'_> {
         let paths = message.files.iter().filter(|file| !native(file));
         let text = with_paths(&message.text, paths);
         (text, message.files.iter().filter(native).cloned().collect())
-    }
-
-    fn asked(&mut self, message: &Message) {
-        self.note(&format!("Persona: {}\n\n", message.whole()));
-    }
-
-    fn answered(&mut self, event: &SessionEvent) {
-        match event {
-            SessionEvent::Text(text) if self.speaking => self.remember(text),
-            SessionEvent::Text(text) if !text.trim().is_empty() => {
-                self.note(&format!("Agente: {}", text.trim_start()));
-                self.speaking = true;
-            }
-            SessionEvent::Step { tool, detail, .. } => self.note(&format!("[{tool}: {detail}]\n")),
-            _ => {}
-        }
-    }
-
-    fn note(&mut self, part: &str) {
-        if std::mem::take(&mut self.speaking) {
-            self.remember("\n\n");
-        }
-        self.remember(part);
-    }
-
-    fn remember(&mut self, part: &str) {
-        let history = &mut self.request.history;
-        history.push_str(part);
-        if history.len() > MAX_HISTORY {
-            history.drain(..history.ceil_char_boundary(history.len() - MAX_HISTORY));
-        }
     }
 
     async fn next_message(&mut self) -> Option<Message> {
@@ -618,7 +600,7 @@ impl Talk<'_> {
                                 let (text, files) = self.split(&message);
                                 let prompt = self.compose(&text)?;
                                 let _ = say.send(self.provider.message(&prompt, &files));
-                                self.asked(&message);
+                                self.relay.asked(&message);
                             }
                         }
                         Some(Input::Interrupt) => match (self.provider.interrupt(), &say) {
@@ -693,10 +675,14 @@ impl Talk<'_> {
                             self.accepted = None;
                         }
                     }
-                    if let SessionEvent::TurnEnded { error: Some(error), .. } = &event {
-                        self.notice(error);
+                    if let SessionEvent::TurnEnded { error, .. } = &mut event
+                        && let Some(raw) = error.take()
+                    {
+                        let explained = self.explained(raw);
+                        self.notice(&explained);
+                        *error = Some(explained);
                     }
-                    self.answered(&event);
+                    self.relay.answered(&event);
                     if self.events.send(event).await.is_err() {
                         return Ok(End::Closed);
                     }
