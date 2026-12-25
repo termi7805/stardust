@@ -152,6 +152,29 @@ mod tests {
     }
 
     #[test]
+    fn subagents_work_until_the_turn_ends() {
+        let mut agent = Antigravity::default();
+        agent.message("uno");
+        let events = replay(&mut agent, recording!("subagents.jsonl"));
+        let started: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Step { id, tool, detail } => Some((id, &tool[..], &detail[..])),
+                _ => None,
+            })
+            .collect();
+        let [(one, ..), (two, ..)] = started[..] else { panic!("{events:?}") };
+        let tool = "invoke_subagent";
+        let details = ["Core Auditor: SUBTAREA uno", "App Auditor: SUBTAREA dos FALLA"];
+        assert_eq!(started, [(one, tool, details[0]), (two, tool, details[1])]);
+        let ended = |id: &String| SessionEvent::StepEnded { id: id.clone(), failed: false };
+        let end = SessionEvent::TurnEnded { cost_usd: 0., error: None };
+        assert_eq!(events[events.len() - 3..], [ended(one), ended(two), end]);
+        let count = events.iter().filter(|e| matches!(e, SessionEvent::StepEnded { .. })).count();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
     fn only_a_missing_conversation_is_lost() {
         let agent = Antigravity::default();
         assert!(agent.lost("Failed to read session x; retry, or load it with session/load"));

@@ -627,7 +627,17 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
                             .font_family(mono())
                             .text_size(SMALL)
                             .child(detail.clone()),
-                    ),
+                    )
+                    .when(failed.is_none() && is_subagent(tool), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .ml_auto()
+                                .text_size(SMALL)
+                                .text_color(COLOR_ACCENT_CERENKOV)
+                                .child(t!(tool.subagent_working)),
+                        )
+                    }),
             )
         }
         Entry::Note { notice } => {
@@ -658,8 +668,13 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
         .into_any_element()
 }
 
+fn is_subagent(tool: &str) -> bool {
+    matches!(tool, "Agent" | "Task" | "task" | "invoke_subagent")
+}
+
 fn verb(tool: &str) -> &str {
     match tool {
+        tool if is_subagent(tool) => t!(tool.subagent),
         "Read" => t!(tool.read),
         "Edit" | "MultiEdit" => t!(tool.edit),
         "Write" => t!(tool.write),
@@ -672,6 +687,7 @@ fn verb(tool: &str) -> &str {
 
 fn tool_icon(tool: &str) -> &'static str {
     match tool {
+        tool if is_subagent(tool) => "graph",
         "Read" => "file",
         "Edit" | "MultiEdit" | "Write" => "edit",
         "Bash" => "terminal",

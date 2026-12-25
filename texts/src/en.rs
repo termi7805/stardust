@@ -605,6 +605,8 @@ The agents work with it: if you do not want them to have access to your account,
         run = "Run";
         search = "Search";
         fetch = "Look up";
+        subagent = "Subagent";
+        subagent_working = "working…";
     }
 
     effort {

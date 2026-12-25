@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const MODEL_OPTION: &str = "model";
+const SUBAGENT: &str = "invoke_subagent";
 const WARNING: &str = "\n⚠ ";
 
 #[derive(Debug, PartialEq)]
@@ -54,6 +55,7 @@ pub(crate) struct Client {
     working: bool,
     output: String,
     tools: HashSet<ToolCallId>,
+    subagents: Vec<ToolCallId>,
     message: Option<Message>,
 }
 
@@ -233,7 +235,17 @@ impl Client {
 
     fn ended(&mut self, outcome: Result<String, String>) -> Vec<Update> {
         self.tools.clear();
-        vec![Update::Ended(outcome)]
+        let subagents = std::mem::take(&mut self.subagents).into_iter();
+        let mut updates: Vec<_> = subagents
+            .filter(|_| outcome.is_ok())
+            .map(|id| Update::ToolEnded {
+                id: id.to_string(),
+                output: String::new(),
+                failed: false,
+            })
+            .collect();
+        updates.push(Update::Ended(outcome));
+        updates
     }
 
     fn release(&self, message: Option<Message>) -> Option<Update> {
@@ -290,12 +302,19 @@ impl Client {
         }
         if new && self.tools.insert(id.clone()) {
             let name = fields.name.or(fields.title.clone()).unwrap_or_else(|| "?".into());
+            if name == SUBAGENT {
+                self.subagents.push(id.clone());
+            }
             let input = fields.raw_input.unwrap_or_else(|| fields.title.into());
             updates.push(Update::Tool { id: id.to_string(), name, input });
         }
         let failed = fields.status == Some(ToolCallStatus::Failed);
         let ended = failed || fields.status == Some(ToolCallStatus::Completed);
         if ended && self.tools.remove(&id) {
+            if !failed && self.subagents.contains(&id) {
+                return updates;
+            }
+            self.subagents.retain(|subagent| *subagent != id);
             let raw = fields.raw_output.unwrap_or_default();
             let output = match fields.content.unwrap_or_default().into_iter().next() {
                 Some(ToolCallContent::Content(Content {
@@ -522,6 +541,20 @@ mod tests {
         assert_eq!(update(&mut client, progress("pausado")), []);
         let ended = Update::ToolEnded { id: "t".into(), output: "fin".into(), failed: true };
         assert_eq!(update(&mut client, progress("failed")), [ended]);
+    }
+
+    #[test]
+    fn a_subagent_that_does_not_start_fails_at_once() {
+        let mut client = talking();
+        let call = |kind: &str, id: &str, status: &str| json!({ "sessionUpdate": kind, "toolCallId": id, "name": SUBAGENT, "status": status });
+        for (id, status) in [("a", "failed"), ("b", "completed")] {
+            update(&mut client, call("tool_call", id, "in_progress"));
+            let ended = update(&mut client, call("tool_call_update", id, status));
+            assert_eq!(ended.len(), usize::from(status == "failed"));
+        }
+        let (updates, _) = reply(&mut client, json!({ "stopReason": "cancelled" }));
+        assert_eq!(updates, [Update::Ended(Err("cancelled".into()))]);
+        assert!(client.subagents.is_empty());
     }
 
     #[test]
