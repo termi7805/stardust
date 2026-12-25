@@ -344,7 +344,7 @@ impl State {
                 let mut conversation = Conversation::default();
                 for update in [
                     Update::TurnStarted { text: talk.title, at: talk.created_at },
-                    Update::Text { text: "Hecho: el token dura ahora 10 minutos.".into() },
+                    Update::Text { text: ANSWER.into() },
                     Update::TurnEnded {
                         status: SessionStatus::Done,
                         cost_usd: 0.42,
@@ -776,6 +776,11 @@ fn big_diff() -> String {
     }
     diff
 }
+
+const ANSWER: &str = "Hecho: el token dura ahora 10 minutos.\n\n\
+Mira [app.ts](src/app.ts:2), la carpeta [src](src/) y [no existe](src/nada.ts).\n\
+- Fuera: [passwd](file:///etc/passwd)\n\
+- Web: [la guía](https://example.com/guia)";
 
 const DIFF: &str = "diff --git a/src/auth/deviceFlow.ts b/src/auth/deviceFlow.ts\n\
 index 1b2c3d4..5e6f7a8 100644\n\

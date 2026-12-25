@@ -290,7 +290,7 @@ The agents work with it: if you do not want them to have access to your account,
 
     files {
         outside(path) = "It is outside the project: {path}";
-        missing = "It no longer exists.";
+        missing = "It does not exist.";
         denied = "You do not have permission to open it.";
         special = "It is not a regular file, so it cannot be opened.";
         binary = "It is a binary file.";

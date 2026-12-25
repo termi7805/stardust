@@ -9,8 +9,8 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::inline::SLOT;
-use crate::theme::*;
+use super::inline::{Goal, SLOT};
+use crate::{files::Root, theme::*};
 
 const ICON: Pixels = px(14.);
 const PULL_EVERY: Duration = Duration::from_millis(30);
@@ -61,6 +61,13 @@ impl Selection {
     pub fn range(&self) -> Option<Range<Place>> {
         let (anchor, head) = self.ends?;
         (anchor != head).then(|| anchor.min(head)..anchor.max(head))
+    }
+
+    fn clicked(&self, entry: u64, block: usize) -> bool {
+        let here = |(anchor, head): (Place, Place)| {
+            anchor == head && (head.entry, head.block) == (entry, block)
+        };
+        self.ends.is_some_and(here)
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -207,6 +214,7 @@ impl Pieces {
             styled: StyledText::new(text.clone()).with_highlights(styles),
             text,
             icons: vec![],
+            links: vec![],
         }
     }
 }
@@ -218,6 +226,7 @@ pub struct Selectable {
     text: SharedString,
     styled: StyledText,
     icons: Vec<(usize, &'static str)>,
+    links: Vec<(Range<usize>, Goal, Root)>,
 }
 
 impl Selectable {
@@ -225,11 +234,16 @@ impl Selectable {
         self.icons = icons;
         self
     }
+
+    pub fn links(mut self, links: Vec<(Range<usize>, Goal)>, root: &Root) -> Self {
+        self.links = links.into_iter().map(|(at, goal)| (at, goal, root.clone())).collect();
+        self
+    }
 }
 
 impl Element for Selectable {
     type RequestLayoutState = ();
-    type PrepaintState = Hitbox;
+    type PrepaintState = (Hitbox, Vec<(Hitbox, usize)>);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -257,9 +271,16 @@ impl Element for Selectable {
         state: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Hitbox {
+    ) -> Self::PrepaintState {
         self.styled.prepaint(id, inspector, bounds, state, window, cx);
-        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+        let whole = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let mut links = vec![];
+        for (ix, (range, ..)) in self.links.iter().enumerate() {
+            for quad in quads(self.styled.layout(), range) {
+                links.push((window.insert_hitbox(quad, HitboxBehavior::Normal), ix));
+            }
+        }
+        (whole, links)
     }
 
     fn paint(
@@ -268,11 +289,23 @@ impl Element for Selectable {
         inspector: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut (),
-        hitbox: &mut Hitbox,
+        (hitbox, links): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        for (hitbox, ix) in links.drain(..) {
+            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+            let (_, goal, root) = self.links[ix].clone();
+            let (selection, entry, block) = (self.selection.clone(), self.entry, self.block);
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                let left = phase == DispatchPhase::Bubble && ev.button == MouseButton::Left;
+                if left && hitbox.is_hovered(window) && selection.read(cx).clicked(entry, block) {
+                    selection.update(cx, |s, cx| s.clear(cx));
+                    goal.open(&root, window, cx);
+                }
+            });
+        }
         let layout = self.styled.layout().clone();
         let range = self.selection.read(cx).range();
         match range.and_then(|range| part(&range, self.entry, self.block, &self.text)) {

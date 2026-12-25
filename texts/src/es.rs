@@ -290,7 +290,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
 
     files {
         outside(path) = "Está fuera del proyecto: {path}";
-        missing = "Ya no existe.";
+        missing = "No existe.";
         denied = "No tienes permiso para abrirlo.";
         special = "No es un fichero normal, así que no se puede abrir.";
         binary = "Es un fichero binario.";
