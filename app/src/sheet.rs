@@ -568,8 +568,8 @@ mod tests {
         &sheet.page.as_ref().unwrap().0.text
     }
 
-    fn at(sheet: &mut Sheet, range: Range<usize>) {
-        (sheet.anchor, sheet.head) = (range.start, range.end);
+    fn at(sheet: &mut Sheet, anchor: usize, head: usize) {
+        (sheet.anchor, sheet.head) = (anchor, head);
     }
 
     fn write(sheet: &mut Sheet, text: &str) {
@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn what_is_written_replaces_the_selection_and_can_be_undone() {
         let mut sheet = sheet("uno dos\n");
-        at(&mut sheet, 7..4);
+        at(&mut sheet, 7, 4);
         write(&mut sheet, "ñ😀");
         assert_eq!((shown(&sheet), sheet.selected(), sheet.dirty()), ("uno ñ😀\n", 10..10, true));
         assert_eq!(sheet.turn(true), Some((4..10, 3)));
@@ -594,21 +594,21 @@ mod tests {
     fn deleting_takes_whole_letters_and_the_selection_first() {
         let mut sheet = sheet(&format!("a{FACE}e\u{301}"));
         let end = shown(&sheet).len();
-        at(&mut sheet, end..end);
+        at(&mut sheet, end, end);
         assert_eq!(sheet.erasing(Page::before), Some(end - 3..end));
-        at(&mut sheet, 1..1);
+        at(&mut sheet, 1, 1);
         assert_eq!(sheet.erasing(Page::after), Some(1..1 + FACE.len()));
-        at(&mut sheet, end..0);
+        at(&mut sheet, end, 0);
         assert_eq!(sheet.erasing(Page::after), Some(0..end));
         assert_eq!(sheet.copied().as_deref(), Some(shown(&sheet)));
-        at(&mut sheet, 1..1);
+        at(&mut sheet, 1, 1);
         assert_eq!(sheet.copied(), None);
     }
 
     #[test]
     fn new_lines_follow_the_file() {
         let mut sheet = sheet("a\r\n  b\r\n");
-        at(&mut sheet, 6..6);
+        at(&mut sheet, 6, 6);
         assert_eq!(sheet.newline().as_deref(), Some("\r\n  "));
         assert_eq!(sheet.pasted("x\ny\r\nz").as_deref(), Some("x\r\ny\r\nz"));
     }
@@ -638,7 +638,7 @@ mod tests {
     #[test]
     fn moving_keeps_the_column_and_leaves_the_selection_by_its_side() {
         let mut sheet = sheet(&format!("abcdef\n{FACE}\n\nabcdef"));
-        at(&mut sheet, 4..4);
+        at(&mut sheet, 4, 4);
         let mut go = |motion, extend| {
             sheet.travel(motion, extend, 2);
             (sheet.anchor, sheet.head)
@@ -688,7 +688,7 @@ mod tests {
     #[test]
     fn the_keyboard_of_the_system_counts_in_utf16() {
         let mut sheet = sheet("nada\nañ😀b\nfin");
-        at(&mut sheet, 8..8);
+        at(&mut sheet, 8, 8);
         assert_eq!(sheet.passage().unwrap().1, 5..13);
         assert_eq!(sheet.utf16(&(6..13)), 1..5);
         assert_eq!(sheet.utf8(&(1..5)), 6..13);
@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn a_letter_being_composed_is_replaced_until_it_is_done() {
         let mut sheet = sheet("a😀");
-        at(&mut sheet, 5..5);
+        at(&mut sheet, 5, 5);
         assert_eq!(sheet.compose(5..5, "ka😀", Some(2..4)), Some(6));
         assert_eq!((sheet.marked.clone(), sheet.selected()), (Some(5..11), 7..11));
         let range = sheet.written(None);
@@ -722,7 +722,7 @@ mod tests {
     #[test]
     fn a_new_text_forgets_the_letter_being_composed() {
         let mut sheet = sheet("hola");
-        at(&mut sheet, 4..4);
+        at(&mut sheet, 4, 4);
         sheet.compose(4..4, "´", None);
         let saving = sheet.save(false).unwrap();
         sheet.saved(&saving, Err(Refusal::Changed));
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn a_clean_text_follows_the_file_and_keeps_its_place() {
         let mut sheet = sheet("a\nb\nfn uno\n");
-        at(&mut sheet, 7..10);
+        at(&mut sheet, 7, 10);
         assert_eq!(hear(&mut sheet, "a\nb\nfn uno\n"), News::default());
         let news = hear(&mut sheet, "😀\na\nb\nfn uno\n");
         assert_eq!(news, News { replaced: true, ..News::default() });
