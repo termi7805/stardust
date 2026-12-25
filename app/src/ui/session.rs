@@ -1,9 +1,9 @@
-use std::{cell::RefCell, ops::Range};
+use std::{borrow::Cow, cell::RefCell, ops::Range};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, FontWeight,
-    HighlightStyle, ListAlignment, ListState, Stateful, StyledText, Window, actions, deferred, div,
-    font, list, prelude::*, px, uniform_list,
+    HighlightStyle, ListAlignment, ListState, Stateful, Window, actions, deferred, div, font, list,
+    prelude::*, px, uniform_list,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Entry, Notice, Session, SessionId, SessionStatus, Turn, Worktree,
@@ -13,7 +13,8 @@ use stardust_texts::t;
 
 use super::{
     NewSession, accounts, act,
-    input::{Hint, TextInput},
+    input::{Copy, Hint, TextInput},
+    select::{Piece, Pieces, Selection, copied, surface},
     shell::center_width,
     watch,
     widgets::*,
@@ -34,6 +35,7 @@ pub const TEXT_W: f32 = 760.;
 pub struct SessionView {
     model: Entity<Model>,
     list: ListState,
+    selection: Entity<Selection>,
     input: Entity<TextInput>,
     shown: Option<(SessionId, u64, usize)>,
     drafts: Vec<(SessionId, String)>,
@@ -59,7 +61,10 @@ impl SessionView {
         .detach();
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
-        Self { model, list, input, shown: None, drafts: vec![], menu: false, asking: None }
+        let selection = cx.new(|cx| Selection::new(list.clone(), cx));
+        cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        let (shown, drafts) = (None, vec![]);
+        Self { model, list, selection, input, shown, drafts, menu: false, asking: None }
     }
 
     fn sync(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<Self>) {
@@ -91,6 +96,7 @@ impl SessionView {
             let draft = draft.map(|ix| self.drafts.remove(ix).1).unwrap_or_default();
             self.input.update(cx, |input, cx| input.set_text(draft, cx));
             (self.menu, self.asking) = (false, None);
+            self.selection.update(cx, |selection, cx| selection.clear(cx));
             self.focus_input(window, cx);
         }
         let (unsent, arrived) = model.update(cx, |m, _| {
@@ -114,6 +120,24 @@ impl SessionView {
     fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    fn copy_selection(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let open = self.model.read(cx).open.as_ref();
+        let conversation = open.and_then(|open| open.conversation.as_ref());
+        let range = self.selection.read(cx).range();
+        let (Some(conversation), Some(range)) = (conversation, range) else {
+            return cx.propagate();
+        };
+        let entries = (conversation.forgotten..)
+            .zip(&conversation.entries)
+            .skip_while(|(ix, _)| *ix < range.start.entry)
+            .take_while(|(ix, _)| *ix <= range.end.entry)
+            .map(|(ix, entry)| (ix, pieces(entry)));
+        let text = copied(&range, entries);
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
@@ -587,7 +611,22 @@ pub fn composer(
         })
 }
 
-fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
+fn pieces(entry: &Entry) -> Vec<Piece> {
+    match entry {
+        Entry::Person { text } => {
+            vec![Piece { lead: String::new(), text: text.clone(), gap: false }]
+        }
+        Entry::Agent { text } => blocks(text).into_iter().map(Block::piece).collect(),
+        Entry::Step { .. } | Entry::Note { .. } | Entry::Problem { .. } => vec![],
+    }
+}
+
+fn entry(
+    entry: &Entry,
+    follows_step: bool,
+    precedes_step: bool,
+    pieces: &mut Pieces,
+) -> AnyElement {
     let body = div().w_full().max_w(px(TEXT_W)).flex().flex_col().gap_2();
     let body = match entry {
         Entry::Person { text } => body.items_end().child(
@@ -597,9 +636,9 @@ fn entry(entry: &Entry, follows_step: bool, precedes_step: bool) -> AnyElement {
                 .py_2p5()
                 .rounded(px(RADIUS_MATRIX_CARD))
                 .bg(COLOR_SURFACE_ELEVATED)
-                .child(text.clone()),
+                .child(pieces.add(text.clone(), vec![])),
         ),
-        Entry::Agent { text } => body.children(markdown(text)),
+        Entry::Agent { text } => body.children(markdown(text, pieces)),
         Entry::Step { tool, detail, failed, .. } => {
             let (name, color) = match failed {
                 None => (tool_icon(tool), COLOR_ACCENT_CERENKOV),
@@ -730,52 +769,99 @@ fn diff_row(diff: &RefCell<DiffText>, ix: usize) -> Div {
         .child(line.text.to_owned())
 }
 
-fn markdown(text: &str) -> Vec<Div> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Title,
+    Item(usize),
+    Text,
+    Code,
+}
+
+struct Block<'a> {
+    kind: Kind,
+    text: Cow<'a, str>,
+    gap: bool,
+}
+
+impl Block<'_> {
+    fn piece(self) -> Piece {
+        let lead = match self.kind {
+            Kind::Item(depth) => format!("{}- ", " ".repeat(depth)),
+            Kind::Title | Kind::Text | Kind::Code => String::new(),
+        };
+        let text = match self.kind {
+            Kind::Code => self.text.into_owned(),
+            Kind::Title | Kind::Item(_) | Kind::Text => inline(&self.text).0,
+        };
+        Piece { lead, text, gap: self.gap }
+    }
+}
+
+fn blocks(text: &str) -> Vec<Block<'_>> {
     let mut blocks = vec![];
-    let mut code: Option<String> = None;
-    let fence = |code: String| {
-        boxed()
-            .px_4()
-            .rounded(px(RADIUS_NODE_CARD))
-            .font_family(mono())
-            .text_size(TEXT)
-            .line_height(LINE)
-            .child(code.trim_end().to_owned())
+    let mut code: Option<(String, bool)> = None;
+    let mut gap = false;
+    let fence = |(code, gap): (String, bool)| {
+        let text = code.trim_end().to_owned().into();
+        Block { kind: Kind::Code, text, gap }
     };
     for line in text.trim().lines() {
-        if line.trim_start().starts_with("```") {
+        let start = line.trim_start();
+        if start.starts_with("```") {
             match code.take() {
                 Some(done) => blocks.push(fence(done)),
-                None => code = Some(String::new()),
+                None => code = Some((String::new(), std::mem::take(&mut gap))),
             }
-        } else if let Some(code) = &mut code {
+        } else if let Some((code, _)) = &mut code {
             code.push_str(line);
             code.push('\n');
-        } else if let Some(title) = line.trim_start_matches('#').strip_prefix(' ')
-            && line.starts_with('#')
-        {
-            let title = div()
-                .pt_1()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(16.))
-                .child(inline(title));
-            blocks.push(title);
-        } else if let Some(item) =
-            line.trim_start().strip_prefix("- ").or(line.trim_start().strip_prefix("* "))
-        {
-            let depth = (line.len() - line.trim_start().len()) as f32;
-            let bullet = div().flex_none().text_color(COLOR_SYNTAX_COMMENT).child("•");
-            let item = div().flex_1().min_w_0().child(inline(item));
-            blocks.push(div().pl(px(4. + depth * 6.)).flex().gap_2().child(bullet).child(item));
-        } else if !line.trim().is_empty() {
-            blocks.push(div().child(inline(line)));
+        } else if start.is_empty() {
+            gap = true;
+        } else {
+            let title = line.trim_start_matches('#').strip_prefix(' ');
+            let title = title.filter(|_| line.starts_with('#'));
+            let item = start.strip_prefix("- ").or(start.strip_prefix("* "));
+            let (kind, text) = match (title, item) {
+                (Some(title), _) => (Kind::Title, title),
+                (None, Some(item)) => (Kind::Item(line.len() - start.len()), item),
+                (None, None) => (Kind::Text, line),
+            };
+            blocks.push(Block { kind, text: text.into(), gap: std::mem::take(&mut gap) });
         }
     }
     blocks.extend(code.map(fence));
     blocks
 }
 
-fn inline(line: &str) -> StyledText {
+fn markdown(text: &str, pieces: &mut Pieces) -> Vec<Div> {
+    let mut paint = |block: Block| {
+        if block.kind == Kind::Code {
+            return boxed()
+                .px_4()
+                .rounded(px(RADIUS_NODE_CARD))
+                .font_family(mono())
+                .text_size(TEXT)
+                .line_height(LINE)
+                .child(pieces.add(block.text.into_owned(), vec![]));
+        }
+        let (text, styles) = inline(&block.text);
+        let text = pieces.add(text, styles);
+        match block.kind {
+            Kind::Title => {
+                div().pt_1().font_weight(FontWeight::SEMIBOLD).text_size(px(16.)).child(text)
+            }
+            Kind::Item(depth) => {
+                let bullet = div().flex_none().text_color(COLOR_SYNTAX_COMMENT).child("•");
+                let item = div().flex_1().min_w_0().child(text);
+                div().pl(px(4. + depth as f32 * 6.)).flex().gap_2().child(bullet).child(item)
+            }
+            Kind::Text | Kind::Code => div().child(text),
+        }
+    };
+    blocks(text).into_iter().map(&mut paint).collect()
+}
+
+fn inline(line: &str) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
     let mut out = String::new();
     let mut styles: Vec<(Range<usize>, HighlightStyle)> = vec![];
     let mut rest = line;
@@ -804,7 +890,7 @@ fn inline(line: &str) -> StyledText {
         rest = &after[end + mark.len()..];
     }
     out.push_str(rest);
-    StyledText::new(out).with_highlights(styles)
+    (out, styles)
 }
 
 impl Render for SessionView {
@@ -818,6 +904,7 @@ impl Render for SessionView {
         let worktree = model.worktree(session.worktree).cloned();
         let diff = open.diff.clone();
         let talk = self.model.clone();
+        let selection = self.selection.clone();
         let rows = list(self.list.clone(), move |ix, _: &mut Window, cx: &mut App| {
             let conversation = talk.read(cx).open.as_ref().and_then(|o| o.conversation.as_ref());
             let entries = conversation.map(|c| &c.entries);
@@ -828,19 +915,24 @@ impl Render for SessionView {
                     let is_step = step(Some(ix));
                     let (before, after) = (step(ix.checked_sub(1)), step(Some(ix + 1)));
                     let end = conversation.and_then(|c| c.turn_ending_at(ix)).and_then(turn_end);
-                    let shown = entry(shown, is_step && before, is_step && after);
+                    let place = conversation.map_or(0, |c| c.forgotten) + ix as u64;
+                    let mut pieces = Pieces::new(selection.clone(), place);
+                    let shown = entry(shown, is_step && before, is_step && after, &mut pieces);
                     div().w_full().child(shown).children(end).into_any_element()
                 }
                 None => div().into_any_element(),
             }
         });
+        let rows = surface(&self.selection, rows.size_full(), cx);
         let conversation = div()
+            .key_context("Talk")
+            .on_action(cx.listener(Self::copy_selection))
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().child(rows.size_full()))
+            .child(rows.flex_1().min_h_0())
             .child(self.composer(&session, cx));
         div()
             .size_full()
@@ -865,5 +957,27 @@ impl Render for SessionView {
                 window,
                 cx,
             )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_splits_into_the_blocks_it_shows() {
+        let text =
+            "# Hecho\n\nEl **token** dura `10`\n  - uno\n```rust\nfn a() {}\n\n  b\n```\nfin";
+        let shown: Vec<_> = blocks(text).into_iter().map(|b| (b.kind, b.piece())).collect();
+        let shown: Vec<_> =
+            shown.iter().map(|(k, p)| (*k, p.lead.as_str(), p.text.as_str(), p.gap)).collect();
+        let expected = [
+            (Kind::Title, "", "Hecho", false),
+            (Kind::Text, "", "El token dura 10", true),
+            (Kind::Item(2), "  - ", "uno", false),
+            (Kind::Code, "", "fn a() {}\n\n  b", false),
+            (Kind::Text, "", "fin", false),
+        ];
+        assert_eq!(shown, expected);
     }
 }

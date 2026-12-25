@@ -9,6 +9,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::select::line_quads;
 use crate::theme::*;
 
 actions!(
@@ -203,10 +204,11 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selection.is_empty() {
-            let text = self.content[self.selection.clone()].to_string();
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if self.selection.is_empty() {
+            return cx.propagate();
         }
+        let text = self.content[self.selection.clone()].to_string();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
@@ -435,32 +437,10 @@ impl Layout {
     }
 
     fn selection(&self, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
-        let mut quads = vec![];
-        for (start, top, line) in &self.lines {
-            let mut ends: Vec<usize> = line
-                .wrap_boundaries()
-                .iter()
-                .map(|b| line.runs()[b.run_ix].glyphs[b.glyph_ix].index)
-                .collect();
-            ends.push(line.len());
-            let mut row_start = 0;
-            for (row, end) in ends.into_iter().enumerate() {
-                let from = range.start.max(start + row_start);
-                let to = range.end.min(start + end);
-                if from < to || (range.start <= start + end && range.end > start + end) {
-                    let x = |i: usize| {
-                        line.unwrapped_layout.x_for_index(i - start)
-                            - line.unwrapped_layout.x_for_index(row_start)
-                    };
-                    let (left, right) = (x(from.min(start + end)), x(to));
-                    let width = (right - left).max(px(4.));
-                    let origin = point(left, *top + LINE_H * row as f32);
-                    quads.push(Bounds::new(origin, size(width, LINE_H)));
-                }
-                row_start = end;
-            }
-        }
-        quads
+        let quads = |(start, top, line): &(usize, Pixels, WrappedLine)| {
+            line_quads(line, *start, range, point(px(0.), *top), LINE_H)
+        };
+        self.lines.iter().flat_map(quads).collect()
     }
 }
 
