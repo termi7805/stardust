@@ -8,6 +8,7 @@ mod discard;
 mod dock;
 mod effort;
 mod folder_picker;
+mod galaxy;
 mod home;
 mod input;
 mod job;

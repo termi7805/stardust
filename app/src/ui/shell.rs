@@ -80,7 +80,7 @@ impl Root {
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
             status: cx.new(|cx| StatusBar::new(model.clone(), cx)),
             sidebar: cx.new(|cx| Sidebar::new(model.clone(), cx)),
-            welcome: cx.new(|_| Welcome),
+            welcome: cx.new(|cx| Welcome::new(window, cx)),
             home: cx.new(|cx| Home::new(model.clone(), cx)),
             work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
             job: cx.new(|cx| JobView::new(model.clone(), answers, cx)),

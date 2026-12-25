@@ -1,12 +1,22 @@
-use gpui::{Action, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, relative};
+use gpui::{
+    Action, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px, relative,
+};
 use stardust_texts::t;
 
-use super::{NewSession, OpenPalette, ShowHome, ShowWork, titlebar, widgets::*};
+use super::{NewSession, OpenPalette, ShowHome, ShowWork, galaxy::Galaxy, titlebar, widgets::*};
 use crate::theme::*;
 
 const STARS: u32 = 70;
 
-pub struct Welcome;
+pub struct Welcome {
+    galaxy: Entity<Galaxy>,
+}
+
+impl Welcome {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { galaxy: cx.new(|cx| Galaxy::new(window, cx)) }
+    }
+}
 
 pub fn sky() -> impl Iterator<Item = Div> {
     let mut seed = 540_u32;
@@ -66,6 +76,7 @@ impl Render for Welcome {
             .items_center()
             .justify_center()
             .children(sky())
+            .child(self.galaxy.clone())
             .child(
                 titlebar::bar(window, cx)
                     .absolute()
