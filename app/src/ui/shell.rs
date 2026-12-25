@@ -8,7 +8,7 @@ use stardust_texts::t;
 
 use super::{
     Dismiss, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, OpenSignIn, ShowFiles,
-    ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleEvents, act,
+    ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, act,
     answer::Answers,
     dock::Dock,
     file_view::{FileView, OpenFile, folder},
@@ -339,6 +339,9 @@ impl Render for Root {
                 this.files.update(cx, |files, cx| files.enter(window, cx))
             }))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
+            .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| {
+                this.session.update(cx, |session, cx| session.toggle_changes(cx))
+            }))
             .on_action(cx.listener(|this, _: &ToggleEvents, _, cx| {
                 this.dock.update(cx, |dock, cx| dock.toggle(cx))
             }))

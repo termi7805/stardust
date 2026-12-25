@@ -113,8 +113,11 @@ fn worktrees() -> Vec<Worktree> {
         repo: project.repo,
         base_branch: "main".into(),
         base: "a".repeat(40),
-        tip: "a".repeat(40),
-        diff: DiffStat::default(),
+        tip: "b".repeat(40),
+        diff: match project.id.0 {
+            1 => DiffStat::default(),
+            _ => DiffStat { files: 3, added: 24, removed: 6 },
+        },
         status: WorktreeStatus::Free,
         working: Default::default(),
         job: None,
@@ -427,6 +430,10 @@ impl State {
                 let text = if node.as_str() == "firma" { big_diff() } else { DIFF.into() };
                 return Ok(Reply::Diff { commit, text, truncated: self.truncated });
             }
+            Command::ReadWorktreeDiff { .. } => {
+                let commit = "b".repeat(40);
+                return Ok(Reply::Diff { commit, text: DIFF.into(), truncated: false });
+            }
             Command::Branches { .. } => {
                 let branch = |name: &str| Branch { name: name.into(), worktree: None };
                 let branches = ["main", "pagos-v2", "arreglar-token"].map(branch).into();
@@ -446,7 +453,6 @@ impl State {
             | Command::OpenSession { .. }
             | Command::Say { .. }
             | Command::Interrupt { .. }
-            | Command::ReadWorktreeDiff { .. }
             | Command::Deliver { .. }
             | Command::ArchiveSession { .. }
             | Command::DeleteSession { .. }

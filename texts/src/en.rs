@@ -390,6 +390,7 @@ The agents work with it: if you do not want them to have access to your account,
         home = "Go to Home";
         work = "Go to Pending";
         events = "Show or hide events";
+        changes = "Show or hide changes";
         graph = "View the job graph";
         files = "Back to the open files";
         open_file(path) = "Open the file {path}";
@@ -535,6 +536,8 @@ The agents work with it: if you do not want them to have access to your account,
 
     changes {
         title = "Changes";
+        hide = "Hide the changes";
+        show = "Show the changes";
         too_many = "There are too many to show in full, so they cannot be delivered from here.";
         choose_phase = "Choose a phase to see its changes.";
         delivered = "Everything that was delivered";

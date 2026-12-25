@@ -9,7 +9,7 @@ use stardust_texts::t;
 
 use super::{
     Confirm, NewProject, NewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome,
-    ShowSettings, ShowWork, ToggleEvents, act,
+    ShowSettings, ShowWork, ToggleChanges, ToggleEvents, act,
     file_view::OpenFile,
     input::{Changed, TextInput},
     phases::phase_name,
@@ -139,6 +139,9 @@ fn items(model: &Model) -> Vec<Item> {
     ];
     if model.active.is_some() {
         items.push(action("graph", t!(palette.graph), "Ctrl G", Box::new(ShowGraph)));
+    }
+    if !model.viewing && model.open_one().is_some_and(|(_, open)| open.diff.is_some()) {
+        items.push(action("panel", t!(palette.changes), "Ctrl D", Box::new(ToggleChanges)));
     }
     if model.files > 0 {
         items.push(action("file", t!(palette.files), "Ctrl E", Box::new(ShowFiles)));

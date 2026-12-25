@@ -58,6 +58,7 @@ impl AssetSource for Assets {
             "wait" => include_bytes!("../icons/wait.svg"),
             "link" => include_bytes!("../icons/link.svg"),
             "copy" => include_bytes!("../icons/copy.svg"),
+            "panel" => include_bytes!("../icons/panel.svg"),
             "gate" => include_bytes!("../icons/gate.svg"),
             "logo-claude" => include_bytes!("../icons/logo-claude.svg"),
             "logo-codex" => include_bytes!("../icons/logo-codex.svg"),
