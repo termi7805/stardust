@@ -548,7 +548,9 @@ impl SessionView {
         };
         let composer = composer(self.input.clone(), None, action)
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)));
-        commands::attach(&self.commands, session.engine.backend, composer, window, cx)
+        let worktree = self.model.read(cx).worktree(session.worktree);
+        let repo = worktree.map(|w| w.repo.clone()).unwrap_or_default();
+        commands::attach(&self.commands, (session.engine.backend, &repo), composer, window, cx)
     }
 }
 

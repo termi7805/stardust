@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use stardust_core::{Engine, Failure};
 
-use super::{MAX_ERROR, Place, Provider, SessionEvent};
+use super::{MAX_ERROR, Place, Provider, SessionEvent, offered};
 use crate::{
     engines::{self, Launch},
     sandbox::Tools,
@@ -15,6 +15,26 @@ pub const READY: bool = true;
 
 const SETTINGS: &str = r#"--settings={"cleanupPeriodDays":36500}"#;
 const SPENT: &str = "stardust-gastado";
+
+const HIDDEN: &[&str] = &[
+    "/clear",
+    "/model",
+    "/effort",
+    "/fast",
+    "/rename",
+    "/config",
+    "/autocompact",
+    "/output-style",
+    "/auto-mode-setup",
+    "/mcp",
+    "/agents",
+    "/color",
+    "/focus",
+    "/heapdump",
+    "/reload-plugins",
+    "/__remote-workflow",
+    "/workflow-launch-exec",
+];
 
 const LOST: &[&str] = &[
     "No conversation found with session ID",
@@ -106,6 +126,10 @@ impl Provider for Claude {
         true
     }
 
+    fn hidden(&self) -> &'static [&'static str] {
+        HIDDEN
+    }
+
     fn max_kept_mb(&self) -> u64 {
         64
     }
@@ -115,15 +139,31 @@ fn usd(value: &Value) -> f64 {
     value.as_f64().filter(|c| c.is_finite()).unwrap_or(0.).max(0.)
 }
 
+fn local(text: &str) -> Option<SessionEvent> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| SessionEvent::Text(format!("\n\n{}", text::reveal(text))))
+}
+
+fn printed(content: &Value) -> Option<&str> {
+    let text = content.as_str()?.strip_prefix("<local-command-stdout>")?;
+    text.strip_suffix("</local-command-stdout>")
+}
+
 fn parse(event: &Value) -> Vec<SessionEvent> {
     let string = |v: &Value, max| text::one_line(v.as_str().unwrap_or_default(), max);
     let blocks = || event["message"]["content"].as_array().into_iter().flatten();
     match event["type"].as_str() {
         Some("system") if event["subtype"] == "init" => {
-            vec![
+            let commands = event["slash_commands"].as_array().map(|all| {
+                let names = all.iter().filter_map(Value::as_str);
+                SessionEvent::Commands(offered('/', names.map(|name| (name, None))))
+            });
+            let mut events = vec![
                 SessionEvent::Started { id: string(&event["session_id"], 100) },
                 SessionEvent::Model(string(&event["model"], 100)),
-            ]
+            ];
+            events.extend(commands);
+            events
         }
         Some("stream_event") => match event["event"]["delta"]["text"].as_str() {
             Some(text) => vec![SessionEvent::Text(text::reveal(text))],
@@ -132,6 +172,13 @@ fn parse(event: &Value) -> Vec<SessionEvent> {
             }
             None => vec![],
         },
+        Some("assistant")
+            if event["message"]["model"] == "<synthetic>"
+                && event["error"].is_null()
+                && event["parent_tool_use_id"].is_null() =>
+        {
+            blocks().filter_map(|b| local(b["text"].as_str()?)).collect()
+        }
         Some("assistant") => blocks()
             .filter(|b| b["type"] == "tool_use")
             .map(|b| SessionEvent::Step {
@@ -146,6 +193,7 @@ fn parse(event: &Value) -> Vec<SessionEvent> {
                 id: string(&b["tool_use_id"], 100),
                 failed: b["is_error"] == true,
             })
+            .chain(printed(&event["message"]["content"]).and_then(local))
             .collect(),
         Some("result") => {
             let failed = event["is_error"] == true || event["subtype"] != "success";
@@ -241,6 +289,50 @@ mod tests {
                 SessionEvent::Text("tool_result:\"hecho\"".into()),
             ]
         );
+    }
+
+    #[test]
+    fn local_answers_are_shown_once_and_model_answers_are_not_repeated() {
+        let recording = include_str!("../../tests/fixtures/sessions/claude/commands.jsonl");
+        let mut turns = vec![String::new()];
+        for event in replay(&mut Claude::default(), recording) {
+            match event {
+                SessionEvent::Text(text) => *turns.last_mut().unwrap() += &text,
+                SessionEvent::TurnEnded { error, .. } => {
+                    turns.last_mut().unwrap().extend(error.map(|e| format!("[{}]", e.raw())));
+                    turns.push(String::new());
+                }
+                _ => {}
+            }
+        }
+        let expected = [
+            "\n\n## Context Usage\n\n**Tokens:** 2.3k / 400k (1%)",
+            "\n\nGoal set: terminar\n\nrespuesta-modelo-2",
+            "\n\nCompacted",
+            "[API Error: 400 simulado]",
+            "",
+        ];
+        assert_eq!(turns, expected);
+    }
+
+    #[test]
+    fn a_subagent_does_not_speak_in_the_conversation() {
+        let said = |parent: Value| {
+            json!({"type": "assistant", "parent_tool_use_id": parent,
+                "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "x"}]}})
+        };
+        assert_eq!(parse(&said(json!("t1"))), []);
+        assert_eq!(parse(&said(Value::Null)), [SessionEvent::Text("\n\nx".into())]);
+    }
+
+    #[test]
+    fn its_commands_are_offered() {
+        let recording = include_str!("../../tests/fixtures/sessions/claude/commands.jsonl");
+        let events = replay(&mut Claude::default(), recording);
+        let SessionEvent::Commands(all) = &events[2] else { panic!("{events:?}") };
+        let has = |name: &str| all.iter().any(|c| c.name == name);
+        assert!(["/mio", "/pinta", "/compact", "/context", "/init"].into_iter().all(has));
+        assert!(HIDDEN.iter().all(|name| has(name)));
     }
 
     #[test]
