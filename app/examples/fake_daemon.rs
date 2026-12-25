@@ -12,8 +12,8 @@ use stardust_core::{
     Attachment, Backend, Billing, Conversation, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine,
     Engines, Entry, Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, NodeId, NodeKind,
     NodeSpec, NodeStatus, Notice, Problem, Project, ProjectId, Role, Session, SessionId,
-    SessionStatus, StepStatus, Subagent, ToolKind, ToolStep, Update, Usage, UsageRead, UsageWindow,
-    Workflow, Worktree, WorktreeId, WorktreeStatus,
+    SessionStatus, Spent, Subagent, ToolCall, ToolEnd, ToolKind, ToolStep, Update, Usage,
+    UsageRead, UsageWindow, Workflow, Worktree, WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
@@ -49,7 +49,7 @@ fn talks() -> Vec<Session> {
         status: if id == 1 { SessionStatus::Working } else { SessionStatus::Done },
         archived: false,
         model: Some(model.into()),
-        cost_usd: 0.42,
+        spent: Spent { tokens: Some(18_400), cost_usd: Some(0.42) },
         created_at: 1_798_000_000_000,
         subagents: if id == 1 { subagents() } else { vec![] },
     };
@@ -78,12 +78,17 @@ fn subagents() -> Vec<Subagent> {
 
 fn working_step(id: &str, kind: ToolKind, tool: &str, detail: &str) -> Update {
     let (id, tool, detail) = (id.into(), tool.into(), detail.into());
-    Update::Add { entry: Entry::Step { id, kind, tool, detail, failed: None } }
+    let call = ToolCall { kind, tool, detail, started_at: Some(now()), ended: None };
+    Update::Add { entry: Entry::Step(ToolStep { id, call }) }
+}
+
+fn tool_end(failed: bool) -> ToolEnd {
+    ToolEnd { at: Some(now()), failed }
 }
 
 fn inside(subagent: &str) -> Vec<Update> {
     let asked = "Revisa los tests de src/auth y dime cuáles fallan. No cambies nada.";
-    let ended = |id: &str, failed| Update::StepEnded { id: id.into(), failed };
+    let ended = |id: &str, failed| Update::StepEnded { id: id.into(), end: tool_end(failed) };
     let mut updates = vec![
         Update::TurnStarted { text: asked.into(), files: vec![], at: now() - 48_000 },
         Update::Text { text: "Miro primero qué pruebas hay en `src/auth`.".into() },
@@ -102,7 +107,7 @@ fn inside(subagent: &str) -> Vec<Update> {
         let status = SessionStatus::Done;
         updates.push(ended("nieta", false));
         updates.push(Update::Text { text: "Fallan **dos** pruebas de caducidad.".into() });
-        updates.push(Update::TurnEnded { status, cost_usd: 0., at: now() });
+        updates.push(Update::TurnEnded { status, cost_usd: None, at: now() });
     }
     updates
 }
@@ -258,13 +263,10 @@ fn live(state: &Mutex<State>) {
         }
         node.log_lines += 3;
         if i % 10 == 0 {
-            node.tokens += 420;
-            node.cost_usd += 0.004;
+            node.spent += Spent { tokens: Some(420), cost_usd: Some(0.004) };
             let detail = format!("docs/rfc-09.md · bloque {}", i / 10);
             for step in &mut node.steps {
-                if step.ended_at.is_none() {
-                    (step.status, step.ended_at) = (StepStatus::Ok, Some(now()));
-                }
+                step.call.end(tool_end(false));
             }
             node.steps.push(step("Edit", &detail, now(), None));
             state.event(RUNNING.0, "implementar", EventKind::Tool, &detail);
@@ -400,18 +402,14 @@ impl State {
                     });
                     for subagent in talk.subagents {
                         conversation.apply(Update::Text { text: ANSWER.repeat(4) });
-                        let (id, kind, tool) = (subagent.id, ToolKind::Subagent, "Agent".into());
-                        let entry =
-                            Entry::Step { id, kind, tool, detail: subagent.detail, failed: None };
-                        conversation.apply(Update::Add { entry });
+                        let kind = ToolKind::Subagent;
+                        let step = working_step(&subagent.id, kind, "Agent", &subagent.detail);
+                        conversation.apply(step);
                     }
                     for (id, failed) in [("bien", false), ("mal", true)] {
-                        let (id, kind, tool) = (id.to_owned(), ToolKind::Subagent, "Agent".into());
-                        let step = id.clone();
-                        let entry =
-                            Entry::Step { id, kind, tool, detail: "ls".into(), failed: None };
-                        conversation.apply(Update::Add { entry });
-                        conversation.apply(Update::StepEnded { id: step, failed });
+                        let step = id.to_owned();
+                        conversation.apply(working_step(id, ToolKind::Subagent, "Agent", "ls"));
+                        conversation.apply(Update::StepEnded { id: step, end: tool_end(failed) });
                     }
                     return Ok(Reply::Conversation { conversation });
                 }
@@ -419,11 +417,11 @@ impl State {
                     Update::TurnStarted { text: talk.title, files: samples(), at: talk.created_at },
                     Update::Text { text: ANSWER.into() },
                     working_step("suyo", ToolKind::Subagent, "Agent", "Ordenar las pruebas"),
-                    Update::StepEnded { id: "suyo".into(), failed: false },
+                    Update::StepEnded { id: "suyo".into(), end: tool_end(false) },
                     Update::Text { text: "Listo.".into() },
                     Update::TurnEnded {
                         status: SessionStatus::Done,
-                        cost_usd: 0.42,
+                        cost_usd: Some(0.42),
                         at: talk.created_at + 95_000,
                     },
                 ] {
@@ -575,7 +573,7 @@ impl State {
             "avanza" => {
                 let detail = format!("cargo test {}", now() % 1000);
                 for update in [
-                    Update::StepEnded { id: "prueba".into(), failed: false },
+                    Update::StepEnded { id: "prueba".into(), end: tool_end(false) },
                     Update::Text { text: "Sigue en verde. Voy con el resto.".into() },
                     working_step("prueba", ToolKind::Run, "Bash", &detail),
                 ] {
@@ -722,7 +720,7 @@ impl State {
         limiter.start(&id("implementar"), now() - 42_000).unwrap();
         let node = limiter.node_mut(&id("implementar")).unwrap();
         node.log_lines = 100_000;
-        (node.tokens, node.cost_usd) = (1_900, 0.02);
+        node.spent = Spent { tokens: Some(1_900), cost_usd: Some(0.02) };
         node.steps.push(step("Read", "src/http/limits.rs", now() - 40_000, Some(120)));
         node.steps.push(step("Grep", "token_bucket", now() - 38_000, Some(2_300)));
         node.steps.push(step("Edit", "docs/rfc-09.md\u{1b}[2J\u{8}", now() - 30_000, None));
@@ -820,10 +818,10 @@ fn pass(
     let node = id(node);
     let attempt = wf.start(&node, start).unwrap();
     let n = wf.node_mut(&node).unwrap();
-    (n.tokens, n.cost_usd, n.log_lines) = (tokens, tokens as f64 * 4e-6, 180);
+    n.log_lines = 180;
     let agent = matches!(n.spec.kind, NodeKind::Agent { .. });
-    if !agent {
-        (n.tokens, n.cost_usd) = (0, 0.);
+    if agent {
+        n.spent = Spent { tokens: Some(tokens), cost_usd: Some(tokens as f64 * 4e-6) };
     }
     n.steps.push(step("Read", "src/auth/session.ts", start + ms / 20, Some(ms / 8)));
     n.steps.push(step("Edit", "src/auth/deviceFlow.ts", start + ms / 4, Some(ms / 3)));
@@ -838,12 +836,13 @@ fn pass(
 fn step(tool: &str, detail: &str, started_at: u64, ms: Option<u64>) -> ToolStep {
     ToolStep {
         id: format!("{tool}-{started_at}"),
-        kind: ToolKind::Other,
-        tool: tool.into(),
-        detail: detail.into(),
-        status: if ms.is_some() { StepStatus::Ok } else { StepStatus::Running },
-        started_at,
-        ended_at: ms.map(|ms| started_at + ms),
+        call: ToolCall {
+            kind: ToolKind::Other,
+            tool: tool.into(),
+            detail: detail.into(),
+            started_at: Some(started_at),
+            ended: ms.map(|ms| ToolEnd { at: Some(started_at + ms), failed: false }),
+        },
     }
 }
 

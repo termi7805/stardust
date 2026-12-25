@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Attachment, Engine, Failure};
+use stardust_core::{Attachment, Engine, Failure, Spent};
 use stardust_system::files::peek;
 use stardust_texts::t;
 
@@ -50,6 +50,7 @@ pub struct Codex {
     open: HashSet<String>,
     agents: VecDeque<(String, String)>,
     known_ends: usize,
+    counted: RefCell<Option<u64>>,
     process: RefCell<String>,
     sessions: RefCell<PathBuf>,
     followed: Vec<Followed>,
@@ -87,6 +88,9 @@ impl Provider for Codex {
         launch.args.retain(|arg| arg != "--ephemeral");
         let stdin = launch.args.len() - 1;
         let images = place.files.iter().map(|file| format!("--image={}", file.path.display()));
+        if resume.is_none() {
+            self.counted.replace(Some(0));
+        }
         let resume = resume.into_iter().flat_map(|id| ["resume".into(), id.into()]);
         launch.args.splice(stdin..stdin, images.chain(resume));
         if place.files.iter().any(|file| file.path.as_os_str().as_encoded_bytes().contains(&b',')) {
@@ -163,7 +167,9 @@ impl Provider for Codex {
 impl Codex {
     fn translate(&mut self, event: &Value) -> Vec<SessionEvent> {
         let string = |v: &Value, max| text::one_line(v.as_str().unwrap_or_default(), max);
-        let ended = |error| vec![SessionEvent::TurnEnded { cost_usd: 0., error }];
+        let ended = |tokens, error| {
+            vec![SessionEvent::TurnEnded { spent: Spent { tokens, cost_usd: None }, error }]
+        };
         let item = &event["item"];
         match event["type"].as_str() {
             Some("thread.started") => {
@@ -195,11 +201,14 @@ impl Codex {
                 let blind = shown.filter(|(models, model)| is_blind(models, model));
                 let unseen = blind.map(|(_, model)| t!(daemon.images_unseen, model = model));
                 let unseen = unseen.map(|text| SessionEvent::Text(format!("\n\n{text}")));
-                unseen.into_iter().chain(ended(None)).collect()
+                let total = Some(engines::codex_tokens(&event["usage"])).filter(|total| *total > 0);
+                let before = std::mem::replace(self.counted.get_mut(), total);
+                let tokens = total.zip(before).map(|(total, before)| total.saturating_sub(before));
+                unseen.into_iter().chain(ended(tokens, None)).collect()
             }
             Some("turn.failed") => {
                 let reason = event["error"]["message"].as_str().unwrap_or("?");
-                ended(Some(Failure::other(text::truncate(text::clean(reason), MAX_ERROR))))
+                ended(None, Some(Failure::other(text::truncate(text::clean(reason), MAX_ERROR))))
             }
             _ => vec![],
         }
@@ -524,7 +533,7 @@ mod tests {
                 step("item_2", "Bash", "/bin/sh -lc 'ls /nada'"),
                 SessionEvent::StepEnded { id: "item_2".into(), failed: true },
                 SessionEvent::Text("\n\nrespuesta a cmd:ls_/nada".into()),
-                SessionEvent::TurnEnded { cost_usd: 0., error: None },
+                SessionEvent::TurnEnded { spent: Spent::default(), error: None },
             ]
         );
         let events =

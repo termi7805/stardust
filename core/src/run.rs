@@ -18,8 +18,7 @@ pub use step::{
     Ask, Attempt, Changes, End, Id, Link, Need, Outcome, Parent, Status, Step, StepInfo, StepKind,
 };
 pub use transcript::{
-    Change, Content, Entry, MAX_ENTRY_BYTES, MAX_RESULT_BYTES, ToolEnd, Transcript, Turn, TurnEnd,
-    Write,
+    Change, Content, Entry, MAX_ENTRY_BYTES, MAX_RESULT_BYTES, Transcript, Turn, TurnEnd, Write,
 };
 
 const MAX_STEPS: usize = 500;
@@ -748,7 +747,7 @@ fn plain(failure: &Failure) -> bool {
 fn allowed_outside(content: &Content) -> bool {
     match content {
         Content::Person { files, .. } => files.is_empty(),
-        Content::Agent { .. } | Content::Tool { .. } => true,
+        Content::Agent { .. } | Content::Tool(_) => true,
         Content::Problem { failure } => plain(failure),
         Content::Note { notice } => matches!(notice, crate::Notice::Text { .. }),
     }

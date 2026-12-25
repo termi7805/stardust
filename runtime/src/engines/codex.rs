@@ -50,7 +50,7 @@ impl Parser for Events {
                 let text = item["text"].as_str().unwrap_or_default();
                 match item["type"].as_str() {
                     Some("agent_message") => {
-                        progress.say(text);
+                        progress.speak(text);
                         self.last = text.into();
                     }
                     Some("error") => progress.say(item["message"].as_str().unwrap_or_default()),
@@ -63,12 +63,8 @@ impl Parser for Events {
                 }
             }
             Some("turn.completed") => {
-                let usage = &event["usage"];
-                let input = sum(usage, &["input_tokens"])
-                    .saturating_sub(sum(usage, &["cached_input_tokens"]));
-                let output = sum(usage, &["output_tokens"]);
-                self.tokens = self.tokens.saturating_add(input).saturating_add(output);
-                progress.usage(self.tokens, 0.);
+                self.tokens = self.tokens.max(tokens(&event["usage"]));
+                progress.spent(Some(self.tokens).filter(|tokens| *tokens > 0), None);
                 progress.succeed(&self.last);
             }
             Some("turn.failed") => {
@@ -78,6 +74,12 @@ impl Parser for Events {
             _ => {}
         }
     }
+}
+
+pub fn tokens(usage: &Value) -> u64 {
+    let input = sum(usage, &["input_tokens"]);
+    let new = input.saturating_sub(sum(usage, &["cached_input_tokens"]));
+    new.saturating_add(sum(usage, &["output_tokens"]))
 }
 
 fn start(item: &Value, progress: &mut Progress) {
@@ -97,9 +99,13 @@ fn start(item: &Value, progress: &mut Progress) {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use stardust_core::Spent;
 
     use super::*;
-    use crate::engines::tests::{replay, steps};
+    use crate::{
+        engines::tests::{replay, steps},
+        run::RunEvent,
+    };
 
     #[test]
     fn effort_goes_before_the_prompt_only_when_chosen() {
@@ -129,7 +135,10 @@ mod tests {
         assert_eq!(outcome.unwrap(), "Hecho");
         assert_eq!(log, "▶ Bash: ls\n  │ a.txt\n▶ Edit: b.txt\nHecho\n");
         assert_eq!(steps(&events), ["+Bash", "ok", "+Edit", "mal"]);
-        assert_eq!(events.last(), Some(&crate::run::RunEvent::Usage { tokens: 47, cost_usd: 0. }));
+        assert_eq!(
+            events.last(),
+            Some(&RunEvent::Spent(Spent { tokens: Some(47), cost_usd: None }))
+        );
 
         let fail = |message: &str| {
             let line = json!({"type": "turn.failed", "error": {"message": message}}).to_string();

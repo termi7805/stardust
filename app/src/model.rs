@@ -10,8 +10,8 @@ use std::{
 use stardust_core::{
     Attachment, Attention, AttentionKind, Backend, Conversation, Delivery, DeliveryKind, Engine,
     Entry, Event, Failure, FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus,
-    Place, Project, ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update,
-    UsageRead, Worktree, WorktreeId,
+    Place, Project, ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject,
+    ToolCall, Update, UsageRead, Worktree, WorktreeId,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
         ServerMessage, System,
@@ -190,7 +190,7 @@ impl Open {
 
 fn step<'a>(talk: &'a Conversation, wanted: &str) -> Option<(&'a str, Option<bool>)> {
     talk.entries.iter().rev().find_map(|entry| match entry {
-        Entry::Step { id, detail, failed, .. } if id == wanted => Some((&detail[..], *failed)),
+        Entry::Step(step) if step.id == wanted => Some((&step.call.detail[..], step.call.failed())),
         _ => None,
     })
 }
@@ -1808,6 +1808,11 @@ fn clean_files(files: &mut [Attachment]) {
     files.iter_mut().for_each(|file| file.name = clean(&file.name, LINE_CHARS));
 }
 
+fn clean_call(call: &mut ToolCall) {
+    call.tool = clean(&call.tool, NAME_CHARS);
+    call.detail = clean(&call.detail, LINE_CHARS);
+}
+
 fn clean_entry(entry: &mut Entry) {
     match entry {
         Entry::Person { text, files } => {
@@ -1816,10 +1821,7 @@ fn clean_entry(entry: &mut Entry) {
         }
         Entry::Agent { text } => *text = reveal(text),
         Entry::Problem { .. } | Entry::Note { .. } => {}
-        Entry::Step { tool, detail, .. } => {
-            *tool = clean(tool, NAME_CHARS);
-            *detail = clean(detail, LINE_CHARS);
-        }
+        Entry::Step(step) => clean_call(&mut step.call),
     }
 }
 
@@ -1848,8 +1850,7 @@ fn sanitized(mut job: Job) -> Job {
             NodeKind::Gate => {}
         }
         for step in &mut node.steps {
-            line(&mut step.tool, NAME_CHARS);
-            line(&mut step.detail, LINE_CHARS);
+            clean_call(&mut step.call);
         }
         block(&mut node.summary);
         node.questions.iter_mut().for_each(block);
@@ -1868,7 +1869,7 @@ mod tests {
         protocol::Request,
     };
 
-    use stardust_core::{Subagent, ToolKind};
+    use stardust_core::{Spent, Subagent, ToolKind, ToolStep};
 
     use super::*;
 
@@ -2309,7 +2310,7 @@ mod tests {
             status: SessionStatus::Done,
             archived: false,
             model: None,
-            cost_usd: 0.,
+            spent: Spent::default(),
             created_at: 0,
             subagents: vec![],
         }
@@ -2390,7 +2391,10 @@ mod tests {
         let step = |id: &str| {
             let (id, kind, tool) = (id.into(), ToolKind::Subagent, "Agent".into());
             Update::Add {
-                entry: Entry::Step { id, kind, tool, detail: "nieta".into(), failed: None },
+                entry: Entry::Step(ToolStep {
+                    id,
+                    call: ToolCall { kind, tool, detail: "nieta".into(), ..ToolCall::default() },
+                }),
             }
         };
         let news = |subagent: &str, update| ServerMessage::Subagent {

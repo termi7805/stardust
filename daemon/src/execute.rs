@@ -1,7 +1,7 @@
 use std::{collections::HashSet, future::Future, path::PathBuf, rc::Rc, time::Duration};
 
 use anyhow::{Result, anyhow, bail};
-use stardust_core::{Action, DiffStat, FixLoop, Problem, StepStatus};
+use stardust_core::{Action, DiffStat, FixLoop, Problem, Spent};
 use stardust_runtime::{
     problem::Because,
     run::{Job, Limits, Outcome, RunEvent, RunRequest},
@@ -59,7 +59,8 @@ pub enum Finish {
 pub struct Batch {
     pub segment: Option<Segment>,
     pub steps: Vec<RunEvent>,
-    pub usage: Option<(u64, f64)>,
+    pub model: Option<String>,
+    pub spent: Option<Spent>,
     pub log_lines: Option<u64>,
     pub omitted: bool,
 }
@@ -87,7 +88,7 @@ pub async fn execute<B: Backend>(
         git_prepare.run(backend.prepare(target, path, branch, parents)).await?
     };
 
-    let reporter = Reporter { key, attempt, tx, spent: (0, 0.), runs: 0 };
+    let reporter = Reporter { key, attempt, tx, spent: Spent::default(), runs: 0 };
     let mut runner = Runner { backend: &*backend, task: &task, cancel: &cancel, reporter };
     let (summary, read_only) = match &task.work {
         Work::Gate => {
@@ -203,13 +204,13 @@ impl<B: Backend> Runner<'_, B> {
             let (outcome, log) = self.run(&suffix, title, job).await?;
             let (code, tail) = match outcome {
                 Outcome::Done(tail) => {
-                    self.reporter.end(&step, StepStatus::Ok).await;
+                    self.reporter.end(&step, false).await;
                     return Ok(command_summary(&fixes, &tail));
                 }
                 Outcome::Failed { code, tail } => (code, tail),
                 Outcome::Asks(_) => bail!(Problem::UnexpectedQuestions),
             };
-            self.reporter.end(&step, StepStatus::Failed).await;
+            self.reporter.end(&step, true).await;
             let Some((spec, prompt)) = fix.filter(|_| fixes.len() < usize::from(max)) else {
                 bail!(Problem::CommandEnded { code: Some(code), fixes: max.into(), tail });
             };
@@ -230,7 +231,7 @@ impl<B: Backend> Runner<'_, B> {
             let Outcome::Done(summary) = outcome else {
                 bail!(Problem::FixEmpty { round: round as u32 })
             };
-            self.reporter.end(&step, StepStatus::Ok).await;
+            self.reporter.end(&step, false).await;
             fixes.push(clip(&summary, MAX_FIX_SUMMARY_BYTES));
         }
     }
@@ -261,7 +262,7 @@ struct Reporter {
     key: Key,
     attempt: u32,
     tx: mpsc::Sender<Msg>,
-    spent: (u64, f64),
+    spent: Spent,
     runs: u32,
 }
 
@@ -276,8 +277,8 @@ impl Reporter {
         self.send(Batch { steps: vec![step], ..Batch::default() }).await;
     }
 
-    async fn end(&self, id: &str, status: StepStatus) {
-        let step = RunEvent::StepEnded { id: id.into(), status };
+    async fn end(&self, id: &str, failed: bool) {
+        let step = RunEvent::StepEnded { id: id.into(), failed };
         self.send(Batch { steps: vec![step], ..Batch::default() }).await;
     }
 
@@ -314,16 +315,18 @@ impl Reporter {
                     open.insert(scoped(&id));
                     batch.steps.push(started(scoped(&id), &tool, &detail));
                 }
-                RunEvent::StepEnded { id, status } => {
+                RunEvent::StepEnded { id, failed } => {
                     let id = scoped(&id);
                     if open.remove(&id) {
-                        batch.steps.push(RunEvent::StepEnded { id, status });
+                        batch.steps.push(RunEvent::StepEnded { id, failed });
                     }
                 }
-                RunEvent::Usage { tokens, cost_usd } => {
-                    let cost = if cost_usd.is_finite() { cost_usd } else { 0. };
-                    total = (self.spent.0.saturating_add(tokens), self.spent.1 + cost);
-                    batch.usage = Some(total);
+                RunEvent::Model(model) => batch.model = Some(clip(&visible_line(&model), 100)),
+                RunEvent::Text(_) => {}
+                RunEvent::Spent(spent) => {
+                    total = self.spent;
+                    total += spent;
+                    batch.spent = Some(total);
                 }
                 RunEvent::LogLines(n) => {
                     lines = n;

@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use stardust_core::{Engine, Problem, StepStatus, protocol::MAX_LOG_LINES};
+use stardust_core::{Engine, Problem, Spent, protocol::MAX_LOG_LINES};
 use stardust_system::{
     files::private_file,
     process::{self, Pipe},
@@ -71,8 +71,10 @@ pub struct Limits {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunEvent {
     StepStarted { id: String, tool: String, detail: String },
-    StepEnded { id: String, status: StepStatus },
-    Usage { tokens: u64, cost_usd: f64 },
+    StepEnded { id: String, failed: bool },
+    Model(String),
+    Text(String),
+    Spent(Spent),
     LogLines(u64),
 }
 

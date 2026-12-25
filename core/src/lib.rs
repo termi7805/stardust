@@ -9,7 +9,9 @@ pub mod run;
 mod schedule;
 mod session;
 mod spec;
+mod spent;
 pub mod text;
+mod tool;
 mod usage;
 mod workflow;
 mod worktree;
@@ -18,7 +20,7 @@ pub use delivery::{Delivery, DeliveryKind, DeliveryState};
 pub use github::GithubRepo;
 pub use job::{
     Attention, AttentionKind, DiffStat, Event, EventKind, Job, JobId, JobStatus, Node, NodeStatus,
-    StepStatus, Subject, ToolKind, ToolStep, TransitionError, Verb,
+    Subject, TransitionError, Verb,
 };
 pub use notice::Notice;
 pub use problem::{Action, Failure, PathText, Problem};
@@ -32,7 +34,9 @@ pub use spec::{
     Backend, EdgeSpec, Engine, FixLoop, JobSpec, NodeId, NodeKind, NodeSpec, Role, SpecError,
     valid_effort,
 };
+pub use spent::Spent;
 pub use text::is_deceptive;
+pub use tool::{ToolCall, ToolEnd, ToolKind, ToolStep};
 pub use usage::{Access, Billing, Usage, UsageNote, UsageRead, UsageWindow};
 pub use workflow::{Engines, Workflow};
 pub use worktree::{

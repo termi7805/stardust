@@ -11,7 +11,7 @@ use gpui::{
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
-    SessionStatus, ToolKind, Turn, Worktree, WorktreeError, WorktreeId,
+    SessionStatus, ToolCall, ToolKind, ToolStep, Turn, Worktree, WorktreeError, WorktreeId,
 };
 use stardust_texts::t;
 
@@ -985,7 +985,7 @@ fn pieces(entry: &Entry, root: Option<&Path>) -> Vec<Piece> {
             vec![Piece { lead: String::new(), text: text.clone(), gap: false }]
         }
         Entry::Agent { text } => blocks(text).into_iter().map(|block| block.piece(root)).collect(),
-        Entry::Step { .. } | Entry::Note { .. } | Entry::Problem { .. } => vec![],
+        Entry::Step(_) | Entry::Note { .. } | Entry::Problem { .. } => vec![],
     }
 }
 
@@ -1014,10 +1014,12 @@ fn entry(
                 )
             }),
         Entry::Agent { text } => body.children(markdown(text, pieces, root)),
-        Entry::Step { id, kind, tool, detail, failed } => {
+        Entry::Step(ToolStep { id, call }) => {
+            let ToolCall { kind, tool, detail, .. } = call;
+            let failed = call.failed();
             let subagent = *kind == ToolKind::Subagent;
             let (name, color) = match failed {
-                ended if subagent => subagent_look(*ended),
+                ended if subagent => subagent_look(ended),
                 None => (tool_icon(*kind), COLOR_ACCENT_CERENKOV),
                 Some(false) => (tool_icon(*kind), COLOR_SYNTAX_COMMENT),
                 Some(true) => ("alert", COLOR_SEMANTIC_FAULT),
@@ -1243,7 +1245,7 @@ impl Render for SessionView {
             let conversation = talk.read(cx).open.as_ref().and_then(Open::talk);
             let entries = conversation.map(|c| &c.entries);
             let get = |ix: usize| entries.and_then(|e| e.get(ix));
-            let step = |ix: Option<usize>| matches!(ix.and_then(get), Some(Entry::Step { .. }));
+            let step = |ix: Option<usize>| matches!(ix.and_then(get), Some(Entry::Step(_)));
             match get(ix) {
                 Some(shown) => {
                     let is_step = step(Some(ix));

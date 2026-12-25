@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Launch, Parser, Progress, sum};
+use super::{Launch, Parser, Progress, sum, usd};
 
 pub fn launch(session: &Path, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
     let model = engine.model.as_deref();
@@ -108,7 +108,7 @@ fn from_database(path: &Path) -> Option<Map<String, Value>> {
 #[derive(Default)]
 pub struct Events {
     tokens: u64,
-    cost: f64,
+    cost: Option<f64>,
 }
 
 impl Parser for Events {
@@ -117,7 +117,7 @@ impl Parser for Events {
         match event["type"].as_str() {
             Some("text") => {
                 let text = part["text"].as_str().unwrap_or_default();
-                progress.say(text);
+                progress.speak(text);
                 progress.succeed(text);
             }
             Some("tool_use") => {
@@ -127,13 +127,9 @@ impl Parser for Events {
                 progress.end(id, output.unwrap_or_default(), state["status"] == "error");
             }
             Some("step_finish") => {
-                let usage = &part["tokens"];
-                self.tokens = self
-                    .tokens
-                    .saturating_add(sum(usage, &["input", "output", "reasoning"]))
-                    .saturating_add(sum(&usage["cache"], &["write"]));
-                self.cost += part["cost"].as_f64().unwrap_or(0.);
-                progress.usage(self.tokens, self.cost);
+                self.tokens = self.tokens.saturating_add(tokens(&part["tokens"]));
+                self.cost = self.cost.into_iter().chain(usd(&part["cost"])).reduce(|a, b| a + b);
+                progress.spent(Some(self.tokens).filter(|tokens| *tokens > 0), self.cost);
             }
             Some("error") => {
                 let error = &event["error"];
@@ -148,9 +144,14 @@ impl Parser for Events {
     }
 }
 
+pub fn tokens(usage: &Value) -> u64 {
+    let own = sum(usage, &["input", "output", "reasoning"]);
+    own.saturating_add(sum(&usage["cache"], &["write"]))
+}
+
 #[cfg(test)]
 mod tests {
-    use stardust_core::Backend;
+    use stardust_core::{Backend, Spent};
 
     use super::*;
     use crate::{
@@ -171,7 +172,10 @@ mod tests {
         assert!(log.starts_with("▶ read: /tmp/oc-probe/input.txt\n"), "{log}");
         assert_eq!(steps(&events), ["+read", "ok", "+write", "ok"]);
         let tokens = 5050 + 48 + 145 + 68 + 104 + 3;
-        assert_eq!(events.last(), Some(&RunEvent::Usage { tokens, cost_usd: 0. }));
+        assert_eq!(
+            events.last(),
+            Some(&RunEvent::Spent(Spent { tokens: Some(tokens), cost_usd: Some(0.) }))
+        );
 
         let fail =
             |text| crate::problem::said(replay(Backend::Opencode, text, Some(1)).0.unwrap_err());

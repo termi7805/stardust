@@ -16,7 +16,7 @@ use stardust_core::{
     AttentionKind, Backend as Tool, Conversation, DeliveryKind, DeliveryState, DiffStat, EdgeSpec,
     Engine, Engines, Entry, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId, JobSpec,
     JobStatus, Node, NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project,
-    ProjectDefaults, Role, Session, SessionId, SessionStatus, Snapshot, Usage, Workflow,
+    ProjectDefaults, Role, Session, SessionId, SessionStatus, Snapshot, Spent, Usage, Workflow,
     Worktree as Tree, WorktreeId, WorktreeStatus,
     protocol::{
         self, AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo,
@@ -152,7 +152,7 @@ impl Fake {
             detail: detail.into(),
         };
         events.send(step("s1", "ls\x1b[2J")).await?;
-        events.send(RunEvent::Usage { tokens: 10, cost_usd: 0.5 }).await?;
+        events.send(RunEvent::Spent(Spent { tokens: Some(10), cost_usd: Some(0.5) })).await?;
         let lines = vec![format!("salida de {}", request.name); 3];
         self.logs.borrow_mut().insert(request.log_path.clone(), lines);
         events.send(RunEvent::LogLines(3)).await?;
@@ -334,7 +334,12 @@ impl Backend for Fake {
                     events.send(SessionEvent::StepEnded { id, failed: false }).await?;
                     events.send(SessionEvent::Text("hecho".into())).await?;
                 }
-                events.send(SessionEvent::TurnEnded { cost_usd: 0.5, error }).await?;
+                events
+                    .send(SessionEvent::TurnEnded {
+                        spent: Spent { tokens: Some(7), cost_usd: Some(0.5) },
+                        error,
+                    })
+                    .await?;
             }
             Ok(())
         };
@@ -1359,10 +1364,17 @@ fn failing_check_is_fixed_and_repeated() {
         assert!(prompt.contains("No vale relajar") && prompt.contains("no fiables"));
 
         let verify = node(&wf, "verify");
-        assert_eq!((verify.attempt, verify.tokens, verify.cost_usd), (1, 50, 2.5));
+        assert_eq!(
+            (verify.attempt, verify.spent.tokens, verify.spent.cost_usd),
+            (1, Some(50), Some(2.5))
+        );
         assert!(verify.summary.contains("intento 3") && verify.summary.contains("resumen de f2"));
-        let rounds: Vec<_> =
-            verify.steps.iter().filter(|s| s.tool != "Bash").map(|s| s.tool.as_str()).collect();
+        let rounds: Vec<_> = verify
+            .steps
+            .iter()
+            .filter(|s| s.call.tool != "Bash")
+            .map(|s| s.call.tool.as_str())
+            .collect();
         let expected = [
             "verify, intento 1",
             "Corrección 1",
@@ -1498,7 +1510,7 @@ fn event_flood_is_bounded() {
             node(&wf, "plan")
                 .steps
                 .iter()
-                .all(|s| s.detail.len() < 210 && !s.detail.contains('\x1b'))
+                .all(|s| s.call.detail.len() < 210 && !s.call.detail.contains('\x1b'))
         );
         let begin = Instant::now();
         c.job().await;
@@ -1741,11 +1753,12 @@ async fn a_session_talks_delivers_and_goes_on() {
             let mut client = daemon.client().await;
             let id = client.open(&daemon, "Añade la resta\ncon su test").await;
             let (session, entries) = client.turn(id).await;
-            assert_eq!((session.title.as_str(), session.cost_usd), ("Añade la resta", 0.5));
+            let turn = Spent { tokens: Some(7), cost_usd: Some(0.5) };
+            assert_eq!((session.title.as_str(), session.spent), ("Añade la resta", turn));
             assert_eq!(session.status, SessionStatus::Done);
             let text = |text: &str| Entry::Agent { text: text.into() };
             assert_eq!((&entries[1], &entries[3]), (&text("Va"), &text("hecho")));
-            assert!(matches!(&entries[2], Entry::Step { failed: Some(false), .. }));
+            assert!(matches!(&entries[2], Entry::Step(step) if step.call.failed() == Some(false)));
 
             let tree = client.worktree(id).await;
             assert_eq!((tree.base_branch.as_str(), tree.status), ("main", WorktreeStatus::Free));
@@ -1932,7 +1945,7 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             client.call(Command::Interrupt { session: id }).await.unwrap();
             let (_, entries) = client.turn(id).await;
             assert!(matches!(entries.last(), Some(Entry::Note { .. })), "{entries:?}");
-            assert!(matches!(&entries[2], Entry::Step { failed: Some(true), .. }));
+            assert!(matches!(&entries[2], Entry::Step(step) if step.call.failed() == Some(true)));
 
             client.call(say(id, "muere")).await.unwrap();
             let (session, entries) = client.turn(id).await;
@@ -1958,13 +1971,13 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             let (session, entries) = client.turn(id).await;
             let talk = client.conversation(id).await;
             let ends: Vec<_> = talk.turns.iter().map(|t| t.ended.unwrap()).collect();
-            let stopped = (SessionStatus::Stopped, 0.5);
+            let stopped = (SessionStatus::Stopped, Some(0.5));
             assert_eq!((ends[0].status, ends[0].cost_usd), stopped);
             assert_eq!((ends.len(), ends[2].status), (3, SessionStatus::Failed));
-            assert_eq!(session.cost_usd, 0.5);
+            assert_eq!(session.spent.cost_usd, Some(0.5));
             assert!(!problem(&entries).is_empty());
             client.call(say(id, "sigue")).await.unwrap();
-            assert_eq!(client.turn(id).await.0.cost_usd, 1.);
+            assert_eq!(client.turn(id).await.0.spent.cost_usd, Some(1.));
             assert_eq!(daemon.fake.resumed.borrow().last().unwrap().0, Some(first.0));
 
             client.call(Command::DeleteSession { session: id }).await.unwrap();
@@ -2098,7 +2111,7 @@ async fn what_a_subagent_does_is_told_to_who_looks_and_kept() {
             assert_eq!(talk(&mut client, "nadie").await, Conversation::default());
             let main = client.conversation(id).await;
             assert!(
-                !main.entries.iter().any(|e| matches!(e, Entry::Step { id, .. } if id == "s8"))
+                !main.entries.iter().any(|e| matches!(e, Entry::Step(step) if step.id == "s8"))
             );
 
             talk(&mut client, "sub").await;

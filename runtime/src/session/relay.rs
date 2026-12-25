@@ -31,7 +31,7 @@ pub fn history(conversation: &Conversation) -> String {
                 relay.pause();
                 relay.said(text);
             }
-            Entry::Step { tool, detail, .. } => relay.did(tool, detail),
+            Entry::Step(step) => relay.did(&step.call.tool, &step.call.detail),
             Entry::Note { notice } => relay.noticed(notice),
             Entry::Problem { .. } => {}
         }
@@ -115,7 +115,7 @@ impl Relay {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::{Attachment, ToolKind, Update};
+    use stardust_core::{Attachment, ToolCall, ToolStep, Update};
 
     use super::*;
 
@@ -126,8 +126,9 @@ mod tests {
     }
 
     fn step(detail: &str) -> Entry {
-        let (id, kind) = ("a".into(), ToolKind::Run);
-        Entry::Step { id, kind, tool: "Bash".into(), detail: detail.into(), failed: None }
+        let (tool, detail) = ("Bash".into(), detail.into());
+        let call = ToolCall { tool, detail, ..ToolCall::default() };
+        Entry::Step(ToolStep { id: "a".into(), call })
     }
 
     fn asked(text: &str, files: Vec<Attachment>) -> Update {

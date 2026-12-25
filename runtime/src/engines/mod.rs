@@ -2,7 +2,7 @@ use std::{collections::HashSet, ffi::OsString, path::Path};
 
 use anyhow::{Result, ensure};
 use serde_json::Value;
-use stardust_core::{Backend, Engine, Failure, Problem, StepStatus};
+use stardust_core::{Backend, Engine, Failure, Problem, Spent};
 
 use crate::{
     accounts::{self, Account, Mount},
@@ -11,6 +11,10 @@ use crate::{
     sandbox::Tools,
     text,
 };
+
+pub(crate) use claude::tokens as claude_tokens;
+pub(crate) use codex::tokens as codex_tokens;
+pub(crate) use opencode::tokens as opencode_tokens;
 
 mod antigravity;
 mod claude;
@@ -139,9 +143,19 @@ impl Progress {
         self.log.push('\n');
     }
 
+    fn speak(&mut self, text: &str) {
+        self.say(text);
+        let text = text::reveal(text.trim());
+        if !text.is_empty() {
+            self.events.push(RunEvent::Text(text));
+        }
+    }
+
     fn model(&mut self, model: &Value) {
         if let Some(model) = model.as_str() {
-            self.say(&format!("modelo: {}", text::one_line(model, 100)));
+            let model = text::one_line(model, 100);
+            self.say(&format!("modelo: {model}"));
+            self.events.push(RunEvent::Model(model));
         }
     }
 
@@ -170,14 +184,12 @@ impl Progress {
         }
         let id = text::one_line(id, 100);
         if self.open.remove(&id) {
-            let status = if failed { StepStatus::Failed } else { StepStatus::Ok };
-            self.events.push(RunEvent::StepEnded { id, status });
+            self.events.push(RunEvent::StepEnded { id, failed });
         }
     }
 
-    fn usage(&mut self, tokens: u64, cost_usd: f64) {
-        let cost_usd = if cost_usd.is_finite() { cost_usd.max(0.) } else { 0. };
-        self.events.push(RunEvent::Usage { tokens, cost_usd });
+    fn spent(&mut self, tokens: Option<u64>, cost_usd: Option<f64>) {
+        self.events.push(RunEvent::Spent(Spent { tokens, cost_usd }));
     }
 
     fn succeed(&mut self, text: &str) {
@@ -191,8 +203,8 @@ impl Progress {
     }
 
     fn finish(&mut self, result: Result<String, String>) {
-        let status = if result.is_ok() { StepStatus::Ok } else { StepStatus::Failed };
-        self.events.extend(self.open.drain().map(|id| RunEvent::StepEnded { id, status }));
+        let failed = result.is_err();
+        self.events.extend(self.open.drain().map(|id| RunEvent::StepEnded { id, failed }));
         self.result = Some(result);
     }
 }
@@ -338,6 +350,10 @@ pub(crate) fn detail(input: &Value) -> String {
     }
 }
 
+pub(crate) fn usd(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|cost| cost.is_finite()).map(|cost| cost.max(0.))
+}
+
 fn sum(usage: &Value, keys: &[&str]) -> u64 {
     keys.iter().filter_map(|key| usage[key].as_u64()).fold(0, u64::saturating_add)
 }
@@ -392,7 +408,7 @@ mod tests {
     pub fn steps(events: &[RunEvent]) -> Vec<String> {
         let step = |event: &RunEvent| match event {
             RunEvent::StepStarted { tool, .. } => Some(format!("+{tool}")),
-            RunEvent::StepEnded { status: StepStatus::Ok, .. } => Some("ok".into()),
+            RunEvent::StepEnded { failed: false, .. } => Some("ok".into()),
             RunEvent::StepEnded { .. } => Some("mal".into()),
             _ => None,
         };

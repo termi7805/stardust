@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use stardust_core::{Backend, Engine, StepStatus};
+use stardust_core::{Backend, Engine, Spent};
 use stardust_runtime::{
     Program, Tools, accounts,
     backends::available_with,
@@ -498,8 +498,8 @@ async fn agent_gets_prompt_and_private_config() {
         events.iter().filter(step).cloned().collect::<Vec<_>>(),
         [
             RunEvent::StepStarted { id: "t1".into(), tool: "Bash".into(), detail: "ls".into() },
-            RunEvent::StepEnded { id: "t1".into(), status: StepStatus::Ok },
-            RunEvent::Usage { tokens: 12, cost_usd: 0.5 },
+            RunEvent::StepEnded { id: "t1".into(), failed: false },
+            RunEvent::Spent(Spent { tokens: Some(12), cost_usd: Some(0.5) }),
         ]
     );
     let read = |name: &str| fs::read_to_string(f.request.worktree.join(name)).unwrap();

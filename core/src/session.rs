@@ -2,7 +2,7 @@ use std::{collections::VecDeque, fmt, ops::Range, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Engine, Failure, Notice, ToolKind, WorktreeId};
+use crate::{Engine, Failure, Notice, Spent, ToolEnd, ToolKind, ToolStep, WorktreeId};
 
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
@@ -53,7 +53,8 @@ pub struct Session {
     #[serde(default)]
     pub archived: bool,
     pub model: Option<String>,
-    pub cost_usd: f64,
+    #[serde(flatten)]
+    pub spent: Spent,
     pub created_at: u64,
     #[serde(default)]
     pub subagents: Vec<Subagent>,
@@ -126,14 +127,7 @@ pub enum Entry {
     Agent {
         text: String,
     },
-    Step {
-        id: String,
-        #[serde(default)]
-        kind: ToolKind,
-        tool: String,
-        detail: String,
-        failed: Option<bool>,
-    },
+    Step(ToolStep),
     Problem {
         failure: Failure,
     },
@@ -153,7 +147,7 @@ impl Entry {
                 Self::Agent { text } => text.len(),
                 Self::Problem { failure } => failure.to_string().len(),
                 Self::Note { .. } => 0,
-                Self::Step { id, tool, detail, .. } => id.len() + tool.len() + detail.len(),
+                Self::Step(step) => step.id.len() + step.call.tool.len() + step.call.detail.len(),
             }
     }
 }
@@ -169,7 +163,7 @@ pub enum Update {
     },
     TurnEnded {
         status: SessionStatus,
-        cost_usd: f64,
+        cost_usd: Option<f64>,
         at: u64,
     },
     Add {
@@ -180,9 +174,11 @@ pub enum Update {
     },
     StepEnded {
         id: String,
-        failed: bool,
+        end: ToolEnd,
     },
-    StepsStopped,
+    StepsStopped {
+        at: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -196,7 +192,7 @@ pub struct Turn {
 pub struct TurnEnd {
     pub at: u64,
     pub status: SessionStatus,
-    pub cost_usd: f64,
+    pub cost_usd: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -214,8 +210,10 @@ impl Conversation {
             .iter()
             .skip(start as usize)
             .filter_map(|entry| match entry {
-                Entry::Step { id, kind: ToolKind::Subagent, detail, failed: None, .. } => {
-                    Some(Subagent { id: id.clone(), detail: detail.clone() })
+                Entry::Step(ToolStep { id, call })
+                    if call.kind == ToolKind::Subagent && call.ended.is_none() =>
+                {
+                    Some(Subagent { id: id.clone(), detail: call.detail.clone() })
                 }
                 _ => None,
             })
@@ -247,22 +245,20 @@ impl Conversation {
                 }
                 self.speak(if speaking { &text } else { text.trim_start() }, !speaking);
             }
-            Update::StepEnded { id: ended, failed } => {
+            Update::StepEnded { id, end } => {
                 let step = self.entries.iter_mut().rev().find_map(|e| match e {
-                    Entry::Step { id, failed, .. } if *id == ended && failed.is_none() => {
-                        Some(failed)
-                    }
+                    Entry::Step(step) if step.id == id && step.call.ended.is_none() => Some(step),
                     _ => None,
                 });
                 if let Some(step) = step {
-                    *step = Some(failed);
+                    step.call.end(end);
                 }
                 return;
             }
-            Update::StepsStopped => {
+            Update::StepsStopped { at } => {
                 for entry in &mut self.entries {
-                    if let Entry::Step { failed: failed @ None, .. } = entry {
-                        *failed = Some(true);
+                    if let Entry::Step(step) = entry {
+                        step.call.stop(at);
                     }
                 }
                 return;
@@ -373,17 +369,24 @@ pub fn split_text(text: &str, max: usize) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Backend, Problem};
+    use crate::{Backend, Problem, ToolCall};
 
     fn text(text: &str) -> Update {
         Update::Text { text: text.into() }
     }
 
+    fn used(id: &str, kind: ToolKind, tool: &str, detail: &str) -> Update {
+        let (tool, detail) = (tool.into(), detail.into());
+        let call = ToolCall { kind, tool, detail, started_at: Some(3), ended: None };
+        Update::Add { entry: Entry::Step(ToolStep { id: id.into(), call }) }
+    }
+
+    fn ended(id: &str) -> Update {
+        Update::StepEnded { id: id.into(), end: ToolEnd { at: Some(5), failed: false } }
+    }
+
     fn step(id: &str) -> Update {
-        let (tool, detail) = ("Bash".into(), "ls".into());
-        Update::Add {
-            entry: Entry::Step { id: id.into(), kind: ToolKind::Run, tool, detail, failed: None },
-        }
+        used(id, ToolKind::Run, "Bash", "ls")
     }
 
     #[test]
@@ -397,7 +400,7 @@ mod tests {
             status: Done,
             archived: false,
             model: None,
-            cost_usd: 0.,
+            spent: Spent::default(),
             created_at: 0,
             subagents: vec![Subagent { id: "a".into(), detail: "mira".into() }],
         };
@@ -426,26 +429,24 @@ mod tests {
             c.apply(update);
         }
         c.apply(step("b"));
-        c.apply(Update::StepEnded { id: "a".into(), failed: false });
-        c.apply(Update::StepsStopped);
+        c.apply(ended("a"));
+        c.apply(Update::StepsStopped { at: 9 });
         let agent = |text: &str| Entry::Agent { text: text.into() };
         assert_eq!((&c.entries[0], &c.entries[2]), (&agent("hola"), &agent("ya")));
-        let failed = |i: usize| match c.entries[i] {
-            Entry::Step { failed, .. } => failed,
+        let end = |i: usize| match &c.entries[i] {
+            Entry::Step(step) => step.call.ended.unwrap(),
             _ => panic!(),
         };
-        assert_eq!((failed(1), failed(3)), (Some(false), Some(true)));
+        assert_eq!(end(1), ToolEnd { at: Some(5), failed: false });
+        assert_eq!(end(3), ToolEnd { at: Some(9), failed: true });
     }
 
     #[test]
     fn only_the_subagents_at_work_in_this_turn_are_listed() {
         let mut c = Conversation::default();
         let start = |text: &str| Update::TurnStarted { text: text.into(), files: vec![], at: 0 };
-        let agent = |id: &str, tool: &str| {
-            let (id, tool, detail) = (id.into(), tool.into(), format!("mira {id}"));
-            let kind = ToolKind::Subagent;
-            Update::Add { entry: Entry::Step { id, kind, tool, detail, failed: None } }
-        };
+        let agent =
+            |id: &str, tool: &str| used(id, ToolKind::Subagent, tool, &format!("mira {id}"));
         c.apply(start("uno"));
         c.apply(agent("viejo", "Agent"));
         c.apply(start("dos"));
@@ -455,9 +456,9 @@ mod tests {
         let listed =
             |c: &Conversation| -> Vec<_> { c.subagents().into_iter().map(|s| s.detail).collect() };
         assert_eq!(listed(&c), ["mira a", "mira c"]);
-        c.apply(Update::StepEnded { id: "a".into(), failed: false });
+        c.apply(ended("a"));
         assert_eq!(listed(&c), ["mira c"]);
-        c.apply(Update::StepsStopped);
+        c.apply(Update::StepsStopped { at: 9 });
         assert_eq!(c.subagents(), []);
     }
 
@@ -469,12 +470,12 @@ mod tests {
             c.apply(Update::TurnStarted { text: n.into(), files: vec![], at });
             c.apply(text("vale"));
             let status = SessionStatus::Done;
-            c.apply(Update::TurnEnded { status, cost_usd: 0.5, at: at + 5 });
+            c.apply(Update::TurnEnded { status, cost_usd: Some(0.5), at: at + 5 });
         }
-        c.apply(Update::TurnEnded { status: SessionStatus::Failed, cost_usd: 9., at: 99 });
+        c.apply(Update::TurnEnded { status: SessionStatus::Failed, cost_usd: Some(9.), at: 99 });
         assert_eq!((c.entries_of(0), c.entries_of(1)), (1..3, 3..5));
         let ended = c.turn_ending_at(2).unwrap().ended.unwrap();
-        assert_eq!((ended.at, ended.cost_usd), (15, 0.5));
+        assert_eq!((ended.at, ended.cost_usd), (15, Some(0.5)));
         assert!(c.turn_ending_at(1).is_none() && c.turn_ending_at(0).is_none());
         assert_eq!(c.turns[1].ended.unwrap().status, SessionStatus::Done);
 
@@ -489,7 +490,7 @@ mod tests {
         c.apply(Update::TurnStarted { text: String::new(), files: vec![], at: 1 });
         c.apply(text("hola"));
         assert!(c.is_working() && c.entries.len() == 1);
-        c.apply(Update::TurnEnded { status: SessionStatus::Done, cost_usd: 0., at: 2 });
+        c.apply(Update::TurnEnded { status: SessionStatus::Done, cost_usd: None, at: 2 });
         assert!(!c.is_working());
         assert_eq!(c.turn_ending_at(0).unwrap().first, 0);
     }

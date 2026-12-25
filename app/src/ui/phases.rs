@@ -62,7 +62,7 @@ pub fn activity(node: &Node) -> String {
         return first_line(&explain(error));
     }
     if let Some(step) = node.steps.last() {
-        return format!("{} · {}", step.tool, step.detail);
+        return format!("{} · {}", step.call.tool, step.call.detail);
     }
     match &node.spec.kind {
         NodeKind::Command { run, .. } => format!("$ {}", first_line(run)),

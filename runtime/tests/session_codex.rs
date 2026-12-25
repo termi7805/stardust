@@ -64,7 +64,8 @@ case "$texto" in
     exit 1;;
 esac
 echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"van $(grep -c mensaje $hilo)\"}}"
-echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+van=$(grep -c mensaje $hilo)
+echo "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":$van,\"output_tokens\":$van}}"
 "#;
 
 struct Fixture {
@@ -199,7 +200,10 @@ fn show(event: &SessionEvent) -> String {
         SessionEvent::Relayed => "relevo".into(),
         SessionEvent::Text(text) => text.trim().into(),
         SessionEvent::Step { tool, .. } => format!("+{tool}"),
-        SessionEvent::TurnEnded { error: None, cost_usd } => format!("fin {cost_usd}"),
+        SessionEvent::TurnEnded { error: None, spent } => {
+            assert_eq!(spent.cost_usd, None);
+            format!("fin {}", spent.tokens.map_or("?".into(), |tokens| tokens.to_string()))
+        }
         SessionEvent::TurnEnded { error: Some(error), .. } => {
             stardust_texts::set_lang(stardust_texts::Lang::Es);
             format!("mal: {}", stardust_texts::failure(error))
@@ -221,14 +225,14 @@ async fn each_message_continues_the_conversation() {
     let f = Fixture::new("7301.41").await;
     let started = format!("id {ID}");
     let said = f.talk(None, "", &["uno", "dos", "cuelga", "limite", "tres"]).await;
-    assert_eq!(said[..4], [&started, "van 1", "fin 0", "van 2"]);
-    assert_eq!(said[4..7], ["fin 0", "+Bash", "mal: detenido por ti"]);
+    assert_eq!(said[..4], [&started, "van 1", "fin 2", "van 2"]);
+    assert_eq!(said[4..7], ["fin 2", "+Bash", "mal: detenido por ti"]);
     assert_eq!(
         said[7..],
         [
             "mal: Codex ha llegado a su límite de uso: You’ve hit your usage limit.",
             "van 5",
-            "fin 0"
+            "fin 6"
         ]
     );
     let args = f.read("args");
@@ -260,7 +264,7 @@ async fn the_skills_of_the_project_are_offered() {
     let said = f.talk(None, "", &["$revisar esto", "dos"]).await;
     let offered =
         r#"Commands([AgentCommand { name: "$revisar", description: Some("Mira ‹U+202E›todo") }])"#;
-    assert_eq!(said, [&format!("id {ID}"), offered, "van 1", "fin 0", offered, "van 2", "fin 0"]);
+    assert_eq!(said, [&format!("id {ID}"), offered, "van 1", "fin 2", offered, "van 2", "fin 2"]);
     let heard = f.read("entrada");
     assert!(heard.starts_with("Trabajas en un worktree aislado"), "{heard}");
     assert!(heard.ends_with("\n\n$revisar esto\ndos\n"), "{heard}");
@@ -284,7 +288,7 @@ async fn a_dead_agent_or_daemon_is_resumed() {
     let f = Fixture::new("7302.41").await;
     let said = f.talk(None, "", &["muere", "dos"]).await;
     assert!(said[1].starts_with("mal: Codex terminó"), "{said:?}");
-    assert_eq!(said[2..], ["van 2", "fin 0"]);
+    assert_eq!(said[2..], ["van 2", "fin 4"]);
 
     let (input, inputs) = mpsc::channel(8);
     let (events, mut heard) = mpsc::channel(64);
@@ -305,7 +309,7 @@ async fn a_dead_agent_or_daemon_is_resumed() {
     }
     let mut f = f;
     f.request.name.push_str("-b");
-    assert_eq!(f.talk(Some(ID), "lo de antes", &["cuatro"]).await, ["van 4", "fin 0"]);
+    assert_eq!(f.talk(Some(ID), "lo de antes", &["cuatro"]).await, ["van 4", "fin ?"]);
     assert!(!f.read("entrada").contains("lo de antes"));
     f.check_kept();
 }
@@ -352,7 +356,7 @@ async fn a_subagent_is_heard_while_it_works() {
 async fn a_lost_conversation_is_relayed() {
     let f = Fixture::new("7303.41").await;
     let said = f.talk(Some(ID), "Persona: lo de antes\n\n", &["sigue", "y más"]).await;
-    assert_eq!(said, ["relevo", &format!("id {ID}"), "van 1", "fin 0", "van 2", "fin 0"]);
+    assert_eq!(said, ["relevo", &format!("id {ID}"), "van 1", "fin 2", "van 2", "fin 2"]);
     let heard = f.read("entrada");
     assert_eq!(heard.matches("lo de antes").count(), 1);
     assert!(heard.starts_with("Trabajas en un worktree aislado") && heard.contains("sigue"));
@@ -377,7 +381,7 @@ async fn images_go_apart_and_the_rest_by_path() {
         say("tres", &[&fake, &gone]),
     ];
     let said = f.send(None, "", &messages).await;
-    assert_eq!(said[said.len() - 2..], ["van 4", "fin 0"], "{said:?}");
+    assert_eq!(said[said.len() - 2..], ["van 4", "fin 2"], "{said:?}");
     let args = f.read("args");
     let args: Vec<_> = args.lines().collect();
     let shown = format!("--image={}", image.path.display());
@@ -402,7 +406,7 @@ async fn a_rejected_image_does_not_block_the_conversation() {
     let said = f.talk(None, "", &["uno", "mala", "dos"]).await;
     let bad = "mal: Invalid image in your last message. Please remove it and try again.";
     let id = format!("id {ID}");
-    assert_eq!(said, [&id, "van 1", "fin 0", "relevo", &id, bad, "van 2", "fin 0"]);
+    assert_eq!(said, [&id, "van 1", "fin 2", "relevo", &id, bad, "van 2", "fin 4"]);
 }
 
 #[tokio::test]
@@ -415,5 +419,5 @@ async fn a_model_without_images_is_told() {
     let messages = [Message { text: "uno".into(), files }, "dos".into()];
     let said = f.send(None, "", &messages).await;
     assert!(said[2].starts_with("un-modelo no admite imágenes"), "{said:?}");
-    assert_eq!([&said[1], &said[3], &said[4], &said[5]], ["van 1", "fin 0", "van 2", "fin 0"]);
+    assert_eq!([&said[1], &said[3], &said[4], &said[5]], ["van 1", "fin 2", "van 2", "fin 2"]);
 }

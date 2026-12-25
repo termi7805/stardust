@@ -11,7 +11,8 @@ pub use relay::history;
 use anyhow::{Result, bail};
 use serde_json::Value;
 use stardust_core::{
-    Attachment, Backend, Engine, Failure, Problem, Usage, is_deceptive, protocol::AgentCommand,
+    Attachment, Backend, Engine, Failure, Problem, Spent, Usage, is_deceptive,
+    protocol::AgentCommand,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -100,7 +101,7 @@ pub enum SessionEvent {
     StepEnded { id: String, failed: bool },
     Subagent { id: String, event: Box<SessionEvent> },
     Usage(Usage),
-    TurnEnded { cost_usd: f64, error: Option<Failure> },
+    TurnEnded { spent: Spent, error: Option<Failure> },
 }
 
 impl SessionEvent {
@@ -306,7 +307,7 @@ pub async fn run_with(
         input,
         events,
         cancel,
-        cost_usd: 0.,
+        spent: Spent::default(),
         owed: String::new(),
         accepted: None,
     };
@@ -329,7 +330,7 @@ struct Talk<'a> {
     input: mpsc::Receiver<Input>,
     events: mpsc::Sender<SessionEvent>,
     cancel: CancellationToken,
-    cost_usd: f64,
+    spent: Spent,
     owed: String,
     accepted: Option<Engine>,
     relay: Relay,
@@ -358,7 +359,7 @@ impl Talk<'_> {
             };
             let (text, files) = self.split(&message);
             if let Some(answer) = self.provider.answer(&text, resume.is_some()) {
-                let ended = SessionEvent::TurnEnded { cost_usd: self.cost_usd, error: None };
+                let ended = SessionEvent::TurnEnded { spent: Spent::default(), error: None };
                 for event in [SessionEvent::Text(answer), ended] {
                     if self.events.send(event).await.is_err() {
                         return Ok(());
@@ -418,7 +419,7 @@ impl Talk<'_> {
                 End::Exited { error } => error,
                 End::Interrupted => Some(Problem::Stopped.into()),
             };
-            let ended = SessionEvent::TurnEnded { cost_usd: self.cost_usd, error };
+            let ended = SessionEvent::TurnEnded { spent: std::mem::take(&mut self.spent), error };
             if self.events.send(ended).await.is_err() {
                 return Ok(());
             }
@@ -591,7 +592,7 @@ impl Talk<'_> {
     ) -> Result<End> {
         let stays = self.provider.stays();
         let launched = self.request.engine.clone();
-        let (spent, mut changed) = (self.cost_usd, None);
+        let mut changed = None;
         let mut stdin = running.child.stdin.take().expect("stdin es una tubería");
         let mut stdout = running.child.stdout.take().expect("stdout es una tubería");
         let mut stderr = running.child.stderr.take().expect("stderr es una tubería");
@@ -685,7 +686,7 @@ impl Talk<'_> {
                                 let _ = say.send(text);
                             }
                             _ => {
-                                self.cost_usd += ended.map_or(0., |(cost_usd, _)| cost_usd);
+                                self.spent = ended.map(|(spent, _)| spent).unwrap_or_default();
                                 return Ok(End::Interrupted);
                             }
                         },
@@ -742,8 +743,8 @@ impl Talk<'_> {
                         {
                             return Ok(End::Refused);
                         }
-                        SessionEvent::TurnEnded { cost_usd, error } if !stays => {
-                            ended = Some((cost_usd, error));
+                        SessionEvent::TurnEnded { spent, error } if !stays => {
+                            ended = Some((spent, error));
                             continue;
                         }
                         SessionEvent::Text(_)
@@ -754,12 +755,8 @@ impl Talk<'_> {
                         }
                         event => event,
                     };
-                    if let SessionEvent::TurnEnded { cost_usd, error } = &mut event {
-                        self.cost_usd = spent + *cost_usd;
-                        *cost_usd = self.cost_usd;
-                        if error.is_none() {
-                            self.accepted = None;
-                        }
+                    if let SessionEvent::TurnEnded { error: None, .. } = event {
+                        self.accepted = None;
                     }
                     if let SessionEvent::TurnEnded { error, .. } = &mut event
                         && let Some(raw) = error.take()
@@ -808,8 +805,8 @@ impl Talk<'_> {
             return Ok(End::Refused);
         }
         let error = match ended {
-            Some((cost_usd, error)) => {
-                self.cost_usd += cost_usd;
+            Some((spent, error)) => {
+                self.spent = spent;
                 if error.is_none() {
                     self.accepted = None;
                 }

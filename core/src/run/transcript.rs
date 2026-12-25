@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use super::{Id, Outcome, Rejected, amount};
-use crate::{Attachment, Failure, MAX_ATTACHMENTS, Notice, ToolKind};
+use crate::{Attachment, Failure, MAX_ATTACHMENTS, Notice, ToolCall, ToolEnd};
 
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
 pub const MAX_RESULT_BYTES: usize = 20 * 1024;
@@ -28,25 +28,13 @@ pub enum Content {
     Agent {
         text: String,
     },
-    Tool {
-        kind: ToolKind,
-        tool: String,
-        detail: String,
-        started_at: Option<u64>,
-        ended: Option<ToolEnd>,
-    },
+    Tool(ToolCall),
     Problem {
         failure: Failure,
     },
     Note {
         notice: Notice,
     },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolEnd {
-    pub at: Option<u64>,
-    pub failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,7 +85,7 @@ impl Content {
                 text.len() + files.iter().map(|f| ENTRY_OVERHEAD + file(f)).sum::<usize>()
             }
             Self::Agent { text } => text.len(),
-            Self::Tool { tool, detail, .. } => tool.len() + detail.len(),
+            Self::Tool(call) => call.tool.len() + call.detail.len(),
             Self::Problem { failure } => failure.to_string().len(),
             Self::Note { notice } => format!("{notice:?}").len(),
         }
@@ -106,10 +94,9 @@ impl Content {
     fn continues(&self, before: &Self) -> bool {
         match (self, before) {
             (Self::Agent { text }, Self::Agent { text: before }) => text.starts_with(before),
-            (
-                Self::Tool { kind, tool, detail, .. },
-                Self::Tool { kind: old_kind, tool: old_tool, detail: old_detail, .. },
-            ) => (kind, tool, detail) == (old_kind, old_tool, old_detail),
+            (Self::Tool(now), Self::Tool(old)) => {
+                (now.kind, &now.tool, &now.detail) == (old.kind, &old.tool, &old.detail)
+            }
             _ => self == before,
         }
     }
@@ -200,7 +187,7 @@ impl Transcript {
                 fits(now.len() + new.len(), MAX_ENTRY_BYTES)?;
                 Ok(!new.is_empty())
             }
-            (Change::ToolEnded { .. }, Content::Tool { ended, .. }) => Ok(ended.is_none()),
+            (Change::ToolEnded { .. }, Content::Tool(call)) => Ok(call.ended.is_none()),
             _ => Err(Rejected::Conflict),
         }
     }
@@ -234,19 +221,15 @@ impl Transcript {
                     now.push_str(new);
                 }
             }
-            (Change::ToolEnded { end }, Some(Content::Tool { started_at, ended, .. })) => {
-                let at = end.at.map(|at| at.max(started_at.unwrap_or_default()));
-                *ended = Some(ToolEnd { at, ..end });
-            }
+            (Change::ToolEnded { end }, Some(Content::Tool(call))) => call.end(end),
             _ => {}
         }
     }
 
     fn stop_tools(&mut self, now: u64) {
         for entry in &mut self.entries {
-            if let Content::Tool { started_at, ended: ended @ None, .. } = &mut entry.content {
-                let at = Some(now.max(started_at.unwrap_or_default()));
-                *ended = Some(ToolEnd { at, failed: true });
+            if let Content::Tool(call) = &mut entry.content {
+                call.stop(now);
             }
         }
     }

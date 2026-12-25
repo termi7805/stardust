@@ -93,6 +93,53 @@ pub fn step_kind(step: &mut Value) {
     }
 }
 
+pub fn spent(db: &Connection) -> Result<()> {
+    for (id, data) in rows(db, "SELECT id, data FROM sessions")? {
+        let Ok(mut record) = serde_json::from_slice::<Value>(&data) else { continue };
+        record.get_mut("session").into_iter().for_each(|s| unknown(s, &["cost_usd"]));
+        record.get_mut("conversation").into_iter().for_each(conversation);
+        db.execute("UPDATE sessions SET data = ? WHERE id = ?", params![record.to_string(), id])?;
+    }
+    for (row, data) in rows(db, "SELECT rowid, data FROM subagents")? {
+        let Ok(mut talk) = serde_json::from_slice::<Value>(&data) else { continue };
+        conversation(&mut talk);
+        db.execute(
+            "UPDATE subagents SET data = ? WHERE rowid = ?",
+            params![talk.to_string(), row],
+        )?;
+    }
+    Ok(())
+}
+
+fn conversation(talk: &mut Value) {
+    let entries = talk.get_mut("entries").and_then(Value::as_array_mut);
+    entries.into_iter().flatten().filter(|e| e["type"] == "step").for_each(tool_call);
+    let turns = talk.get_mut("turns").and_then(Value::as_array_mut);
+    let ends = turns.into_iter().flatten().filter_map(|turn| turn.get_mut("ended"));
+    ends.for_each(|end| unknown(end, &["cost_usd"]));
+}
+
+pub fn unknown(value: &mut Value, amounts: &[&str]) {
+    let Some(all) = value.as_object_mut() else { return };
+    for amount in amounts {
+        if all.get(*amount).and_then(Value::as_f64) == Some(0.) {
+            all.insert((*amount).into(), Value::Null);
+        }
+    }
+}
+
+pub fn tool_call(step: &mut Value) {
+    let Some(all) = step.as_object_mut() else { return };
+    let (failed, status) = (all.remove("failed"), all.remove("status"));
+    let failed = match status.as_ref().and_then(Value::as_str) {
+        Some("ok") => Some(false),
+        Some("failed") => Some(true),
+        _ => failed.and_then(|failed| failed.as_bool()),
+    };
+    let at = all.remove("ended_at");
+    all.insert("ended".into(), json!(failed.map(|failed| json!({ "at": at, "failed": failed }))));
+}
+
 pub fn node_error(node: &mut Value) {
     let Some(text) = node["error"].as_str() else { return };
     let rejected = node["kind"]["type"] == "gate"

@@ -49,7 +49,7 @@ impl Events {
     fn flush(&mut self, progress: &mut Progress) {
         let text = std::mem::take(&mut self.pending);
         if !text.trim().is_empty() {
-            progress.say(text.trim());
+            progress.speak(text.trim());
         }
     }
 }
@@ -72,7 +72,7 @@ impl Parser for Events {
                 Update::Text { text, .. } => self.pending.push_str(&text),
                 Update::Tool { id, name, input } => progress.start(&id, &name, &input),
                 Update::ToolEnded { id, output, failed } => progress.end(&id, &output, failed),
-                Update::Usage(tokens) => progress.usage(tokens, 0.),
+                Update::Usage(tokens) => progress.spent(Some(tokens), None),
                 Update::Ended(Ok(text)) => progress.succeed(&text),
                 Update::Ended(Err(error)) => progress.fail(&error),
             }
@@ -91,6 +91,7 @@ impl Parser for Events {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use stardust_core::Spent;
 
     use super::*;
     use crate::{
@@ -139,7 +140,9 @@ mod tests {
         assert!(log.starts_with("modelo: gemini-4-neon-high\n▶ run_command: echo hola\n"), "{log}");
         assert!(log.ends_with("respuesta final\n"), "{log}");
         assert_eq!(steps(&events), ["+run_command", "ok"]);
-        assert_eq!(events.last(), Some(&RunEvent::Usage { tokens: 30, cost_usd: 0. }));
+        assert!(events.contains(&RunEvent::Spent(Spent { tokens: Some(30), cost_usd: None })));
+        assert!(events.contains(&RunEvent::Model("gemini-4-neon-high".into())));
+        assert!(events.contains(&RunEvent::Text("respuesta final".into())));
 
         let fail = |text| crate::problem::said(replay(text).0.unwrap_err());
         assert!(fail(recording!("usage-limit.jsonl")).contains("límite de uso"));

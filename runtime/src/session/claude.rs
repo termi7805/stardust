@@ -7,12 +7,12 @@ use std::{
 use anyhow::Result;
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
-use stardust_core::{Attachment, Engine, Failure};
+use stardust_core::{Attachment, Engine, Failure, Spent};
 use stardust_system::files::peek;
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, offered, with_paths};
 use crate::{
-    engines::{self, Launch},
+    engines::{self, Launch, usd},
     sandbox::Tools,
     text,
 };
@@ -145,12 +145,15 @@ impl Provider for Claude {
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
         let response = &event["response"];
         if event["type"] == "control_response" && response["request_id"] == SPENT {
-            self.spent_usd.set(usd(&response["response"]["session"]["total_cost_usd"]));
+            let total = usd(&response["response"]["session"]["total_cost_usd"]);
+            self.spent_usd.set(total.unwrap_or_default());
         }
         let mut events = parse(event);
         for event in &mut events {
-            if let SessionEvent::TurnEnded { cost_usd, .. } = event {
-                *cost_usd = (*cost_usd - self.spent_usd.get()).max(0.);
+            if let SessionEvent::TurnEnded { spent, .. } = event
+                && let Some(total) = spent.cost_usd
+            {
+                spent.cost_usd = Some((total - self.spent_usd.replace(total)).max(0.));
             }
         }
         events
@@ -204,10 +207,6 @@ fn read(path: &Path, room: u64, worktree: &Path) -> Option<(&'static str, Vec<u8
     }
     file.take(max).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= max).then_some((kind, bytes))
-}
-
-fn usd(value: &Value) -> f64 {
-    value.as_f64().filter(|c| c.is_finite()).unwrap_or(0.).max(0.)
 }
 
 fn local(text: &str) -> Option<SessionEvent> {
@@ -301,7 +300,9 @@ fn parse(event: &Value) -> Vec<SessionEvent> {
             let error = failed.then(|| {
                 Failure::other(text::truncate(text::clean(reason.unwrap_or("?")), MAX_ERROR))
             });
-            vec![SessionEvent::TurnEnded { cost_usd: usd(&event["total_cost_usd"]), error }]
+            let tokens = Some(engines::claude_tokens(&event["usage"])).filter(|n| *n > 0);
+            let spent = Spent { tokens, cost_usd: usd(&event["total_cost_usd"]) };
+            vec![SessionEvent::TurnEnded { spent, error }]
         }
         _ => vec![],
     }
@@ -348,7 +349,8 @@ mod tests {
         assert_eq!(parse(&step), [expected]);
         let limit = json!({"type": "result", "subtype": "success", "is_error": true, "result": "You've hit your limit", "total_cost_usd": 0.5});
         let error = Some(Failure::other("You've hit your limit"));
-        assert_eq!(parse(&limit), [SessionEvent::TurnEnded { cost_usd: 0.5, error }]);
+        let spent = Spent { tokens: None, cost_usd: Some(0.5) };
+        assert_eq!(parse(&limit), [SessionEvent::TurnEnded { spent, error }]);
     }
 
     #[cfg(unix)]
@@ -432,10 +434,21 @@ mod tests {
         assert_eq!(claude.message("dos", &[]).lines().count(), 1);
 
         let mut events = replay(&mut claude, recording);
-        let Some(SessionEvent::TurnEnded { cost_usd, error: None }) = events.pop() else {
-            panic!()
-        };
+        let Some(SessionEvent::TurnEnded { spent, error: None }) = events.pop() else { panic!() };
+        let cost_usd = spent.cost_usd.unwrap();
         assert!((cost_usd - 0.84).abs() < 1e-9, "{cost_usd}");
+        assert_eq!(spent.tokens, Some(202_000));
+
+        let result = |total: f64| {
+            json!({"type": "result", "subtype": "success", "total_cost_usd": total,
+                   "usage": {"input_tokens": 3, "output_tokens": 4}})
+        };
+        for (total, cost) in [(2., 0.32), (2.5, 0.5), (0., 0.)] {
+            let events = claude.parse(&result(total));
+            let [SessionEvent::TurnEnded { spent, .. }] = events[..] else { panic!() };
+            assert_eq!(spent.tokens, Some(7), "los tokens ya son solo los de su turno");
+            assert!((spent.cost_usd.unwrap() - cost).abs() < 1e-9, "{spent:?}");
+        }
         let id = "toolu_1798128444480351717".to_owned();
         assert_eq!(
             events,

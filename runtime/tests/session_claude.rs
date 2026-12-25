@@ -192,7 +192,7 @@ fn texts(events: &[SessionEvent]) -> Vec<&str> {
 
 fn costs(events: &[SessionEvent]) -> Vec<f64> {
     let cost = |e: &_| match e {
-        SessionEvent::TurnEnded { cost_usd, .. } => Some(*cost_usd),
+        SessionEvent::TurnEnded { spent, .. } => spent.cost_usd,
         _ => None,
     };
     events.iter().filter_map(cost).collect()
@@ -208,7 +208,7 @@ async fn a_dead_agent_continues_its_conversation() {
     let SessionEvent::Commands(offered) = &events[2] else { panic!("{events:?}") };
     let names: Vec<_> = offered.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["/mio", "/context"]);
-    assert_eq!(costs(&events), [1., 2.]);
+    assert_eq!(costs(&events), [1., 1.]);
 
     let (result, events) = f.talk(f.resuming(ID), &["cuatro"]).await;
     result.unwrap();
@@ -217,7 +217,7 @@ async fn a_dead_agent_continues_its_conversation() {
 
     let (result, events) = f.talk(f.resuming(ID), &["cinco", "seis"]).await;
     result.unwrap();
-    assert_eq!((texts(&events), costs(&events)), (vec!["5", "6"], vec![1., 2.]));
+    assert_eq!((texts(&events), costs(&events)), (vec!["5", "6"], vec![1., 1.]));
 }
 
 #[tokio::test]
@@ -258,7 +258,7 @@ async fn a_lost_conversation_is_relayed_but_an_expired_login_is_not() {
     let (result, events) = f.talk(f.resuming(OTHER), &["hola", "sigue"]).await;
     result.unwrap();
     assert_eq!(events[..2], [SessionEvent::Relayed, SessionEvent::Started { id: ID.into() }]);
-    assert_eq!((texts(&events), costs(&events)), (vec!["1-relevo", "2"], vec![1., 2.]));
+    assert_eq!((texts(&events), costs(&events)), (vec!["1-relevo", "2"], vec![1., 1.]));
 }
 
 #[tokio::test]
@@ -302,7 +302,7 @@ async fn the_model_changes_between_messages_and_a_bad_one_is_undone() {
     let refused = SessionEvent::Refused { refused: engine("malo"), kept: engine("dos") };
     assert!(turns[3].contains(&refused));
     let spent: Vec<_> = turns.iter().flat_map(|turn| costs(turn)).collect();
-    assert_eq!(spent, [1., 2., 3., 4., 5.]);
+    assert_eq!(spent, [1.; 5]);
     let starts = fs::read_to_string(f.request.state.join(".claude/projects/-w/arranques")).unwrap();
     assert_eq!(starts.lines().collect::<Vec<_>>(), ["uno", "dos", "malo", "dos"]);
 }

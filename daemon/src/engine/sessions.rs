@@ -1,6 +1,6 @@
 use anyhow::ensure;
 use stardust_core::{
-    Conversation, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus, Update,
+    Conversation, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus, Spent, Update,
     WorktreeEntry, WorktreeId, protocol::AgentCommand, split_text,
 };
 use stardust_runtime::{
@@ -53,8 +53,7 @@ pub(super) struct Chat {
     stopping: bool,
     ending: Option<SessionStatus>,
     using: Tool,
-    past_cost_usd: f64,
-    turn_from_usd: f64,
+    turn: Spent,
     closing: Option<Vec<Responder>>,
     deleting: bool,
 }
@@ -75,16 +74,15 @@ impl Sessions {
             let id = record.session.id;
             if !record.session.status.waiting() {
                 record.session.finish(SessionStatus::Failed);
-                record.conversation.apply(Update::StepsStopped);
+                record.conversation.apply(Update::StepsStopped { at: now_ms() });
                 let failure = Problem::StardustClosed.into();
                 record.conversation.apply(Update::Add { entry: Entry::Problem { failure } });
                 let status = SessionStatus::Failed;
-                let ended = Update::TurnEnded { status, cost_usd: 0., at: now_ms() };
+                let ended = Update::TurnEnded { status, cost_usd: None, at: now_ms() };
                 record.conversation.apply(ended);
                 sessions.unsaved.insert(id);
             }
             record.conversation.refit();
-            let past_cost_usd = record.session.cost_usd;
             let using = record.session.engine.clone();
             let chat = Chat {
                 record,
@@ -93,8 +91,7 @@ impl Sessions {
                 live: None,
                 stopping: false,
                 ending: None,
-                past_cost_usd,
-                turn_from_usd: past_cost_usd,
+                turn: Spent::default(),
                 closing: None,
                 deleting: false,
             };
@@ -416,7 +413,7 @@ impl<B: Backend> Engine<B> {
             status: SessionStatus::Failed,
             archived: false,
             model: None,
-            cost_usd: 0.,
+            spent: Spent::default(),
             created_at: now_ms(),
             subagents: vec![],
         };
@@ -430,8 +427,7 @@ impl<B: Backend> Engine<B> {
             live: None,
             stopping: false,
             ending: None,
-            past_cost_usd: 0.,
-            turn_from_usd: 0.,
+            turn: Spent::default(),
             closing: None,
             deleting: false,
         };
@@ -486,7 +482,7 @@ impl<B: Backend> Engine<B> {
         chat.session().start()?;
         chat.stopping = false;
         chat.using = chat.record.session.engine.clone();
-        chat.turn_from_usd = chat.record.session.cost_usd;
+        chat.turn = Spent::default();
         attached.keep();
         self.told(id, vec![Update::TurnStarted { text: reveal(&text), files, at: now_ms() }]);
         self.session_changed(id);
@@ -512,7 +508,6 @@ impl<B: Backend> Engine<B> {
         let _ = input.try_send(Input::Message(message));
         let cancel = CancellationToken::new();
         chat.live = Some(Live { run, started_at: now_ms(), input, cancel: cancel.clone() });
-        chat.past_cost_usd = chat.record.session.cost_usd;
         let request = SessionRequest {
             name: format!("sesion{}-{run}-{}", id.0, now_ms()),
             engine: chat.record.accepted.clone().unwrap_or(engine),
@@ -625,13 +620,14 @@ impl<B: Backend> Engine<B> {
                 step @ SessionEvent::Step { .. } => update(step).expect("un paso se cuenta"),
                 SessionEvent::StepEnded { id: step, failed } => {
                     self.subagent_ended(id, &step, failed);
-                    Update::StepEnded { id: step, failed }
+                    let end = ToolEnd { at: Some(now_ms()), failed };
+                    Update::StepEnded { id: step, end }
                 }
-                SessionEvent::TurnEnded { cost_usd, error } => {
+                SessionEvent::TurnEnded { spent, error } => {
                     self.told(id, std::mem::take(&mut updates));
                     let chat = self.sessions.chats.get_mut(&id).expect("está viva");
-                    let cost = chat.past_cost_usd + cost_usd;
-                    chat.session().cost_usd = chat.session().cost_usd.max(cost);
+                    chat.turn += spent;
+                    chat.session().spent += spent;
                     if error.is_none() {
                         chat.accept();
                     }
@@ -679,7 +675,7 @@ impl<B: Backend> Engine<B> {
         chat.ending = Some(status);
         let unfinished = if stopped { status } else { SessionStatus::Failed };
         let worktree = chat.record.session.worktree;
-        let mut updates = vec![Update::StepsStopped];
+        let mut updates = vec![Update::StepsStopped { at: now_ms() }];
         updates.extend(entry.map(|entry| Update::Add { entry }));
         self.told(id, updates);
         self.close_subagents(id, unfinished);
@@ -692,7 +688,7 @@ impl<B: Backend> Engine<B> {
         let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
         let Some(status) = chat.ending.take() else { return };
         chat.session().finish(status);
-        let cost_usd = (chat.record.session.cost_usd - chat.turn_from_usd).max(0.);
+        let cost_usd = chat.turn.cost_usd;
         self.told(id, vec![Update::TurnEnded { status, cost_usd, at: now_ms() }]);
         match status {
             SessionStatus::Failed => self.event(id, EventKind::Fault, Notice::TurnFailed),
@@ -766,9 +762,9 @@ impl<B: Backend> Engine<B> {
         let step = |update: &Update| {
             matches!(
                 update,
-                Update::Add { entry: Entry::Step { .. } }
+                Update::Add { entry: Entry::Step(_) }
                     | Update::StepEnded { .. }
-                    | Update::StepsStopped
+                    | Update::StepsStopped { .. }
             )
         };
         let steps = updates.iter().any(step);

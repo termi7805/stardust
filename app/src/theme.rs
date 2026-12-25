@@ -1,9 +1,7 @@
 use std::sync::OnceLock;
 
 use gpui::{App, Pixels, Rgba, SharedString, px};
-use stardust_core::{
-    Attention, AttentionKind, EventKind, Job, JobStatus, Node, NodeStatus, Role, StepStatus,
-};
+use stardust_core::{Attention, AttentionKind, EventKind, Job, JobStatus, Node, NodeStatus, Role};
 use stardust_texts::t;
 
 use crate::model::{rejected, stopped};
@@ -101,11 +99,11 @@ pub fn attention_look(wf: &Job, attention: &Attention) -> (&'static str, Rgba) {
     }
 }
 
-pub fn step_color(status: StepStatus) -> Rgba {
-    match status {
-        StepStatus::Running => COLOR_SEMANTIC_RUNNING,
-        StepStatus::Ok => COLOR_SEMANTIC_VERIFIED,
-        StepStatus::Failed => COLOR_SEMANTIC_FAULT,
+pub fn step_color(failed: Option<bool>) -> Rgba {
+    match failed {
+        None => COLOR_SEMANTIC_RUNNING,
+        Some(false) => COLOR_SEMANTIC_VERIFIED,
+        Some(true) => COLOR_SEMANTIC_FAULT,
     }
 }
 

@@ -20,7 +20,7 @@ mod migrate;
 
 const MAX_EVENTS: u64 = 5000;
 const MAX_SUBAGENTS: u32 = 50;
-const SCHEMA: u32 = 7;
+const SCHEMA: u32 = 8;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
@@ -279,6 +279,9 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     if (1..5).contains(&version) {
         migrate::steps(&tx)?;
     }
+    if (1..8).contains(&version) {
+        migrate::spent(&tx)?;
+    }
     let (mut records, mut warnings) = (vec![], vec![]);
     for (id, data) in rows(&tx, "SELECT id, data FROM jobs ORDER BY id")? {
         match parse_record(id, &data, version) {
@@ -446,6 +449,14 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
     {
         value["delivered"] = delivered;
     }
+    if version < 8
+        && let Some(nodes) = value.pointer_mut("/job/nodes").and_then(Value::as_array_mut)
+    {
+        for node in nodes {
+            migrate::unknown(node, &["tokens", "cost_usd", "past_cost_usd"]);
+            node["steps"].as_array_mut().into_iter().flatten().for_each(migrate::tool_call);
+        }
+    }
     let record: Record = serde_json::from_value(value)?;
     ensure!(i64::from(record.job.id.0) == id, Problem::WrongId);
     Ok(record)
@@ -455,7 +466,8 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
 mod tests {
     use super::*;
     use stardust_core::{
-        Backend, DiffStat, Engine, Entry, Notice, ToolKind, Update, WorktreeStatus,
+        Backend, DiffStat, Engine, Entry, Notice, Spent, ToolCall, ToolEnd, ToolKind, ToolStep,
+        Update, WorktreeStatus,
     };
 
     fn open(dir: &Path) -> (Store, Saved) {
@@ -602,7 +614,7 @@ mod tests {
             status: stardust_core::SessionStatus::Done,
             archived: false,
             model: None,
-            cost_usd: 0.,
+            spent: Spent::default(),
             created_at: 1,
             subagents: vec![],
         };
@@ -708,15 +720,26 @@ mod tests {
                 Entry::Note { notice: Notice::Text { text: "otra nota".into() } },
                 Entry::Problem { failure: Problem::AgentClosed.into() },
                 Entry::Problem { failure: Failure::other("sin red") },
-                Entry::Step {
+                Entry::Step(ToolStep {
                     id: "a".into(),
-                    kind: ToolKind::Run,
-                    tool: "run_command".into(),
-                    detail: "ls".into(),
-                    failed: Some(false),
-                },
+                    call: ToolCall {
+                        kind: ToolKind::Run,
+                        tool: "run_command".into(),
+                        detail: "ls".into(),
+                        started_at: None,
+                        ended: Some(ToolEnd { at: None, failed: false }),
+                    },
+                }),
             ];
-            assert_eq!(saved.records[0].job.nodes[0].steps[0].kind, ToolKind::Read);
+            let read = ToolCall {
+                kind: ToolKind::Read,
+                tool: "Read".into(),
+                detail: "a.rs".into(),
+                started_at: Some(1),
+                ended: Some(ToolEnd { at: Some(2), failed: false }),
+            };
+            assert_eq!(saved.records[0].job.nodes[0].steps[0].call, read);
+            assert_eq!(saved.records[0].job.nodes[0].spent, Spent::default());
             let entries: Vec<_> = saved.sessions[0].conversation.entries.iter().cloned().collect();
             assert_eq!(entries, expected);
             let notices: Vec<_> = saved.events.into_iter().map(|e| e.notice).collect();
@@ -749,6 +772,100 @@ mod tests {
             assert_eq!(saved.warnings, []);
             assert_eq!(saved.records[0].delivered.as_deref(), Some("https://x/pull/1"));
         }
+    }
+
+    #[test]
+    fn version_7_tools_take_their_new_shape_and_a_zero_is_not_a_known_amount() {
+        let dir = tempfile::tempdir().unwrap();
+        let step = |id: &str, failed: Value| {
+            json!({ "type": "step", "id": id, "kind": "run", "tool": "Bash", "detail": "ls",
+                    "failed": failed })
+        };
+        let turn = |first: u32, cost: f64| {
+            json!({ "first": first, "started_at": 1,
+                    "ended": { "at": 2, "status": "done", "cost_usd": cost } })
+        };
+        let talk = json!({
+            "turns": [turn(0, 0.), turn(1, 0.5), { "first": 2, "started_at": 3, "ended": null }],
+            "entries": [step("a", json!(false)), step("b", json!(true)), step("c", Value::Null)],
+            "forgotten": 0,
+        });
+        let session = |cost: f64| {
+            json!({ "id": 3, "title": "Hola", "worktree": 1, "engine": Engine::default(),
+                    "status": "done", "model": null, "cost_usd": cost, "created_at": 1 })
+        };
+        let node = |id: &str, tokens: u32, cost: f64| {
+            let step = |status: &str, ended_at: Value| {
+                json!({ "id": "a", "kind": "run", "tool": "Bash", "detail": "ls",
+                        "status": status, "started_at": 5, "ended_at": ended_at })
+            };
+            json!({ "id": id, "name": id, "role": "gate", "kind": { "type": "gate" },
+                    "status": "verified", "attempt": 1, "started_at": 1, "ended_at": 9,
+                    "steps": [step("ok", json!(6)), step("failed", json!(7)),
+                              step("running", Value::Null)],
+                    "tokens": tokens, "cost_usd": cost, "past_cost_usd": 0.0,
+                    "diff": DiffStat::default(), "commit": null, "summary": "", "error": null,
+                    "log_lines": 0, "directives": [] })
+        };
+        let job = json!({
+            "id": 4, "spec": { "name": "x", "repo": "/r", "base_branch": "main", "edges": [] },
+            "nodes": [node("a", 0, 0.), node("b", 12, 0.25)], "created_at": 0,
+        });
+        let job = json!({ "job": job, "base": null, "node_bases": {} }).to_string();
+        let worktree = json!({
+            "id": 1, "path": "/w", "branch": "b", "repo": "/r", "base_branch": "main",
+            "base": "b", "tip": "t", "created_at": 1, "diff": DiffStat::default(),
+            "status": WorktreeStatus::Free, "ready": true,
+        });
+        let db = Connection::open(dir.path().join("stardust.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE sessions (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE worktrees (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE subagents (session INTEGER NOT NULL, id TEXT NOT NULL,
+                 data TEXT NOT NULL, PRIMARY KEY (session, id));
+             PRAGMA user_version = 7;",
+        )
+        .unwrap();
+        db.execute("INSERT INTO jobs VALUES (4, ?)", [job]).unwrap();
+        db.execute("INSERT INTO worktrees VALUES (1, ?)", [worktree.to_string()]).unwrap();
+        for (id, cost) in [(3, 0.), (5, 1.5)] {
+            let mut session = session(cost);
+            session["id"] = json!(id);
+            let record = json!({ "session": session, "conversation": talk }).to_string();
+            db.execute("INSERT INTO sessions VALUES (?, ?)", params![id, record]).unwrap();
+        }
+        db.execute("INSERT INTO subagents VALUES (3, 'sub', ?)", [talk.to_string()]).unwrap();
+        drop(db);
+
+        for _ in 0..2 {
+            let (store, saved) = open(dir.path());
+            assert_eq!(saved.warnings, []);
+            let costs: Vec<_> = saved.sessions.iter().map(|s| s.session.spent).collect();
+            let cost = |cost_usd| Spent { tokens: None, cost_usd };
+            assert_eq!(costs, [cost(None), cost(Some(1.5))]);
+            let inside = store.subagent(SessionId(3), "sub").unwrap().unwrap();
+            for talk in [&saved.sessions[0].conversation, &inside] {
+                let costs: Vec<_> =
+                    talk.turns.iter().map(|t| t.ended.map(|end| end.cost_usd)).collect();
+                assert_eq!(costs, [Some(None), Some(Some(0.5)), None]);
+                let ends = talk.entries.iter().map(|entry| match entry {
+                    Entry::Step(step) => step.call.ended,
+                    other => panic!("{other:?}"),
+                });
+                let end = |failed| Some(ToolEnd { at: None, failed });
+                assert_eq!(ends.collect::<Vec<_>>(), [end(false), end(true), None]);
+            }
+            let nodes = &saved.records[0].job.nodes;
+            let spent = Spent { tokens: Some(12), cost_usd: Some(0.25) };
+            assert_eq!((nodes[0].spent, nodes[1].spent), (Spent::default(), spent));
+            assert_eq!((nodes[1].past_cost_usd, &nodes[1].model), (None, &None));
+            let ends: Vec<_> = nodes[0].steps.iter().map(|step| step.call.ended).collect();
+            let end = |at, failed| Some(ToolEnd { at: Some(at), failed });
+            assert_eq!(ends, [end(6, false), end(7, true), None]);
+            assert_eq!(nodes[0].steps[0].call.started_at, Some(5));
+        }
+        assert!(dir.path().join("stardust.db.formato-7").exists());
     }
 
     #[test]
