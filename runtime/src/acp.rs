@@ -1,26 +1,35 @@
 use std::{
     collections::{HashSet, VecDeque},
-    path::PathBuf,
+    fs::OpenOptions,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
 };
 
 use agent_client_protocol_schema::{
     ProtocolVersion,
     v1::{
-        CLIENT_METHOD_NAMES, ClientRequest, Content, ContentBlock, ContentChunk, Error,
+        BlobResourceContents, CLIENT_METHOD_NAMES, ClientRequest, Content, ContentBlock,
+        ContentChunk, EmbeddedResource, EmbeddedResourceResource, Error, ErrorCode, ImageContent,
         Implementation, InitializeRequest, InitializeResponse, JsonRpcMessage, MessageId,
         NewSessionRequest, NewSessionResponse, PermissionOptionId, PermissionOptionKind,
-        PromptRequest, PromptResponse, Request, RequestId, RequestPermissionOutcome,
-        RequestPermissionResponse, Response, ResumeSessionRequest, SelectedPermissionOutcome,
-        SessionId, SessionUpdate, SetSessionConfigOptionRequest, StopReason, ToolCallContent,
-        ToolCallId, ToolCallStatus, ToolCallUpdate,
+        PromptCapabilities, PromptRequest, PromptResponse, Request, RequestId,
+        RequestPermissionOutcome, RequestPermissionResponse, Response, ResumeSessionRequest,
+        SelectedPermissionOutcome, SessionId, SessionUpdate, SetSessionConfigOptionRequest,
+        StopReason, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate,
     },
 };
+use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::session::Message as Prompt;
 
 const MODEL_OPTION: &str = "model";
 const SUBAGENT: &str = "invoke_subagent";
 const WARNING: &str = "\n⚠ ";
+const MAX_INLINE: u64 = 14 << 20;
+const PDF: &str = "application/pdf";
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
@@ -48,7 +57,9 @@ pub(crate) struct Client {
     model: Option<String>,
     resume: Option<String>,
     session: Option<SessionId>,
-    prompts: VecDeque<String>,
+    prompts: VecDeque<Prompt>,
+    inlined: Option<Prompt>,
+    takes: PromptCapabilities,
     asked: Option<(i64, Call)>,
     calls: i64,
     ready: bool,
@@ -74,7 +85,11 @@ impl Client {
     }
 
     pub fn prompt(&mut self, text: &str) {
-        self.prompts.push_back(text.into());
+        self.attach(text.into());
+    }
+
+    pub fn attach(&mut self, prompt: Prompt) {
+        self.prompts.push_back(prompt);
         self.advance();
     }
 
@@ -126,9 +141,11 @@ impl Client {
                 .client_info(client.title("Stardust".to_owned()));
             self.call(Call::Initialize, ClientRequest::InitializeRequest(request));
         } else if let Some(session) = self.session.clone()
-            && let Some(text) = self.prompts.pop_front()
+            && let Some(prompt) = self.prompts.pop_front()
         {
-            let request = PromptRequest::new(session, vec![text.into()]);
+            let blocks = blocks(&prompt, &self.takes);
+            self.inlined = (blocks.len() > 1).then_some(prompt);
+            let request = PromptRequest::new(session, blocks);
             self.message = None;
             self.compaction = None;
             self.call(Call::Prompt, ClientRequest::PromptRequest(request));
@@ -159,7 +176,14 @@ impl Client {
     }
 
     fn answered(&mut self, call: Call, message: &Value) -> Vec<Update> {
+        let inlined = self.inlined.take();
         if let Some(error) = message.get("error") {
+            if let Some(prompt) = inlined
+                && error["code"] == i32::from(ErrorCode::InvalidParams)
+            {
+                self.prompts.push_front(prompt.whole().as_str().into());
+                return vec![];
+            }
             self.broken |= call != Call::Prompt;
             self.working |= call == Call::Prompt;
             let mut reason = error["message"].as_str().unwrap_or("?").to_owned();
@@ -171,12 +195,14 @@ impl Client {
         let result = &message["result"];
         match call {
             Call::Initialize => {
-                let version = InitializeResponse::deserialize(result).map(|r| r.protocol_version);
-                if !version.is_ok_and(|version| version == ProtocolVersion::V1) {
+                let agent = InitializeResponse::deserialize(result).ok();
+                let known = agent.filter(|agent| agent.protocol_version == ProtocolVersion::V1);
+                let Some(agent) = known else {
                     self.broken = true;
                     let version = &result["protocolVersion"];
                     return self.ended(Err(format!("unsupported ACP protocol version: {version}")));
-                }
+                };
+                self.takes = agent.agent_capabilities.prompt_capabilities;
                 let cwd = self.cwd.clone();
                 let request = match self.resume.clone() {
                     Some(id) => {
@@ -340,6 +366,52 @@ impl Client {
     }
 }
 
+fn blocks(prompt: &Prompt, takes: &PromptCapabilities) -> Vec<ContentBlock> {
+    let (mut left, mut inline, mut rest) = (MAX_INLINE, vec![], vec![]);
+    for file in &prompt.files {
+        let content = content(&file.path, left);
+        let media = content.as_deref().and_then(media);
+        let taken = media.filter(|m| if *m == PDF { takes.embedded_context } else { takes.image });
+        let (Some(content), Some(media)) = (content, taken) else {
+            rest.push(file.clone());
+            continue;
+        };
+        left -= content.len() as u64;
+        let data = BASE64_STANDARD.encode(content);
+        inline.push(if media == PDF {
+            let uri = format!("file://{}", file.path.display());
+            let blob = BlobResourceContents::new(data, uri).mime_type(media.to_owned());
+            let blob = EmbeddedResourceResource::BlobResourceContents(blob);
+            ContentBlock::Resource(EmbeddedResource::new(blob))
+        } else {
+            ContentBlock::Image(ImageContent::new(data, media))
+        });
+    }
+    let text = Prompt { text: prompt.text.clone(), files: rest }.whole();
+    [text.into()].into_iter().chain(inline).collect()
+}
+
+fn content(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let mut open = OpenOptions::new();
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let file = open.read(true).custom_flags(flags).open(path).ok()?;
+    let moved = path.canonicalize().ok()? != path;
+    file.metadata().ok().filter(|meta| !moved && meta.is_file() && meta.len() <= max)?;
+    let mut content = vec![];
+    file.take(max + 1).read_to_end(&mut content).ok()?;
+    (content.len() as u64 <= max).then_some(content)
+}
+
+fn media(content: &[u8]) -> Option<&'static str> {
+    match content {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        [b'%', b'P', b'D', b'F', b'-', ..] => Some(PDF),
+        _ => None,
+    }
+}
+
 fn commands(all: &Value) -> Option<Update> {
     let own = |value: &Value| value.as_str().map(str::to_owned);
     let known = all.as_array()?.iter();
@@ -453,6 +525,109 @@ mod tests {
         let (updates, _) = reply(&mut client, json!({ "stopReason": "max_tokens" }));
         assert_eq!(updates, [Update::Ended(Err("max_tokens".into()))]);
         assert!(!client.broken());
+    }
+
+    fn attached(files: &[(&str, &[u8])], takes: Value) -> (tempfile::TempDir, Client, Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let file = |(name, content): &(&str, &[u8])| {
+            let path = base.join(name);
+            std::fs::write(&path, content).unwrap();
+            let (name, bytes) = (name.to_string(), content.len() as u64);
+            stardust_core::Attachment { name, path, bytes }
+        };
+        let files = files.iter().map(file).collect();
+        let mut client = Client::new(None, None);
+        client.attach(Prompt { text: "mira".into(), files });
+        let capabilities = json!({ "promptCapabilities": takes });
+        reply(&mut client, json!({ "protocolVersion": 1, "agentCapabilities": capabilities }));
+        let (_, sent) = reply(&mut client, json!({ "sessionId": "s" }));
+        let prompt = sent[0]["params"]["prompt"].clone();
+        (dir, client, prompt)
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n...";
+
+    #[test]
+    fn files_go_as_what_they_are_and_the_rest_as_paths() {
+        let big = [PNG, &vec![0; MAX_INLINE as usize]].concat();
+        let files: [(&str, &[u8]); 7] = [
+            ("a.txt", PNG),
+            ("b.png", b"no soy una imagen"),
+            ("c.jpg", b"\xff\xd8\xff\xe0"),
+            ("d", b"RIFF\0\0\0\0WEBPVP8 "),
+            ("e f.pdf", b"%PDF-1.4"),
+            ("g.png", &big),
+            ("h.gif", b"GIF89a"),
+        ];
+        let takes = json!({ "image": true, "embeddedContext": true });
+        let (dir, _, sent) = attached(&files, takes);
+        let kinds: Vec<_> = sent.as_array().unwrap().iter().map(|b| &b["mimeType"]).collect();
+        let (png, jpeg, webp) = ("image/png", "image/jpeg", "image/webp");
+        assert_eq!(kinds, [&json!(null), &json!(png), &json!(jpeg), &json!(webp), &json!(null)]);
+        assert_eq!(sent[1]["data"], BASE64_STANDARD.encode(PNG));
+        assert_eq!(sent[4]["resource"]["mimeType"], PDF);
+        assert_eq!(sent[4]["resource"]["blob"], BASE64_STANDARD.encode("%PDF-1.4"));
+        let text = sent[0]["text"].as_str().unwrap();
+        assert!(text.starts_with("mira\n\n"), "{text}");
+        let base = dir.path().canonicalize().unwrap();
+        for (name, _) in files {
+            let path = base.join(name).display().to_string();
+            assert_eq!(text.contains(&path), ["b.png", "g.png", "h.gif"].contains(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_what_the_agent_declares_is_sent_to_it() {
+        let files: [(&str, &[u8]); 2] = [("a.png", PNG), ("b.pdf", b"%PDF-1.4")];
+        for (takes, inline, path) in [
+            (json!({}), 0, "a.png b.pdf"),
+            (json!({ "image": true }), 1, "b.pdf"),
+            (json!({ "embeddedContext": true }), 1, "a.png"),
+        ] {
+            let (_dir, _, sent) = attached(&files, takes);
+            assert_eq!(sent.as_array().unwrap().len(), 1 + inline);
+            let text = sent[0]["text"].as_str().unwrap();
+            for name in ["a.png", "b.pdf"] {
+                assert_eq!(text.contains(name), path.contains(name), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_agent_does_not_accept_goes_again_as_a_path() {
+        let takes = json!({ "image": true });
+        let (_dir, mut client, _) = attached(&[("a.png", PNG)], takes);
+        let invalid = json!({ "code": -32602, "message": "Invalid prompt" });
+        let mut refuse = || {
+            let updates = client.receive(&json!({ "id": client.calls, "error": invalid }));
+            (updates, sent(&mut client))
+        };
+        let (updates, again) = refuse();
+        assert_eq!(updates, []);
+        let again = again[0]["params"]["prompt"].as_array().unwrap();
+        assert_eq!(again.len(), 1);
+        assert!(again[0]["text"].as_str().unwrap().contains("/a.png"));
+        let (updates, again) = refuse();
+        assert_eq!(updates, [Update::Ended(Err("Invalid prompt".into()))]);
+        assert!(again.is_empty() && !client.broken());
+    }
+
+    #[test]
+    fn only_a_plain_file_that_stays_in_place_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (real, link, pipe) = (base.join("a"), base.join("b"), base.join("c"));
+        std::fs::write(&real, PNG).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::os::unix::fs::symlink(&base, base.join("d")).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        assert_eq!(content(&real, 100).as_deref(), Some(PNG));
+        assert_eq!(content(&real, 5), None);
+        for path in [link, pipe, base.join("d/a"), base.join("nada"), base] {
+            assert_eq!(content(&path, 100), None, "{}", path.display());
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 agent-client-protocol-schema.workspace = true
 anyhow.workspace = true
+base64 = "0.23"
 close_fds = "0.3.2"
 jiff = "0.2"
 libc = "0.2"

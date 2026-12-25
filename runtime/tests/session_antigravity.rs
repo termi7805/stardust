@@ -6,12 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use stardust_core::{Backend, Engine};
+use stardust_core::{Attachment, Backend, Engine};
 use stardust_runtime::{
     Program, Tools, accounts,
     git::Repo,
     run::{self, Job, Limits, Outcome, RunRequest},
-    session::{self, Input, SessionEvent, SessionRequest},
+    session::{self, Input, Message, SessionEvent, SessionRequest},
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -33,7 +33,7 @@ n=0
 while read -r line; do
   n=$((n+1))
   case "$line" in
-    *'"method":"initialize"'*) say "\"id\":$n,\"result\":{\"protocolVersion\":1}";;
+    *'"method":"initialize"'*) say "\"id\":$n,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":{\"image\":true}}}";;
     *'"method":"session/new"'*)
       case "$line" in *"\"cwd\":\"$PWD\""*) ;; *) exit 4;; esac
       id=conv-$(date +%s%N)
@@ -122,6 +122,13 @@ impl Fixture {
         Self { _dir: dir, tools, request }
     }
 
+    fn file(&self, name: &str, content: &[u8]) -> Attachment {
+        fs::create_dir_all(&self.request.attachments).unwrap();
+        let path = self.request.attachments.join(name);
+        fs::write(&path, content).unwrap();
+        Attachment { name: name.into(), path, bytes: content.len() as u64 }
+    }
+
     fn kept(&self) -> PathBuf {
         self.request.state.join(".gemini/antigravity-cli/conversations")
     }
@@ -151,8 +158,8 @@ struct Chat {
 }
 
 impl Chat {
-    async fn say(&mut self, text: &str) {
-        self.input.send(Input::Message(text.into())).await.unwrap();
+    async fn say(&mut self, message: impl Into<Message>) {
+        self.input.send(Input::Message(message.into())).await.unwrap();
     }
 
     async fn next(&mut self) -> Option<Result<String, Option<String>>> {
@@ -176,8 +183,8 @@ impl Chat {
         self.next().await.unwrap().unwrap()
     }
 
-    async fn turn(&mut self, text: &str) -> String {
-        self.say(text).await;
+    async fn turn(&mut self, message: impl Into<Message>) -> String {
+        self.say(message).await;
         let mut answer = String::new();
         loop {
             match self.next().await.unwrap() {
@@ -194,6 +201,10 @@ impl Chat {
         self.input.send(Input::Interrupt).await.unwrap();
         assert!(matches!(self.next().await, Some(Err(Some(_)))));
     }
+}
+
+fn attach(text: &str, files: &[&Attachment]) -> Message {
+    Message { text: text.into(), files: files.iter().copied().cloned().collect() }
 }
 
 async fn with<T>(
@@ -287,6 +298,48 @@ async fn interrupting_kills_it_and_the_next_message_resumes() {
     })
     .await;
     result.unwrap();
+}
+
+#[tokio::test]
+async fn images_go_as_images_in_every_message() {
+    let f = Fixture::new(AGENT).await;
+    let image = f.file("a.png", b"\x89PNG\r\n\x1a\n...");
+    let note = f.file("nota.txt", b"nota");
+    let gone = Attachment { path: f.request.attachments.join("nada.png"), ..image.clone() };
+    let (result, id) = with(&f, f.request.clone(), async |chat| {
+        chat.turn(attach("uno", &[&image, &note])).await;
+        chat.turn(attach("", &[&image])).await;
+        chat.say(attach("ESPERA", &[&image])).await;
+        chat.text().await;
+        chat.interrupt().await;
+        chat.turn(attach("cuatro", &[&image, &gone])).await;
+        assert!(!chat.relayed);
+        chat.id.take()
+    })
+    .await;
+    result.unwrap();
+    let request = SessionRequest { resume: id, ..f.request.clone() };
+    let (result, _) =
+        with(&f, request, async |chat| chat.turn(attach("cinco", &[&image])).await).await;
+    result.unwrap();
+
+    let kept = fs::read_dir(f.kept()).unwrap().next().unwrap().unwrap().path();
+    let asked = fs::read_to_string(kept).unwrap();
+    let asked: Vec<serde_json::Value> =
+        asked.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(asked.len(), 5);
+    for (asked, path) in asked.iter().zip([Some(&note), None, None, Some(&gone), None]) {
+        let prompt = &asked["params"]["prompt"];
+        assert_eq!(
+            (&prompt[1]["type"], &prompt[1]["mimeType"]),
+            (&"image".into(), &"image/png".into())
+        );
+        let text = prompt[0]["text"].as_str().unwrap();
+        assert!(!text.contains("/a.png") && prompt[2].is_null(), "{text}");
+        let path = path.map(|file| file.path.display().to_string());
+        assert_eq!(text.contains("Archivos adjuntos"), path.is_some());
+        assert!(path.is_none_or(|path| text.contains(&path)), "{text}");
+    }
 }
 
 #[tokio::test]
@@ -405,9 +458,7 @@ async fn jobs_and_sessions_ask_for_the_model_with_its_effort() {
     }
 }
 
-#[tokio::test]
-#[ignore = "necesita agy instalado"]
-async fn the_real_program_resumes() {
+async fn real() -> Fixture {
     let real = Tools::detect().unwrap().antigravity.path.canonicalize().unwrap();
     let mock = include_str!("fixtures/acp/antigravity/mock.py");
     let script = format!(
@@ -419,15 +470,22 @@ sleep 1
 export GEMINI_API_KEY=clave-inventada GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8080
 export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1
 mkdir -p /tmp/casa/.gemini/antigravity-cli
-ln -s ~/.gemini/antigravity-cli/conversations /tmp/casa/.gemini/antigravity-cli/conversations
+ln -s ~/.gemini/antigravity-cli/conversations ~/.gemini/antigravity-cli/brain /tmp/casa/.gemini/antigravity-cli/
 echo '{{"modelProvider":"gemini"}}' > /tmp/casa/.gemini/antigravity-cli/settings.json
 HOME=/tmp/casa exec {} "$@""#,
         real.display()
     );
-    let f = Fixture::new(&script).await;
+    let mut f = Fixture::new(&script).await;
+    f.request.limits.memory_mb = 1500;
+    f.request.limits.max_tasks = 256;
+    f
+}
+
+#[tokio::test]
+#[ignore = "necesita agy instalado"]
+async fn the_real_program_resumes() {
+    let f = real().await;
     let mut request = f.request.clone();
-    request.limits.memory_mb = 1500;
-    request.limits.max_tasks = 256;
     let (result, id) = with(&f, request.clone(), async |chat| {
         assert_eq!(chat.turn("PRIMERO").await.trim(), "PRIMERO");
         let offers = |name: &str| chat.commands.iter().any(|c| c == name);
@@ -459,6 +517,49 @@ HOME=/tmp/casa exec {} "$@""#,
     let (result, ()) = with(&f, request, async |chat| {
         assert_eq!(chat.turn("SEGUNDO").await.trim(), "PRIMERO+SEGUNDO");
         assert!(chat.relayed);
+    })
+    .await;
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "necesita agy instalado"]
+async fn the_real_program_passes_the_files_to_the_model() {
+    let f = real().await;
+    let png = f.file("a.png", include_bytes!("fixtures/acp/antigravity/rojo.png"));
+    let pdf = f.file("con espacio.pdf", include_bytes!("fixtures/acp/antigravity/hoja.pdf"));
+    let note = f.file("nota.txt", "lo que dice la nota".as_bytes());
+    let cut = f.file("cortada.png", &fs::read(&png.path).unwrap()[..60]);
+    let fake = f.file("falsa.png", b"no soy una imagen");
+    let (image, page) = ("+image/png:becf0cf3", "+application/pdf:794abaa4");
+    let (result, id) = with(&f, f.request.clone(), async |chat| {
+        let first = chat.turn(attach("PRIMERO", &[&png, &pdf])).await;
+        assert_eq!(first.trim(), format!("PRIMERO{image}{page}"));
+        chat.say(attach("SEGUNDO LENTO", &[&png])).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        chat.interrupt().await;
+        let third = chat.turn(attach("TERCERO", &[&pdf])).await;
+        assert_eq!(third.trim(), format!("PRIMERO+SEGUNDO+TERCERO{image}{page}{image}{page}"));
+        assert!(!chat.relayed);
+        chat.id.take()
+    })
+    .await;
+    result.unwrap();
+
+    let request = SessionRequest { resume: id, ..f.request.clone() };
+    let (result, ()) = with(&f, request, async |chat| {
+        let all = format!("{image}{page}{image}{page}{image}");
+        let fourth = chat.turn(attach("CUARTO", &[&png])).await;
+        assert_eq!(fourth.trim(), format!("PRIMERO+SEGUNDO+TERCERO+CUARTO{all}"));
+        assert!(chat.turn(attach("LEE", &[&note])).await.contains("lo que dice la nota"));
+        assert!(chat.turn(attach("LEE", &[&cut])).await.contains("invalid or corrupt image/png"));
+        let said = chat.turn(attach("LEE", &[&fake])).await;
+        assert!(said.contains("no soy una imagen"), "{said}");
+        assert!(chat.turn("sigue").await.trim().ends_with(&all));
+        chat.say(attach("CIEGO", &[&png])).await;
+        let Some(Err(Some(error))) = chat.next().await else { panic!() };
+        assert!(error.contains("image input is not supported"), "{error}");
+        assert!(!chat.relayed);
     })
     .await;
     result.unwrap();
