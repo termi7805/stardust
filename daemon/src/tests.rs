@@ -1031,7 +1031,11 @@ fn a_delivery_saved_by_an_older_version_reaches_its_worktree() {
         let file = d.dir.path().join("data/stardust.db");
         let db = rusqlite::Connection::open(&file).unwrap();
         db.execute_batch(
-            "UPDATE jobs SET data = json_set(data, '$.job.delivered', 'fusionado');
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             INSERT INTO jobs SELECT number, json_set(data, '$.job.delivered', 'fusionado',
+                 '$.job.nodes', (SELECT json_group_array(json(s.data) ORDER BY place)
+                                 FROM steps s WHERE s.number = runs.number)) FROM runs;
+             DROP TABLE runs; DROP TABLE steps; DROP TABLE entries; DROP TABLE unreadable;
              DELETE FROM worktrees;
              PRAGMA user_version = 5;",
         )
@@ -1044,7 +1048,7 @@ fn a_delivery_saved_by_an_older_version_reaches_its_worktree() {
             d.restart().await;
         }
         let db = rusqlite::Connection::open(&file).unwrap();
-        let left = "SELECT count(*) FROM jobs WHERE data LIKE '%\"delivered\"%'";
+        let left = "SELECT count(*) FROM runs WHERE data LIKE '%\"delivered\"%'";
         assert_eq!(db.query_row(left, [], |r| r.get::<_, u32>(0)).unwrap(), 0);
     });
 }
@@ -1874,7 +1878,7 @@ fn unreadable_state_does_not_prevent_startup() {
         d.stop.cancel();
         (&mut d.task).await.unwrap().unwrap();
         let db = rusqlite::Connection::open(d.dir.path().join("data/stardust.db")).unwrap();
-        db.execute("UPDATE jobs SET data = '{' WHERE id = 1", []).unwrap();
+        db.execute("UPDATE runs SET data = '{' WHERE number = 1", []).unwrap();
         drop(db);
         (d.stop, d.task) = start(d.dir.path(), &d.fake);
         let mut c = d.client().await;

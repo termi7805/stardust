@@ -135,7 +135,7 @@ impl Record {
         let saved = json!({
             "run": run, "transcript": transcript, "resume": resume, "accepted": accepted,
         });
-        SessionRecord::read(saved.to_string().as_bytes())
+        super::tables::read_session(saved.to_string().as_bytes())
     }
 }
 
@@ -198,7 +198,10 @@ pub fn sessions(db: &Connection) -> Result<()> {
     for (id, data) in rows(db, "SELECT id, data FROM sessions")? {
         let record = serde_json::from_slice::<Record>(&data).ok().and_then(Record::update);
         let Some(record) = record else { continue };
-        db.execute("UPDATE sessions SET data = ? WHERE id = ?", params![record.json()?, id])?;
+        db.execute(
+            "UPDATE sessions SET data = ? WHERE id = ?",
+            params![super::tables::session_json(&record)?, id],
+        )?;
     }
     for (row, data) in rows(db, "SELECT rowid, data FROM subagents")? {
         let Ok(talk) = serde_json::from_slice::<Talk>(&data) else { continue };

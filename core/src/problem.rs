@@ -242,6 +242,7 @@ pub enum Problem {
     UnreadableProject,
     NewerState { format: u32 },
     CannotCopyState,
+    CannotUpdateState { path: PathText },
     WrongId,
     BadPathText,
     MissingVariable { name: String },

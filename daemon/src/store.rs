@@ -3,10 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use stardust_core::{
     Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults, ProjectId, SessionId,
     Worktree, WorktreeId, protocol::AgentCommands, run::Transcript,
@@ -14,13 +13,19 @@ use stardust_core::{
 
 use stardust_runtime::problem::{Because, failure};
 
+use self::runs::{Found, SESSION, WORKFLOW};
 use crate::{chat::SessionRecord, config};
 
+mod copy;
 mod migrate;
+mod runs;
+#[cfg(test)]
+mod runs_tests;
+#[cfg(test)]
+mod sample;
 
 const MAX_EVENTS: u64 = 5000;
-const MAX_SUBAGENTS: u32 = 50;
-const SCHEMA: u32 = 9;
+const SCHEMA: u32 = 10;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
@@ -90,16 +95,11 @@ impl Store {
     ) -> Result<()> {
         let tx = self.db.transaction()?;
         for r in records {
-            tx.prepare_cached("INSERT OR REPLACE INTO jobs VALUES (?, ?)")?
-                .execute(params![r.job.id.0, serde_json::to_string(r)?])?;
+            runs::save_workflow(&tx, r)?;
         }
         for id in discarded {
-            tx.execute("DELETE FROM jobs WHERE id = ?", [id.0])?;
-            tx.execute(
-                "INSERT INTO settings VALUES ('last_discarded', ?1) ON CONFLICT (key)
-                 DO UPDATE SET value = max(CAST(value AS INTEGER), ?1)",
-                [id.0],
-            )?;
+            runs::delete(&tx, (WORKFLOW, id.0.into()))?;
+            remember(&tx, "last_discarded", id.0)?;
         }
         for e in events {
             tx.prepare_cached("INSERT INTO events VALUES (?, ?)")?
@@ -154,49 +154,41 @@ impl Store {
     ) -> Result<()> {
         let tx = self.db.transaction()?;
         for r in sessions {
-            tx.prepare_cached("INSERT OR REPLACE INTO sessions VALUES (?, ?)")?
-                .execute(params![r.id.0, r.json()?])?;
+            runs::save_session(&tx, r)?;
         }
         for (session, id, transcript) in subagents {
-            tx.prepare_cached("INSERT OR REPLACE INTO subagents VALUES (?, ?, ?)")?
-                .execute(params![session.0, id, serde_json::to_string(transcript)?])?;
-            tx.prepare_cached(
-                "DELETE FROM subagents WHERE session = ?1 AND rowid NOT IN
-                 (SELECT rowid FROM subagents WHERE session = ?1 ORDER BY rowid DESC LIMIT ?2)",
-            )?
-            .execute(params![session.0, MAX_SUBAGENTS])?;
+            runs::save_subagent(&tx, session.0.into(), id, transcript)?;
+            runs::forget_old_subagents(&tx, session.0.into())?;
         }
         for w in worktrees {
             tx.prepare_cached("INSERT OR REPLACE INTO worktrees VALUES (?, ?)")?
                 .execute(params![w.id.0, serde_json::to_string(w)?])?;
         }
         for id in removed {
-            tx.execute("DELETE FROM sessions WHERE id = ?", [id.0])?;
-            tx.execute("DELETE FROM subagents WHERE session = ?", [id.0])?;
+            runs::delete(&tx, (SESSION, id.0.into()))?;
+            remember(&tx, "last_session", id.0)?;
         }
         for id in gone {
             tx.execute("DELETE FROM worktrees WHERE id = ?", [id.0])?;
+            remember(&tx, "last_worktree", id.0)?;
         }
-        keep_last(&tx, "last_session", "sessions", removed.iter().map(|id| id.0).max())?;
-        keep_last(&tx, "last_worktree", "worktrees", gone.iter().map(|id| id.0).max())?;
         Ok(tx.commit()?)
     }
 
     pub fn subagent(&self, session: SessionId, id: &str) -> Result<Option<Transcript>> {
-        let sql = "SELECT data FROM subagents WHERE session = ? AND id = ?";
-        let data: Option<String> =
-            self.db.query_row(sql, params![session.0, id], |r| r.get(0)).optional()?;
-        Ok(data.map(|data| serde_json::from_str(&data)).transpose()?)
+        let tx = self.db.unchecked_transaction()?;
+        let found = runs::load_subagent(&tx, session, id)?;
+        tx.commit()?;
+        Ok(found)
     }
 }
 
-fn keep_last(db: &Connection, key: &str, table: &str, removed: Option<u32>) -> Result<()> {
-    let sql = format!(
-        "INSERT OR REPLACE INTO settings
-         SELECT ?1, max(coalesce((SELECT max(id) FROM {table}), 0),
-             coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1), 0), ?2)"
-    );
-    db.execute(&sql, params![key, removed.unwrap_or(0)])?;
+fn remember(db: &Connection, key: &str, last: u32) -> Result<()> {
+    db.execute(
+        "INSERT INTO settings VALUES (?1, ?2) ON CONFLICT (key)
+         DO UPDATE SET value = max(CAST(value AS INTEGER), ?2)",
+        params![key, last],
+    )?;
     Ok(())
 }
 
@@ -227,7 +219,18 @@ fn set_aside(path: &Path) -> Result<PathBuf> {
 }
 
 fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
-    let mut db = Connection::open(path)?;
+    let (mut db, version) = connect(path)?;
+    let saved = match load(&mut db, path, version, recent_events) {
+        Err(e) if (1..SCHEMA).contains(&version) && !is_unusable(&e) => {
+            Err(e).because(Problem::CannotUpdateState { path: path.into() })?
+        }
+        loaded => loaded?,
+    };
+    Ok((db, saved))
+}
+
+fn connect(path: &Path) -> Result<(Connection, u32)> {
+    let db = Connection::open(path)?;
     let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA {
         bail!(Problem::NewerState { format: version });
@@ -237,28 +240,31 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
          PRAGMA synchronous = NORMAL;
          PRAGMA cache_size = -512;",
     )?;
-    back_up(&db, path, version)?;
+    Ok((db, version))
+}
+
+fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) -> Result<Saved> {
+    if (1..SCHEMA).contains(&version) {
+        copy::keep(db, path, version)?;
+    }
     let tx = db.transaction()?;
     let old = (1..3).contains(&version);
     if old {
-        migrate::tables(&tx)?;
+        migrate::renames(&tx)?;
     }
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL);
+        "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS unreadable (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS subagents (
-             session INTEGER NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
-             PRIMARY KEY (session, id));
          CREATE TABLE IF NOT EXISTS worktrees (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS projects (
              id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
              repo TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
              defaults TEXT NOT NULL DEFAULT '{}');",
     )?;
-
+    let mut warnings = vec![];
+    if (1..10).contains(&version) {
+        tx.execute_batch(migrate::tables::OLD)?;
+    }
     if old {
         migrate::events(&tx)?;
         migrate::sessions(&tx, path.parent().context("la base de datos no tiene carpeta")?)?;
@@ -276,23 +282,21 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
         migrate::runs::sessions(&tx)?;
         migrate::runs::events(&tx)?;
     }
-    let (mut records, mut warnings) = (vec![], vec![]);
-    for (id, data) in rows(&tx, "SELECT id, data FROM jobs ORDER BY id")? {
-        match parse_record(id, &data, version) {
-            Ok(record) => {
-                if version < SCHEMA {
-                    let data = serde_json::to_string(&record)?;
-                    tx.execute("UPDATE jobs SET data = ? WHERE id = ?", params![data, id])?;
-                }
+    if (1..10).contains(&version) {
+        warnings = migrate::tables::split(&tx, path, version)?;
+    }
+    tx.execute_batch(runs::TABLES)?;
+    let mut records = vec![];
+    for number in runs::numbers(&tx, WORKFLOW)? {
+        let job = JobId(number as u32);
+        match runs::load_workflow(&tx, number)? {
+            Ok(Found { record, lost }) => {
                 records.push(record);
+                warnings.extend((lost > 0).then(|| runs::lost_entries(&job, lost)));
             }
             Err(e) => {
-                tx.execute(
-                    "INSERT OR REPLACE INTO unreadable SELECT id, data FROM jobs WHERE id = ?",
-                    [id],
-                )?;
-                tx.execute("DELETE FROM jobs WHERE id = ?", [id])?;
-                let (job, cause) = (JobId(id as u32), failure(e));
+                runs::set_aside(&tx, (WORKFLOW, number))?;
+                let cause = failure(e);
                 warnings.push(Problem::UnreadableJob { job, path: path.into(), cause }.into());
             }
         }
@@ -311,15 +315,19 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
         }
     }
     let mut sessions = vec![];
-    for (id, data) in rows(&tx, "SELECT id, data FROM sessions ORDER BY id")? {
-        match SessionRecord::read(&data) {
-            Some(record)
-                if i64::from(record.id.0) == id
-                    && worktrees.iter().any(|w| w.id == record.worktree()) =>
-            {
-                sessions.push(record);
-            }
-            _ => warnings.push(Problem::UnreadableSession { session: SessionId(id as u32) }.into()),
+    for number in runs::numbers(&tx, SESSION)? {
+        let session = SessionId(number as u32);
+        let unreadable = || Problem::UnreadableSession { session }.into();
+        let Some(Found { record, lost }) = runs::load_session(&tx, number)? else {
+            runs::set_aside(&tx, (SESSION, number))?;
+            warnings.push(unreadable());
+            continue;
+        };
+        warnings.extend((lost > 0).then(|| runs::lost_entries(&session, lost)));
+        if worktrees.iter().any(|w| w.id == record.worktree()) {
+            sessions.push(record);
+        } else {
+            warnings.push(unreadable());
         }
     }
     let mut projects = vec![];
@@ -353,16 +361,8 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
         .and_then(|(_, data)| serde_json::from_slice(data).ok())
         .unwrap_or_default();
     let next = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
-    let next_job = next(
-        "SELECT 1 + coalesce(max(id), 0) FROM
-             (SELECT id FROM jobs UNION ALL SELECT id FROM unreadable
-              UNION ALL SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_discarded')",
-    )?;
-    let next_session = next(
-        "SELECT 1 + coalesce(max(id), 0) FROM
-             (SELECT id FROM sessions
-              UNION ALL SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_session')",
-    )?;
+    let next_job = runs::next(&tx, WORKFLOW, "last_discarded")?;
+    let next_session = runs::next(&tx, SESSION, "last_session")?;
     let next_worktree = next(
         "SELECT 1 + coalesce(max(id), 0) FROM
              (SELECT id FROM worktrees
@@ -371,34 +371,19 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     let next_event = next("SELECT 1 + coalesce(max(seq), 0) FROM events")?;
     tx.pragma_update(None, "user_version", SCHEMA)?;
     tx.commit()?;
-    let saved = Saved {
+    Ok(Saved {
         records,
         sessions,
         worktrees,
         projects,
         events,
         commands,
-        next_job: next_job as u32,
-        next_session: next_session as u32,
+        next_job,
+        next_session,
         next_worktree: next_worktree as u32,
         next_event: next_event as u64,
         warnings,
-    };
-    Ok((db, saved))
-}
-
-fn back_up(db: &Connection, path: &Path, version: u32) -> Result<()> {
-    if version == 0 || version == SCHEMA {
-        return Ok(());
-    }
-    let mut copy = path.as_os_str().to_owned();
-    copy.push(format!(".formato-{version}"));
-    if Path::new(&copy).exists() {
-        return Ok(());
-    }
-    let copy = copy.to_str().because(Problem::BadPathText)?;
-    db.execute("VACUUM INTO ?", [copy]).because(Problem::CannotCopyState)?;
-    Ok(())
+    })
 }
 
 fn rows(db: &Connection, sql: &str) -> Result<Vec<(i64, Vec<u8>)>> {
@@ -409,55 +394,10 @@ fn rows(db: &Connection, sql: &str) -> Result<Vec<(i64, Vec<u8>)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
-    let mut value: Value = serde_json::from_slice(data)?;
-    if version < 3
-        && let Some(record) = value.as_object_mut()
-        && let Some(job) = record.remove("workflow")
-    {
-        record.insert("job".into(), job);
-    }
-    if version < 2
-        && let Some(nodes) = value.pointer_mut("/job/nodes").and_then(Value::as_array_mut)
-    {
-        for kind in nodes.iter_mut().filter_map(|n| n.get_mut("kind")?.as_object_mut()) {
-            if let Some(model) = kind.remove("model") {
-                kind.insert("engine".into(), json!({ "backend": "claude", "model": model }));
-            }
-        }
-    }
-    if version < 4
-        && let Some(nodes) = value.pointer_mut("/job/nodes").and_then(Value::as_array_mut)
-    {
-        nodes.iter_mut().for_each(migrate::node_error);
-    }
-    if version < 5
-        && let Some(nodes) = value.pointer_mut("/job/nodes").and_then(Value::as_array_mut)
-    {
-        for node in nodes {
-            node["steps"].as_array_mut().into_iter().flatten().for_each(migrate::step_kind);
-        }
-    }
-    if version < 6
-        && let Some(delivered) = value["job"].as_object_mut().and_then(|j| j.remove("delivered"))
-    {
-        value["delivered"] = delivered;
-    }
-    if version < 8
-        && let Some(nodes) = value.pointer_mut("/job/nodes").and_then(Value::as_array_mut)
-    {
-        for node in nodes {
-            migrate::unknown(node, &["tokens", "cost_usd", "past_cost_usd"]);
-            node["steps"].as_array_mut().into_iter().flatten().for_each(migrate::tool_call);
-        }
-    }
-    let record: Record = serde_json::from_value(value)?;
-    ensure!(i64::from(record.job.id.0) == id, Problem::WrongId);
-    Ok(record)
-}
-
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
     use stardust_core::{
         Backend, DiffStat, Engine, Notice, Spent, ToolCall, ToolEnd, ToolKind, WorktreeStatus,
@@ -525,7 +465,7 @@ mod tests {
             assert_eq!(saved.records[0].job.nodes[0].error, Some(Problem::Stopped.into()));
             assert_eq!(saved.next_job, 8, "no reutiliza el número del que no se pudo leer");
             assert_eq!(saved.warnings.len(), warnings, "se avisa una vez");
-            let kept = rows(&store.db, "SELECT id, data FROM unreadable").unwrap();
+            let kept = rows(&store.db, "SELECT number, data FROM unreadable").unwrap();
             assert_eq!(kept, [(6, vec![0xff, 0]), (7, b"{\"raro\":1}".to_vec())]);
         }
         assert!(dir.path().join("stardust.db.formato-1").exists());
@@ -899,7 +839,7 @@ mod tests {
             assert_eq!(saved.warnings, []);
             assert_eq!(saved.sessions[0].transcript().entries.len(), 1);
             assert_eq!(store.subagent(id, "sub").unwrap(), None);
-            for n in 0..=MAX_SUBAGENTS {
+            for n in 0..=runs::MAX_SUBAGENTS {
                 let name = format!("a{n}");
                 let subagents = [(id, &name[..], &talk), (id, "sub", &talk)].into_iter();
                 store.save_sessions((none(), subagents, places()), (&[], &[])).unwrap();

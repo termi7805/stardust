@@ -1055,10 +1055,11 @@ The agents work with it: if you do not want them to have access to your account,
         state_set_aside(path, cause) = "the saved state could not be opened ({cause}); starting from scratch, and the previous one stays in {path}";
         unreadable_job(job, path, cause) = "{job} could not be read ({cause}); its data stays in the “unreadable” table of {path} and its work, in the worktrees";
         unreadable_worktree(worktree) = "worktree {worktree} could not be read and is not shown";
-        unreadable_session(session) = "session {session} could not be read and is not shown";
+        unreadable_session(session) = "session {session} could not be read and is not shown; what was saved is kept";
         unreadable_project = "a project could not be read and is not shown";
         newer_state(format) = "it is from a newer version of Stardust, format {format}";
         cannot_copy_state = "the saved state could not be copied";
+        cannot_update_state(path) = "your data could not be moved to the format of this version; it stays as it was in {path}";
         wrong_id = "the identifier does not match";
         bad_path_text = "the folder path is not valid text";
         missing_variable(name) = "the variable {name} is missing or is not an absolute path";
@@ -1325,6 +1326,9 @@ The agents work with it: if you do not want them to have access to your account,
     daemon {
         unsaved(error) = "the state could not be saved: {error}";
         unsaved_sessions(error) = "the sessions could not be saved: {error}";
+        unreadable_entries(run, count) = "{run}: {count} messages could not be read; what was saved is kept aside";
+        unreadable_subagent(session) = "{session}: the work of a subagent could not be read; what was saved is kept aside";
+        unreadable_entry = "This message could not be read. What was saved is kept aside.";
         unfinished(secs) = "some work is still unfinished after {secs} s";
         stale_credentials(error) = "old temporary credentials could not be deleted: {error}";
         nothing_to_compact = "There is no conversation to compact yet.";

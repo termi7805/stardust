@@ -1055,10 +1055,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         state_set_aside(path, cause) = "no se pudo abrir el estado guardado ({cause}); se empieza de cero y el anterior queda en {path}";
         unreadable_job(job, path, cause) = "{job} no se pudo leer ({cause}); sus datos quedan en la tabla «unreadable» de {path} y su trabajo, en los worktrees";
         unreadable_worktree(worktree) = "el worktree {worktree} no se pudo leer y no se muestra";
-        unreadable_session(session) = "la sesión {session} no se pudo leer y no se muestra";
+        unreadable_session(session) = "la sesión {session} no se pudo leer y no se muestra; lo guardado se conserva";
         unreadable_project = "un proyecto no se pudo leer y no se muestra";
         newer_state(format) = "es de una versión más nueva de Stardust, formato {format}";
         cannot_copy_state = "no se pudo copiar el estado guardado";
+        cannot_update_state(path) = "no se pudieron pasar tus datos al formato de esta versión; siguen como estaban en {path}";
         wrong_id = "el identificador no coincide";
         bad_path_text = "la ruta de la carpeta no es texto válido";
         missing_variable(name) = "falta la variable {name} o no es una ruta absoluta";
@@ -1325,6 +1326,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     daemon {
         unsaved(error) = "no se pudo guardar el estado: {error}";
         unsaved_sessions(error) = "no se pudieron guardar las sesiones: {error}";
+        unreadable_entries(run, count) = "{run}: no se pudieron leer {count} mensajes; lo guardado se conserva aparte";
+        unreadable_subagent(session) = "{session}: no se pudo leer lo que hizo un subagente; lo guardado se conserva aparte";
+        unreadable_entry = "Este mensaje no se pudo leer. Lo guardado se conserva aparte.";
         unfinished(secs) = "quedan tareas sin terminar tras {secs} s";
         stale_credentials(error) = "no se pudieron borrar credenciales temporales antiguas: {error}";
         nothing_to_compact = "Aún no hay conversación que resumir.";
