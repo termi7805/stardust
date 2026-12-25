@@ -21,19 +21,9 @@ impl Engines {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkflowOrigin {
-    Builtin,
-    #[default]
-    Custom,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workflow {
     pub name: String,
-    #[serde(default)]
-    pub origin: WorkflowOrigin,
     pub nodes: Vec<NodeSpec>,
     pub edges: Vec<EdgeSpec>,
 }
@@ -132,7 +122,7 @@ impl Workflow {
             .into_iter()
             .map(|(key, name, role, kind)| NodeSpec { id: id(key), name: name.into(), role, kind })
             .collect();
-        Self { name: "Estándar".into(), origin: WorkflowOrigin::Builtin, nodes, edges }
+        Self { name: "Estándar".into(), nodes, edges }
     }
 
     pub fn for_task(self, task: &str) -> Self {

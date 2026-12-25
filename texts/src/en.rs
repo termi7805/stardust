@@ -770,7 +770,6 @@ The agents work with it: if you do not want them to have access to your account,
         open_github = "Open on GitHub";
         merged(branch, commit) = "Merged into {branch} · {commit}";
         changed_files(n) = match n { 1 => "{n} changed file", _ => "{n} changed files" };
-        pull_request(n) = "PR #{n}";
     }
 
     review {

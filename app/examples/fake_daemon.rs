@@ -9,11 +9,11 @@ use std::{
 };
 
 use stardust_core::{
-    Attachment, Backend, Billing, Conversation, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
-    Entry, Event, EventKind, Failure, Job, JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus,
-    Notice, Problem, Project, ProjectId, Role, Session, SessionId, SessionStatus, StepStatus,
-    Subagent, ToolKind, ToolStep, Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin,
-    Worktree, WorktreeId, WorktreeStatus,
+    Attachment, Backend, Billing, Conversation, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine,
+    Engines, Entry, Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, NodeId, NodeKind,
+    NodeSpec, NodeStatus, Notice, Problem, Project, ProjectId, Role, Session, SessionId,
+    SessionStatus, StepStatus, Subagent, ToolKind, ToolStep, Update, Usage, UsageRead, UsageWindow,
+    Workflow, Worktree, WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
@@ -137,12 +137,21 @@ fn worktrees(jobs: &[Job]) -> Vec<Worktree> {
         created_at: 0,
     };
     let mut trees: Vec<_> = projects().into_iter().map(tree).collect();
-    let Some(like) = trees.first().cloned() else { return trees };
+    let (id, repo) = (ProjectId(1), PathBuf::from("/repos/payments-api"));
+    let like = trees.first().cloned().unwrap_or_else(|| {
+        tree(Project { id, name: String::new(), repo, created_at: 0, defaults: Default::default() })
+    });
     trees.extend(jobs.iter().filter_map(|job| {
         let last = job.folder_of(&job.nodes.last()?.spec.id).as_str();
         let id = WorktreeId(100 + job.id.0);
         let path = like.repo.join(format!("wf-{}", job.id.0)).join(last);
-        Some(Worktree { id, path, job: Some(job.id), in_place: false, ..like.clone() })
+        let result = match job.spec.delivery {
+            DeliveryKind::Merge => COMMIT_B,
+            DeliveryKind::PullRequest => "https://github.com/dev/design-system/pull/128",
+        };
+        let delivery = Delivery::new(job.spec.delivery, COMMIT_B.into(), result.into(), None, 0);
+        let deliveries = if job.status() == JobStatus::Completed { vec![delivery] } else { vec![] };
+        Some(Worktree { id, path, job: Some(job.id), in_place: false, deliveries, ..like.clone() })
     }));
     trees
 }
@@ -275,12 +284,10 @@ impl State {
                     return Err("el gate ya tiene otro commit".into());
                 }
                 self.jobs[ix].approve(&node, now()).map_err(|e| e.to_string())?;
-                self.jobs[ix].delivered = Some(match self.jobs[ix].spec.delivery {
-                    DeliveryKind::Merge => commit,
-                    DeliveryKind::PullRequest => {
-                        "https://github.com/dev/payments-api/pull/9".into()
-                    }
-                });
+                let worktree = worktrees(&self.jobs).into_iter().find(|w| w.job == Some(job));
+                if let Some(worktree) = worktree {
+                    self.broadcast(&ServerMessage::Worktree { worktree });
+                }
                 self.event(job.0, node.as_str(), EventKind::Merged, "trabajo entregado");
                 changed = Some(ix);
             }
@@ -668,10 +675,9 @@ impl State {
 
         state.jobs.push(job(5, "Modo oscuro en los correos", "mailer", DeliveryKind::Merge));
 
-        let pr = "https://github.com/dev/design-system/pull/128";
-        for (number, name, delivery, result) in [
-            (6, "Publicar los tokens de diseño en cada fusión", DeliveryKind::PullRequest, pr),
-            (7, "Corregir la zona horaria de los informes", DeliveryKind::Merge, COMMIT_B),
+        for (number, name, delivery) in [
+            (6, "Publicar los tokens de diseño en cada fusión", DeliveryKind::PullRequest),
+            (7, "Corregir la zona horaria de los informes", DeliveryKind::Merge),
         ] {
             let mut wf = job(number, name, "design-system", delivery);
             for node in wf.nodes.iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>() {
@@ -679,7 +685,6 @@ impl State {
                 pass(&mut wf, node.as_str(), 6_000, tokens, (4, 88, 12), "Hecho según el plan.");
             }
             wf.approve(&id("aprobacion"), now() - number as u64 * 1_500_000).unwrap();
-            wf.delivered = Some(result.into());
             state.jobs.push(wf);
         }
 
@@ -742,12 +747,7 @@ fn custom_job(
         base_branch: "main".into(),
         task: "…".into(),
         delivery: DeliveryKind::Merge,
-        workflow: Workflow {
-            name: "A medida".into(),
-            origin: WorkflowOrigin::Custom,
-            nodes,
-            edges,
-        },
+        workflow: Workflow { name: "A medida".into(), nodes, edges },
     };
     Job::new(JobId(number), spec, now() - 300_000).unwrap()
 }

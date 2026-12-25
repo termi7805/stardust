@@ -8,9 +8,9 @@ use std::{
 };
 
 use stardust_core::{
-    Attachment, Attention, AttentionKind, Backend, Conversation, DeliveryKind, Engine, Entry,
-    Event, Failure, FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place,
-    Project, ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update,
+    Attachment, Attention, AttentionKind, Backend, Conversation, Delivery, DeliveryKind, Engine,
+    Entry, Event, Failure, FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus,
+    Place, Project, ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update,
     UsageRead, Worktree, WorktreeId,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
@@ -336,8 +336,16 @@ impl Model {
 
     pub fn phase_folder(&self) -> Option<PathBuf> {
         let (job, node) = self.selection()?;
-        let last = self.worktrees.iter().find(|worktree| worktree.job == Some(job.id))?;
+        let last = self.worktree_of(job.id)?;
         Some(last.path.with_file_name(job.folder_of(&node.spec.id).as_str()))
+    }
+
+    fn worktree_of(&self, job: JobId) -> Option<&Worktree> {
+        self.worktrees.iter().find(|worktree| worktree.job == Some(job))
+    }
+
+    pub fn delivery_of(&self, job: JobId) -> Option<&Delivery> {
+        self.worktree_of(job)?.deliveries.last()
     }
 
     pub fn selection(&self) -> Option<(&Job, &Node)> {
@@ -771,8 +779,8 @@ impl Model {
         let mut discarding = std::mem::take(&mut self.discarding);
         discarding.retain(|id| self.job(*id).is_some());
         self.discarding = discarding;
-        let asked = self.confirming.and_then(|id| self.job(id));
-        if asked.is_none_or(|w| w.delivered.is_some()) {
+        let asked = self.confirming.filter(|id| self.job(*id).is_some());
+        if asked.is_none_or(|id| self.delivery_of(id).is_some()) {
             self.confirming = None;
         }
 
@@ -1694,7 +1702,6 @@ fn sanitized(mut job: Job) -> Job {
     line(&mut job.spec.name, NAME_CHARS);
     line(&mut job.spec.base_branch, NAME_CHARS);
     job.spec.repo = clean(&job.spec.repo.to_string_lossy(), LINE_CHARS).into();
-    job.delivered.iter_mut().for_each(|d| line(d, LINE_CHARS));
     for edge in &mut job.spec.edges {
         line(&mut edge.label, 40);
     }

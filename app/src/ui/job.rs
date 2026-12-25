@@ -191,6 +191,7 @@ impl JobView {
         };
         let (back, graph) = (self.model.clone(), self.model.clone());
         let in_graph = view == View::Graph;
+        let sent = self.model.read(cx).delivery_of(wf.id).map(|d| delivered(wf, d));
         let (label, target_view) = match in_graph {
             true => (t!(job_view.see_phases), View::Job(Tab::Summary)),
             false => (t!(job_view.graph), View::Graph),
@@ -223,7 +224,7 @@ impl JobView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(wf.spec.name.clone()),
                     )
-                    .children(delivered(wf, true))
+                    .children(sent)
                     .child(
                         button("graph", label, Look::Ghost, true)
                             .on_click(move |_, _, cx| act(&graph, cx, |m| m.show(target_view))),
@@ -304,6 +305,7 @@ impl JobView {
     fn summary(&self, wf: &Job, node: &Node, cx: &mut Context<Self>) -> Div {
         let key = (wf.id, node.spec.id.clone());
         let online = self.model.read(cx).online();
+        let unsent = self.model.read(cx).delivery_of(wf.id).is_none();
         let form = self.answers.form(&key, &self.model, cx);
         let asking = form.is_some();
         let block = || div().flex().flex_col().gap_1p5();
@@ -337,8 +339,7 @@ impl JobView {
             };
             self.retry(label, Look::Soft, key.clone(), online, cx)
         });
-        let instructions =
-            matches!(node.spec.kind, NodeKind::Agent { .. }) && wf.delivered.is_none() && !asking;
+        let instructions = matches!(node.spec.kind, NodeKind::Agent { .. }) && unsent && !asking;
         div()
             .max_w(px(860.))
             .px_5()

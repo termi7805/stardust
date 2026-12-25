@@ -122,8 +122,6 @@ pub struct Job {
     pub spec: JobHeader,
     pub nodes: Vec<Node>,
     pub created_at: u64,
-    #[serde(default)]
-    pub delivered: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,8 +133,6 @@ pub struct JobHeader {
     pub base_branch: String,
     #[serde(default)]
     pub delivery: DeliveryKind,
-    #[serde(default)]
-    pub workflow: String,
     pub edges: Vec<crate::spec::EdgeSpec>,
 }
 
@@ -269,10 +265,9 @@ impl Job {
             repo: spec.repo,
             base_branch: spec.base_branch,
             delivery: spec.delivery,
-            workflow: workflow.name,
             edges: workflow.edges,
         };
-        Ok(Self { id, spec, nodes, created_at: now, delivered: None })
+        Ok(Self { id, spec, nodes, created_at: now })
     }
 
     pub fn status(&self) -> JobStatus {

@@ -267,7 +267,7 @@ impl Render for DiffView {
             return placeholder(t!(changes.choose_phase)).into_any_element();
         };
         let scope = match node.spec.kind {
-            NodeKind::Gate if wf.delivered.is_some() => t!(changes.delivered),
+            NodeKind::Gate if model.delivery_of(wf.id).is_some() => t!(changes.delivered),
             NodeKind::Gate => t!(changes.to_deliver),
             _ => t!(changes.of_phase),
         };

@@ -6,8 +6,8 @@ use super::{act, widgets::*};
 use crate::{model::Model, theme::*};
 
 pub fn discard_button(model: &Entity<Model>, wf: &Job, cx: &App) -> AnyElement {
-    let (id, delivered) = (wf.id, wf.delivered.is_some());
     let m = model.read(cx);
+    let (id, delivered) = (wf.id, m.delivery_of(wf.id).is_some());
     let sent = m.discarding(id);
     let enabled = m.online() && !sent;
     let label = match delivered {

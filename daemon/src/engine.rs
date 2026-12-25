@@ -12,9 +12,9 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use stardust_core::{
-    Action, Backend as Tool, Capacity, DeliveryKind, Event, EventKind, Failure, Job, JobId,
-    JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project, ProjectId,
-    SpecError, StepStatus, Subject, ToolStep, Usage, UsageRead, is_deceptive,
+    Action, Backend as Tool, Capacity, Delivery, DeliveryKind, Event, EventKind, Failure, Job,
+    JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project,
+    ProjectId, SpecError, StepStatus, Subject, ToolStep, Usage, UsageRead, is_deceptive,
     protocol::{
         AgentCommands, BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply,
         ServerMessage, System,
@@ -566,6 +566,7 @@ impl<B: Backend> Engine<B> {
             logs: BTreeMap::new(),
             asked: BTreeMap::new(),
             discarding: false,
+            delivered: None,
         };
         self.records.insert(id, record);
         self.event(id, EventKind::Spawn, Notice::JobCreated { name });
@@ -628,14 +629,17 @@ impl<B: Backend> Engine<B> {
         let result = result.and_then(|what| {
             let wf = &mut self.record(id)?.job;
             wf.approve(&node, now_ms())?;
+            let commit = wf.node(&node)?.commit.clone().because(Problem::NoStartCommit)?;
             let what = clip(&visible_line(&what), 500);
-            wf.delivered = Some(what.clone());
-            Ok(match wf.spec.delivery {
+            let notice = match wf.spec.delivery {
                 DeliveryKind::Merge => {
-                    Notice::Merged { base: wf.spec.base_branch.clone(), commit: what }
+                    Notice::Merged { base: wf.spec.base_branch.clone(), commit: what.clone() }
                 }
-                DeliveryKind::PullRequest => Notice::PullRequest { url: what },
-            })
+                DeliveryKind::PullRequest => Notice::PullRequest { url: what.clone() },
+            };
+            let delivery = Delivery::new(wf.spec.delivery, commit, what, None, now_ms());
+            self.job_delivered(id, delivery);
+            Ok(notice)
         });
         match result {
             Ok(notice) => {

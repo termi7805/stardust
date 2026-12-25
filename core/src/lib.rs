@@ -33,7 +33,7 @@ pub use spec::{
 };
 pub use text::is_deceptive;
 pub use usage::{Access, Billing, Usage, UsageNote, UsageRead, UsageWindow};
-pub use workflow::{Engines, Workflow, WorkflowOrigin};
+pub use workflow::{Engines, Workflow};
 pub use worktree::{
     Entry as WorktreeEntry, Origin, Snapshot, Worktree, WorktreeError, WorktreeId, WorktreeStatus,
 };
@@ -53,7 +53,6 @@ fn test_spec() -> JobSpec {
         task: "la tarea".into(),
         workflow: Workflow {
             name: "Prueba".into(),
-            origin: WorkflowOrigin::Custom,
             nodes: vec![
                 node("plan", Role::Planner, agent()),
                 node("work", Role::Backend, agent()),

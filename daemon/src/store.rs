@@ -19,7 +19,7 @@ use crate::config;
 mod migrate;
 
 const MAX_EVENTS: u64 = 5000;
-const SCHEMA: u32 = 5;
+const SCHEMA: u32 = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
@@ -32,6 +32,8 @@ pub struct Record {
     pub asked: BTreeMap<NodeId, Vec<Vec<String>>>,
     #[serde(default)]
     pub discarding: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -414,6 +416,11 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
             node["steps"].as_array_mut().into_iter().flatten().for_each(migrate::step_kind);
         }
     }
+    if version < 6
+        && let Some(delivered) = value["job"].as_object_mut().and_then(|j| j.remove("delivered"))
+    {
+        value["delivered"] = delivered;
+    }
     let record: Record = serde_json::from_value(value)?;
     ensure!(i64::from(record.job.id.0) == id, Problem::WrongId);
     Ok(record)
@@ -690,6 +697,31 @@ mod tests {
         }
         let copy = Connection::open(dir.path().join("stardust.db.formato-3")).unwrap();
         assert_eq!(rows(&copy, "SELECT id, data FROM jobs").unwrap()[0].1, record.as_bytes());
+    }
+
+    #[test]
+    fn what_was_delivered_is_kept_until_it_reaches_its_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record: Value = serde_json::from_str(V1).unwrap();
+        let mut job = record["workflow"].take();
+        job["nodes"][0]["kind"] = json!({ "type": "agent", "prompt": "x", "engine": {} });
+        job["nodes"][0]["error"] = Value::Null;
+        job["delivered"] = json!("https://x/pull/1");
+        job["spec"]["workflow"] = json!("Estándar");
+        let record = json!({ "job": job, "base": "b", "node_bases": {} });
+        let db = Connection::open(dir.path().join("stardust.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        db.execute("INSERT INTO jobs VALUES (4, ?)", [record.to_string()]).unwrap();
+        drop(db);
+        for _ in 0..2 {
+            let saved = open(dir.path()).1;
+            assert_eq!(saved.warnings, []);
+            assert_eq!(saved.records[0].delivered.as_deref(), Some("https://x/pull/1"));
+        }
     }
 
     #[test]
