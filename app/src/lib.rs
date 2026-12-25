@@ -16,6 +16,7 @@ mod model;
 mod page;
 mod route;
 mod settings;
+mod sheet;
 mod sign_in;
 mod snippets;
 mod syntax;
