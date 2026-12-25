@@ -19,6 +19,7 @@ mod notify;
 mod palette;
 mod phases;
 mod project;
+mod select;
 mod session;
 mod session_start;
 mod settings;
@@ -104,6 +105,7 @@ pub fn init(cx: &mut App) {
     ]);
     input::init(cx);
     cx.bind_keys([
+        KeyBinding::new("ctrl-c", input::Copy, Some("Talk")),
         KeyBinding::new("enter", session::Send, Some("Composer > TextArea")),
         KeyBinding::new("shift-enter", input::Newline, Some("Composer > TextArea")),
     ]);
