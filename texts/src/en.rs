@@ -345,6 +345,7 @@ The agents work with it: if you do not want them to have access to your account,
         none = "No results";
         match_of(ix, n) = "{ix} of {n}";
         matches(n) = match n { 1 => "{n} result", _ => "{n} results" };
+        whole = "Expand to the whole area";
     }
 
     home {
@@ -661,6 +662,8 @@ The agents work with it: if you do not want them to have access to your account,
         path_copied = "Path copied";
         merged_into(branch) = "Changes merged into {branch}.";
         opened_pull_request(url) = "Pull request opened: {url}";
+        resize = "Change the width; double-click to reset it";
+        open_files(n) = match n { 1 => "{n} open file", _ => "{n} open files" };
     }
 
     turn {

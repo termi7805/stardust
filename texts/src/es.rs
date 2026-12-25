@@ -345,6 +345,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         none = "Sin resultados";
         match_of(ix, n) = "{ix} de {n}";
         matches(n) = match n { 1 => "{n} resultado", _ => "{n} resultados" };
+        whole = "Ampliar a toda la zona";
     }
 
     home {
@@ -661,6 +662,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         path_copied = "Ruta copiada";
         merged_into(branch) = "Cambios fusionados en {branch}.";
         opened_pull_request(url) = "Pull request abierto: {url}";
+        resize = "Cambiar el ancho; con dos clics vuelve al normal";
+        open_files(n) = match n { 1 => "{n} archivo abierto", _ => "{n} archivos abiertos" };
     }
 
     turn {

@@ -149,7 +149,8 @@ impl Explorer {
         .detach();
         cx.subscribe_in(&files, window, |this, _, Shown(shown), window, cx| match shown {
             Some((root, path)) => this.reveal(root, path, false, window, cx),
-            None => window.focus(&this.focus, cx),
+            None if this.model.read(cx).viewing => window.focus(&this.focus, cx),
+            None => {}
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {

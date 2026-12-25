@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, StyleRefinement,
-    Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    StyleRefinement, Subscription, Task, Window, div, prelude::*, px,
 };
 use stardust_texts::t;
 
@@ -96,7 +96,7 @@ impl Root {
             work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
             job: cx.new(|cx| JobView::new(model.clone(), answers, cx)),
             dock: cx.new(|cx| Dock::new(model.clone(), cx)),
-            session: cx.new(|cx| SessionView::new(model.clone(), window, cx)),
+            session: cx.new(|cx| SessionView::new(model.clone(), files.clone(), window, cx)),
             project: cx.new(|cx| ProjectView::new(model.clone(), cx)),
             settings: cx.new(|cx| SettingsView::new(model.clone(), cx)),
             files,
@@ -167,10 +167,14 @@ impl Root {
     }
 
     fn open_file(&mut self, ask: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.model.read(cx).viewing {
+        let model = self.model.read(cx);
+        let mine =
+            matches!(model.view, View::Session(_)) && folder(model).as_ref() == Some(&ask.root);
+        let beside = self.session.read(cx).room_beside(window).filter(|_| mine && !model.viewing);
+        if !model.viewing && !self.files.focus_handle(cx).contains_focused(window, cx) {
             self.came_from = window.focused(cx);
         }
-        self.files.update(cx, |files, cx| files.open(ask, window, cx));
+        self.files.update(cx, |files, cx| files.open(ask, beside, window, cx));
     }
 
     fn attach_file(&mut self, ask: &AttachFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -218,10 +222,21 @@ impl Root {
         if self.sign_in.is_some() {
             return self.close_sign_in(window, cx);
         }
-        let leaving = self.model.read(cx).viewing && self.model.read(cx).notice.is_none();
+        let model = self.model.read(cx);
+        let reading = self.files.focus_handle(cx).contains_focused(window, cx);
+        let idle = self.focus.is_focused(window);
+        let beside = model.file_beside().is_some() && (reading || idle);
+        if beside && model.notice.is_some() {
+            return act(&self.model, cx, Model::dismiss_notice);
+        }
+        let leaving = beside || (model.viewing && model.notice.is_none());
         let focus = self.came_from.take_if(|_| leaving).unwrap_or_else(|| self.focus.clone());
         window.focus(&focus, cx);
-        act(&self.model, cx, |m| if m.notice.is_some() { m.dismiss_notice() } else { m.back() });
+        act(&self.model, cx, |m| match m.notice {
+            Some(_) => m.dismiss_notice(),
+            None if beside => m.close_beside(),
+            None => m.back(),
+        });
     }
 
     fn show(&mut self, view: View, cx: &mut Context<Self>) {
