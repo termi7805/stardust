@@ -14,6 +14,7 @@ pub type Lines = RangeInclusive<usize>;
 const MIN_COLS: usize = 20;
 const WORD_BYTES: usize = 512;
 const NEAR: usize = 20;
+const LOOKED: usize = 1000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Page {
@@ -62,9 +63,15 @@ impl Page {
     }
 
     pub fn wrap(&self, width: usize) -> Rows {
-        let cols = width.saturating_sub(self.digits()).max(MIN_COLS);
         let mut starts = Vec::with_capacity(self.len());
-        for line in 0..self.len() {
+        self.wrap_lines(0..self.len(), width, &mut starts);
+        starts.shrink_to_fit();
+        Rows { width, starts }
+    }
+
+    fn wrap_lines(&self, lines: Range<usize>, width: usize, starts: &mut Vec<u32>) {
+        let cols = width.saturating_sub(self.digits()).max(MIN_COLS);
+        for line in lines {
             let range = self.line(line);
             starts.push(range.start as u32);
             let mut used = 0;
@@ -77,8 +84,69 @@ impl Page {
                 used += cells;
             }
         }
-        starts.shrink_to_fit();
-        Rows { width, starts }
+    }
+
+    pub fn edited(&self, range: Range<usize>, text: &str) -> Self {
+        let mut whole = String::with_capacity(self.text.len() - range.len() + text.len());
+        whole.push_str(&self.text[..range.start]);
+        whole.push_str(text);
+        whole.push_str(&self.text[range.end..]);
+        let (first, last) = (self.line_of(range.start), self.line_of(range.end));
+        let breaks = text.bytes().enumerate().filter(|(_, b)| *b == b'\n');
+        let new = breaks.map(|(at, _)| (range.start + at) as u32 + 1);
+        let moved = |at: &u32| (*at as usize - range.end + range.start + text.len()) as u32;
+        let mut lines = Vec::with_capacity(self.len() + text.len() / 40 + 1);
+        lines.extend_from_slice(&self.lines[..=first]);
+        lines.extend(new);
+        lines.extend(self.lines[last + 1..].iter().map(moved));
+        Self { text: whole, lines }
+    }
+
+    pub fn rewrap(&self, rows: &Rows, old: &Self, range: &Range<usize>, added: usize) -> Rows {
+        if self.digits() != old.digits() {
+            return self.wrap(rows.width);
+        }
+        let (first, last) = (old.line_of(range.start), old.line_of(range.end));
+        let to = self.line_of(range.start + added);
+        let above = rows.starts.partition_point(|at| (*at as usize) < old.start_of(first));
+        let below = match last + 1 < old.len() {
+            true => rows.starts.partition_point(|at| (*at as usize) < old.start_of(last + 1)),
+            false => rows.len(),
+        };
+        let moved = |at: &u32| (*at as usize - range.end + range.start + added) as u32;
+        let mut starts = Vec::with_capacity(rows.len() + to - first + 1);
+        starts.extend_from_slice(&rows.starts[..above]);
+        self.wrap_lines(first..to + 1, rows.width, &mut starts);
+        starts.extend(rows.starts[below..].iter().map(moved));
+        Rows { width: rows.width, starts }
+    }
+
+    pub fn line_break(&self) -> &'static str {
+        match self.lines.get(1) {
+            Some(next) if self.text[..*next as usize].ends_with("\r\n") => "\r\n",
+            _ => "\n",
+        }
+    }
+
+    pub fn margin(&self, at: usize) -> &str {
+        let start = self.start_of(self.line_of(at));
+        let line = &self.text[start..at];
+        &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+    }
+
+    pub fn indent(&self) -> &'static str {
+        let lines = (0..self.len().min(LOOKED)).map(|line| &self.text[self.line(line)]);
+        let mut least = usize::MAX;
+        for line in lines {
+            if line.starts_with('\t') {
+                return "\t";
+            }
+            let spaces = line.len() - line.trim_start_matches(' ').len();
+            if (2..=8).contains(&spaces) && spaces < line.len() {
+                least = least.min(spaces);
+            }
+        }
+        if least > 8 { "    " } else { &"        "[..least] }
     }
 
     pub fn row(&self, rows: &Rows, row: usize) -> Range<usize> {
@@ -277,6 +345,40 @@ mod tests {
             rows(&super::Page::new(String::new()), &Rows { width: 1, starts: vec![0] }),
             [(Some(1), "")]
         );
+    }
+
+    #[test]
+    fn an_edited_page_is_like_a_new_one() {
+        let text = "uno\r\n\n123456789012345678901234\nfin ñ\n";
+        let texts = ["", "x", "\n", "a\nb\n", "\r\n", "123456789012345678901234567890"];
+        let old = page(text);
+        let rows = old.wrap(23);
+        let ends = || (0..=text.len()).filter(|at| text.is_char_boundary(*at));
+        for from in ends() {
+            for to in ends().filter(|to| *to >= from) {
+                for new in texts {
+                    let edited = old.edited(from..to, new);
+                    let mut whole = text.to_owned();
+                    whole.replace_range(from..to, new);
+                    let fresh = page(&whole);
+                    assert_eq!(edited, fresh, "{from}..{to} {new:?}");
+                    let wrapped = edited.rewrap(&rows, &old, &(from..to), new.len());
+                    assert_eq!(wrapped, fresh.wrap(23), "{from}..{to} {new:?}");
+                }
+            }
+        }
+        let long = page(&"x\n".repeat(998));
+        let more = long.edited(0..0, "y\n");
+        let wrapped = more.rewrap(&long.wrap(23), &long, &(0..0), 2);
+        assert_eq!(wrapped, more.wrap(23));
+    }
+
+    #[test]
+    fn it_writes_like_the_file() {
+        assert_eq!((page("a\r\nb\n").line_break(), page("a").line_break()), ("\r\n", "\n"));
+        assert_eq!(page("a\n    b\n  c\n   \n").indent(), "  ");
+        assert_eq!((page("a\n\tb").indent(), page("a").indent()), ("\t", "    "));
+        assert_eq!((page("a\n \t b").margin(6), page("a\n \t b").margin(3)), (" \t ", " "));
     }
 
     #[test]

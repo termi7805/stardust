@@ -1,7 +1,7 @@
 use std::{
     fs, io,
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown},
         net::{UnixListener, UnixStream},
     },
     path::Path,
@@ -139,6 +139,14 @@ pub fn is_private(meta: &fs::Metadata) -> bool {
 
 pub fn read_only(file: &fs::File) -> io::Result<()> {
     file.set_permissions(fs::Permissions::from_mode(0o400))
+}
+
+pub fn keep(file: &fs::File, like: &fs::Metadata) -> io::Result<()> {
+    let own = file.metadata()?;
+    if (own.uid(), own.gid()) != (like.uid(), like.gid()) {
+        fchown(file, Some(like.uid()), Some(like.gid()))?;
+    }
+    file.set_permissions(like.permissions())
 }
 
 pub fn peek(path: &Path, links: bool) -> io::Result<fs::File> {

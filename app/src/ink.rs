@@ -90,6 +90,31 @@ impl<S: Source> Job<S> {
     }
 }
 
+pub struct Splice {
+    line: usize,
+    from: usize,
+    to: usize,
+    end: usize,
+    removed: usize,
+    added: usize,
+}
+
+impl Splice {
+    pub fn new(old: &Page, new: &Page, range: &Range<usize>, added: usize) -> Self {
+        let (line, last) = (old.line_of(range.start), old.line_of(range.end));
+        let end = range.start + added;
+        let start = old.start_of(line);
+        Self {
+            line,
+            from: range.start - start,
+            to: range.end - start,
+            end: end - start,
+            removed: last - line,
+            added: new.line_of(end) - line,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Colors<T> {
     marks: Vec<T>,
@@ -130,6 +155,37 @@ impl<T: Clone + Send + 'static> Colors<T> {
             last.retain(|(range, _)| range.end as usize <= column);
         }
         self.sure = false;
+    }
+
+    fn splice(&mut self, at: &Splice) {
+        self.marks.truncate(at.line / EVERY + 1);
+        self.sure = false;
+        let last = at.line + at.removed;
+        if last < self.first {
+            self.first = self.first + at.added - at.removed;
+            return;
+        }
+        let Some(ix) = at.line.checked_sub(self.first) else {
+            self.lines.clear();
+            return;
+        };
+        let Some(line) = self.lines.get_mut(ix) else { return };
+        let (from, to, end) = (at.from as u32, at.to as u32, at.end as u32);
+        let joined = at.removed == 0 && at.added == 0;
+        let place = |(range, tint): (Range<u32>, Tint)| {
+            let starts = match range.start {
+                start if start < from => start,
+                start => end + start.saturating_sub(to),
+            };
+            let ends = match range.end {
+                last if joined && last >= to => end + last - to,
+                last => last.min(from),
+            };
+            (starts < ends).then_some((starts..ends, tint))
+        };
+        *line = std::mem::take(line).into_iter().filter_map(place).collect();
+        let gone = ix + 1..(ix + 1 + at.removed).min(self.lines.len());
+        self.lines.splice(gone, std::iter::repeat_n(vec![], at.added));
     }
 
     fn fill<S: Source<State = T>>(&mut self, source: &Arc<S>, seen: Range<usize>) {
@@ -249,6 +305,13 @@ impl Ink<Code> {
     pub fn shows(&self, text: &str, lang: Lang) -> bool {
         let source = &self.0.borrow().source;
         source.lang == lang && source.page.text == text
+    }
+
+    pub fn edit(&self, page: Arc<Page>, splice: &Splice) {
+        let mut ink = self.0.borrow_mut();
+        ink.colors.splice(splice);
+        let lang = ink.source.lang;
+        (ink.source, ink.goal, ink.task) = (Code::new(page, lang), 0..0, None);
     }
 
     pub fn update(&self, page: Page, lang: Lang) {
@@ -435,6 +498,48 @@ mod tests {
         colors.keep(0, 1);
         assert_eq!((colors.marks.len(), colors.lines.len()), (1, 0));
         assert_eq!(Colors::first(&old, 0).follow(&old, &below, 5).lines[5].len(), 2);
+    }
+
+    #[test]
+    fn an_edit_keeps_the_colours_around_it() {
+        let text = "let a = 1; // uno\nlet b = 2;\nlet c = 3;\n";
+        let spans = |ink: &Ink<Code>, line| -> Vec<String> {
+            let page = &ink.source().page;
+            let text = &page.text[page.line(line)];
+            let span =
+                |(range, _): (Range<u32>, _)| &text[range.start as usize..range.end as usize];
+            ink.line(line).into_iter().map(|spanned| span(spanned).to_owned()).collect()
+        };
+        let edit = |range: Range<usize>, new: &str| {
+            let source = code(text.into());
+            let ink = Ink::with(source.clone(), Colors::whole(&source));
+            let page = Arc::new(source.page.edited(range.clone(), new));
+            let splice = Splice::new(&source.page, &page, &range, new.len());
+            ink.edit(page, &splice);
+            [0, 1, 2].map(|line| spans(&ink, line))
+        };
+        let owned = |all: &[&str]| -> Vec<String> { all.iter().map(|s| (*s).to_owned()).collect() };
+        let (second, third) = (owned(&["let", "2"]), owned(&["let", "3"]));
+        for (range, new, first) in [
+            (4..5, "ñu", &["let", "1", "// uno"][..]),
+            (14..15, "dos ", &["let", "1", "// dos no"]),
+            (0..4, "", &["1", "// uno"]),
+            (17..17, "s", &["let", "1", "// unos"]),
+        ] {
+            let expected = [owned(first), second.clone(), third.clone()];
+            assert_eq!(edit(range.clone(), new), expected, "{range:?} {new:?}");
+        }
+        assert_eq!(edit(9..9, "\n"), [owned(&["let", "1"]), vec![], second.clone()]);
+        assert_eq!(edit(17..18, ""), [owned(&["let", "1", "// uno"]), third.clone(), vec![]]);
+
+        let source = code(lines(20_000));
+        let mut colors = Colors::first(&source, 10_300);
+        let (first, shown) = (colors.first, colors.lines.clone());
+        let page = source.page.edited(0..0, "\n\n");
+        colors.splice(&Splice::new(&source.page, &page, &(0..0), 2));
+        assert_eq!((colors.first, colors.lines.clone(), colors.sure), (first + 2, shown, false));
+        colors.splice(&Splice::new(&source.page, &page, &(0..source.page.text.len()), 0));
+        assert_eq!(colors.lines.len(), 0);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use stardust_texts::t;
 
 use super::{
     Confirm, Dismiss, FindFile, SelectDown, SelectUp, act,
-    file_view::{FileView, OpenFile, Shown, folder},
+    file_view::{FileView, OpenFile, Shown, Touched, folder},
     input::{Changed, SelectAll, TextInput},
     tray::AttachFile,
     widgets::*,
@@ -147,6 +147,7 @@ impl Explorer {
             }
         })
         .detach();
+        cx.subscribe(&files, |_, _, _: &Touched, cx| cx.notify()).detach();
         cx.subscribe_in(&files, window, |this, _, Shown(shown), window, cx| match shown {
             Some((root, path)) => this.reveal(root, path, false, window, cx),
             None if this.model.read(cx).viewing => window.focus(&this.focus, cx),
@@ -592,10 +593,17 @@ impl Explorer {
                     .child(name(&row.path)),
             )
             .when(*kind == Kind::File && !gone, |d| d.children(self.add(ix, &row.path)))
+            .children(self.unsaved(&row.path, cx))
             .children(change.map(mark))
             .when(change.is_none() && *touched, |d| {
                 d.child(dot(COLOR_SEMANTIC_CHECKPOINT).size(px(6.)).mr_1())
             })
+    }
+
+    fn unsaved(&self, path: &Path, cx: &App) -> Option<Div> {
+        let path = self.root.as_ref()?.join(path);
+        let unsaved = self.files.read(cx).is_unsaved(&path);
+        unsaved.then(|| muted().flex_none().text_size(SMALL).child(t!(viewer.unsaved)))
     }
 
     fn add(&self, ix: usize, path: &Path) -> Option<impl IntoElement + use<>> {

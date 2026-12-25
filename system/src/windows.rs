@@ -155,6 +155,10 @@ pub fn read_only(_: &fs::File) -> io::Result<()> {
     Ok(())
 }
 
+pub fn keep(file: &fs::File, like: &fs::Metadata) -> io::Result<()> {
+    file.set_permissions(like.permissions())
+}
+
 pub fn peek(path: &Path, links: bool) -> io::Result<fs::File> {
     let meta = fs::symlink_metadata(path)?;
     if !links && meta.is_symlink() {

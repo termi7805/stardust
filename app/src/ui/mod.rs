@@ -89,6 +89,7 @@ actions!(
         FocusNext,
         FocusPrevious,
         Dismiss,
+        CloseWindow,
         SelectUp,
         SelectDown,
         Confirm,

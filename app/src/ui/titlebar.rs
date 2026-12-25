@@ -4,7 +4,8 @@ use gpui::{
 };
 use stardust_texts::t;
 
-use crate::{frame, theme::*};
+use super::CloseWindow;
+use crate::theme::*;
 
 const MARGIN: f32 = 10.;
 
@@ -169,10 +170,11 @@ pub fn controls(window: &Window) -> Option<Div> {
             .flex_none()
             .flex()
             .gap_1()
-            .child(
-                control("close", t!(window.close), fade(COLOR_SEMANTIC_FAULT, 0.7))
-                    .on_click(|_, window, _| frame::close(window)),
-            )
+            .child(control("close", t!(window.close), fade(COLOR_SEMANTIC_FAULT, 0.7)).on_click(
+                |_, window, cx| {
+                    window.dispatch_action(Box::new(CloseWindow), cx);
+                },
+            ))
             .when(can.minimize, |d| {
                 d.child(
                     control("minimize", t!(window.minimize), soft)

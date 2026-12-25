@@ -1,4 +1,7 @@
-use std::{io, thread, time::Duration};
+use std::{
+    io, thread,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -63,13 +66,19 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
             Err(e) => eprintln!("{e}"),
         },
         ("type", _) => {
+            let start = Instant::now();
             for c in rest.chars() {
                 let key = if c == ' ' { "space".into() } else { c.to_string() };
                 let key = Keystroke { key, key_char: Some(c.into()), ..Default::default() };
                 window.dispatch_keystroke(key, cx);
             }
+            eprintln!("{:?} por tecla", start.elapsed() / rest.chars().count().max(1) as u32);
         }
         ("size", &[w, h]) => window.resize(size(px(w), px(h))),
+        ("action", _) => match cx.build_action(rest, None) {
+            Ok(action) => window.dispatch_action(action, cx),
+            Err(e) => eprintln!("{e}"),
+        },
         ("quit", _) => cx.quit(),
         _ => eprintln!("orden desconocida: {line}"),
     }

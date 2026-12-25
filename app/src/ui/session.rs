@@ -20,7 +20,7 @@ use super::{
     commands::{self, Asked, CommandMenu, Own},
     diff_list::{self, DiffList, Owner},
     engine::{self, EngineEvent, EnginePicker},
-    file_view::FileView,
+    file_view::{FileView, Touched},
     inline::{paint, parse},
     input::{Copy, Hint, TextInput},
     select::{Piece, Pieces, Selection, copied, surface},
@@ -87,6 +87,7 @@ impl SessionView {
             cx.new(|cx| TextInput::new(|| t!(session.placeholder), 10, cx).bare().with_files());
         let tray = cx.new(|cx| Tray::new(model.clone(), &input, cx));
         cx.observe(&tray, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&files, |_, _, _: &Touched, cx| cx.notify()).detach();
         cx.subscribe_in(&model, window, |this, model, changes, window, cx| {
             if changes.intersects(Changes::TALK) {
                 this.sync(&model.clone(), window, cx);
@@ -711,8 +712,10 @@ impl SessionView {
         let warnings = diff.borrow().warnings.clone();
         let width = self.side_width(window);
         let root = Root::new(&worktree.path);
+        let unsaved = self.files.read(cx).unsaved_in(&root);
         let open = Some(self.files.read(cx).open_in(&root)).filter(|n| *n > 0).map(|n| {
-            button("to-files", t!(session.open_files, n = n), Look::Soft, true).on_click(
+            let button = button("to-files", t!(session.open_files, n = n), Look::Soft, true);
+            button.when(unsaved, |d| d.child(dot(COLOR_SEMANTIC_CHECKPOINT))).gap_2().on_click(
                 cx.listener(|this, _, window, cx| {
                     act(&this.model, cx, Model::open_beside);
                     this.files.update(cx, |files, cx| files.focus(window, cx));

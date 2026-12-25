@@ -297,6 +297,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         not_a_folder = "No es una carpeta.";
         is_a_folder = "Es una carpeta.";
         unreadable(reason) = "No se ha podido leer: {reason}";
+        locked = "No tienes permiso para cambiarlo.";
+        unwritable(reason) = "No se ha podido escribir: {reason}";
     }
 
     attach {
@@ -346,6 +348,19 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         match_of(ix, n) = "{ix} de {n}";
         matches(n) = match n { 1 => "{n} resultado", _ => "{n} resultados" };
         whole = "Ampliar a toda la zona";
+        save = "Guardar";
+        unsaved = "Sin guardar";
+        not_saved(why) = "No se ha guardado. {why}";
+        changed = "Otro programa ha cambiado este fichero mientras lo editabas.";
+        gone = "Otro programa ha borrado este fichero mientras lo editabas.";
+        keep_mine = "Guardar lo mío";
+        take_theirs = "Cargar lo nuevo";
+        closing = "Tiene cambios sin guardar.";
+        save_and_close = "Guardar y cerrar";
+        close_anyway = "Cerrar sin guardar";
+        leaving(names, n) = match n { 1 => "Hay un fichero con cambios sin guardar: {names}", _ => "Hay {n} ficheros con cambios sin guardar: {names}" };
+        save_and_leave = "Guardar y salir";
+        leave_anyway = "Salir sin guardar";
     }
 
     home {
