@@ -58,6 +58,7 @@ pub(crate) struct Client {
     tools: HashSet<ToolCallId>,
     subagents: Vec<ToolCallId>,
     message: Option<Message>,
+    compaction: Option<String>,
 }
 
 struct Message {
@@ -129,6 +130,7 @@ impl Client {
         {
             let request = PromptRequest::new(session, vec![text.into()]);
             self.message = None;
+            self.compaction = None;
             self.call(Call::Prompt, ClientRequest::PromptRequest(request));
         }
     }
@@ -218,7 +220,7 @@ impl Client {
                     Ok(StopReason::EndTurn) if last.as_ref().is_some_and(|m| m.warning) => {
                         Err(text.trim_start_matches('⚠').trim().to_owned())
                     }
-                    Ok(StopReason::EndTurn) => Ok(text),
+                    Ok(StopReason::EndTurn) => self.compaction.take().map_or(Ok(text), Err),
                     Ok(StopReason::Refusal) => {
                         updates.extend(self.release(last));
                         Err("quota exhausted or request refused (refusal)".into())
@@ -261,6 +263,11 @@ impl Client {
         }
         if update["sessionUpdate"] == "available_commands_update" {
             return commands(&update["availableCommands"]).into_iter().collect();
+        }
+        let compaction = &update["_meta"]["opencode/compaction"];
+        if compaction["status"] == "failed" {
+            let reason = compaction["error"]["message"].as_str();
+            self.compaction = Some(reason.unwrap_or("compaction failed").into());
         }
         match SessionUpdate::deserialize(update) {
             Ok(SessionUpdate::AgentMessageChunk(chunk)) => self.chunk(chunk),
@@ -603,6 +610,21 @@ mod tests {
             assert_eq!(answer["result"]["outcome"], json!({ "outcome": "cancelled" }));
         }
         assert_eq!(answers.len(), 3);
+    }
+
+    #[test]
+    fn a_failed_compaction_is_an_error() {
+        let mut client = talking();
+        let mut compact = |status: &str| {
+            let state = json!({ "status": status, "error": { "message": "sin resumen" } });
+            let meta = json!({ "opencode/compaction": state });
+            update(&mut client, json!({ "sessionUpdate": "session_info_update", "_meta": meta }));
+            let updates = reply(&mut client, json!({ "stopReason": "end_turn" })).0;
+            client.prompt("otra");
+            updates
+        };
+        assert_eq!(compact("failed"), [Update::Ended(Err("sin resumen".into()))]);
+        assert_eq!(compact("completed"), [Update::Ended(Ok(String::new()))]);
     }
 
     #[test]

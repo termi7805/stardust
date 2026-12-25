@@ -2,24 +2,50 @@ use std::cell::RefCell;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
-use stardust_core::{Engine, Failure};
+use stardust_core::{Engine, Failure, protocol::AgentCommand};
+use stardust_texts::t;
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent};
 use crate::{
+    acp::{Client, Update},
     engines::{self, Launch},
     sandbox::Tools,
     text,
 };
 
+mod commands;
+
+use commands::Prompt;
+
 pub const READY: bool = true;
 
 const OTHER: &str = "OpenCode ha empezado otra conversación";
 const NOT_STARTED: &str = "Standalone server exited before reporting readiness";
+const GONE: &str = "session not found";
+const ORDER: &str = ".config/opencode/stardust-orden";
+const WITH_ORDER: &str = r#"/bin/sh "$HOME/.config/opencode/stardust-orden" | "$0" "$@""#;
 
 #[derive(Default)]
 pub struct Opencode {
     resume: RefCell<Option<String>>,
+    turn: RefCell<Turn>,
+    offered: RefCell<Option<Vec<AgentCommand>>>,
     cost_usd: f64,
+}
+
+#[derive(Default)]
+enum Turn {
+    #[default]
+    Said,
+    Expanded {
+        said: String,
+        text: String,
+    },
+    Compact(Box<Client>),
+}
+
+fn compacts(text: &str) -> bool {
+    text.split(char::is_whitespace).next() == Some("/compact")
 }
 
 impl Provider for Opencode {
@@ -38,7 +64,11 @@ impl Provider for Opencode {
         place: &Place,
         resume: Option<&str>,
     ) -> Result<Launch> {
-        let mut launch = engines::launch(tools, engine, &place.told, "")?;
+        let compacts = compacts(&place.said);
+        let expanded = commands::expand(&place.path, engine, &place.said).filter(|_| !compacts);
+        let model = expanded.as_ref().and_then(|expanded| expanded.model.as_deref());
+        let own = model.map(|model| Engine::new(engine.backend, Some(model)));
+        let mut launch = engines::launch(tools, own.as_ref().unwrap_or(engine), &place.told, "")?;
         launch.args.retain(|arg| arg != "--archived");
         launch.args.extend(["--print-logs", "--log-level=error"].map(Into::into));
         if resume.is_some() {
@@ -48,18 +78,74 @@ impl Provider for Opencode {
         launch.files.push((".config/opencode/opencode.json", config(&keys)?));
         launch.env.push(("OPENCODE_DB", "stardust/opencode.db".into()));
         *self.resume.borrow_mut() = resume.map(Into::into);
+        *self.offered.borrow_mut() = Some(commands::offer(&place.path, engine));
+        let said = place.said.clone();
+        *self.turn.borrow_mut() = match expanded.map(|expanded| expanded.prompt) {
+            _ if compacts => {
+                let model = launch.args.iter().find_map(|arg| arg.strip_prefix("--model="));
+                let model = model.map(|model| model.replace('#', "/"));
+                launch.args = ["acp", "--print-logs", "--log-level=error"].map(Into::into).into();
+                let mut client = Client::new(model.as_deref(), resume);
+                client.cwd = place.path.clone();
+                Turn::Compact(Box::new(client))
+            }
+            Some(Prompt::Text(text)) => Turn::Expanded { said, text },
+            Some(Prompt::Shell(order)) => {
+                launch.script = Some(WITH_ORDER);
+                launch.files.push((ORDER, order.into()));
+                Turn::Expanded { said, text: String::new() }
+            }
+            None => Turn::Said,
+        };
         Ok(launch)
     }
 
     fn message(&mut self, text: &str) -> String {
         self.cost_usd = 0.;
-        text.into()
+        match self.turn.get_mut() {
+            Turn::Said => text.into(),
+            Turn::Expanded { said, text: expanded } => {
+                text.strip_suffix(&said[..]).unwrap_or_default().to_owned() + expanded
+            }
+            Turn::Compact(client) => {
+                client.prompt("/compact");
+                client.output()
+            }
+        }
+    }
+
+    fn is_command(&self, text: &str, _known: Option<&[AgentCommand]>) -> bool {
+        compacts(text)
+    }
+
+    fn answer(&self, text: &str, resuming: bool) -> Option<String> {
+        (compacts(text) && !resuming).then(|| t!(daemon.nothing_to_compact).into())
+    }
+
+    fn reply(&mut self) -> String {
+        match self.turn.get_mut() {
+            Turn::Compact(client) => client.output(),
+            _ => String::new(),
+        }
+    }
+
+    fn busy(&self) -> bool {
+        matches!(&*self.turn.borrow(), Turn::Compact(client) if client.busy())
+    }
+
+    fn broken(&self) -> bool {
+        matches!(&*self.turn.borrow(), Turn::Compact(client) if client.broken())
     }
 
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
         let string = |v: &Value, max| text::one_line(v.as_str().unwrap_or_default(), max);
         let part = &event["part"];
-        let mut events = vec![];
+        let offered = self.offered.get_mut().take();
+        let mut events: Vec<_> = offered.map(SessionEvent::Commands).into_iter().collect();
+        if let Turn::Compact(client) = self.turn.get_mut() {
+            events.extend(client.receive(event).into_iter().flat_map(compacted));
+            return events;
+        }
         if let Some(id) = event["sessionID"].as_str().filter(|id| !id.is_empty()) {
             if self.resume.get_mut().as_ref().is_some_and(|resume| resume != id) {
                 let error = Some(Failure::other(OTHER));
@@ -104,9 +190,22 @@ impl Provider for Opencode {
     }
 
     fn lost(&self, error: &str) -> bool {
-        [OTHER, "file is not a database", "database disk image is malformed"]
+        [OTHER, GONE, "file is not a database", "database disk image is malformed"]
             .iter()
             .any(|known| error.contains(known))
+    }
+}
+
+fn compacted(update: Update) -> Vec<SessionEvent> {
+    let ended = |error| SessionEvent::TurnEnded { cost_usd: 0., error };
+    match update {
+        Update::Ended(Ok(_)) => {
+            vec![SessionEvent::Text(format!("\n\n{}", t!(daemon.compacted))), ended(None)]
+        }
+        Update::Ended(Err(error)) => {
+            vec![ended(Some(Failure::other(text::truncate(text::clean(&error), MAX_ERROR))))]
+        }
+        _ => vec![],
     }
 }
 

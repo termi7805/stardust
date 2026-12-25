@@ -1158,5 +1158,7 @@ The agents work with it: if you do not want them to have access to your account,
         unsaved_sessions(error) = "the sessions could not be saved: {error}";
         unfinished(secs) = "some work is still unfinished after {secs} s";
         stale_credentials(error) = "old temporary credentials could not be deleted: {error}";
+        nothing_to_compact = "There is no conversation to compact yet.";
+        compacted = "Conversation compacted.";
     }
 }

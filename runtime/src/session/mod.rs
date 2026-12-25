@@ -78,6 +78,7 @@ pub enum SessionEvent {
 struct Place {
     path: PathBuf,
     told: String,
+    said: String,
 }
 
 trait Provider: Send {
@@ -101,6 +102,14 @@ trait Provider: Send {
 
     fn hidden(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    fn is_command(&self, text: &str, known: Option<&[AgentCommand]>) -> bool {
+        is_command(text, known, self.hidden())
+    }
+
+    fn answer(&self, _text: &str, _resuming: bool) -> Option<String> {
+        None
     }
 
     fn interrupt(&mut self) -> Option<String> {
@@ -260,13 +269,22 @@ impl Talk<'_> {
                     None => return Ok(()),
                 },
             };
+            if let Some(answer) = self.provider.answer(&text, resume.is_some()) {
+                let ended = SessionEvent::TurnEnded { cost_usd: self.cost_usd, error: None };
+                for event in [SessionEvent::Text(answer), ended] {
+                    if self.events.send(event).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                continue;
+            }
             if resume.is_none() {
                 self.owed = self.introduction();
             }
             let prompt = self.compose(&text)?;
             let before = self.request.history.clone();
             self.asked(&text);
-            let mut running = self.spawn(process, resume.as_deref()).await?;
+            let mut running = self.spawn(process, resume.as_deref(), &text).await?;
             let end = self.attend(&mut running, &prompt, &mut resume).await;
             running.finish().await?;
             if let Ok(End::Exited { error: Some(error) }) = &end {
@@ -324,7 +342,7 @@ impl Talk<'_> {
             return Ok(text.into());
         }
         let kept = self.request.state.join(OWED);
-        if is_command(text, self.request.commands.as_deref(), self.provider.hidden()) {
+        if self.provider.is_command(text, self.request.commands.as_deref()) {
             private_folder(&self.request.state)?;
             std::fs::write(kept, &self.owed).because(Problem::CannotPrepareSession)?;
             return Ok(text.into());
@@ -389,13 +407,14 @@ impl Talk<'_> {
         }
     }
 
-    async fn spawn(&self, process: u32, resume: Option<&str>) -> Result<Running> {
+    async fn spawn(&self, process: u32, resume: Option<&str>, said: &str) -> Result<Running> {
         let Self { tools, request, provider, .. } = self;
         let Limits { memory_mb, max_tasks, .. } = request.limits;
         let quota = Quota { memory_mb, max_tasks, timeout_secs: MAX_LIFE.as_secs() };
         let mut sandbox = Sandbox::new(tools, &format!("{}-{process}", request.name), quota)?;
         sandbox.developer()?;
-        let place = Place { path: request.worktree.canonicalize()?, told: self.told() };
+        let path = request.worktree.canonicalize()?;
+        let place = Place { path, told: self.told(), said: said.into() };
         let launch = provider.launch(tools, &request.engine, &place, resume)?;
         let path = tools.program(request.engine.backend).path.canonicalize()?;
         sandbox.agent(&path, &launch)?;
@@ -408,8 +427,9 @@ impl Talk<'_> {
             Some(trees) => sandbox.checkout(&request.worktree, Some(trees)).await?,
             None => sandbox.worktree(&request.repo, &request.worktree, true).await?,
         }
-        let program: Vec<_> =
-            [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect();
+        let shell = launch.script.map(|script| ["/bin/sh", "-c", script].map(Into::into));
+        let program = shell.into_iter().flatten().chain([path.into()]);
+        let program: Vec<_> = program.chain(launch.args.into_iter().map(Into::into)).collect();
         sandbox.spawn(&program, Stdio::piped(), Stdio::piped(), Stdio::piped()).await
     }
 
@@ -440,7 +460,7 @@ impl Talk<'_> {
 
         let (say, mut said) = mpsc::unbounded_channel::<String>();
         let _ = say.send(self.provider.message(prompt));
-        let mut say = stays.then_some(say);
+        let mut say = (stays || self.provider.busy()).then_some(say);
         let write = async move {
             while let Some(text) = said.recv().await {
                 if stdin.write_all(text.as_bytes()).await.is_err() {
@@ -484,7 +504,7 @@ impl Talk<'_> {
                 input = self.input.recv(), if listening => {
                     match input {
                         Some(Input::Message(text)) => {
-                            if let Some(say) = &say {
+                            if let Some(say) = say.as_ref().filter(|_| stays) {
                                 let prompt = self.compose(&text)?;
                                 let _ = say.send(self.provider.message(&prompt));
                                 self.asked(&text);
@@ -558,7 +578,7 @@ impl Talk<'_> {
             }
             if let Some(open) = &say {
                 let _ = open.send(self.provider.reply());
-                if self.provider.broken() || !(listening || self.provider.busy()) {
+                if self.provider.broken() || !(stays && listening || self.provider.busy()) {
                     say = None;
                 }
             }

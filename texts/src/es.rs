@@ -1158,5 +1158,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         unsaved_sessions(error) = "no se pudieron guardar las sesiones: {error}";
         unfinished(secs) = "quedan tareas sin terminar tras {secs} s";
         stale_credentials(error) = "no se pudieron borrar credenciales temporales antiguas: {error}";
+        nothing_to_compact = "Aún no hay conversación que resumir.";
+        compacted = "Conversación resumida.";
     }
 }
