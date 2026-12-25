@@ -560,6 +560,7 @@ mod tests {
             model: None,
             cost_usd: 0.,
             created_at: 1,
+            subagents: vec![],
         };
         let mut record: Value = serde_json::from_str(V1).unwrap();
         let mut job = record["workflow"].take();

@@ -7,6 +7,7 @@ use crate::{Engine, Failure, Notice, WorktreeId};
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
 const ENTRY_OVERHEAD: usize = 64;
+const MAX_SUBAGENTS: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -58,6 +59,18 @@ pub struct Session {
     pub model: Option<String>,
     pub cost_usd: f64,
     pub created_at: u64,
+    #[serde(default)]
+    pub subagents: Vec<Subagent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagent {
+    pub id: String,
+    pub detail: String,
+}
+
+pub fn is_subagent(tool: &str) -> bool {
+    matches!(tool, "Agent" | "Task" | "task" | "subagent" | "invoke_subagent")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +103,7 @@ impl Session {
     pub fn finish(&mut self, status: SessionStatus) {
         debug_assert!(status.waiting());
         self.status = status;
+        self.subagents.clear();
     }
 
     pub fn archive(&mut self, archived: bool) -> Result<(), StillWorking> {
@@ -155,6 +169,21 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    pub fn subagents(&self) -> Vec<Subagent> {
+        let start = self.turns.back().map_or(0, |turn| turn.first.saturating_sub(self.forgotten));
+        self.entries
+            .iter()
+            .skip(start as usize)
+            .filter_map(|entry| match entry {
+                Entry::Step { id, tool, detail, failed: None } if is_subagent(tool) => {
+                    Some(Subagent { id: id.clone(), detail: detail.clone() })
+                }
+                _ => None,
+            })
+            .take(MAX_SUBAGENTS)
+            .collect()
+    }
+
     pub fn apply(&mut self, update: Update) {
         match update {
             Update::TurnStarted { text, at } => {
@@ -352,6 +381,7 @@ mod tests {
             model: None,
             cost_usd: 0.,
             created_at: 0,
+            subagents: vec![Subagent { id: "a".into(), detail: "mira".into() }],
         };
         s.start().unwrap();
         assert_eq!((s.start(), s.archive(true)), (Err(StillWorking), Err(StillWorking)));
@@ -363,6 +393,7 @@ mod tests {
             assert_eq!(SessionStatus::after(error.as_ref()), status);
         }
         s.finish(Limit);
+        assert_eq!(s.subagents, []);
         s.archive(true).unwrap();
         s.start().unwrap();
         assert!(!s.archived, "escribir la retoma");
@@ -388,6 +419,29 @@ mod tests {
         assert_eq!((failed(1), failed(3)), (Some(false), Some(true)));
         assert_eq!(c.transcript(1000), "Agente: hola\n\n[Bash: ls]\nAgente: ya\n\n[Bash: ls]\n");
         assert_eq!(c.transcript(20), "[Bash: ls]\n");
+    }
+
+    #[test]
+    fn only_the_subagents_at_work_in_this_turn_are_listed() {
+        let mut c = Conversation::default();
+        let start = |text: &str| Update::TurnStarted { text: text.into(), at: 0 };
+        let agent = |id: &str, tool: &str| {
+            let (id, tool, detail) = (id.into(), tool.into(), format!("mira {id}"));
+            Update::Add { entry: Entry::Step { id, tool, detail, failed: None } }
+        };
+        c.apply(start("uno"));
+        c.apply(agent("viejo", "Agent"));
+        c.apply(start("dos"));
+        for update in [agent("a", "Agent"), step("b"), agent("c", "invoke_subagent")] {
+            c.apply(update);
+        }
+        let listed =
+            |c: &Conversation| -> Vec<_> { c.subagents().into_iter().map(|s| s.detail).collect() };
+        assert_eq!(listed(&c), ["mira a", "mira c"]);
+        c.apply(Update::StepEnded { id: "a".into(), failed: false });
+        assert_eq!(listed(&c), ["mira c"]);
+        c.apply(Update::StepsStopped);
+        assert_eq!(c.subagents(), []);
     }
 
     #[test]

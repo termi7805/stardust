@@ -16,9 +16,9 @@ use std::{
 use stardust_core::{
     Backend, Billing, Conversation, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines, Entry,
     Event, EventKind, Failure, Job, JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus, Notice,
-    Problem, Project, ProjectId, Role, Session, SessionId, SessionStatus, StepStatus, ToolStep,
-    Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin, Worktree, WorktreeId,
-    WorktreeStatus,
+    Problem, Project, ProjectId, Role, Session, SessionId, SessionStatus, StepStatus, Subagent,
+    ToolStep, Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin, Worktree,
+    WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
@@ -50,11 +50,12 @@ fn talks() -> Vec<Session> {
         title: title.into(),
         worktree: WorktreeId(tree),
         engine,
-        status: SessionStatus::Done,
+        status: if id == 1 { SessionStatus::Working } else { SessionStatus::Done },
         archived: false,
         model: Some(model.into()),
         cost_usd: 0.42,
         created_at: 1_798_000_000_000,
+        subagents: if id == 1 { subagents() } else { vec![] },
     };
     let claude = Engine::new(Backend::Claude, Some("claude-opus-5-6")).with_effort(Some("high"));
     let codex = Engine::new(Backend::Codex, Some("gpt-6.3-astra"));
@@ -64,6 +65,19 @@ fn talks() -> Vec<Session> {
         (3, 2, "Cambiar el color del botón", claude, "claude-opus-5-6"),
     ];
     if sessions_wanted() { all.map(session).into() } else { vec![] }
+}
+
+fn subagents() -> Vec<Subagent> {
+    let details = [
+        "Revisar los tests",
+        "Buscar todos los usos de token en el proyecto",
+        "",
+        "Comparar con main",
+        "Leer la documentación",
+    ];
+    let named =
+        |(ix, detail): (usize, &str)| Subagent { id: format!("sub-{ix}"), detail: detail.into() };
+    details.into_iter().enumerate().map(named).collect()
 }
 
 fn offered(backend: Backend, repo: &str, commands: Vec<AgentCommand>) -> AgentCommands {
@@ -342,6 +356,24 @@ impl State {
                     return Err("no existe la sesión".into());
                 };
                 let mut conversation = Conversation::default();
+                if !talk.subagents.is_empty() {
+                    conversation
+                        .apply(Update::TurnStarted { text: talk.title, at: talk.created_at });
+                    for subagent in talk.subagents {
+                        conversation.apply(Update::Text { text: ANSWER.repeat(4) });
+                        let (id, tool) = (subagent.id, "Agent".into());
+                        let entry = Entry::Step { id, tool, detail: subagent.detail, failed: None };
+                        conversation.apply(Update::Add { entry });
+                    }
+                    for (id, failed) in [("bien", false), ("mal", true)] {
+                        let (id, tool) = (id.to_owned(), "Agent".into());
+                        let step = id.clone();
+                        let entry = Entry::Step { id, tool, detail: "ls".into(), failed: None };
+                        conversation.apply(Update::Add { entry });
+                        conversation.apply(Update::StepEnded { id: step, failed });
+                    }
+                    return Ok(Reply::Conversation { conversation });
+                }
                 for update in [
                     Update::TurnStarted { text: talk.title, at: talk.created_at },
                     Update::Text { text: ANSWER.into() },

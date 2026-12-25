@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
 };
 
@@ -22,6 +22,7 @@ pub const READY: bool = true;
 #[derive(Default)]
 pub struct Codex {
     open: HashSet<String>,
+    agents: VecDeque<(String, String)>,
     project: RefCell<Option<PathBuf>>,
 }
 
@@ -62,12 +63,14 @@ impl Provider for Codex {
         match event["type"].as_str() {
             Some("thread.started") => {
                 self.open.clear();
+                self.agents.clear();
                 let started = SessionEvent::Started { id: string(&event["thread_id"], 200) };
                 let project = self.project.get_mut().take();
                 [started].into_iter().chain(project.map(|project| skills(&project))).collect()
             }
             Some("item.started") => self.step(item).into_iter().collect(),
             Some("item.completed") => match item["type"].as_str() {
+                Some("collab_tool_call" | "sub_agent_activity") => self.agents(item),
                 Some("agent_message") => paragraph(&item["text"]),
                 Some("error") if item["severity"] != "warning" => paragraph(&item["message"]),
                 _ => {
@@ -98,17 +101,52 @@ impl Provider for Codex {
 }
 
 impl Codex {
+    fn agents(&mut self, item: &Value) -> Vec<SessionEvent> {
+        let mut events: Vec<_> = self.step(item).into_iter().collect();
+        let id = text::one_line(item["id"].as_str().unwrap_or_default(), 100);
+        let mut ended = |id, failed| events.push(SessionEvent::StepEnded { id, failed });
+        if self.open.remove(&id) {
+            match item["receiver_thread_ids"][0].as_str() {
+                Some(thread) if item["status"] != "failed" => {
+                    self.agents.push_back((text::one_line(thread, 100), id));
+                }
+                _ => ended(id, true),
+            }
+        }
+        let finished = |state: &str| match state {
+            "completed" | "shutdown" => Some(false),
+            "errored" | "failed" | "interrupted" | "not_found" => Some(true),
+            _ => None,
+        };
+        if let Some(failed) = item["kind"].as_str().and_then(finished)
+            && let Some((_, id)) = self.agents.pop_front()
+        {
+            ended(id, failed);
+        }
+        for (thread, state) in item["agents_states"].as_object().into_iter().flatten() {
+            if let Some(failed) = state["status"].as_str().and_then(finished)
+                && let Some(at) = self.agents.iter().position(|(agent, _)| agent == thread)
+                && let Some((_, id)) = self.agents.remove(at)
+            {
+                ended(id, failed);
+            }
+        }
+        events
+    }
+
     fn step(&mut self, item: &Value) -> Option<SessionEvent> {
         let (tool, input) = match item["type"].as_str()? {
             "command_execution" => ("Bash", &item["command"]),
             "file_change" => ("Edit", &item["changes"][0]["path"]),
             "mcp_tool_call" => ("MCP", &item["tool"]),
+            "collab_tool_call" if item["tool"] == "spawn_agent" => ("Agent", &item["prompt"]),
             "web_search" => ("WebSearch", &item["query"]),
             _ => return None,
         };
         let id = text::one_line(item["id"].as_str().unwrap_or_default(), 100);
         let new = self.open.insert(id.clone());
-        new.then(|| SessionEvent::Step { id, tool: tool.into(), detail: engines::detail(input) })
+        let detail = if input.is_null() { String::new() } else { engines::detail(input) };
+        new.then(|| SessionEvent::Step { id, tool: tool.into(), detail })
     }
 }
 
@@ -134,6 +172,45 @@ mod tests {
 
     fn step(id: &str, tool: &str, detail: &str) -> SessionEvent {
         SessionEvent::Step { id: id.into(), tool: tool.into(), detail: detail.into() }
+    }
+
+    #[test]
+    fn subagents_work_until_codex_says_they_are_done() {
+        let spawn = |phase: &str, id: &str, thread: &str, status: &str| {
+            format!(
+                r#"{{"type":"item.{phase}","item":{{"id":"{id}","type":"collab_tool_call","tool":"spawn_agent","receiver_thread_ids":["{thread}"],"prompt":null,"agents_states":{{}},"status":"{status}"}}}}"#
+            )
+        };
+        let done = |phase: &str| {
+            format!(
+                r#"{{"type":"item.{phase}","item":{{"id":"item_9","type":"sub_agent_activity","kind":"completed"}}}}"#
+            )
+        };
+        let wait = r#"{"type":"item.completed","item":{"id":"item_8","type":"collab_tool_call","tool":"wait","receiver_thread_ids":["t3"],"agents_states":{"t2":{"status":"running"},"t3":{"status":"errored"}},"status":"completed"}}"#;
+        let lines = [
+            spawn("started", "a", "t1", "in_progress"),
+            spawn("completed", "a", "t1", "completed"),
+            spawn("started", "b", "t2", "in_progress"),
+            spawn("completed", "b", "t2", "completed"),
+            spawn("completed", "c", "t3", "completed"),
+            spawn("completed", "d", "", "failed"),
+            wait.into(),
+            done("started"),
+            done("completed"),
+        ];
+        let ended = |id: &str, failed| SessionEvent::StepEnded { id: id.into(), failed };
+        assert_eq!(
+            replay(&lines.join("\n")),
+            [
+                step("a", "Agent", ""),
+                step("b", "Agent", ""),
+                step("c", "Agent", ""),
+                step("d", "Agent", ""),
+                ended("d", true),
+                ended("c", true),
+                ended("a", false),
+            ]
+        );
     }
 
     #[test]

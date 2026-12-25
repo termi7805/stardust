@@ -264,6 +264,10 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     nav {
+        fold_subagents = "Plegar sus subagentes";
+        unfold_subagents = "Desplegar sus subagentes";
+        more_subagents(count) = "+{count} más";
+        fewer_subagents = "Ver menos";
         fold = "Plegar sus sesiones";
         unfold = "Desplegar sus sesiones";
         new_project = "Nuevo proyecto";

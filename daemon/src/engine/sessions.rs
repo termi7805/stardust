@@ -312,6 +312,7 @@ impl<B: Backend> Engine<B> {
             model: None,
             cost_usd: 0.,
             created_at: now_ms(),
+            subagents: vec![],
         };
         let using = session.engine.clone();
         let conversation = Conversation::default();
@@ -637,12 +638,29 @@ impl<B: Backend> Engine<B> {
         if !self.sessions.chats.contains_key(&id) {
             return;
         }
+        let step = |update: &Update| {
+            matches!(
+                update,
+                Update::Add { entry: Entry::Step { .. } }
+                    | Update::StepEnded { .. }
+                    | Update::StepsStopped
+            )
+        };
+        let steps = updates.iter().any(step);
         for updates in batches(updates) {
             let chat = self.sessions.chats.get_mut(&id).expect("existe");
             for update in &updates {
                 chat.record.conversation.apply(update.clone());
             }
             self.broadcast(|| ServerMessage::Conversation { session: id, updates });
+        }
+        if steps {
+            let chat = self.sessions.chats.get_mut(&id).expect("existe");
+            let subagents = chat.record.conversation.subagents();
+            if chat.record.session.subagents != subagents {
+                chat.session().subagents = subagents;
+                self.session_changed(id);
+            }
         }
         self.sessions.unsaved.insert(id);
         self.save_at.get_or_insert_with(|| Instant::now() + SOFT_SAVE_DELAY);

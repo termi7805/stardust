@@ -2,12 +2,12 @@ use std::{borrow::Cow, cell::RefCell, ops::Range, path::Path};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, FontWeight,
-    ListAlignment, ListState, Stateful, Window, actions, deferred, div, font, list, prelude::*, px,
-    uniform_list,
+    ListAlignment, ListOffset, ListState, Stateful, Window, actions, deferred, div, font, list,
+    prelude::*, px, uniform_list,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
-    SessionStatus, Turn, Worktree, WorktreeError, WorktreeId,
+    SessionStatus, Turn, Worktree, WorktreeError, WorktreeId, is_subagent,
 };
 use stardust_texts::t;
 
@@ -195,6 +195,15 @@ impl SessionView {
             (self.menu, self.asking) = (false, None);
             self.selection.update(cx, |selection, cx| selection.clear(cx));
             self.focus_input(window, cx);
+        }
+        let step = model.update(cx, |m, _| {
+            let open = m.open.as_mut().filter(|open| open.conversation.is_some())?;
+            let step = open.at.take()?;
+            let entries = &open.conversation.as_ref()?.entries;
+            entries.iter().rposition(|e| matches!(e, Entry::Step { id, .. } if *id == step))
+        });
+        if let Some(item_ix) = step {
+            self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
         }
         let (unsent, arrived) = model.update(cx, |m, _| {
             let mine = |all: &mut Vec<(SessionId, String)>| {
@@ -770,6 +779,8 @@ fn entry(
         Entry::Agent { text } => body.children(markdown(text, pieces, root)),
         Entry::Step { tool, detail, failed, .. } => {
             let (name, color) = match failed {
+                None if is_subagent(tool) => ("running", COLOR_ACCENT_CERENKOV),
+                Some(false) if is_subagent(tool) => ("check", COLOR_SEMANTIC_VERIFIED),
                 None => (tool_icon(tool), COLOR_ACCENT_CERENKOV),
                 Some(false) => (tool_icon(tool), COLOR_SYNTAX_COMMENT),
                 Some(true) => ("alert", COLOR_SEMANTIC_FAULT),
@@ -836,10 +847,6 @@ fn entry(
         .into_any_element()
 }
 
-fn is_subagent(tool: &str) -> bool {
-    matches!(tool, "Agent" | "Task" | "task" | "invoke_subagent")
-}
-
 fn verb(tool: &str) -> &str {
     match tool {
         tool if is_subagent(tool) => t!(tool.subagent),
@@ -855,7 +862,6 @@ fn verb(tool: &str) -> &str {
 
 fn tool_icon(tool: &str) -> &'static str {
     match tool {
-        tool if is_subagent(tool) => "graph",
         "Read" => "file",
         "Edit" | "MultiEdit" | "Write" => "edit",
         "Bash" => "terminal",

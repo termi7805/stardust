@@ -152,6 +152,7 @@ pub struct Open {
     pub id: SessionId,
     pub conversation: Option<Conversation>,
     pub diff: Option<Shown>,
+    pub at: Option<String>,
     reading: Option<String>,
 }
 
@@ -1058,7 +1059,7 @@ impl Model {
             return self.back();
         }
         self.show(View::Session(id));
-        self.open = Some(Open { id, conversation: None, diff: None, reading: None });
+        self.open = Some(Open { id, conversation: None, diff: None, at: None, reading: None });
         self.changes |= Changes::TALK;
         if let Some(session) = self.session(id) {
             self.glance_at_usage(session.engine.backend);
@@ -1070,6 +1071,16 @@ impl Model {
             self.fail(e);
         }
         self.read_session_diff();
+    }
+
+    pub fn open_step(&mut self, id: SessionId, step: String) {
+        if self.viewing || self.view != View::Session(id) {
+            self.open_session(id);
+        }
+        if let Some(open) = &mut self.open {
+            open.at = Some(step);
+            self.changes |= Changes::TALK;
+        }
     }
 
     fn reopen(&mut self) {
@@ -1588,6 +1599,7 @@ fn clean_project(mut project: Project) -> Project {
 fn clean_session(mut session: Session) -> Session {
     session.title = clean(&session.title, NAME_CHARS);
     session.model.iter_mut().for_each(|m| *m = clean(m, LINE_CHARS));
+    session.subagents.iter_mut().for_each(|s| s.detail = clean(&s.detail, LINE_CHARS));
     session
 }
 
@@ -2091,6 +2103,7 @@ mod tests {
             model: None,
             cost_usd: 0.,
             created_at: 0,
+            subagents: vec![],
         }
     }
 
