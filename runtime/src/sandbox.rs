@@ -46,18 +46,18 @@ impl Tools {
         places.extend([home.join(".opencode/bin"), home.join(".bun/bin")]);
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         places.extend(std::env::split_paths(&inherited).filter(|p| p.is_absolute()));
-        let program = |name: &str| Program {
+        let program = |backend: Backend| Program {
             path: places
                 .iter()
-                .map(|dir| dir.join(name))
+                .map(|dir| dir.join(backend.program()))
                 .find(|p| p.exists())
-                .unwrap_or_else(|| Path::new("/usr/bin").join(name)),
+                .unwrap_or_else(|| Path::new("/usr/bin").join(backend.program())),
         };
         Ok(Self {
-            claude: program("claude"),
-            codex: program("codex"),
-            opencode: program("opencode"),
-            antigravity: program("agy"),
+            claude: program(Backend::Claude),
+            codex: program(Backend::Codex),
+            opencode: program(Backend::Opencode),
+            antigravity: program(Backend::Antigravity),
             accounts: stardust_system::data()?.join("cuentas"),
             opencode_keys: stardust_system::xdg("XDG_DATA_HOME", &home, ".local/share")
                 .join("opencode/auth.json"),

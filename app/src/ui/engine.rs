@@ -12,6 +12,7 @@ use super::{
     Confirm, Dismiss, OpenSignIn, accounts, act, effort::trail, input::TextInput, widgets::*,
 };
 use crate::{
+    agent::agent,
     model::{Changes, Model, Offer, View},
     talk::Session,
     text::{effort_label, explain, live, model_label, split_model},
@@ -54,7 +55,7 @@ impl EnginePicker {
             };
             let entered = changes.intersects(Changes::VIEW) && mine;
             let connected = changes.intersects(Changes::STATUS)
-                && if this.of.is_some() { mine } else { this.backend == Backend::Claude };
+                && if this.of.is_some() { mine } else { agent(this.backend).early_models };
             if entered || connected {
                 this.read_unknown_models(cx);
             }

@@ -51,19 +51,25 @@ pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Resu
 }
 
 pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
-    if backend == Backend::Opencode {
-        installed(tools, backend)?;
-        opencode::providers(&tools.opencode_keys)?;
-    } else {
-        launch(tools, &Engine::new(backend, None), "", "")?;
+    match backend {
+        Backend::Opencode => {
+            installed(tools, backend)?;
+            opencode::providers(&tools.opencode_keys)?;
+        }
+        Backend::Claude | Backend::Codex | Backend::Antigravity => {
+            launch(tools, &Engine::new(backend, None), "", "")?;
+        }
     }
     Ok(())
 }
 
 pub fn check_session(tools: &Tools, backend: Backend) -> Result<()> {
     check(tools, backend)?;
-    if backend == Backend::Opencode {
-        ensure!(!key_providers(tools)?.is_empty(), Problem::OpencodeNeedsKey);
+    match backend {
+        Backend::Opencode => {
+            ensure!(!key_providers(tools)?.is_empty(), Problem::OpencodeNeedsKey);
+        }
+        Backend::Claude | Backend::Codex | Backend::Antigravity => {}
     }
     Ok(())
 }
@@ -380,6 +386,87 @@ mod tests {
         }
         for raw in ["fetch failed", "puerto 4290 ocupado", "not logged in"] {
             assert_eq!(limited(tool, Failure::other(raw)), Failure::other(raw));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_agent_is_launched_with_its_own_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = Tools::detect().unwrap();
+        let names = Backend::ALL.map(|b| tools.program(b).path.file_name().unwrap().to_owned());
+        assert_eq!(names, ["claude", "codex", "agy", "opencode"]);
+        tools.accounts = dir.path().join("cuentas");
+        tools.opencode_keys = dir.path().join("auth.json");
+        std::fs::write(&tools.opencode_keys, r#"{"a":{"type":"api","key":"CLAVE"}}"#).unwrap();
+        for program in
+            [&mut tools.claude, &mut tools.codex, &mut tools.opencode, &mut tools.antigravity]
+        {
+            program.path = "/bin/true".into();
+        }
+        for backend in [Backend::Claude, Backend::Antigravity] {
+            assert!(check(&tools, backend).is_err());
+            accounts::save_key(&tools, backend, "sk-12345678").unwrap();
+        }
+        accounts::login(&tools, Backend::Codex, &[]).unwrap();
+        std::fs::write(tools.accounts.join("codex/auth.json"), "x").unwrap();
+        for (backend, common, model, effort, envs) in [
+            (
+                Backend::Claude,
+                "--print --output-format=stream-json --verbose \
+                 --permission-mode=bypassPermissions --strict-mcp-config \
+                 --no-session-persistence --no-chrome --append-system-prompt=sitio",
+                " --model=a/m",
+                " --effort=high",
+                &[
+                    "CLAUDE_CONFIG_DIR",
+                    "ANTHROPIC_CONFIG_DIR",
+                    "ENABLE_CLAUDEAI_MCP_SERVERS",
+                    "DISABLE_AUTOUPDATER",
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                    "ANTHROPIC_API_KEY",
+                ][..],
+            ),
+            (
+                Backend::Codex,
+                "exec --json --color=never --skip-git-repo-check --ephemeral \
+                 --ignore-user-config --ignore-rules --dangerously-bypass-approvals-and-sandbox",
+                " --model=a/m",
+                " --config=model_reasoning_effort=\"high\"",
+                &["CODEX_SQLITE_HOME"],
+            ),
+            (
+                Backend::Opencode,
+                "run --standalone --archived --format=json --auto",
+                " --model=a/m",
+                "#high",
+                &["OPENCODE_DISABLE_AUTOUPDATE"],
+            ),
+            (
+                Backend::Antigravity,
+                "acp --dangerously-skip-permissions",
+                "",
+                "",
+                &["AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "GEMINI_API_KEY"],
+            ),
+        ] {
+            check(&tools, backend).unwrap();
+            check_session(&tools, backend).unwrap();
+            let end = if backend == Backend::Codex { " -" } else { "" };
+            for (engine, expected) in [
+                (Engine::new(backend, None), format!("{common}{end}")),
+                (Engine::new(backend, Some("a/m")), format!("{common}{model}{end}")),
+                (
+                    Engine::new(backend, Some("a/m")).with_effort(Some("high")),
+                    format!("{common}{model}{effort}{end}"),
+                ),
+            ] {
+                let launch = launch(&tools, &engine, "sitio", "hola").unwrap();
+                assert_eq!(launch.args.join(" "), expected);
+                assert!(launch.env.iter().map(|(name, _)| name).eq(envs), "{:?}", launch.env);
+                assert_eq!(launch.account.is_some(), backend == Backend::Codex);
+                assert_eq!(launch.long_lived_key, backend != Backend::Codex);
+            }
         }
     }
 

@@ -16,12 +16,7 @@ use crate::{
 const LOGOUT_LIMIT: Duration = Duration::from_secs(30);
 
 pub fn tool(backend: Backend) -> Option<&'static str> {
-    match backend {
-        Backend::Claude => Some("claude"),
-        Backend::Codex => Some("codex"),
-        Backend::Antigravity => Some("agy"),
-        Backend::Opencode => None,
-    }
+    backend.traits().signs_in.then(|| backend.program())
 }
 
 pub fn sign_in(failure: &Failure) -> Option<Stateful<Div>> {
@@ -118,4 +113,15 @@ pub fn logout(
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stardust_signs_in_to_every_agent_with_an_account() {
+        let tools = Backend::ALL.map(tool);
+        assert_eq!(tools, [Some("claude"), Some("codex"), Some("agy"), None]);
+    }
 }

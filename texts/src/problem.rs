@@ -492,6 +492,25 @@ mod tests {
     use crate::{Lang, lang::TURN, set_lang};
 
     #[test]
+    fn the_help_names_every_agent() {
+        let _turn = TURN.lock();
+        for lang in [Lang::Es, Lang::En] {
+            set_lang(lang);
+            let run = t!(cli_run.unknown_tool, tool = "x");
+            let login = t!(cli_login.unknown_tool, tool = "x");
+            let (usage, note) = (t!(cli.usage), t!(settings.accounts_note));
+            let line = |start: &str| usage.lines().find(|l| l.trim_start().starts_with(start));
+            for backend in Backend::ALL {
+                let (name, signs_in) = (backend.program(), backend.traits().signs_in);
+                assert!(run.contains(name) && line("[--setup").unwrap().contains(name), "{name}");
+                for text in [&login, line("login ").unwrap(), line("logout ").unwrap(), note] {
+                    assert_eq!(text.contains(name), signs_in, "{name}: {text}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_failure_reads_from_the_outside_in() {
         let _turn = TURN.lock();
         let slow = Problem::NoAnswer { action: Action::OpenRepository, secs: 30 };

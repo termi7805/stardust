@@ -31,7 +31,7 @@ pub use session::{
 };
 pub use spec::{
     Backend, EdgeSpec, Engine, FixLoop, JobSpec, NodeId, NodeKind, NodeSpec, Role, SpecError,
-    valid_effort,
+    Traits, valid_effort,
 };
 pub use spent::Spent;
 pub use text::is_deceptive;

@@ -91,18 +91,68 @@ pub enum Backend {
     Antigravity,
 }
 
+pub struct Traits {
+    pub label: &'static str,
+    pub program: &'static str,
+    pub signs_in: bool,
+    pub effort_needs_model: bool,
+    pub model_levels: &'static [&'static str],
+}
+
 impl Backend {
     pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Antigravity, Self::Opencode];
 
-    pub fn label(self) -> &'static str {
+    pub const fn traits(self) -> Traits {
         match self {
-            Self::Claude => "Claude Code",
-            Self::Codex => "Codex",
-            Self::Opencode => "OpenCode",
-            Self::Antigravity => "Antigravity",
+            Self::Claude => Traits {
+                label: "Claude Code",
+                program: "claude",
+                signs_in: true,
+                effort_needs_model: false,
+                model_levels: &[],
+            },
+            Self::Codex => Traits {
+                label: "Codex",
+                program: "codex",
+                signs_in: true,
+                effort_needs_model: false,
+                model_levels: &[],
+            },
+            Self::Opencode => Traits {
+                label: "OpenCode",
+                program: "opencode",
+                signs_in: false,
+                effort_needs_model: true,
+                model_levels: &[],
+            },
+            Self::Antigravity => Traits {
+                label: "Antigravity",
+                program: "agy",
+                signs_in: true,
+                effort_needs_model: true,
+                model_levels: &["none", "low", "medium", "high", "xhigh", "max"],
+            },
         }
     }
+
+    pub fn label(self) -> &'static str {
+        self.traits().label
+    }
+
+    pub fn program(self) -> &'static str {
+        self.traits().program
+    }
 }
+
+const _: fn(Backend) = |backend| {
+    const A: Backend = Backend::ALL[0];
+    const B: Backend = Backend::ALL[1];
+    const C: Backend = Backend::ALL[2];
+    const D: Backend = Backend::ALL[3];
+    match backend {
+        A | B | C | D => {}
+    }
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Engine {
@@ -139,7 +189,7 @@ impl Engine {
         if let Some(effort) = self.effort.as_deref().filter(|effort| !valid_effort(effort)) {
             return Err(SpecError::BadEffort(effort.into()));
         }
-        let by_model = matches!(self.backend, Backend::Opencode | Backend::Antigravity);
+        let by_model = self.backend.traits().effort_needs_model;
         if by_model && self.effort.is_some() && self.model.is_none() {
             return Err(SpecError::EffortNeedsModel(self.backend));
         }
@@ -358,6 +408,19 @@ mod tests {
             *engine = Engine::new(Backend::Opencode, Some(model));
             assert_eq!(spec.validate().is_ok(), ok, "{model}");
         }
+    }
+
+    #[test]
+    fn agents_keep_their_names() {
+        let names = Backend::ALL.map(|b| (serde_json::to_value(b).unwrap(), b.label()));
+        let expected = [
+            ("claude", "Claude Code"),
+            ("codex", "Codex"),
+            ("antigravity", "Antigravity"),
+            ("opencode", "OpenCode"),
+        ];
+        assert_eq!(names, expected.map(|(id, label)| (id.into(), label)));
+        assert_eq!(Backend::default(), Backend::Claude);
     }
 
     #[test]

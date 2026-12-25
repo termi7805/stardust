@@ -113,7 +113,7 @@ fn job(s: &str) -> Result<JobId> {
 }
 
 fn account(tool: &str) -> Result<Backend> {
-    let found = Backend::ALL.into_iter().find(|b| accounts::name(*b) == tool);
+    let found = Backend::ALL.into_iter().find(|b| b.program() == tool);
     found.with_context(|| t!(cli_login.unknown_tool, tool = tool))
 }
 
@@ -121,13 +121,12 @@ fn login(backend: Backend, extra: &[&str]) -> Result<()> {
     let tools = Tools::detect()?;
     if extra == ["--api-key"] {
         let key = secret(t!(cli_login.key_prompt))?;
-        if backend != Backend::Codex {
-            let _lock = accounts::lock(&tools, backend)?;
+        let _lock = accounts::lock(&tools, backend)?;
+        let Some(flag) = accounts::key_flag(backend) else {
             accounts::save_key(&tools, backend, &key)?;
             return print_line(t!(cli_login.key_saved));
-        }
-        let _lock = accounts::lock(&tools, backend)?;
-        let mut login = accounts::login(&tools, backend, &["--with-api-key"])?;
+        };
+        let mut login = accounts::login(&tools, backend, &[flag])?;
         let mut child = login.stdin(Stdio::piped()).spawn()?;
         child.stdin.take().context(t!(cli_login.no_input))?.write_all(key.trim().as_bytes())?;
         ensure!(child.wait()?.success(), t!(cli_login.key_rejected));
@@ -212,7 +211,7 @@ impl<'a> Flags<'a> {
         let engine = match (engine, model, effort) {
             (None, None, None) => None,
             (tool, model, effort) => {
-                let tool = tool.map_or(Ok(Backend::Claude), backend)?;
+                let tool = tool.map_or(Ok(Backend::default()), backend)?;
                 Some(Engine::new(tool, model).with_effort(effort))
             }
         };
@@ -232,13 +231,8 @@ impl<'a> Flags<'a> {
 }
 
 fn backend(name: &str) -> Result<Backend> {
-    Ok(match name {
-        "claude" => Backend::Claude,
-        "codex" => Backend::Codex,
-        "opencode" => Backend::Opencode,
-        "agy" | "antigravity" => Backend::Antigravity,
-        _ => bail!(t!(cli_run.unknown_tool, tool = name)),
-    })
+    let by_id = || serde_json::from_value(name.into()).ok();
+    account(name).ok().or_else(by_id).with_context(|| t!(cli_run.unknown_tool, tool = name))
 }
 
 async fn run_job(flags: Flags<'_>) -> Result<()> {
@@ -787,6 +781,27 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
         assert!(Flags::parse(&base[2..]).is_err());
+    }
+
+    #[test]
+    fn agents_are_named_by_their_order() {
+        set_lang(Lang::Es);
+        for (name, known, signs_in) in [
+            ("claude", Some(Backend::Claude), true),
+            ("codex", Some(Backend::Codex), true),
+            ("opencode", Some(Backend::Opencode), true),
+            ("agy", Some(Backend::Antigravity), true),
+            ("antigravity", Some(Backend::Antigravity), false),
+            ("Claude", None, false),
+            ("", None, false),
+        ] {
+            assert_eq!(backend(name).ok(), known, "{name}");
+            assert_eq!(account(name).ok(), known.filter(|_| signs_in), "{name}");
+        }
+        let expected = "herramienta desconocida: x (usa claude, codex, opencode o agy)";
+        assert_eq!(backend("x").unwrap_err().to_string(), expected);
+        let expected = "no conozco x: usa claude, codex o agy";
+        assert_eq!(account("x").unwrap_err().to_string(), expected);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod agent;
 mod assets;
 mod attach;
 mod client;
