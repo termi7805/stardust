@@ -26,4 +26,4 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
       - run: cargo +1.100.1 clippy --locked $CRATES --all-features --all-targets -- -D warnings
-      - run: cargo +1.100.1 test --locked $CRATES --all-features
+      - run: cargo +1.100.1 test --locked --no-fail-fast $CRATES --all-features
