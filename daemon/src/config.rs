@@ -1,14 +1,14 @@
 use std::{
     fs,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
 };
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, bail};
 use stardust_core::Problem;
 use stardust_runtime::{problem::Because, run::Limits};
+use stardust_system::{check_base, private_dir};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -73,23 +73,11 @@ pub fn close_inherited_fds() -> Result<()> {
     Ok(())
 }
 
-pub fn own_uid() -> Result<u32> {
-    Ok(fs::metadata("/proc/self").because(Problem::CannotRead { path: "/proc/self".into() })?.uid())
-}
-
-pub fn private_dir(path: &Path) -> Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .because(Problem::CannotCreate { path: path.into() })?;
-    let meta = fs::symlink_metadata(path)?;
-    ensure!(meta.is_dir(), Problem::NotADirectory { path: path.into() });
-    ensure!(meta.uid() == own_uid()?, Problem::ForeignOwner { path: path.into() });
-    if meta.mode() & 0o777 != 0o700 {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
+pub fn lock_service(runtime_dir: &Path) -> Result<fs::File> {
+    check_base(runtime_dir)?;
+    let dir = runtime_dir.join("stardust");
+    private_dir(&dir)?;
+    lock(&dir.join("stardustd.lock"))
 }
 
 pub fn lock(path: &Path) -> Result<fs::File> {

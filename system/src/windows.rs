@@ -1,4 +1,18 @@
-use crate::{Folder, variable};
+use std::{
+    fs, io,
+    net::TcpStream,
+    os::windows::{fs::MetadataExt, io::OwnedSocket},
+    path::Path,
+};
+
+use socket2::{Domain, SockAddr, Socket, Type};
+use stardust_core::{Failure, Problem};
+
+use crate::{Folder, failed, link::Refusal, variable};
+
+pub type Stream = TcpStream;
+
+const REPARSE_POINT: u32 = 0x400;
 
 pub fn runtime() -> Folder {
     variable("LOCALAPPDATA")
@@ -10,4 +24,108 @@ pub fn data() -> Folder {
 
 pub fn state() -> Folder {
     data()
+}
+
+pub fn private_dir(path: &Path) -> Result<(), Failure> {
+    let cannot = |e| failed(e, Problem::CannotCreate { path: path.into() });
+    fs::create_dir_all(path).map_err(cannot)?;
+    match fs::symlink_metadata(path).map_err(cannot)?.is_dir() {
+        true => Ok(()),
+        false => Err(Problem::NotADirectory { path: path.into() }.into()),
+    }
+}
+
+pub fn check_base(path: &Path) -> Result<(), Failure> {
+    let missing = |e| failed(e, Problem::MissingPath { path: path.into() });
+    match fs::metadata(path).map_err(missing)?.is_dir() {
+        true => Ok(()),
+        false => Err(Problem::NotADirectory { path: path.into() }.into()),
+    }
+}
+
+pub fn is_socket(meta: &fs::Metadata) -> bool {
+    meta.is_file() && meta.file_attributes() & REPARSE_POINT != 0
+}
+
+pub fn connect(path: &Path) -> Result<Stream, Refusal> {
+    if !is_socket(&fs::symlink_metadata(path)?) {
+        return Err(Problem::NotASocket { path: path.into() }.into());
+    }
+    let connection = socket()?;
+    connection.connect(&SockAddr::unix(path)?)?;
+    Ok(stream(connection))
+}
+
+pub struct Door(Socket);
+
+impl Door {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let door = socket()?;
+        door.bind(&SockAddr::unix(path)?)?;
+        door.listen(128)?;
+        Ok(Self(door))
+    }
+
+    pub fn accept(&self) -> io::Result<Stream> {
+        Ok(stream(self.0.accept()?.0))
+    }
+}
+
+#[cfg(feature = "tokio")]
+pub mod waiting {
+    use std::{thread, time::Duration};
+
+    use tokio::{net::TcpStream, net::tcp, sync::mpsc};
+
+    use super::*;
+
+    pub type Stream = TcpStream;
+    pub type ReadHalf = tcp::OwnedReadHalf;
+    pub type WriteHalf = tcp::OwnedWriteHalf;
+
+    pub struct Door {
+        arrived: mpsc::Receiver<io::Result<super::Stream>>,
+        address: SockAddr,
+    }
+
+    impl Door {
+        pub fn new(door: super::Door) -> io::Result<Self> {
+            let address = door.0.local_addr()?;
+            let (arrive, arrived) = mpsc::channel(1);
+            thread::Builder::new().name("stardust-door".into()).spawn(move || {
+                loop {
+                    let stream = door.accept();
+                    let failed = stream.is_err();
+                    if arrive.blocking_send(stream).is_err() {
+                        return;
+                    }
+                    if failed {
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            })?;
+            Ok(Self { arrived, address })
+        }
+
+        pub async fn accept(&mut self) -> io::Result<Stream> {
+            let stream = self.arrived.recv().await.ok_or(io::ErrorKind::BrokenPipe)??;
+            stream.set_nonblocking(true)?;
+            Stream::from_std(stream)
+        }
+    }
+
+    impl Drop for Door {
+        fn drop(&mut self) {
+            self.arrived.close();
+            let _ = socket().and_then(|last| last.connect(&self.address));
+        }
+    }
+}
+
+fn socket() -> io::Result<Socket> {
+    Socket::new(Domain::UNIX, Type::STREAM, None)
+}
+
+fn stream(socket: Socket) -> Stream {
+    OwnedSocket::from(socket).into()
 }

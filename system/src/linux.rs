@@ -1,3 +1,7 @@
+use std::os::fd::AsFd;
+
+use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+
 use crate::{Folder, home, variable};
 
 pub fn runtime() -> Folder {
@@ -15,4 +19,8 @@ pub fn state() -> Folder {
 fn own(name: &str, usual: &str) -> Folder {
     let base = variable(name).or_else(|_| home().map(|home| home.join(usual)))?;
     Ok(base.join("stardust"))
+}
+
+pub fn peer(stream: &impl AsFd) -> nix::Result<u32> {
+    Ok(getsockopt(stream, PeerCredentials)?.uid())
 }

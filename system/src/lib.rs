@@ -2,15 +2,23 @@
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(not(any(target_os = "macos", windows)), path = "linux.rs")]
 mod os;
+#[cfg(windows)]
+use os as shared;
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod shared;
+
+pub mod link;
 
 use std::{
     env,
     path::{Path, PathBuf},
 };
 
-use stardust_core::Problem;
+use stardust_core::{Failure, Problem};
 
 pub use os::{data, runtime, state};
+pub use shared::{check_base, private_dir};
 
 pub type Folder = Result<PathBuf, Problem>;
 
@@ -22,6 +30,10 @@ pub fn home() -> Folder {
 
 pub fn xdg(name: &str, home: &Path, usual: &str) -> PathBuf {
     variable(name).unwrap_or_else(|_| home.join(usual))
+}
+
+fn failed(error: std::io::Error, problem: Problem) -> Failure {
+    Failure::other(error.to_string()).under(problem)
 }
 
 fn variable(name: &str) -> Folder {

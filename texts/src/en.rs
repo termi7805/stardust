@@ -67,7 +67,6 @@ Usage: stardust <command>
         unexpected_greeting = "unexpected greeting from stardustd";
         disconnected = "stardustd closed the connection";
         cannot_connect(path) = "cannot connect to stardustd at {path}";
-        foreign_socket = "the socket belongs to another user";
         other_protocol(theirs, ours) = "stardustd uses protocol {theirs} and this client uses {ours}: shut it down with “stardust shutdown” and open it again";
         diff_cut = "the diff is too large and has been cut short";
     }
@@ -181,9 +180,6 @@ The agents work with it: if you do not want them to have access to your account,
         window_closed = "the window was closed";
         not_running = "stardustd is not running";
         bad_socket(error) = "cannot use the socket: {error}";
-        open_folder(path) = "{path} is not a private folder of the user";
-        not_a_socket(path) = "{path} is not a socket of the user";
-        foreign_socket = "another user is serving the socket";
         no_greeting = "stardustd did not send its greeting";
         closed = "stardustd closed the connection";
         lost(error) = "lost the connection to stardustd: {error}";
@@ -979,6 +975,7 @@ The agents work with it: if you do not want them to have access to your account,
         missing_path(path) = "{path} does not exist";
         not_a_directory(path) = "{path} is not a directory";
         foreign_owner(path) = "{path} belongs to another user";
+        not_private(path) = "{path} is not a private folder of the user";
         open_to_others(path) = "{path} must be a directory of the user that nobody else can write to";
         must_be_private(path) = "{path} must be a private directory";
         not_a_socket(path) = "{path} is not a socket";

@@ -16,7 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 stardust-core.workspace = true
 stardust-runtime.workspace = true
-stardust-system.workspace = true
+stardust-system = { workspace = true, features = ["tokio"] }
 stardust-texts.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

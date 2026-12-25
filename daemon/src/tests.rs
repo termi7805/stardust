@@ -27,12 +27,9 @@ use stardust_runtime::{
     run::{self, Outcome, RunEvent, RunRequest},
     session::{Input, SessionEvent, SessionRequest},
 };
+use stardust_system::link::waiting::{self as link, ReadHalf, WriteHalf};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{
-        UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
     sync::{Notify, mpsc},
     task::{JoinHandle, LocalSet, spawn_local},
     time::{sleep, timeout},
@@ -565,7 +562,7 @@ impl Daemon {
 
     async fn client(&self) -> Client {
         for _ in 0..200 {
-            if let Ok(stream) = UnixStream::connect(self.socket()).await {
+            if let Ok(stream) = link::connect(&self.socket()) {
                 let (read, writer) = stream.into_split();
                 let mut client = Client { reader: BufReader::new(read), writer, seen: vec![] };
                 assert!(matches!(client.receive().await, Some(ServerMessage::Hello { .. })));
@@ -584,8 +581,8 @@ impl Daemon {
 }
 
 struct Client {
-    reader: BufReader<OwnedReadHalf>,
-    writer: OwnedWriteHalf,
+    reader: BufReader<ReadHalf>,
+    writer: WriteHalf,
     seen: Vec<ServerMessage>,
 }
 

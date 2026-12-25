@@ -72,7 +72,7 @@ pub struct Saved {
 
 impl Store {
     pub fn open(dir: &Path, recent_events: usize) -> Result<(Self, Saved)> {
-        config::private_dir(dir)?;
+        stardust_system::private_dir(dir)?;
         let lock = config::lock(&dir.join("lock"))?;
         let path = dir.join("stardust.db");
         let (db, saved) = match open_db(&path, recent_events) {

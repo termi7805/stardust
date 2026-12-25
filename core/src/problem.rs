@@ -232,6 +232,7 @@ pub enum Problem {
     MissingPath { path: PathText },
     NotADirectory { path: PathText },
     ForeignOwner { path: PathText },
+    NotPrivate { path: PathText },
     OpenToOthers { path: PathText },
     MustBePrivate { path: PathText },
     NotASocket { path: PathText },
