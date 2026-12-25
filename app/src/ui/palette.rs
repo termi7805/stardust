@@ -142,7 +142,7 @@ fn items(model: &Model) -> Vec<Item> {
         action("folder", t!(nav.new_project), "", Box::new(NewProject)),
         action("home", t!(palette.home), "Ctrl H", Box::new(ShowHome)),
         action("work", t!(palette.work), "Ctrl T", Box::new(ShowWork)),
-        action("file", t!(palette.files), "Ctrl E", Box::new(ShowFiles)),
+        action("tree", t!(palette.files), "Ctrl E", Box::new(ShowFiles)),
         action("search", t!(palette.find_file), "Ctrl P", Box::new(FindFile)),
         action("settings", t!(nav.settings), "Ctrl ,", Box::new(ShowSettings)),
         action("activity", t!(palette.events), "Ctrl J", Box::new(ToggleEvents)),

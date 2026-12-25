@@ -385,7 +385,7 @@ impl SessionView {
             .child(badge(label, color).text_size(SMALL))
             .children(changes)
             .child(
-                icon_button("files", "file", t!(nav.files), Look::Ghost, true)
+                icon_button("files", "tree", t!(nav.files), Look::Ghost, true)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowFiles), cx)),
             )
             .child(div().relative().flex_none().child(more).children(menu))

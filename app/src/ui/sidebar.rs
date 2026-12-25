@@ -324,7 +324,7 @@ impl Render for Sidebar {
                         }),
                     )
                     .child(place(
-                        ("files", "file"),
+                        ("files", "tree"),
                         t!(nav.files),
                         "Ctrl E",
                         model.viewing,
