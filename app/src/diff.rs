@@ -1,7 +1,13 @@
-use stardust_texts::t;
-use std::ops::Range;
+use std::{ops::Range, path::Path, sync::Arc};
 
-use crate::text;
+use gpui::{App, EntityId, HighlightStyle};
+use stardust_texts::t;
+
+use crate::{
+    ink::{Ink, Source, clip, style},
+    syntax::{Lang, Spans, State},
+    text,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -24,12 +30,84 @@ pub struct Row<'a> {
     pub kind: LineKind,
     pub text: &'a str,
     pub number: Option<u32>,
+    pub styles: Vec<(Range<usize>, HighlightStyle)>,
 }
 
-#[derive(Default)]
-pub struct DiffText {
+struct Body {
     text: String,
     lines: Vec<Line>,
+}
+
+#[derive(Clone, Default)]
+struct Sides {
+    lang: Option<Lang>,
+    old: Option<State>,
+    new: Option<State>,
+}
+
+impl Sides {
+    fn start(&mut self, lang: Option<Lang>) {
+        self.lang = lang;
+        self.new = lang.map(State::new);
+        self.old = self.new.clone();
+    }
+}
+
+impl Body {
+    fn lang(&self, line: &Line) -> Option<Lang> {
+        let path = self.text[line.text.clone()].rsplit_once(" b/")?.1;
+        Lang::of(Path::new(path.trim_end_matches('"')), "")
+    }
+}
+
+impl Source for Body {
+    type State = Sides;
+
+    fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn begin(&self, line: usize) -> Sides {
+        let mut sides = Sides::default();
+        let file = self.lines[..line].iter().rfind(|line| line.kind == LineKind::File);
+        sides.start(file.and_then(|file| self.lang(file)));
+        sides
+    }
+
+    fn paint(&self, line: usize, sides: &mut Sides, out: &mut Spans) {
+        let line = &self.lines[line];
+        match line.kind {
+            LineKind::File => return sides.start(self.lang(line)),
+            LineKind::Hunk => return sides.start(sides.lang),
+            LineKind::Meta | LineKind::Warning => return,
+            LineKind::Added | LineKind::Removed | LineKind::Context => {}
+        }
+        let code = self.text[line.text.clone()].get(1..).unwrap_or_default();
+        if sides.lang.is_none() && line.number == Some(1) {
+            sides.start(Lang::opening(code));
+        }
+        let Sides { old: Some(old), new: Some(new), .. } = sides else { return };
+        match line.kind {
+            LineKind::Removed => old.paint(code, out),
+            LineKind::Context if old == new => {
+                new.paint(code, out);
+                old.clone_from(new);
+            }
+            LineKind::Context => {
+                old.paint(code, &mut vec![]);
+                new.paint(code, out);
+            }
+            _ => new.paint(code, out),
+        }
+        for (range, _) in out {
+            *range = range.start + 1..range.end + 1;
+        }
+    }
+}
+
+pub struct DiffText {
+    body: Arc<Body>,
+    ink: Ink<Body>,
     pub warnings: Vec<(String, Warning)>,
     rows: Vec<(u32, Range<u32>)>,
     cols: usize,
@@ -74,7 +152,8 @@ impl DiffText {
             lines.push(Line { text: start..text.len(), kind, number });
         }
         text.shrink_to_fit();
-        Self { text, lines, warnings, rows: vec![], cols: 0 }
+        let body = Arc::new(Body { text, lines });
+        Self { ink: Ink::new(body.clone()), body, warnings, rows: vec![], cols: 0 }
     }
 
     pub fn wrap(&mut self, cols: usize) {
@@ -84,8 +163,8 @@ impl DiffText {
         }
         self.cols = cols;
         self.rows.clear();
-        for (i, line) in self.lines.iter().enumerate() {
-            for part in text::wrap(&self.text[line.text.clone()], cols) {
+        for (i, line) in self.body.lines.iter().enumerate() {
+            for part in text::wrap(&self.body.text[line.text.clone()], cols) {
                 let at = |n: usize| (line.text.start + n) as u32;
                 self.rows.push((i as u32, at(part.start)..at(part.end)));
             }
@@ -97,13 +176,26 @@ impl DiffText {
     }
 
     pub fn row(&self, ix: usize) -> Row<'_> {
-        let (line, range) = &self.rows[ix];
-        let line = &self.lines[*line as usize];
+        let (at, range) = &self.rows[ix];
+        let line = &self.body.lines[*at as usize];
+        let part = range.start as usize - line.text.start..range.end as usize - line.text.start;
+        let spans = self.ink.line(*at as usize);
         let first = range.start as usize == line.text.start;
         Row {
             kind: line.kind,
-            text: &self.text[range.start as usize..range.end as usize],
+            text: &self.body.text[range.start as usize..range.end as usize],
             number: line.number.filter(|_| first),
+            styles: clip(&spans, part).map(|(range, tint)| (range, style(tint))).collect(),
+        }
+    }
+
+    pub fn look(&self, rows: &Range<usize>, view: EntityId, cx: &mut App) {
+        let line = |row: usize| self.rows.get(row).map(|(line, _)| *line as usize);
+        if rows.len() > 1
+            && let (Some(first), Some(last)) =
+                (line(rows.start), line(rows.end.min(self.len()) - 1))
+        {
+            self.ink.look(first..last + 1, view, cx);
         }
     }
 }
@@ -170,6 +262,48 @@ mod tests {
                 (File, None, "diff --git a/y b/y"),
             ]
         );
+    }
+
+    #[test]
+    fn each_side_of_a_change_keeps_its_own_colors() {
+        use crate::syntax::Tint::{Comment, Keyword, Number};
+        let diff = DiffText::parse(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -5,3 +5,3 @@ fn\n-/* let\n+let\n \
+             let\n@@ -9 +9 @@\n let\ndiff --git a/run b/run\n@@ -0,0 +1,2 @@\n+#!/bin/sh\n+if\n\
+             diff --git a/x.bin b/x.bin\n@@ -1 +1 @@\n+1\n",
+        );
+        let body = &diff.body;
+        let paint = |from: usize| {
+            let mut state = body.begin(from);
+            let mut line = |line| {
+                let mut spans = vec![];
+                body.paint(line, &mut state, &mut spans);
+                spans
+            };
+            (from..body.len()).map(&mut line).collect::<Vec<_>>()
+        };
+        let all = paint(0);
+        let colored: Vec<_> = (0..all.len()).filter(|ix| !all[*ix].is_empty()).collect();
+        assert_eq!(colored, [4, 5, 6, 8, 11, 12]);
+        assert_eq!(all[4], [(1..7, Comment)]);
+        assert_eq!([&all[5], &all[6], &all[8]], [&[(1..4, Keyword)]; 3]);
+        assert_eq!((&all[11][..], &all[12][..]), (&[(1..10, Comment)][..], &[(1..3, Keyword)][..]));
+        assert_eq!(paint(7), all[7..]);
+        assert!(!all.iter().flatten().any(|(_, tint)| *tint == Number));
+    }
+
+    #[test]
+    fn a_wrapped_line_shares_out_its_colors() {
+        let mut diff = DiffText::parse(
+            "diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n+\"0123456789012345678901234\"",
+        );
+        let colors = crate::ink::Colors::whole(&diff.body);
+        diff.ink = Ink::with(diff.body.clone(), colors);
+        diff.wrap(20);
+        let styled = |ix: usize| {
+            diff.row(ix).styles.into_iter().map(|(at, _)| (at.start, at.end)).collect::<Vec<_>>()
+        };
+        assert_eq!((styled(diff.len() - 2), styled(diff.len() - 1)), (vec![(1, 20)], vec![(0, 8)]));
     }
 
     #[test]

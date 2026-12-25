@@ -1,15 +1,15 @@
 use std::ops::Range;
 
 use gpui::{
-    Context, Div, Entity, FontWeight, ScrollStrategy, UniformListScrollHandle, Window, div, font,
-    prelude::*, px, uniform_list,
+    Context, Div, Entity, FontWeight, ScrollStrategy, StyledText, UniformListScrollHandle, Window,
+    div, font, prelude::*, px, uniform_list,
 };
 use stardust_core::{DeliveryKind, NodeKind};
 use stardust_texts::t;
 
 use super::{act, input::TextInput, phases::*, shell::center_width, watch, widgets::*};
 use crate::{
-    diff::LineKind,
+    diff::{LineKind, Row},
     model::{Approval, Changes, DiffState, Model, NodeKey},
     text::short_commit,
     theme::*,
@@ -271,7 +271,7 @@ fn line_look(kind: LineKind) -> (gpui::Rgba, gpui::Rgba) {
 
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let gate = self.gate(cx);
+        let (gate, view) = (self.gate(cx), cx.entity_id());
         let model = self.model.read(cx);
         let Some((wf, node)) = model.selection() else {
             return placeholder(t!(changes.choose_phase)).into_any_element();
@@ -304,15 +304,21 @@ impl Render for DiffView {
                     let list = uniform_list(
                         "diff",
                         rows + truncated as usize,
-                        move |range: Range<usize>, _, _| {
+                        move |range: Range<usize>, _, cx| {
                             let text = text.borrow();
+                            text.look(&range, view, cx);
                             range
                                 .map(|ix| {
                                     if ix >= text.len() {
-                                        return row(None, t!(changes.missing), LineKind::Hunk);
+                                        let (kind, text) = (LineKind::Hunk, t!(changes.missing));
+                                        return row(Row {
+                                            kind,
+                                            text,
+                                            number: None,
+                                            styles: vec![],
+                                        });
                                     }
-                                    let line = text.row(ix);
-                                    row(line.number, line.text, line.kind)
+                                    row(text.row(ix))
                                 })
                                 .collect()
                         },
@@ -352,8 +358,8 @@ impl Render for DiffView {
     }
 }
 
-fn row(number: Option<u32>, text: &str, kind: LineKind) -> Div {
-    let (color, background) = line_look(kind);
+fn row(line: Row) -> Div {
+    let (color, background) = line_look(line.kind);
     div()
         .h(ROW)
         .w_full()
@@ -368,7 +374,7 @@ fn row(number: Option<u32>, text: &str, kind: LineKind) -> Div {
                 .pr_3()
                 .text_right()
                 .text_color(COLOR_SYNTAX_COMMENT)
-                .children(number.map(|n| n.to_string())),
+                .children(line.number.map(|n| n.to_string())),
         )
-        .child(text.to_owned())
+        .child(StyledText::new(line.text.to_owned()).with_highlights(line.styles))
 }

@@ -7,8 +7,8 @@ use std::{
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, FontWeight,
-    ListAlignment, ListOffset, ListState, Stateful, Window, actions, deferred, div, font,
-    image_cache, list, prelude::*, px, retain_all, uniform_list,
+    ListAlignment, ListOffset, ListState, Stateful, StyledText, Window, actions, deferred, div,
+    font, image_cache, list, prelude::*, px, retain_all, uniform_list,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
@@ -629,8 +629,9 @@ impl SessionView {
         let char_w = window.text_system().ch_advance(font, SMALL).unwrap_or(px(8.));
         let room = width - GUTTER - 24.;
         diff.borrow_mut().wrap((room / f32::from(char_w)) as usize);
-        let (rows, text) = (diff.borrow().len(), diff.clone());
-        let rows = uniform_list("diff", rows, move |range: Range<usize>, _, _| {
+        let (rows, text, view) = (diff.borrow().len(), diff.clone(), cx.entity_id());
+        let rows = uniform_list("diff", rows, move |range: Range<usize>, _, cx| {
+            text.borrow().look(&range, view, cx);
             range.map(|ix| diff_row(&text, ix)).collect()
         });
         let warn = |text: String| {
@@ -963,7 +964,7 @@ fn diff_row(diff: &RefCell<DiffText>, ix: usize) -> Div {
                 .text_color(COLOR_SYNTAX_COMMENT)
                 .child(number),
         )
-        .child(line.text.to_owned())
+        .child(StyledText::new(line.text.to_owned()).with_highlights(line.styles))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -976,6 +977,7 @@ enum Kind {
 
 struct Block<'a> {
     kind: Kind,
+    label: &'a str,
     text: Cow<'a, str>,
     gap: bool,
 }
@@ -996,20 +998,23 @@ impl Block<'_> {
 
 fn blocks(text: &str) -> Vec<Block<'_>> {
     let mut blocks = vec![];
-    let mut code: Option<(String, bool)> = None;
+    let mut code: Option<(&str, String, bool)> = None;
     let mut gap = false;
-    let fence = |(code, gap): (String, bool)| {
+    let fence = |(label, code, gap): (_, String, bool)| {
         let text = code.trim_end().to_owned().into();
-        Block { kind: Kind::Code, text, gap }
+        Block { kind: Kind::Code, label, text, gap }
     };
     for line in text.trim().lines() {
         let start = line.trim_start();
         if start.starts_with("```") {
             match code.take() {
                 Some(done) => blocks.push(fence(done)),
-                None => code = Some((String::new(), std::mem::take(&mut gap))),
+                None => {
+                    let label = start.trim_start_matches('`');
+                    code = Some((label, String::new(), std::mem::take(&mut gap)));
+                }
             }
-        } else if let Some((code, _)) = &mut code {
+        } else if let Some((_, code, _)) = &mut code {
             code.push_str(line);
             code.push('\n');
         } else if start.is_empty() {
@@ -1023,7 +1028,8 @@ fn blocks(text: &str) -> Vec<Block<'_>> {
                 (None, Some(item)) => (Kind::Item(line.len() - start.len()), item),
                 (None, None) => (Kind::Text, line),
             };
-            blocks.push(Block { kind, text: text.into(), gap: std::mem::take(&mut gap) });
+            let gap = std::mem::take(&mut gap);
+            blocks.push(Block { kind, label: "", text: text.into(), gap });
         }
     }
     blocks.extend(code.map(fence));
@@ -1039,7 +1045,7 @@ fn markdown(text: &str, pieces: &mut Pieces, root: Option<&Path>) -> Vec<Div> {
                 .font_family(mono())
                 .text_size(TEXT)
                 .line_height(LINE)
-                .child(pieces.add(block.text.into_owned(), vec![]));
+                .child(pieces.add(block.text.into_owned(), vec![]).code(block.label));
         }
         let line = paint(&parse(&block.text, root));
         let mut text = pieces.add(line.text, line.styles).icons(line.icons);
