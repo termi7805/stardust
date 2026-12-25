@@ -8,8 +8,8 @@ use stardust_core::{JobId, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
-    Confirm, FindFile, NewProject, NewSession, SelectDown, SelectUp, ShowFiles, ShowGraph,
-    ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, act,
+    Confirm, FindFile, NewProject, NewSession, OpenWindow, SelectDown, SelectUp, ShowFiles,
+    ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, act,
     explorer::OpenFolder,
     file_view::OpenFile,
     input::{Changed, TextInput},
@@ -144,6 +144,7 @@ fn items(model: &Model) -> Vec<Item> {
         action("work", t!(palette.work), "Ctrl T", Box::new(ShowWork)),
         action("files", t!(palette.files), "Ctrl E", Box::new(ShowFiles)),
         action("search", t!(palette.find_file), "Ctrl P", Box::new(FindFile)),
+        action("window", t!(palette.window), "", Box::new(OpenWindow)),
         action("settings", t!(nav.settings), "Ctrl ,", Box::new(ShowSettings)),
         action("activity", t!(palette.events), "Ctrl J", Box::new(ToggleEvents)),
     ];

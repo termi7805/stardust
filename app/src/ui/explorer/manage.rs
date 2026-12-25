@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Pixels, Point,
+    App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Pixels, Point,
     ScrollStrategy, Stateful, Subscription, Window, div, prelude::*, px,
 };
 use stardust_core::WorktreeStatus;
@@ -18,6 +18,7 @@ use crate::{
     ui::{
         Confirm, FocusNext, FocusPrevious, act,
         context_menu::{Choice, Closed, ContextMenu},
+        desk,
         file_changes::{self, FileChanges},
         input::{Changed, TextInput},
         tray::AttachFile,
@@ -118,7 +119,7 @@ impl Explorer {
 
     fn agent_here(&self, cx: &Context<Self>) -> bool {
         let busy = |root: &Root| {
-            let mut all = self.model.read(cx).worktrees.iter();
+            let mut all = self.desk.model.read(cx).worktrees.iter();
             all.any(|w| w.path == root.path() && w.status == WorktreeStatus::Busy)
         };
         self.root.as_ref().is_some_and(busy)
@@ -257,16 +258,16 @@ impl Explorer {
 
     fn tell_path(&self, path: &Path, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-        act(&self.model, cx, |m| m.inform(live!(session.path_copied)));
+        act(&self.desk.model, cx, |m| m.inform(live!(session.path_copied)));
     }
 
     fn compare(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
-        let model = self.model.read(cx);
+        let model = self.desk.model.read(cx);
         let base = worktree(model, &root).filter(|w| !w.in_place).map(|w| w.base.clone());
         let (is_new, file) = (self.tree.change(path) == Some(Change::New), path.to_owned());
-        let model = self.model.clone();
-        let changes = cx.new(|cx| FileChanges::new(model, root, file, base, is_new, window, cx));
+        let desk = self.desk.clone();
+        let changes = cx.new(|cx| FileChanges::new(desk, root, file, base, is_new, window, cx));
         let closed =
             cx.subscribe_in(&changes, window, |this, _, _: &file_changes::Closed, window, cx| {
                 this.stop_comparing(cx);
@@ -515,21 +516,29 @@ impl Explorer {
         window.focus(all[to], cx);
     }
 
-    fn start(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn start(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone().filter(|_| !self.manage.working) else { return };
-        if let Some(path) = order.leaves()
-            && !self.files.update(cx, |files, cx| files.hold(&root, path, cx))
-        {
-            return act(&self.model, cx, |m| m.fail(live!(explorer.still_saving)));
+        if let Some(path) = order.leaves() {
+            let views: Vec<_> = desk::views(cx).cloned().collect();
+            if views.iter().any(|files| files.read(cx).is_busy(&root, path)) {
+                return act(&self.desk.model, cx, |m| m.fail(live!(explorer.still_saving)));
+            }
+            for files in views {
+                files.update(cx, |files, cx| files.hold(&root, path, cx));
+            }
         }
         self.manage.working = true;
         (self.manage.failed, self.missed) = (None, None);
         let (place, asked) = (root.clone(), order.clone());
         let work = cx.background_spawn(async move { place.carry_out(&asked, trash::send) });
-        cx.spawn_in(window, async move |this, cx| {
+        let window = window.window_handle();
+        cx.spawn(async move |this, cx| {
             let done = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.finish(&root, order, done, window, cx);
+            cx.update(|cx| {
+                carry(&root, &order, &done, cx);
+                let _ = window.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.finish(&root, order, done, window, cx))
+                });
             });
         })
         .detach();
@@ -545,17 +554,6 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         self.manage.working = false;
-        self.files.update(cx, |files, cx| {
-            if let (Ok(new), true) = (&done, order.replaces()) {
-                files.forget(root, new, window, cx);
-            }
-            match (&done, order.leaves()) {
-                (_, None) => {}
-                (Err(_), Some(path)) => files.release(root, path, cx),
-                (Ok(_), Some(path)) if order.deletes() => files.forget(root, path, window, cx),
-                (Ok(new), Some(path)) => files.moved(root, path, new, cx),
-            }
-        });
         cx.notify();
         let here = self.root.as_ref() == Some(root);
         let asks = |clash: &Clash| *clash == Clash::Ask && self.shown;
@@ -576,7 +574,7 @@ impl Explorer {
                     self.manage.failed = Some(failed);
                     self.reread(cx);
                 } else {
-                    act(&self.model, cx, |m| m.fail(Live::new(move || failed.text())));
+                    act(&self.desk.model, cx, |m| m.fail(Live::new(move || failed.text())));
                 }
             }
         }
@@ -656,7 +654,9 @@ impl Explorer {
             }
             _ => deletes.then(|| order.about().to_owned()),
         };
-        let unsaved = lost.is_some_and(|path| self.files.read(cx).unsaved_under(root, &path));
+        let unsaved = lost.is_some_and(|path| {
+            desk::views(cx).any(|files| files.read(cx).unsaved_under(root, &path))
+        });
         let busy = *ask == Ask::Shift || (deletes && self.agent_here(cx));
         let color = match ask {
             Ask::Trash | Ask::Forever => COLOR_SEMANTIC_FAULT,
@@ -751,6 +751,20 @@ impl Explorer {
                 .child(close),
         )
     }
+}
+
+fn carry(root: &Root, order: &Order, done: &Result<PathBuf, Trouble>, cx: &mut App) {
+    desk::on_each(cx, |files, window, cx| {
+        if let (Ok(new), true) = (done, order.replaces()) {
+            files.forget(root, new, window, cx);
+        }
+        match (done, order.leaves()) {
+            (_, None) => {}
+            (Err(_), Some(path)) => files.release(root, path, cx),
+            (Ok(_), Some(path)) if order.deletes() => files.forget(root, path, window, cx),
+            (Ok(new), Some(path)) => files.moved(root, path, new, cx),
+        }
+    });
 }
 
 type Reply = fn(&mut Explorer, &mut Window, &mut Context<Explorer>);

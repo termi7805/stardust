@@ -27,18 +27,15 @@ mod tree;
 mod ui;
 mod usage;
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use async_channel::Receiver;
-use gpui::{
-    App, AppContext as _, AsyncApp, Entity, QuitMode, TitlebarOptions, Window, WindowDecorations,
-    WindowOptions,
-};
+use gpui::{App, AppContext as _, AsyncApp, Entity, QuitMode, Window};
 use stardust_core::protocol::socket_path;
 use stardust_texts::{failure, t};
 
-use crate::{client::Incoming, launch::Launcher, model::Model, ui::act};
+use crate::{client::Incoming, frame::Which, launch::Launcher, model::Model, ui::act};
 
 pub fn run() -> Result<()> {
     run_with(|_, _| {})
@@ -64,18 +61,7 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
             let clock = model.clone();
             cx.spawn(async move |cx| tick(clock, cx).await).detach();
 
-            let options = WindowOptions {
-                window_bounds: Some(settings.window.bounds(cx)),
-                window_min_size: Some(frame::Frame::min_size()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Stardust".into()),
-                    ..Default::default()
-                }),
-                window_decorations: Some(WindowDecorations::Client),
-                app_id: Some("dev.stardust.app".into()),
-                icon: assets::app_icon().map(Arc::new),
-                ..Default::default()
-            };
+            let options = settings.window.options(Which::Main, "Stardust".into(), 0, cx);
             let window = cx.open_window(options, move |window, cx| {
                 let root = cx.new(|cx| ui::Root::new(model, window, cx));
                 settings.window.settle(window);

@@ -58,6 +58,7 @@ impl AssetSource for Assets {
             "question" => include_bytes!("../icons/question.svg"),
             "wait" => include_bytes!("../icons/wait.svg"),
             "link" => include_bytes!("../icons/link.svg"),
+            "window" => include_bytes!("../icons/window.svg"),
             "copy" => include_bytes!("../icons/copy.svg"),
             "cut" => include_bytes!("../icons/cut.svg"),
             "paste" => include_bytes!("../icons/paste.svg"),

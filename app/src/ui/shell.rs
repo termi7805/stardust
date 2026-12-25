@@ -1,19 +1,25 @@
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, StyleRefinement,
-    Subscription, Task, Window, div, prelude::*, px,
+    App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
+    StyleRefinement, Subscription, Task, Window, WindowHandle, div, prelude::*, px,
 };
 use stardust_texts::t;
 
 use super::{
     CloseWindow, Dismiss, FindFile, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette,
-    OpenSignIn, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges,
+    OpenSignIn, OpenWindow, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges,
     ToggleEvents, act,
     answer::Answers,
+    desk::{self, Desk, Post},
     dock::Dock,
-    explorer::{self, Explorer, OpenFolder, Restaged, ShowInTree},
-    file_view::{FileView, OpenFile, Touched, folder},
+    explorer::{Explorer, OpenFolder, Restaged, ShowInTree, session_in},
+    farewell::Farewell,
+    file_view::{FileView, OpenFile, folder},
+    files_window::FilesWindow,
     home::Home,
     job::JobView,
     limits::Limits,
@@ -36,20 +42,17 @@ use super::{
 use crate::{
     attach::shown_name,
     client::Status,
+    files,
+    frame::{self, Frame, Which},
     model::{Changes, Model, Notice, View},
+    settings::Settings,
     text::live,
     theme::*,
 };
 
-const FRAME: f32 = 8.;
+pub const FRAME: f32 = 8.;
 
-const SHOWN_NAMES: usize = 5;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Leaving {
-    Asking,
-    Saving,
-}
+const BUSY: Duration = Duration::from_millis(50);
 
 pub struct Root {
     model: Entity<Model>,
@@ -73,7 +76,8 @@ pub struct Root {
     sign_in: Option<(Entity<SignIn>, Subscription)>,
     notice_timer: Task<()>,
     came_from: Option<FocusHandle>,
-    leaving: Option<Leaving>,
+    farewell: Entity<Farewell>,
+    opening: Option<Task<()>>,
     _focus_lost: Subscription,
 }
 
@@ -82,11 +86,13 @@ impl Root {
         watch(&model, Changes::VIEW | Changes::STATUS | Changes::NOTICE, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
             if changes.intersects(Changes::NOTICE) {
+                desk::tell(cx);
                 this.expire_notice(model.read(cx).notice.clone(), cx);
             }
         })
         .detach();
-        crate::frame::remember(window, cx, Self::stays);
+        frame::remember(Which::Main, window, cx, |this, window, cx| !this.may_leave(window, cx));
+        cx.observe_window_activation(window, |_, window, cx| desk::focus(window, cx)).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
@@ -96,10 +102,19 @@ impl Root {
         });
         let answers = Answers::default();
         let start = cx.new(|cx| SessionStart::new(model.clone(), window, cx));
-        let files = cx.new(|cx| FileView::new(model.clone(), window, cx));
-        let explorer = cx.new(|cx| Explorer::new(model.clone(), files.clone(), window, cx));
-        cx.subscribe_in(&files, window, |this, _, _: &Touched, window, cx| this.saved(window, cx))
-            .detach();
+        let desk = Desk::main(model.clone());
+        let files = cx.new(|cx| FileView::new(desk.clone(), cx));
+        let explorer = cx.new(|cx| Explorer::new(desk.clone(), files.clone(), window, cx));
+        let farewell =
+            cx.new(|cx| Farewell::new(Which::Main, files.clone(), focus.clone(), window, cx));
+        cx.observe(&farewell, |_, _, cx| cx.notify()).detach();
+        let post = Post {
+            desk,
+            window: window.window_handle(),
+            files: files.clone(),
+            explorer: explorer.clone(),
+        };
+        desk::take(post, cx);
         cx.subscribe(&explorer, |_, _, _: &Restaged, cx| cx.notify()).detach();
         let manager = cx.new(|cx| Manager::new(model.clone(), window, cx));
         cx.observe(&manager, |_, _, cx| cx.notify()).detach();
@@ -127,7 +142,8 @@ impl Root {
             sign_in: None,
             notice_timer: Task::ready(()),
             came_from: None,
-            leaving: None,
+            farewell,
+            opening: None,
             _focus_lost: focus_lost,
         }
     }
@@ -150,10 +166,7 @@ impl Root {
     }
 
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
-        let files = self.explorer.read(cx).root();
-        let model = self.model.read(cx);
-        let here = folder(model);
-        let root = if model.viewing { files.or(here) } else { here.or(files) };
+        let root = self.explorer.read(cx).here(cx);
         let palette = cx.new(|cx| Palette::new(self.model.clone(), root, window, cx));
         let picked = cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
             this.close_palette(window, cx);
@@ -188,6 +201,13 @@ impl Root {
     }
 
     fn open_file(&mut self, ask: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(own) = desk::own(&ask.root, cx) {
+            let _ = own.update(cx, |own, window, cx| {
+                window.activate_window();
+                own.open(ask, window, cx);
+            });
+            return;
+        }
         let model = self.model.read(cx);
         let mine =
             matches!(model.view, View::Session(_)) && folder(model).as_ref() == Some(&ask.root);
@@ -198,78 +218,136 @@ impl Root {
         self.files.update(cx, |files, cx| files.open(ask, beside, window, cx));
     }
 
-    fn stays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let stays = !self.files.read(cx).unsaved().is_empty();
-        if stays {
+    fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let leaves = self.farewell.update(cx, |farewell, cx| farewell.may_leave(window, cx));
+        if !leaves {
             self.close_palette(window, cx);
-            self.leaving = Some(Leaving::Asking);
-            window.focus(&self.focus, cx);
-            cx.notify();
         }
-        stays
+        leaves
     }
 
-    fn save_and_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leaving = Some(Leaving::Saving);
-        self.files.update(cx, |files, cx| files.save_all(window, cx));
-        self.saved(window, cx);
-        cx.notify();
+    pub fn one_less(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.farewell.update(cx, |farewell, cx| farewell.saved(window, cx));
     }
 
-    fn saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leaving != Some(Leaving::Saving) || self.files.read(cx).is_saving() {
+    fn open_window(&mut self, _: &OpenWindow, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        let Some(root) = self.explorer.read(cx).somewhere(cx) else {
+            return act(&self.model, cx, |m| m.inform(live!(explorer.no_projects)));
+        };
+        if let Some(own) = desk::own(&root, cx) {
+            let _ = own.update(cx, |_, window, _| window.activate_window());
             return;
         }
-        self.leaving = None;
-        if self.files.read(cx).unsaved().is_empty() {
-            return crate::frame::close(window);
+        if self.opening.is_some() {
+            return;
         }
-        self.files.update(cx, |files, cx| files.show_unsaved(window, cx));
-        cx.notify();
+        let model = self.model.clone();
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let opened = cx.update(|_, cx| {
+                let settings = Settings::load();
+                let frame = settings.files_window.unwrap_or(Frame::FILES);
+                let open = desk::all(cx).len() - 1;
+                let options = frame.options(Which::Files, "Stardust".into(), open, cx);
+                let root = root.clone();
+                cx.open_window(options, move |window, cx| {
+                    frame.settle(window);
+                    cx.new(|cx| FilesWindow::new(model, root, window, cx))
+                })
+            });
+            let own = match opened {
+                Ok(opened) => opened.await,
+                Err(e) => Err(e),
+            };
+            let busy = |this: &mut Self, cx: &mut Context<Self>| {
+                this.files.read(cx).is_busy(&root, Path::new(""))
+            };
+            while this.update(cx, busy).unwrap_or(false) {
+                cx.background_executor().timer(BUSY).await;
+            }
+            let left = this.update_in(cx, |this, window, cx| {
+                this.opening = None;
+                match &own {
+                    Ok(own) => this.hand_over(*own, &root, window, cx),
+                    Err(e) => {
+                        let e = format!("{e:#}");
+                        act(&this.model, cx, |m| m.fail(live!(viewer.no_window, error = e)));
+                    }
+                }
+            });
+            if let (Err(_), Ok(own)) = (left, own) {
+                let _ = own.update(cx, |_, window, _| window.remove_window());
+            }
+        }));
     }
 
-    fn farewell(&self, cx: &mut Context<Self>) -> Div {
-        let names = self.files.read(cx).unsaved();
-        let n = names.len();
-        let mut shown = names.into_iter().take(SHOWN_NAMES).collect::<Vec<_>>().join(", ");
-        if n > SHOWN_NAMES {
-            shown.push('…');
+    fn hand_over(
+        &mut self,
+        own: WindowHandle<FilesWindow>,
+        root: &files::Root,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut moving = Some(self.files.update(cx, |files, cx| files.give(root, cx)));
+        let files = own.update(cx, |own, window, cx| {
+            moving.take().into_iter().for_each(|moving| own.receive(moving, window, cx));
+            own.files().clone()
+        });
+        if let Some(moving) = moving {
+            return self.files.update(cx, |files, cx| files.receive(moving, window, cx));
         }
-        let idle = self.leaving == Some(Leaving::Asking);
-        floating()
-            .w(px(520.))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(div().child(t!(viewer.leaving, names = shown, n = n)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(button("stay", t!(common.cancel), Look::Ghost, idle).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.leaving = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        button("leave", t!(viewer.leave_anyway), Look::Soft, idle)
-                            .on_click(|_, window, _| crate::frame::close(window)),
-                    )
-                    .child(
-                        button(
-                            "save-leave",
-                            t!(viewer.save_and_leave),
-                            Look::Solid(COLOR_ACCENT_CERENKOV),
-                            idle,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.save_and_leave(window, cx)),
-                        ),
-                    ),
-            )
+        if let Ok(files) = files {
+            self.farewell.update(cx, |farewell, cx| farewell.follow(&files, window, cx));
+        }
+        let here = self.explorer.read(cx).here(cx).as_ref() == Some(root);
+        act(&self.model, cx, |m| {
+            if folder(m).as_ref() == Some(root) {
+                m.close_beside();
+            }
+            if m.viewing && here {
+                m.back();
+            }
+        });
+        window.focus(&self.focus, cx);
+    }
+
+    fn explore(
+        &mut self,
+        root: Option<files::Root>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut Explorer, &mut Window, &mut Context<Explorer>),
+    ) {
+        self.close_palette(window, cx);
+        match root.and_then(|root| desk::own(&root, cx)) {
+            Some(own) => {
+                let _ = own.update(cx, |own, window, cx| {
+                    window.activate_window();
+                    own.explorer().update(cx, |explorer, cx| run(explorer, window, cx));
+                });
+            }
+            None => self.explorer.update(cx, |explorer, cx| run(explorer, window, cx)),
+        }
+    }
+
+    pub fn attach_from(
+        &mut self,
+        root: &files::Root,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let model = self.model.read(cx);
+        let session = session_in(model, root).filter(|session| !session.archived);
+        if let Some(id) = session.map(|session| session.id)
+            && model.view != View::Session(id)
+        {
+            act(&self.model, cx, |m| m.open_session(id));
+        }
+        let this = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.attach_file(&AttachFile(path), window, cx));
+        });
     }
 
     fn attach_file(&mut self, ask: &AttachFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -311,8 +389,8 @@ impl Root {
     }
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leaving.take().is_some() {
-            return cx.notify();
+        if self.farewell.update(cx, |farewell, cx| farewell.stay(cx)) {
+            return;
         }
         if self.palette.is_some() {
             return self.close_palette(window, cx);
@@ -329,16 +407,17 @@ impl Root {
         let reading = self.files.read(cx).is_focused(window, cx);
         let idle = self.focus.is_focused(window);
         let beside = model.file_beside().is_some() && (reading || idle);
-        if beside && model.notice.is_some() {
+        let told = model.notice.is_some() && desk::is_told(window, cx);
+        if beside && told {
             return act(&self.model, cx, Model::dismiss_notice);
         }
-        let leaving = beside || (model.viewing && model.notice.is_none());
+        let leaving = beside || (model.viewing && !told);
         let focus = self.came_from.take_if(|_| leaving).unwrap_or_else(|| self.focus.clone());
         window.focus(&focus, cx);
-        act(&self.model, cx, |m| match m.notice {
-            Some(_) => m.dismiss_notice(),
-            None if beside => m.close_beside(),
-            None => m.back(),
+        act(&self.model, cx, |m| match told {
+            true => m.dismiss_notice(),
+            false if beside => m.close_beside(),
+            false => m.back(),
         });
     }
 
@@ -379,78 +458,65 @@ impl Root {
                 })),
         )
     }
+}
 
-    fn notice(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let notice = self.model.read(cx).notice.clone()?;
-        let model = self.model.clone();
-        let close =
-            dismiss("dismiss").on_click(move |_, _, cx| act(&model, cx, Model::dismiss_notice));
-        let card = if notice.error {
-            fault(&notice.text.to_string())
-        } else {
-            div()
-                .py_1p5()
-                .pl_3p5()
-                .pr_1p5()
-                .flex()
-                .items_center()
-                .gap_2p5()
-                .child(glyph("check", 16., COLOR_SEMANTIC_VERIFIED))
-                .child(div().min_w_0().line_clamp(5).child(notice.text.to_string()))
-        };
-        Some(
-            div()
-                .absolute()
-                .bottom(px(LAYOUT_STATUS_BAR_HEIGHT_PX + 16.))
-                .left_0()
-                .right_0()
-                .px_6()
-                .flex()
-                .justify_center()
-                .child(
-                    floating()
-                        .occlude()
-                        .max_w(px(640.))
-                        .rounded(px(RADIUS_NODE_CARD))
-                        .child(card.child(close)),
-                ),
-        )
-    }
-
-    fn overlay(
-        &self,
-        child: AnyElement,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        titlebar::rounded(div(), window)
+pub fn notice(model: &Entity<Model>, cx: &App) -> Option<impl IntoElement + use<>> {
+    let notice = model.read(cx).notice.clone()?;
+    let model = model.clone();
+    let close = dismiss("dismiss").on_click(move |_, _, cx| act(&model, cx, Model::dismiss_notice));
+    let card = if notice.error {
+        fault(&notice.text.to_string())
+    } else {
+        div()
+            .py_1p5()
+            .pl_3p5()
+            .pr_1p5()
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .child(glyph("check", 16., COLOR_SEMANTIC_VERIFIED))
+            .child(div().min_w_0().line_clamp(5).child(notice.text.to_string()))
+    };
+    Some(
+        div()
             .absolute()
-            .size_full()
-            .top_0()
+            .bottom(px(LAYOUT_STATUS_BAR_HEIGHT_PX + 16.))
             .left_0()
-            .occlude()
-            .bg(fade(COLOR_SURFACE_VOID, 0.6))
+            .right_0()
+            .px_6()
             .flex()
             .justify_center()
-            .items_start()
-            .px_6()
-            .pt(px(96.))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| match this.palette.is_some() {
-                    true => this.close_palette(window, cx),
-                    false => {
-                        this.explorer.update(cx, |explorer, cx| explorer.withdraw(window, cx));
-                        this.manager.update(cx, |manager, cx| manager.withdraw(window, cx));
-                    }
-                }),
-            )
             .child(
-                div()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(child),
-            )
-    }
+                floating()
+                    .occlude()
+                    .max_w(px(640.))
+                    .rounded(px(RADIUS_NODE_CARD))
+                    .child(card.child(close)),
+            ),
+    )
+}
+
+pub fn overlay(
+    child: impl IntoElement,
+    window: &Window,
+    away: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    titlebar::rounded(div(), window)
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+        .occlude()
+        .bg(fade(COLOR_SURFACE_VOID, 0.6))
+        .flex()
+        .justify_center()
+        .items_start()
+        .px_6()
+        .pt(px(96.))
+        .on_mouse_down(MouseButton::Left, away)
+        .child(
+            div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(child),
+        )
 }
 
 impl Render for Root {
@@ -458,20 +524,7 @@ impl Render for Root {
         let fill = || StyleRefinement::default().size_full();
         let Model { view, viewing, .. } = *self.model.read(cx);
         let center = match view {
-            _ if viewing => {
-                let side = div().flex_none().w(px(explorer::WIDTH)).h_full();
-                div()
-                    .size_full()
-                    .flex()
-                    .child(side.child(self.explorer.clone().cached(fill())))
-                    .child(div().flex_1().min_w_0().child(
-                        match self.explorer.read(cx).compared() {
-                            Some(changes) => changes.cached(fill()).into_any_element(),
-                            None => self.files.clone().cached(fill()).into_any_element(),
-                        },
-                    ))
-                    .into_any_element()
-            }
+            _ if viewing => desk::bench(&self.explorer, &self.files, cx).into_any_element(),
             View::Welcome => self.welcome.clone().cached(fill()).into_any_element(),
             View::Home => self.home.clone().cached(fill()).into_any_element(),
             View::Work => self.work.clone().cached(fill()).into_any_element(),
@@ -485,12 +538,21 @@ impl Render for Root {
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone().into_any_element());
         let sign_in = self.sign_in.as_ref().map(|(s, _)| s.clone().into_any_element());
-        let farewell = self.leaving.is_some().then(|| self.farewell(cx).into_any_element());
+        let farewell = self.farewell.update(cx, |farewell, cx| farewell.asked(cx));
+        let farewell = farewell.map(IntoElement::into_any_element);
         let question = self.explorer.update(cx, |explorer, cx| explorer.asked(cx));
         let question = question.or(self.manager.update(cx, |manager, cx| manager.asked(cx)));
         let question = question.map(IntoElement::into_any_element);
-        let modal =
-            farewell.or(palette).or(sign_in).or(question).map(|p| self.overlay(p, window, cx));
+        let away = cx.listener(|this, _, window, cx| match this.palette.is_some() {
+            true => this.close_palette(window, cx),
+            false => {
+                this.explorer.update(cx, |explorer, cx| explorer.withdraw(window, cx));
+                this.manager.update(cx, |manager, cx| manager.withdraw(window, cx));
+            }
+        });
+        let asked = farewell.or(palette).or(sign_in).or(question);
+        let modal = asked.map(|asked| overlay(asked, window, away));
+        let told = desk::is_told(window, cx).then(|| notice(&self.model, cx)).flatten();
         let row = |height: f32| div().h(px(height)).flex_none();
         let column = |width: f32| div().w(px(width)).flex_none().h_full();
         let content = div()
@@ -503,8 +565,8 @@ impl Render for Root {
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                if !this.stays(window, cx) {
-                    crate::frame::close(window);
+                if this.may_leave(window, cx) {
+                    frame::close(Which::Main, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
@@ -515,18 +577,23 @@ impl Render for Root {
                 this.settings.update(cx, |settings, cx| settings.enter(cx));
             }))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
-                this.close_palette(window, cx);
-                this.explorer.update(cx, |explorer, cx| explorer.enter(window, cx))
+                let root = this.explorer.read(cx).somewhere(cx);
+                this.explore(root, window, cx, Explorer::enter);
             }))
             .on_action(cx.listener(|this, _: &FindFile, window, cx| {
-                this.close_palette(window, cx);
-                this.explorer.update(cx, |explorer, cx| explorer.find_file(window, cx))
+                let root = this.explorer.read(cx).somewhere(cx);
+                this.explore(root, window, cx, Explorer::find_file);
             }))
+            .on_action(cx.listener(Self::open_window))
             .on_action(cx.listener(|this, ask: &OpenFolder, window, cx| {
-                this.explorer.update(cx, |explorer, cx| explorer.open_folder(ask, window, cx))
+                this.explore(Some(ask.root.clone()), window, cx, |explorer, window, cx| {
+                    explorer.open_folder(ask, window, cx)
+                })
             }))
             .on_action(cx.listener(|this, ask: &ShowInTree, window, cx| {
-                this.explorer.update(cx, |explorer, cx| explorer.show_file(ask, window, cx))
+                this.explore(Some(ask.root.clone()), window, cx, |explorer, window, cx| {
+                    explorer.show_file(ask, window, cx)
+                })
             }))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
             .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| {
@@ -576,7 +643,7 @@ impl Render for Root {
                         row(LAYOUT_STATUS_BAR_HEIGHT_PX).child(self.status.clone().cached(fill())),
                     )
             })
-            .children(self.notice(cx))
+            .children(told)
             .children(modal);
         titlebar::framed(content, window)
     }
@@ -695,3 +762,6 @@ impl Render for StatusBar {
             .child(self.monitor.clone())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

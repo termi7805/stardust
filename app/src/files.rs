@@ -8,6 +8,7 @@ use std::{
     hash::{DefaultHasher, Hasher},
     io::{self, ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
@@ -23,6 +24,8 @@ const MAX_ITEMS: usize = 10_000;
 const MAX_NAMES: usize = 100_000;
 const PROBE: usize = 8 * 1024;
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+static SAVING: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -310,6 +313,7 @@ impl Root {
         text: &str,
         known: Option<Known>,
     ) -> Result<Stamp, Refusal> {
+        let _alone = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
         let found = match self.open(file, reach) {
             Err(Trouble::Missing) if known.is_some() => return Err(Refusal::Gone),
             Err(Trouble::Missing) => return self.create(file, reach, text),
@@ -490,6 +494,23 @@ mod tests {
         assert_eq!(save(&root, "seis", None), Err(Refusal::Trouble(Trouble::Missing)));
         let left = fs::read_dir(&root.0).unwrap().flatten();
         assert!(left.into_iter().all(|e| !e.file_name().to_string_lossy().contains("stardust")));
+    }
+
+    #[test]
+    fn of_two_saves_at_once_only_one_replaces_the_file() {
+        let (_dir, root) = project();
+        for turn in 0..200 {
+            let (root, first) = (&root, known(&root));
+            let texts = [format!("uno {turn}"), format!("dos {turn}")];
+            let saved = std::thread::scope(|scope| {
+                let both = texts.clone();
+                let both = both.map(|text| scope.spawn(move || save(root, &text, Some(first))));
+                both.map(|thread| thread.join().unwrap())
+            });
+            let kept = saved.iter().position(Result::is_ok).unwrap();
+            assert_eq!(saved[1 - kept], Err(Refusal::Changed));
+            assert_eq!(read(root, "src/lib.rs").unwrap(), texts[kept]);
+        }
     }
 
     #[cfg(unix)]

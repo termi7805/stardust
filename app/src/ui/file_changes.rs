@@ -7,16 +7,14 @@ use stardust_texts::t;
 
 use super::{
     Dismiss,
+    desk::Desk,
     diff_list::{DiffList, Owner, Shown},
-    explorer,
-    shell::center_width,
     widgets::*,
 };
 use crate::{
     diff::DiffText,
     files::{Reach, Root},
     git,
-    model::Model,
     text::{NAME_CHARS, clean},
 };
 
@@ -26,6 +24,7 @@ type Read = Result<(Rc<RefCell<DiffText>>, bool), String>;
 
 pub struct FileChanges {
     focus: FocusHandle,
+    desk: Desk,
     root: Root,
     path: PathBuf,
     list: Entity<DiffList>,
@@ -43,7 +42,7 @@ impl Focusable for FileChanges {
 
 impl FileChanges {
     pub fn new(
-        model: Entity<Model>,
+        desk: Desk,
         root: Root,
         path: PathBuf,
         base: Option<String>,
@@ -75,9 +74,10 @@ impl FileChanges {
         });
         Self {
             focus: cx.focus_handle(),
+            list: cx.new(|cx| DiffList::new(desk.model.clone(), cx)),
+            desk,
             root,
             path,
-            list: cx.new(|cx| DiffList::new(model, cx)),
             read: None,
             _reading: reading,
         }
@@ -97,7 +97,7 @@ impl Render for FileChanges {
                     truncated: *truncated,
                     root: Some(self.root.clone()),
                 };
-                let width = center_width(window) - explorer::WIDTH;
+                let width = self.desk.width(window);
                 self.list.update(cx, |list, _| list.show(shown, width, window));
                 div().size_full().child(self.list.clone())
             }

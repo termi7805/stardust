@@ -5,6 +5,7 @@ mod comets;
 mod commands;
 mod context_menu;
 mod dag;
+mod desk;
 mod diff_list;
 mod diff_view;
 mod discard;
@@ -12,8 +13,10 @@ mod dock;
 mod effort;
 mod engine;
 mod explorer;
+mod farewell;
 mod file_changes;
 mod file_view;
+mod files_window;
 mod folder_picker;
 mod galaxy;
 mod home;
@@ -88,6 +91,7 @@ actions!(
         ShowSettings,
         ShowFiles,
         FindFile,
+        OpenWindow,
         ToggleEvents,
         ToggleChanges,
         FocusNext,
@@ -126,6 +130,7 @@ pub fn init(cx: &mut App) {
     explorer::init(cx);
     context_menu::init(cx);
     sidebar::init(cx);
+    desk::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-c", input::Copy, Some("Talk")),
         KeyBinding::new("up", SelectUp, Some("DiffList")),

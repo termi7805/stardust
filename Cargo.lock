@@ -4974,6 +4974,7 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "pulldown-cmark",
+ "raw-window-handle",
  "regex",
  "serde",
  "serde_json",
@@ -4982,6 +4983,7 @@ dependencies = [
  "stardust-texts",
  "tempfile",
  "unicode-segmentation",
+ "x11rb",
 ]
 
 [[package]]

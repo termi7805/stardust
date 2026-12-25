@@ -57,6 +57,8 @@ pub struct Settings {
     pub recent: Vec<String>,
     pub engine: Engine,
     pub window: Frame,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_window: Option<Frame>,
     pub path_notice_closed: bool,
     pub notifications_off: bool,
     pub attended: BTreeSet<SessionId>,
