@@ -8,7 +8,7 @@ use stardust_core::WorktreeStatus;
 use stardust_system::trash;
 use stardust_texts::t;
 
-use super::{Compared, Explorer, NAME_CHARS, name, worktree};
+use super::{Explorer, NAME_CHARS, Restaged, name, worktree};
 use crate::{
     files::{Clash, Kind, Order, Root, Trouble, check_name},
     git::Change,
@@ -16,7 +16,7 @@ use crate::{
     theme::*,
     tree::{Row, What},
     ui::{
-        Confirm, act,
+        Confirm, FocusNext, FocusPrevious, act,
         context_menu::{Choice, Closed, ContextMenu},
         file_changes::{self, FileChanges},
         input::{Changed, TextInput},
@@ -24,6 +24,8 @@ use crate::{
         widgets::*,
     },
 };
+
+const QUESTION_W: f32 = 440.;
 
 pub struct Held {
     root: Root,
@@ -272,12 +274,12 @@ impl Explorer {
             });
         window.focus(&changes.focus_handle(cx), cx);
         self.manage.compared = Some((changes, path.to_owned(), closed));
-        cx.emit(Compared);
+        cx.emit(Restaged);
     }
 
     pub(super) fn stop_comparing(&mut self, cx: &mut Context<Self>) {
         if self.manage.compared.take().is_some() {
-            cx.emit(Compared);
+            cx.emit(Restaged);
         }
     }
 
@@ -469,11 +471,12 @@ impl Explorer {
         };
         window.focus(focus, cx);
         self.manage.question = Some(question);
-        cx.notify();
+        cx.emit(Restaged);
     }
 
     fn answer(&mut self, clash: Clash, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Question { ask, order, .. }) = self.manage.question.take() else { return };
+        cx.emit(Restaged);
         window.focus(&self.focus, cx);
         let order = match (ask, order) {
             (Ask::Forever, Order::Discard { path }) => Order::Erase { path },
@@ -483,10 +486,33 @@ impl Explorer {
         self.start(order, window, cx);
     }
 
-    pub(super) fn withdraw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.manage.question = None;
-        window.focus(&self.focus, cx);
-        cx.notify();
+    pub fn withdraw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let asked = self.unask(cx);
+        if asked {
+            window.focus(&self.focus, cx);
+        }
+        asked
+    }
+
+    pub(super) fn unask(&mut self, cx: &mut Context<Self>) -> bool {
+        let asked = self.manage.question.take().is_some();
+        if asked {
+            cx.emit(Restaged);
+        }
+        asked
+    }
+
+    fn is_taken(&self) -> bool {
+        self.manage.question.as_ref().is_some_and(|question| question.ask == Ask::Taken)
+    }
+
+    fn turn(&self, by: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Question { ask, no, both, yes, .. }) = &self.manage.question else { return };
+        let all = [Some(no), (*ask == Ask::Taken).then_some(both), Some(yes)];
+        let all: Vec<_> = all.into_iter().flatten().collect();
+        let at = all.iter().position(|focus| focus.is_focused(window));
+        let to = at.map_or(0, |at| (at + by) % all.len());
+        window.focus(all[to], cx);
     }
 
     fn start(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
@@ -532,7 +558,7 @@ impl Explorer {
         });
         cx.notify();
         let here = self.root.as_ref() == Some(root);
-        let asks = |clash: &Clash| *clash == Clash::Ask;
+        let asks = |clash: &Clash| *clash == Clash::Ask && self.shown;
         match (done, &order) {
             (Ok(new), _) if here => self.settle_in(&order, new, window, cx),
             (Ok(_) | Err(Trouble::Cancelled), _) => {}
@@ -541,7 +567,7 @@ impl Explorer {
             {
                 self.ask(Ask::Taken, order, window, cx);
             }
-            (Err(Trouble::NoTrash), Order::Discard { .. }) if here => {
+            (Err(Trouble::NoTrash), Order::Discard { .. }) if here && self.shown => {
                 self.ask(Ask::Forever, order, window, cx);
             }
             (Err(why), _) => {
@@ -613,7 +639,7 @@ impl Explorer {
         self.manage.naming.as_ref().map(|naming| field(&naming.input))
     }
 
-    pub(super) fn asked(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn asked(&self, cx: &mut Context<Self>) -> Option<Div> {
         let Question { ask, order, no, both, yes } = self.manage.question.as_ref()?;
         let about = name(order.about());
         let (text, label) = match ask {
@@ -636,7 +662,10 @@ impl Explorer {
             Ask::Trash | Ask::Forever => COLOR_SEMANTIC_FAULT,
             Ask::Shift | Ask::Taken => COLOR_SEMANTIC_CHECKPOINT,
         };
-        let line = |text: &'static str| div().text_color(COLOR_TEXT_PRIMARY).child(text);
+        let line = |text: &'static str| {
+            let sign = glyph("alert", 15., COLOR_SEMANTIC_CHECKPOINT);
+            muted().flex().items_center().gap_2().child(sign).child(text)
+        };
         let choice = |id, label, look, focus: &FocusHandle, run: Reply| -> Stateful<Div> {
             button(id, label, look, true)
                 .track_focus(focus)
@@ -645,29 +674,32 @@ impl Explorer {
                 )
                 .on_action(cx.listener(move |this, _: &Confirm, window, cx| run(this, window, cx)))
         };
+        let back = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.withdraw(window, cx);
+        };
         Some(
-            div()
-                .flex_none()
-                .mx_3()
-                .mb_2()
-                .p_3()
+            floating()
+                .key_context("Question")
+                .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.turn(1, window, cx)))
+                .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
+                    let last = if this.is_taken() { 2 } else { 1 };
+                    this.turn(last, window, cx);
+                }))
+                .w(px(QUESTION_W))
+                .p_4()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .rounded(px(RADIUS_NODE_CARD))
-                .border_1()
-                .border_color(fade(color, 0.3))
-                .bg(fade(color, 0.09))
                 .child(div().child(text))
                 .children(busy.then(|| line(t!(explorer.agent_here))))
                 .children(unsaved.then(|| line(t!(explorer.loses_unsaved))))
                 .child(
                     div()
+                        .pt_2()
                         .flex()
-                        .flex_wrap()
                         .justify_end()
-                        .gap_1p5()
-                        .child(choice("no", t!(common.cancel), Look::Ghost, no, Self::withdraw))
+                        .gap_2()
+                        .child(choice("no", t!(common.cancel), Look::Ghost, no, back))
                         .when(*ask == Ask::Taken, |d| {
                             d.child(choice(
                                 "both",

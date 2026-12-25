@@ -57,15 +57,16 @@ pub struct ShowInTree {
     pub path: PathBuf,
 }
 
-pub struct Compared;
+pub struct Restaged;
 
-impl EventEmitter<Compared> for Explorer {}
+impl EventEmitter<Restaged> for Explorer {}
 
 actions!(explorer, [Rename, Discard, Enter, Leave, PageUp, PageDown, First, Last, Refresh]);
 
 pub fn init(cx: &mut App) {
     let (explorer, tree) = (Some("Explorer"), Some("Tree"));
     cx.bind_keys([
+        KeyBinding::new("enter", Confirm, Some("Question")),
         KeyBinding::new("up", SelectUp, explorer),
         KeyBinding::new("down", SelectDown, explorer),
         KeyBinding::new("pageup", PageUp, explorer),
@@ -275,7 +276,8 @@ impl Explorer {
         if self.root.as_ref() != Some(root) {
             self.root = Some(root.clone());
             (self.tree, self.aim, self.missed) = (Tree::default(), None, None);
-            (self.manage.naming, self.manage.question, self.manage.failed) = (None, None, None);
+            (self.manage.naming, self.manage.failed) = (None, None);
+            self.unask(cx);
             self.stop_comparing(cx);
             (self.branch, self.no_git) = (None, None);
             (self.reading, self.listing, self.again) = (None, None, false);
@@ -326,6 +328,7 @@ impl Explorer {
         }
         if !shown {
             (self.reading, self.listing, self.waiting) = (None, None, None);
+            self.unask(cx);
             if !self.query.read(cx).text().is_empty() {
                 self.query.update(cx, |query, cx| query.set_text("", cx));
             }
@@ -842,9 +845,6 @@ impl Render for Explorer {
                     this.stop_naming(cx);
                     return window.focus(&this.focus, cx);
                 }
-                if this.manage.question.is_some() {
-                    return this.withdraw(window, cx);
-                }
                 match this.query.focus_handle(cx).is_focused(window) || this.searching(cx) {
                     true => {
                         this.clear(window, cx);
@@ -861,7 +861,6 @@ impl Render for Explorer {
             .children(self.header(cx))
             .child(self.finder())
             .children(self.scope(cx))
-            .children(self.asked(cx))
             .children(self.failure(cx))
             .children(missed)
             .children(no_git)
