@@ -355,10 +355,10 @@ async fn reports_exit_codes_and_cleans_output() {
     let (result, events) = {
         let f = Fixture::command(run).await;
         let out = f.run_with(CancellationToken::new()).await;
-        assert!(f.log().starts_with("rojo\nerror\nmal\u{fffd}⟨U+202E⟩\n"), "{}", f.log());
+        assert!(f.log().starts_with("rojo\nerror\nmal\u{fffd}‹U+202E›\n"), "{}", f.log());
         out
     };
-    let tail = "rojo\nerror\nmal\u{fffd}⟨U+202E⟩".to_owned();
+    let tail = "rojo\nerror\nmal\u{fffd}‹U+202E›".to_owned();
     assert_eq!(result.unwrap(), Outcome::Failed { code: 7, tail });
     assert_eq!(events.last(), Some(&RunEvent::LogLines(4)));
 }

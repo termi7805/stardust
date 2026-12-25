@@ -221,6 +221,7 @@ fn cells(c: char) -> usize {
     match c {
         ' '..='~' => 1,
         '\t' => 4,
+        '\r' => 1,
         c if is_deceptive(c) && c as u32 > 0xffff => 9,
         c if is_deceptive(c) => 8,
         '\0'..'\u{1100}' | '\u{2010}'..'\u{2600}' => 1,

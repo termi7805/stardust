@@ -767,7 +767,7 @@ mod tests {
             (&long, None),
         ];
         let expected = [
-            command("/compact", Some("Resume⟨U+202E⟩")),
+            command("/compact", Some("Resume‹U+202E›")),
             command("/init", None),
             command("/git/commit", None),
         ];

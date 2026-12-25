@@ -119,7 +119,7 @@ async fn publishes_exactly_the_approved_commit() {
     assert_eq!(f.remote_refs(), refs);
     let sent: serde_json::Value = serde_json::from_str(&f.read("cuerpo")).unwrap();
     assert_eq!(sent["title"], "--title de @\u{200b}ana &lt; &#64;");
-    assert_eq!(sent["body"], "C\u{200b}loses #1\nx⟨U+202E⟩y\n&amp;#x40;ana &lt;b> &amp;num;1");
+    assert_eq!(sent["body"], "C\u{200b}loses #1\nx‹U+202E›y\n&amp;#x40;ana &lt;b> &amp;num;1");
     assert_eq!((&sent["draft"], &sent["head"]), (&true.into(), &"stardust/wf-1".into()));
     assert!(!f.read("llamadas").contains("title de"), "el texto no va en los argumentos");
 
@@ -210,7 +210,7 @@ async fn reads_issues_as_untrusted_text() {
         "",
     );
     let issue = read(3).await.unwrap();
-    assert_eq!((issue.title.as_str(), issue.body.as_str()), ("Falla", "uno\ndos⟨U+200B⟩"));
+    assert_eq!((issue.title.as_str(), issue.body.as_str()), ("Falla", "uno\ndos‹U+200B›"));
     assert_eq!(issue.url, "https://github.com/ana/x/issues/3");
     assert!(f.read("llamadas").contains("--hostname=github.com --method GET repos/ana/x/issues/3"));
     assert!(read(4).await.is_err(), "la dirección es de otra issue");

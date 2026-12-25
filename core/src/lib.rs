@@ -8,7 +8,7 @@ pub mod protocol;
 mod schedule;
 mod session;
 mod spec;
-mod text;
+pub mod text;
 mod usage;
 mod workflow;
 mod worktree;

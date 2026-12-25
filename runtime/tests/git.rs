@@ -301,7 +301,7 @@ async fn hostile_content_runs_nothing() {
 
     let (diff, cut) = repo.diff(&base, &done.commit, 1 << 20).await.unwrap();
     assert!(!cut);
-    assert!(diff.contains("+puerta⟨U+202E⟩ trasera⟨U+001B⟩[8m"), "{diff}");
+    assert!(diff.contains("+puerta‹U+202E› trasera‹U+001B›[8m"), "{diff}");
     let (diff, cut) = repo.diff(&base, &done.commit, 10).await.unwrap();
     assert!(cut && diff.len() <= 10);
 
@@ -483,7 +483,7 @@ async fn invisible_characters_are_revealed() {
     let text = "a\u{E0100}\u{FE01}\u{3164}\u{200D}\u{00AD}b\n";
     let commit = f.node("n", std::slice::from_ref(&base), "a.txt", text).await;
     let (diff, _) = f.open().await.diff(&base, &commit, 1 << 20).await.unwrap();
-    assert!(diff.contains("+a⟨U+E0100⟩⟨U+FE01⟩⟨U+3164⟩⟨U+200D⟩⟨U+00AD⟩b"), "{diff}");
+    assert!(diff.contains("+a‹U+E0100›‹U+FE01›‹U+3164›‹U+200D›‹U+00AD›b"), "{diff}");
 }
 
 #[tokio::test]

@@ -12,7 +12,7 @@ use super::{projects::open_repo, worktrees::worktree_target, *};
 use crate::{
     attachments::{self, Attached},
     store::SessionRecord,
-    text::visible,
+    text::reveal,
 };
 
 const MAX_SESSIONS: usize = 100;
@@ -191,7 +191,7 @@ fn title(text: &str) -> String {
 }
 
 pub(super) fn shown(error: &Failure) -> Failure {
-    map_text(error, &|s| clip(&visible(s), MAX_TEXT_BYTES))
+    map_text(error, &|s| clip(&reveal(s), MAX_TEXT_BYTES))
 }
 
 fn check_message(text: &str, files: usize) -> Result<()> {
@@ -467,7 +467,7 @@ impl<B: Backend> Engine<B> {
         chat.using = chat.record.session.engine.clone();
         chat.turn_from_usd = chat.record.session.cost_usd;
         attached.keep();
-        self.told(id, vec![Update::TurnStarted { text: visible(&text), files, at: now_ms() }]);
+        self.told(id, vec![Update::TurnStarted { text: reveal(&text), files, at: now_ms() }]);
         self.session_changed(id);
         Ok(())
     }

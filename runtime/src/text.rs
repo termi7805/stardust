@@ -1,44 +1,6 @@
-use stardust_core::is_deceptive;
+pub use stardust_core::text::{clean, reveal};
 
 pub const MAX_LINE: usize = 2000;
-
-pub fn reveal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '\n' | '\t' => out.push(c),
-            '\r' => out.push('␍'),
-            c if is_deceptive(c) => out.push_str(&format!("⟨U+{:04X}⟩", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-pub fn clean(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            out.push(c);
-            continue;
-        }
-        match chars.peek() {
-            Some('[') => {
-                chars.next();
-                while chars.next_if(|c| (' '..='?').contains(c)).is_some() {}
-                chars.next_if(|c| ('@'..='~').contains(c));
-            }
-            Some(']') => {
-                chars.next();
-            }
-            _ => {
-                chars.next_if(|c| ('0'..='~').contains(c));
-            }
-        }
-    }
-    reveal(&out)
-}
 
 pub fn one_line(text: &str, max: usize) -> String {
     let line = text.trim_start().lines().next().unwrap_or_default();
@@ -122,12 +84,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn neutralizes_ansi_controls_and_bidi() {
-        assert_eq!(clean("\u{1b}[31;1mrojo\u{1b}[0m\u{1b}[2J"), "rojo");
-        assert_eq!(clean("a\u{1b}]0;título\u{7}b"), "a0;título⟨U+0007⟩b");
-        assert_eq!(clean("a\u{202e}b\rc\u{9b}31m"), "a⟨U+202E⟩b␍c⟨U+009B⟩31m");
-        assert_eq!(reveal("+\tx\u{2066}\u{1b}[8m\n"), "+\tx⟨U+2066⟩⟨U+001B⟩[8m\n");
-        assert!(!clean("\u{1b}\u{1b}[31m[31m").contains('\u{1b}'));
+    fn a_line_is_clean_and_bounded() {
         assert_eq!(one_line("\n  ls\tx\nrm", 50), "ls x");
         assert_eq!(truncate("ñññ".into(), 5), "ñ…");
     }
