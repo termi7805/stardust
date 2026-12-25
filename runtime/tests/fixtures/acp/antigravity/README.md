@@ -7,3 +7,15 @@ es una grabación: está escrito a mano con el formato que manda agy.
 
 `subagents.jsonl`: dos `invoke_subagent` que agy da por completados al instante aunque sigan
 trabajando. No avisa de cuándo acaba cada uno, pero no cierra el turno hasta que acaban todos.
+
+`commands-run.jsonl`: un mensaje normal, `/usage`, `/compact`, `/plan`, `/goal`, `/grill-me` y la
+respuesta a su pregunta. La API simulada pide las herramientas `write_file` y `ask_question` y parte
+en dos la marca con la que se cierra `/goal`. Se han quitado además los `usage_update` y el campo
+`args`, igual a `rawInput`, y se ha cambiado la carpeta personal por `/casa`. `/compact` no manda
+ningún texto y la pregunta se queda en `pending` hasta el mensaje siguiente, que es su respuesta.
+
+Comandos de agy que Stardust no ofrece:
+- `/browser` maneja el Chrome abierto de la persona, que no se ve desde el aislamiento: al subagente
+  le faltan sus herramientas.
+- `/schedule` no cabe en un turno. Un temporizador lo deja abierto hasta que salta; una tarea
+  periódica independiente sigue consultando al modelo con el turno ya cerrado.

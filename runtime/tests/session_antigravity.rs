@@ -429,11 +429,14 @@ HOME=/tmp/casa exec {} "$@""#,
     request.limits.max_tasks = 256;
     let (result, id) = with(&f, request.clone(), async |chat| {
         assert_eq!(chat.turn("PRIMERO").await.trim(), "PRIMERO");
-        assert!(!chat.commands.is_empty());
+        let offers = |name: &str| chat.commands.iter().any(|c| c == name);
+        assert!(offers("/compact") && offers("/usage") && !offers("/schedule"));
         chat.say("SEGUNDO LENTO").await;
         tokio::time::sleep(Duration::from_secs(2)).await;
         chat.interrupt().await;
         assert_eq!(chat.turn("TERCERO").await.trim(), "PRIMERO+SEGUNDO+TERCERO");
+        assert!(chat.turn("/usage").await.contains("Context:"));
+        assert_eq!(chat.turn("/compact").await, "");
         assert!(!chat.relayed);
         chat.id.take().unwrap()
     })
