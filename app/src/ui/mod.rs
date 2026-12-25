@@ -3,6 +3,7 @@ mod answer;
 mod clone_form;
 mod comets;
 mod commands;
+mod context_menu;
 mod dag;
 mod diff_list;
 mod diff_view;
@@ -11,6 +12,7 @@ mod dock;
 mod effort;
 mod engine;
 mod explorer;
+mod file_changes;
 mod file_view;
 mod folder_picker;
 mod galaxy;
@@ -120,6 +122,7 @@ pub fn init(cx: &mut App) {
     input::init(cx);
     file_view::init(cx);
     explorer::init(cx);
+    context_menu::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-c", input::Copy, Some("Talk")),
         KeyBinding::new("up", SelectUp, Some("DiffList")),

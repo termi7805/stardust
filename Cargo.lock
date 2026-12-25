@@ -5009,12 +5009,15 @@ name = "stardust-system"
 version = "0.1.0"
 dependencies = [
  "close_fds",
+ "jiff 0.2.46",
  "nix",
+ "objc2-foundation 0.3.2",
  "rustix",
  "socket2",
  "stardust-core",
  "tempfile",
  "tokio",
+ "winsafe",
 ]
 
 [[package]]
@@ -6579,6 +6582,12 @@ dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "winsafe"
+version = "0.0.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
 
 [[package]]
 name = "wio"

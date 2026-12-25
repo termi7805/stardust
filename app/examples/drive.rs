@@ -36,6 +36,12 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
     let n: Vec<f32> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
     match (order, &n[..]) {
         ("click", &[x, y]) => press(x, y, 1, window, cx),
+        ("right", &[x, y]) => {
+            window.dispatch_event(moved(x, y, None), cx);
+            for event in [down(x, y, 1), up(x, y, 1)] {
+                window.dispatch_event(right(event), cx);
+            }
+        }
         ("double", &[x, y]) => {
             press(x, y, 1, window, cx);
             press(x, y, 2, window, cx);
@@ -107,6 +113,17 @@ fn up(x: f32, y: f32, click_count: usize) -> PlatformInput {
         modifiers: Modifiers::default(),
         click_count,
     })
+}
+
+fn right(event: PlatformInput) -> PlatformInput {
+    let button = MouseButton::Right;
+    match event {
+        PlatformInput::MouseDown(event) => {
+            PlatformInput::MouseDown(MouseDownEvent { button, ..event })
+        }
+        PlatformInput::MouseUp(event) => PlatformInput::MouseUp(MouseUpEvent { button, ..event }),
+        other => other,
+    }
 }
 
 fn moved(x: f32, y: f32, pressed_button: Option<MouseButton>) -> PlatformInput {

@@ -1,5 +1,7 @@
 mod bar;
 mod doubts;
+mod moves;
+mod tabs;
 
 use std::{
     collections::HashMap,
@@ -12,15 +14,17 @@ use gpui::{
     Action, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     HitboxBehavior, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Rgba, ScrollEvent, ShapedLine, SharedString, Task, TextAlign, TextRun, UTF16Selection,
-    Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
+    Point, Rgba, ScrollEvent, ShapedLine, SharedString, Subscription, Task, TextAlign, TextRun,
+    UTF16Selection, Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;
 
 use self::bar::{Ask, Bar};
 use super::{
-    Dismiss, ToggleChanges, act, explorer,
+    Dismiss, ToggleChanges, act,
+    context_menu::{ContextMenu, OpenMenu},
+    explorer,
     input::{Backspace, Copy, Cut, Delete, DeleteWord, Newline, Paste, PasteText, SelectAll},
     shell::center_width,
     widgets::*,
@@ -83,6 +87,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousFile, view),
         KeyBinding::new("ctrl-w", CloseFile, view),
         KeyBinding::new("ctrl-s", Save, view),
+        KeyBinding::new("shift-f10", OpenMenu, view),
+        KeyBinding::new("menu", OpenMenu, view),
         KeyBinding::new("enter", Next, bar),
         KeyBinding::new("shift-enter", Previous, bar),
         KeyBinding::new("ctrl-c", Copy, text),
@@ -134,6 +140,7 @@ struct Doc {
     wrapping: Option<Task<()>>,
     saving: Option<Task<()>>,
     closing: bool,
+    held: bool,
 }
 
 struct Painted {
@@ -161,6 +168,8 @@ pub struct FileView {
     mouse: Point<Pixels>,
     pull: Option<Task<()>>,
     asking: Option<usize>,
+    leaving: Vec<usize>,
+    menu: Option<(Entity<ContextMenu>, Subscription)>,
 }
 
 pub struct Shown(pub Option<(Root, PathBuf)>);
@@ -234,6 +243,8 @@ impl FileView {
             mouse: Point::default(),
             pull: None,
             asking: None,
+            leaving: vec![],
+            menu: None,
         }
     }
 
@@ -259,6 +270,7 @@ impl FileView {
                 wrapping: None,
                 saving: None,
                 closing: false,
+                held: false,
             });
             self.docs.len() - 1
         });
@@ -299,6 +311,9 @@ impl FileView {
         self.active = ix;
         let id = self.doc().map(|doc| doc.id);
         self.asking = self.asking.filter(|asked| Some(*asked) == id);
+        if self.asking.is_none() {
+            self.leaving.clear();
+        }
         (self.dragging, self.pull) = (false, None);
         if let Some(sheet) = self.sheet_mut() {
             sheet.marked = None;
@@ -417,7 +432,8 @@ impl FileView {
 
     fn load(&mut self, id: usize, cx: &mut Context<Self>) {
         let width = self.width;
-        let Some(doc) = self.docs.iter_mut().find(|doc| doc.id == id) else { return };
+        let found = self.docs.iter_mut().find(|doc| doc.id == id);
+        let Some(doc) = found.filter(|doc| !doc.held) else { return };
         let (root, path, reach) = (doc.root.clone(), doc.path.clone(), doc.reach);
         let old = doc.sheet.page.as_ref().map(|(page, _)| page.clone());
         let ink = doc.ink.as_ref().map(|ink| (ink.source(), ink.colors()));
@@ -582,7 +598,8 @@ impl FileView {
     }
 
     fn save(&mut self, ix: usize, force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.docs.get_mut(ix).filter(|doc| doc.saving.is_none()) else { return };
+        let free = |doc: &&mut Doc| doc.saving.is_none() && !doc.held;
+        let Some(doc) = self.docs.get_mut(ix).filter(free) else { return };
         let Some(saving) = doc.sheet.save(force) else { return };
         doc.loading = None;
         let id = doc.id;
@@ -602,7 +619,7 @@ impl FileView {
                 let closing = std::mem::take(&mut doc.closing) && saved.is_ok();
                 doc.sheet.saved(&saving, saved);
                 if closing && !doc.sheet.dirty() {
-                    this.remove(ix, window, cx);
+                    this.close_and_go_on(ix, window, cx);
                 }
                 this.watch(cx);
                 this.touched(cx);
@@ -630,7 +647,7 @@ impl FileView {
         if !self.awake || !viewing {
             return;
         }
-        let resting = |doc: &&Doc| doc.loading.is_none() && doc.saving.is_none();
+        let resting = |doc: &&Doc| doc.loading.is_none() && doc.saving.is_none() && !doc.held;
         let Some(doc) = self.doc().filter(resting) else { return };
         let (id, stamp) = (doc.id, doc.sheet.stamp);
         let changed = doc.root.changed(&doc.path, doc.reach, stamp, cx);
@@ -940,6 +957,13 @@ impl FileView {
                 .pr_1()
                 .when(doc.sheet.dirty(), |d| d.child(dot(COLOR_SEMANTIC_CHECKPOINT).ml_1p5()))
                 .child(close)
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.show_menu(ix, ev.position, window, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| this.switch(ix, window, cx)))
         });
         div()
@@ -1048,7 +1072,12 @@ impl Render for FileView {
             .on_action(cx.listener(|this, _: &Save, window, cx| {
                 this.save(this.active, false, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenMenu, window, cx| {
+                this.show_menu(this.active, this.bounds.origin, window, cx);
+            }))
+            .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                this.leaving.clear();
                 if this.asking.take().is_some() {
                     return cx.notify();
                 }

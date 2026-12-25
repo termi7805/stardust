@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -8,6 +9,8 @@ use crate::text::raw_path;
 
 const CONFIG: [&str; 3] =
     ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null"];
+
+const MAX_DIFF: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -105,6 +108,40 @@ impl State {
     }
 }
 
+pub fn changes(repo: &Path, base: Option<&str>, file: &Path) -> Result<(String, bool), String> {
+    let empty = git(repo, None, &["hash-object", "-t", "tree", "--stdin"])?;
+    let empty = String::from_utf8_lossy(&empty).trim().to_owned();
+    let head = || git(repo, None, &["rev-parse", "--quiet", "--verify", "HEAD"]).is_ok();
+    let since = match base {
+        Some(base) => base,
+        None if head() => "HEAD",
+        None => &empty,
+    };
+    let look = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    let look = look.into_iter().chain(["--src-prefix=a/", "--dst-prefix=b/", "--end-of-options"]);
+    let args: Vec<&OsStr> =
+        look.chain([since, "--"]).map(OsStr::new).chain([file.as_os_str()]).collect();
+    let mut diff = git(repo, Some(&empty), &args)?;
+    let cut = diff.len() > MAX_DIFF;
+    if cut {
+        let end = diff[..MAX_DIFF].iter().rposition(|b| *b == b'\n').map_or(MAX_DIFF, |at| at + 1);
+        diff.truncate(end);
+    }
+    Ok((String::from_utf8_lossy(&diff).into_owned(), cut))
+}
+
+pub fn as_new(file: &Path, text: &str) -> (String, bool) {
+    let name = file.to_string_lossy().replace('\\', "/");
+    let end = if text.len() > MAX_DIFF { text.floor_char_boundary(MAX_DIFF) } else { text.len() };
+    let lines: Vec<_> = text[..end].split_terminator('\n').collect();
+    let mut diff = format!("diff --git a/{name} b/{name}\nnew file\n--- /dev/null\n+++ b/{name}\n");
+    if !lines.is_empty() {
+        diff.push_str(&format!("@@ -0,0 +1,{} @@\n", lines.len()));
+    }
+    lines.iter().for_each(|line| diff.extend(["+", line, "\n"]));
+    (diff, end < text.len())
+}
+
 fn change(codes: &[u8]) -> Change {
     match codes {
         [.., b'D'] | [b'D', b'.'] => Change::Deleted,
@@ -113,13 +150,18 @@ fn change(codes: &[u8]) -> Change {
     }
 }
 
-fn git(repo: &Path, attributes: Option<&str>, args: &[&str]) -> Result<Vec<u8>, String> {
+fn git(
+    repo: &Path,
+    attributes: Option<&str>,
+    args: &[impl AsRef<OsStr>],
+) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     for (key, _) in
         std::env::vars_os().filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_"))
     {
         command.env_remove(key);
     }
+    command.env("GIT_LITERAL_PATHSPECS", "1");
     command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
     command.envs(attributes.map(|tree| ("GIT_ATTR_SOURCE", tree)));
     command.arg("--no-pager").args(CONFIG.iter().flat_map(|entry| ["-c", entry]));
@@ -211,11 +253,37 @@ mod tests {
     }
 
     #[test]
+    fn the_changes_of_one_file_are_told_apart() {
+        let dir = repo();
+        let base = run(dir.path(), &["rev-parse", "HEAD"]);
+        touch(dir.path());
+        let of = |base, file: &str| changes(dir.path(), base, Path::new(file)).unwrap().0;
+        for base in [None, Some(base.as_str())] {
+            assert!(of(base, "src/ñ.rs").ends_with("-x\n+otro\n"));
+            assert_eq!(of(base, "src/ñ.rs").matches("diff --git").count(), 1);
+            assert!(of(base, "src/borrado.rs").contains("+++ /dev/null"));
+            assert_eq!((of(base, "igual"), of(base, "src/*")), (String::new(), String::new()));
+        }
+        save(dir.path());
+        assert_eq!(of(None, "src/ñ.rs"), "");
+        assert!(of(Some(&base), "src/ñ.rs").contains("+otro"));
+        fs::write(dir.path().join("igual"), "larga\n".repeat(MAX_DIFF / 5)).unwrap();
+        let (text, cut) = changes(dir.path(), None, Path::new("igual")).unwrap();
+        assert!(cut && text.len() <= MAX_DIFF && text.ends_with("+larga\n"));
+        let (text, cut) = as_new(Path::new("a/b"), "uno\ndos\n");
+        assert!(!cut && text.starts_with("diff --git a/a/b b/a/b\n"));
+        assert!(text.ends_with("@@ -0,0 +1,2 @@\n+uno\n+dos\n"));
+    }
+
+    #[test]
     fn a_repository_can_be_empty_detached_or_missing() {
         let dir = tempfile::tempdir().unwrap();
         assert!(State::read(dir.path(), None).unwrap_err().contains("not a git repository"));
         run(dir.path(), &["init", "-q", "-b", "nada"]);
         assert_eq!(State::read(dir.path(), None).unwrap().branch.as_deref(), Some("nada"));
+        fs::write(dir.path().join("a"), "x\n").unwrap();
+        run(dir.path(), &["add", "a"]);
+        assert!(changes(dir.path(), None, Path::new("a")).unwrap().0.contains("+x"));
         let repo = repo();
         run(repo.path(), &["checkout", "-q", "--detach"]);
         assert_eq!(State::read(repo.path(), None).unwrap().branch, None);
@@ -228,10 +296,13 @@ mod tests {
         let script = format!("touch {}; cat", ran.display());
         run(dir.path(), &["config", "filter.malo.clean", &script]);
         run(dir.path(), &["config", "core.fsmonitor", &script]);
-        fs::write(dir.path().join(".gitattributes"), "* filter=malo\n").unwrap();
+        fs::write(dir.path().join(".gitattributes"), "* filter=malo diff=malo\n").unwrap();
         touch(dir.path());
         check(&State::read(dir.path(), None).unwrap());
         check(&State::read(dir.path(), Some("HEAD")).unwrap());
+        run(dir.path(), &["config", "diff.malo.textconv", &script]);
+        run(dir.path(), &["config", "diff.external", &script]);
+        assert!(changes(dir.path(), None, Path::new("src/ñ.rs")).unwrap().0.contains("+otro"));
         assert!(!ran.exists());
     }
 }

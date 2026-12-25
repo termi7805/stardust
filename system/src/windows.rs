@@ -1,12 +1,16 @@
 use std::{
     fs, io,
     net::TcpStream,
-    os::windows::{fs::MetadataExt, io::OwnedSocket},
+    os::windows::{
+        fs::{FileTypeExt, MetadataExt, symlink_dir, symlink_file},
+        io::OwnedSocket,
+    },
     path::Path,
 };
 
 use socket2::{Domain, SockAddr, Socket, Type};
 use stardust_core::{Failure, Problem};
+use winsafe::{MoveFileEx, co};
 
 use crate::{Folder, failed, link::Refusal, variable};
 
@@ -169,4 +173,23 @@ pub fn peek(path: &Path, links: bool) -> io::Result<fs::File> {
 
 pub fn place(meta: &fs::Metadata) -> [u64; 2] {
     [meta.creation_time(), 0]
+}
+
+pub fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+    let target = fs::read_link(from)?;
+    match fs::symlink_metadata(from)?.file_type().is_symlink_file() {
+        true => symlink_file(target, to),
+        false => symlink_dir(target, to),
+    }
+}
+
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let whole = |path: &Path| {
+        let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?.canonicalize()?;
+        let whole = folder.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        whole.into_os_string().into_string().map_err(|_| io::ErrorKind::InvalidFilename.into())
+    };
+    let (from, to): (io::Result<_>, io::Result<String>) = (whole(from), whole(to));
+    MoveFileEx(&from?, Some(&to?), co::MOVEFILE::default())
+        .map_err(|e| io::Error::from_raw_os_error(e.raw() as i32))
 }

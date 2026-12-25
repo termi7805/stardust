@@ -1,22 +1,28 @@
+mod manage;
+
 use std::{
+    cell::Cell,
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui::{
-    Action, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
-    ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, actions, div, prelude::*, px,
-    uniform_list,
+    Action, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, Stateful, Task,
+    UniformListScrollHandle, Window, actions, canvas, div, prelude::*, px, uniform_list,
 };
 use stardust_core::{Worktree, WorktreeStatus};
 use stardust_texts::t;
 
+use self::manage::Manage;
 use super::{
     Confirm, Dismiss, FindFile, SelectDown, SelectUp, act,
+    context_menu::OpenMenu,
     file_view::{FileView, OpenFile, Shown, Touched, folder},
-    input::{Changed, SelectAll, TextInput},
+    input::{Changed, Copy, Cut, Paste, SelectAll, TextInput},
     tray::AttachFile,
     widgets::*,
 };
@@ -44,7 +50,18 @@ pub struct OpenFolder {
     pub path: PathBuf,
 }
 
-actions!(explorer, [Enter, Leave, PageUp, PageDown, First, Last, Refresh]);
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = stardust, no_json)]
+pub struct ShowInTree {
+    pub root: Root,
+    pub path: PathBuf,
+}
+
+pub struct Compared;
+
+impl EventEmitter<Compared> for Explorer {}
+
+actions!(explorer, [Rename, Discard, Enter, Leave, PageUp, PageDown, First, Last, Refresh]);
 
 pub fn init(cx: &mut App) {
     let (explorer, tree) = (Some("Explorer"), Some("Tree"));
@@ -56,6 +73,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Confirm, explorer),
         KeyBinding::new("ctrl-f", FindFile, explorer),
         KeyBinding::new("f5", Refresh, explorer),
+        KeyBinding::new("shift-f10", OpenMenu, explorer),
+        KeyBinding::new("menu", OpenMenu, explorer),
+        KeyBinding::new("f2", Rename, explorer),
+        KeyBinding::new("delete", Discard, tree),
+        KeyBinding::new("cmd-backspace", Discard, tree),
+        KeyBinding::new("ctrl-x", Cut, tree),
+        KeyBinding::new("ctrl-c", Copy, tree),
+        KeyBinding::new("ctrl-v", Paste, tree),
         KeyBinding::new("right", Enter, tree),
         KeyBinding::new("left", Leave, tree),
         KeyBinding::new("home", First, tree),
@@ -95,6 +120,8 @@ pub struct Explorer {
     again: bool,
     listing: Option<Task<()>>,
     waiting: Option<Task<()>>,
+    spot: Rc<Cell<Point<Pixels>>>,
+    manage: Manage,
 }
 
 struct Place {
@@ -149,7 +176,10 @@ impl Explorer {
         .detach();
         cx.subscribe(&files, |_, _, _: &Touched, cx| cx.notify()).detach();
         cx.subscribe_in(&files, window, |this, _, Shown(shown), window, cx| match shown {
-            Some((root, path)) => this.reveal(root, path, false, window, cx),
+            Some((root, path)) => {
+                this.stop_comparing(cx);
+                this.reveal(root, path, false, window, cx);
+            }
             None if this.model.read(cx).viewing => window.focus(&this.focus, cx),
             None => {}
         })
@@ -189,6 +219,8 @@ impl Explorer {
             again: false,
             listing: None,
             waiting: None,
+            spot: Rc::default(),
+            manage: Manage::default(),
         }
     }
 
@@ -229,6 +261,11 @@ impl Explorer {
         self.show(window, cx);
     }
 
+    pub fn show_file(&mut self, ask: &ShowInTree, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal(&ask.root, &ask.path, false, window, cx);
+        self.show(window, cx);
+    }
+
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         act(&self.model, cx, Model::view_files);
         window.focus(&self.focus, cx);
@@ -238,6 +275,8 @@ impl Explorer {
         if self.root.as_ref() != Some(root) {
             self.root = Some(root.clone());
             (self.tree, self.aim, self.missed) = (Tree::default(), None, None);
+            (self.manage.naming, self.manage.question, self.manage.failed) = (None, None, None);
+            self.stop_comparing(cx);
             (self.branch, self.no_git) = (None, None);
             (self.reading, self.listing, self.again) = (None, None, false);
             self.query.update(cx, |query, cx| query.set_text("", cx));
@@ -362,6 +401,7 @@ impl Explorer {
         let changed = self.tree.list(listed);
         self.settle();
         self.tree.forget_missing();
+        self.follow_name();
         if changed {
             cx.notify();
         }
@@ -402,10 +442,11 @@ impl Explorer {
         if self.search.again {
             return;
         }
-        let names = self.search.names.clone();
+        let (names, within) = (self.search.names.clone(), self.manage.within.clone());
         let found = cx.background_spawn(async move {
             let names = names.unwrap_or_else(|| Arc::new(root.names()));
-            let hits = search(&names.paths, &query);
+            let inside = |path: &&PathBuf| within.as_ref().is_none_or(|w| path.starts_with(w));
+            let hits = search(names.paths.iter().filter(inside), &query);
             (names, hits)
         });
         self.search.running = Some(cx.spawn_in(window, async move |this, cx| {
@@ -432,13 +473,17 @@ impl Explorer {
             self.query.update(cx, |query, cx| query.set_text("", cx));
             self.search = Search::default();
         }
+        self.manage.within = None;
         if self.query.focus_handle(cx).is_focused(window) {
             window.focus(&self.focus, cx);
         }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        self.missed = None;
+        if self.manage.naming.is_some() {
+            return;
+        }
+        (self.missed, self.manage.failed) = (None, None);
         let to = if self.searching(cx) {
             let last = self.search.hits.len().saturating_sub(1);
             self.search.picked = self.search.picked.saturating_add_signed(by).min(last);
@@ -457,7 +502,9 @@ impl Explorer {
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.searching(cx) {
+        if self.manage.naming.is_some() {
+            self.commit_name(window, cx);
+        } else if self.searching(cx) {
             self.search.open = self.search.running.is_some();
             if !self.search.open
                 && let Some(path) = self.search.hits.get(self.search.picked)
@@ -472,7 +519,7 @@ impl Explorer {
     fn press(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.tree.rows.get(ix).cloned() else { return };
         let What::Entry { open, .. } = row.what else { return };
-        self.missed = None;
+        (self.missed, self.manage.failed) = (None, None);
         self.tree.select(&row.path);
         match row.is_folder() {
             true if open => self.tree.close(&row.path),
@@ -547,13 +594,29 @@ impl Explorer {
         let row = &self.tree.rows[ix];
         let line =
             line(ix, self.tree.is_selected(row), focused).pl(px(8. + INDENT * row.depth as f32));
+        let path = row.path.clone();
+        let line = line.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.focus(&this.focus, cx);
+                this.tree.select(&path);
+                this.show_menu(&path, ev.position, window, cx);
+            }),
+        );
+        let line = line.when(self.tree.is_selected(row), |line| line.child(self.marker()));
+        if let What::New(kind) = &row.what {
+            let icon = if *kind == Kind::Folder { "folder" } else { "file" };
+            let line = line.child(div().size(px(12.)).flex_none());
+            return line.child(glyph(icon, 14., COLOR_TEXT_MUTED)).children(self.new_field());
+        }
         let What::Entry { kind, ignored, open, change, touched } = &row.what else {
             let (text, color) = match &row.what {
                 What::Reading => (t!(explorer.reading).to_owned(), COLOR_SYNTAX_COMMENT),
                 What::Empty => (t!(explorer.empty).to_owned(), COLOR_SYNTAX_COMMENT),
                 What::Cut => (t!(explorer.cut).to_owned(), COLOR_SEMANTIC_CHECKPOINT),
                 What::Trouble(trouble) => (trouble.to_string(), COLOR_SEMANTIC_FAULT),
-                What::Entry { .. } => unreachable!(),
+                What::Entry { .. } | What::New(_) => unreachable!(),
             };
             let text = div().min_w_0().truncate().child(text);
             return line.pl(px(26. + INDENT * row.depth as f32)).text_color(color).child(text);
@@ -571,18 +634,23 @@ impl Explorer {
         };
         let icon = if *kind == Kind::Folder { "folder" } else { "file" };
         let gone = *change == Some(Change::Deleted);
-        line.cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                window.focus(&this.focus, cx);
-                this.press(ix, window, cx);
-            }))
+        let line = line
             .child(
                 div()
                     .size(px(12.))
                     .flex_none()
                     .children(chevron.map(|name| glyph(name, 12., COLOR_TEXT_MUTED))),
             )
-            .child(glyph(icon, 14., COLOR_TEXT_MUTED))
+            .child(glyph(icon, 14., COLOR_TEXT_MUTED));
+        if let Some(field) = self.field(&row.path) {
+            return line.child(field);
+        }
+        line.cursor_pointer()
+            .when(self.is_cut(&row.path), |d| d.opacity(0.5))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.press(ix, window, cx);
+            }))
             .child(
                 div()
                     .flex_1()
@@ -598,6 +666,12 @@ impl Explorer {
             .when(change.is_none() && *touched, |d| {
                 d.child(dot(COLOR_SEMANTIC_CHECKPOINT).size(px(6.)).mr_1())
             })
+    }
+
+    fn marker(&self) -> impl IntoElement + use<> {
+        let spot = self.spot.clone();
+        let mark = canvas(move |bounds, _, _| spot.set(bounds.center()), |_, _, _, _| {});
+        mark.absolute().inset_0()
     }
 
     fn unsaved(&self, path: &Path, cx: &App) -> Option<Div> {
@@ -623,8 +697,19 @@ impl Explorer {
         let folder = path.parent().unwrap_or(Path::new("")).to_string_lossy();
         let change = self.tree.change(path);
         let color = change.map_or(COLOR_TEXT_PRIMARY, |change| change_look(change).2);
-        line(ix, ix == self.search.picked, true)
+        let picked = ix == self.search.picked;
+        let target = path.clone();
+        line(ix, picked, true)
             .pl_2()
+            .when(picked, |line| line.child(self.marker()))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.search.picked = ix;
+                    this.show_menu(&target, ev.position, window, cx);
+                }),
+            )
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.search.picked = ix;
@@ -672,6 +757,7 @@ fn name(path: &Path) -> String {
 fn line(ix: usize, selected: bool, focused: bool) -> Stateful<Div> {
     div()
         .id(ix)
+        .relative()
         .group("file")
         .h(px(ROW_H))
         .w_full()
@@ -709,6 +795,7 @@ fn mark(change: Change) -> Stateful<Div> {
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.seat_name(window, cx);
         let missed = self.missed.as_ref().map(|(path, why)| {
             let path = clean(&path.to_string_lossy(), NAME_CHARS);
             warning(t!(explorer.missed, path = path, why = why)).mx_3().mb_2().text_size(SMALL)
@@ -733,6 +820,14 @@ impl Render for Explorer {
             .on_action(cx.listener(|this, _: &Last, _, cx| this.step(isize::MAX, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenMenu, window, cx| this.show_menu_here(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Rename, window, cx| this.rename_target(window, cx)))
+            .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard_target(window, cx)))
+            .on_action(cx.listener(|this, _: &Cut, window, cx| this.cut_target(window, cx)))
+            .on_action(cx.listener(|this, _: &Copy, window, cx| this.copy_target(window, cx)))
+            .on_action(cx.listener(|this, _: &Paste, window, cx| this.paste_here(window, cx)))
             .on_action(cx.listener(|this, _: &Enter, _, cx| {
                 let to = this.tree.enter();
                 this.fetch(cx);
@@ -743,8 +838,18 @@ impl Render for Explorer {
                 this.follow(to, cx);
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.manage.naming.is_some() {
+                    this.stop_naming(cx);
+                    return window.focus(&this.focus, cx);
+                }
+                if this.manage.question.is_some() {
+                    return this.withdraw(window, cx);
+                }
                 match this.query.focus_handle(cx).is_focused(window) || this.searching(cx) {
-                    true => this.clear(window, cx),
+                    true => {
+                        this.clear(window, cx);
+                        cx.notify();
+                    }
                     false => cx.propagate(),
                 }
             }))
@@ -755,6 +860,9 @@ impl Render for Explorer {
             .border_color(COLOR_BORDER_SUBTLE)
             .children(self.header(cx))
             .child(self.finder())
+            .children(self.scope(cx))
+            .children(self.asked(cx))
+            .children(self.failure(cx))
             .children(missed)
             .children(no_git)
             .children(cut)
@@ -766,7 +874,15 @@ impl Render for Explorer {
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.show_menu(Path::new(""), ev.position, window, cx);
+                        }),
+                    )
                     .child(self.body(window, cx)),
             )
+            .children(self.manage.menu.as_ref().map(|(menu, _)| menu.clone()))
     }
 }

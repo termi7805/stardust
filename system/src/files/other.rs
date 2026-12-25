@@ -28,6 +28,10 @@ pub fn inside(root: &Path, path: &Path) -> io::Result<Found> {
 }
 
 impl Found {
+    pub fn at(&self) -> PathBuf {
+        self.real.clone()
+    }
+
     pub fn metadata(&self) -> io::Result<Metadata> {
         fs::metadata(&self.real)
     }

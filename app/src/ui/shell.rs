@@ -12,7 +12,7 @@ use super::{
     ToggleEvents, act,
     answer::Answers,
     dock::Dock,
-    explorer::{self, Explorer, OpenFolder},
+    explorer::{self, Compared, Explorer, OpenFolder, ShowInTree},
     file_view::{FileView, OpenFile, Touched, folder},
     home::Home,
     job::JobView,
@@ -98,6 +98,7 @@ impl Root {
         let explorer = cx.new(|cx| Explorer::new(model.clone(), files.clone(), window, cx));
         cx.subscribe_in(&files, window, |this, _, _: &Touched, window, cx| this.saved(window, cx))
             .detach();
+        cx.subscribe(&explorer, |_, _, _: &Compared, cx| cx.notify()).detach();
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
@@ -445,7 +446,12 @@ impl Render for Root {
                     .size_full()
                     .flex()
                     .child(side.child(self.explorer.clone().cached(fill())))
-                    .child(div().flex_1().min_w_0().child(self.files.clone().cached(fill())))
+                    .child(div().flex_1().min_w_0().child(
+                        match self.explorer.read(cx).compared() {
+                            Some(changes) => changes.cached(fill()).into_any_element(),
+                            None => self.files.clone().cached(fill()).into_any_element(),
+                        },
+                    ))
                     .into_any_element()
             }
             View::Welcome => self.welcome.clone().cached(fill()).into_any_element(),
@@ -496,6 +502,9 @@ impl Render for Root {
             }))
             .on_action(cx.listener(|this, ask: &OpenFolder, window, cx| {
                 this.explorer.update(cx, |explorer, cx| explorer.open_folder(ask, window, cx))
+            }))
+            .on_action(cx.listener(|this, ask: &ShowInTree, window, cx| {
+                this.explorer.update(cx, |explorer, cx| explorer.show_file(ask, window, cx))
             }))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
             .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| {

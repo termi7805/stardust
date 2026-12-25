@@ -300,6 +300,14 @@ The agents work with it: if you do not want them to have access to your account,
         unreadable(reason) = "It could not be read: {reason}";
         locked = "You do not have permission to change it.";
         unwritable(reason) = "It could not be written: {reason}";
+        exists = "Something with that name already exists.";
+        bad_name = "That name is not valid on this system.";
+        within = "A folder does not fit inside itself.";
+        no_trash = "There is no trash to put it in.";
+        other_disk = "It is on another disk.";
+        stirred = "It changed while it was being moved: the copy is done, but the original is still in its place.";
+        cancelled = "It was cancelled.";
+        copy = "copy";
     }
 
     attach {
@@ -330,6 +338,41 @@ The agents work with it: if you do not want them to have access to your account,
         no_git(reason) = "What has changed is unknown: {reason}";
         missed(path, why) = "{path} cannot be opened. {why}";
         no_projects = "Create a project to see its files";
+        open = "Open";
+        attach = "Attach to the session";
+        see_changes = "See changes";
+        new_file = "New file";
+        new_folder = "New folder";
+        find_within = "Find inside";
+        cut_it = "Cut";
+        copy = "Copy";
+        paste = "Paste";
+        duplicate = "Duplicate";
+        copy_path = "Copy path";
+        copy_relative = "Copy relative path";
+        reveal = "Show in the file manager";
+        rename = "Rename";
+        delete = "Delete";
+        delete_key = "Del";
+        reread = "Refresh";
+        ask_trash(name) = "Move “{name}” to the trash?";
+        ask_forever(name) = "There is no trash here. If you go on, “{name}” is deleted forever.";
+        delete_forever = "Delete forever";
+        ask_move(name) = "Move or rename “{name}”?";
+        go_on = "Go on";
+        ask_replace(name) = "“{name}” already exists in that folder. If you replace it, the existing one goes to the trash.";
+        replace = "Replace";
+        keep_both = "Keep both";
+        agent_here = "An agent is working in this folder.";
+        loses_unsaved = "There are unsaved changes, which will be lost.";
+        still_saving = "That file is being saved. Try again.";
+        not_made(name, why) = "“{name}” could not be created. {why}";
+        not_renamed(name, why) = "“{name}” could not be renamed. {why}";
+        not_moved(name, why) = "“{name}” could not be moved. {why}";
+        not_copied(name, why) = "“{name}” could not be copied. {why}";
+        not_deleted(name, why) = "“{name}” could not be deleted. {why}";
+        within(name) = "Only in {name}";
+        changes_of(name) = "Changes of {name}";
     }
 
     viewer {
@@ -362,6 +405,9 @@ The agents work with it: if you do not want them to have access to your account,
         leaving(names, n) = match n { 1 => "There is a file with unsaved changes: {names}", _ => "There are {n} files with unsaved changes: {names}" };
         save_and_leave = "Save and quit";
         leave_anyway = "Quit without saving";
+        close_others = "Close the others";
+        close_all = "Close all";
+        show_in_tree = "Show in the explorer";
     }
 
     home {
