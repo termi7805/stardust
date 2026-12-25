@@ -35,14 +35,10 @@ impl SessionStatus {
     }
 
     pub fn after(error: Option<&Failure>) -> Self {
-        const LIMIT: [&str; 5] =
-            ["usage limit", "hit your limit", "out of credits", "quota", "resource_exhausted"];
-        let Some(error) = error else { return Self::Done };
-        let raw = error.raw().to_lowercase();
-        if error.is_limit() || LIMIT.iter().any(|sign| raw.contains(sign)) {
-            Self::Limit
-        } else {
-            Self::Failed
+        match error {
+            None => Self::Done,
+            Some(error) if error.is_limit() => Self::Limit,
+            Some(_) => Self::Failed,
         }
     }
 }
@@ -359,39 +355,6 @@ impl Conversation {
             self.turns.pop_front();
         }
     }
-
-    pub fn transcript(&self, max: usize) -> String {
-        let (mut parts, mut bytes) = (vec![], 0);
-        for entry in self.entries.iter().rev() {
-            let part = match entry {
-                Entry::Person { text, files } => {
-                    let files = files.iter().map(|f| format!("[Adjunto: {}]\n", f.path.display()));
-                    format!("Persona: {text}\n{}\n", files.collect::<String>())
-                }
-                Entry::Agent { text } => format!("Agente: {}\n\n", text.trim_end()),
-                Entry::Step { tool, detail, .. } => format!("[{tool}: {detail}]\n"),
-                Entry::Note { notice: Notice::Merged { base, .. } } => {
-                    format!("[Cambios fusionados en {base}.]\n")
-                }
-                Entry::Note { notice: Notice::PullRequest { url } } => {
-                    format!("[Pull request abierto: {url}]\n")
-                }
-                Entry::Note { notice: Notice::TurnStopped } => "[Has parado aquí.]\n".into(),
-                Entry::Note { notice: Notice::AgentReplaced } => {
-                    "[No se ha podido recuperar la conversación del agente: sigue otro, que ha recibido lo hablado.]\n".into()
-                }
-                Entry::Note { notice: Notice::Text { text } } => format!("[{text}]\n"),
-                Entry::Note { .. } | Entry::Problem { .. } => continue,
-            };
-            bytes += part.len();
-            if bytes > max {
-                break;
-            }
-            parts.push(part);
-        }
-        parts.reverse();
-        parts.concat()
-    }
 }
 
 pub fn split_text(text: &str, max: usize) -> (&str, &str) {
@@ -406,6 +369,7 @@ pub fn split_text(text: &str, max: usize) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Backend, Problem};
 
     fn text(text: &str) -> Update {
         Update::Text { text: text.into() }
@@ -436,7 +400,7 @@ mod tests {
         for (error, status) in [
             (None, Done),
             (Some(Failure::other("se ha caído")), Failed),
-            (Some(Failure::other("You've hit your limit · resets 3pm")), Limit),
+            (Some(Problem::UsageLimit { tool: Backend::Codex }.into()), Limit),
         ] {
             assert_eq!(SessionStatus::after(error.as_ref()), status);
         }
@@ -465,8 +429,6 @@ mod tests {
             _ => panic!(),
         };
         assert_eq!((failed(1), failed(3)), (Some(false), Some(true)));
-        assert_eq!(c.transcript(1000), "Agente: hola\n\n[Bash: ls]\nAgente: ya\n\n[Bash: ls]\n");
-        assert_eq!(c.transcript(20), "[Bash: ls]\n");
     }
 
     #[test]

@@ -262,6 +262,15 @@ impl Stream {
     }
 }
 
+pub(crate) fn limited(tool: Backend, error: Failure) -> Failure {
+    let limit = Problem::UsageLimit { tool };
+    if !error.is_limit() && explain(tool, &error.raw()).as_ref() == Some(&limit) {
+        error.under(limit)
+    } else {
+        error
+    }
+}
+
 fn explain(tool: Backend, error: &str) -> Option<Problem> {
     let error = error.to_lowercase();
     let has = |list: &[&str]| list.iter().any(|s| error.contains(s));
@@ -277,7 +286,14 @@ fn explain(tool: Backend, error: &str) -> Option<Problem> {
     ]) {
         Some(Problem::UnknownModel { tool })
     } else if code("429")
-        || has(&["usage limit", "hit your limit", "rate limit", "quota", "resource_exhausted"])
+        || has(&[
+            "usage limit",
+            "hit your limit",
+            "rate limit",
+            "out of credits",
+            "quota",
+            "resource_exhausted",
+        ])
     {
         Some(Problem::UsageLimit { tool })
     } else if code("401")
@@ -328,6 +344,27 @@ fn sum(usage: &Value, keys: &[&str]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_usage_limit_is_told_apart_however_the_agent_says_it() {
+        let tool = Backend::Codex;
+        for raw in [
+            "You've hit your usage limit.",
+            "You've hit your limit · resets 3pm",
+            "Request rejected (429)",
+            "rate limit reached",
+            "Your workspace is out of credits",
+            "You have exhausted your quota on this model.",
+            "RESOURCE_EXHAUSTED",
+        ] {
+            let limited = limited(tool, Failure::other(raw));
+            assert!(limited.is_limit(), "{raw}");
+            assert_eq!(super::limited(tool, limited.clone()), limited);
+        }
+        for raw in ["fetch failed", "puerto 4290 ocupado", "not logged in"] {
+            assert_eq!(limited(tool, Failure::other(raw)), Failure::other(raw));
+        }
+    }
 
     pub fn replay(
         backend: Backend,

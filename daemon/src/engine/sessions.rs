@@ -5,7 +5,7 @@ use stardust_core::{
 };
 use stardust_runtime::{
     git::{Checkout as Folder, OWN, Worktree as Checkout},
-    session::{Input, Message, SessionEvent, SessionRequest},
+    session::{self, Input, Message, SessionEvent, SessionRequest},
 };
 
 use super::{projects::open_repo, worktrees::worktree_target, *};
@@ -17,7 +17,6 @@ use crate::{
 
 const MAX_SESSIONS: usize = 100;
 const MAX_ARCHIVED: usize = 300;
-const MAX_TRANSCRIPT_BYTES: usize = 48 * 1024;
 const FLUSH: Duration = Duration::from_millis(50);
 const MAX_BATCH_TEXT: usize = 128 * 1024;
 
@@ -485,7 +484,7 @@ impl<B: Backend> Engine<B> {
         let known = self.commands.iter().find(|c| c.backend == backend && c.repo == worktree.repo);
         let commands = known.map(|c| c.commands.clone());
         let chat = self.sessions.chats.get_mut(&id).expect("quien llama la ha encontrado");
-        let history = chat.record.conversation.transcript(MAX_TRANSCRIPT_BYTES);
+        let history = session::history(&chat.record.conversation);
         let (input, inputs) = mpsc::channel(8);
         let engine = chat.record.session.engine.clone();
         let _ = input.try_send(Input::Engine(engine.clone()));

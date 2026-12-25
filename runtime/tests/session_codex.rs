@@ -214,7 +214,14 @@ async fn each_message_continues_the_conversation() {
     let said = f.talk(None, "", &["uno", "dos", "cuelga", "limite", "tres"]).await;
     assert_eq!(said[..4], [&started, "van 1", "fin 0", "van 2"]);
     assert_eq!(said[4..7], ["fin 0", "+Bash", "mal: detenido por ti"]);
-    assert_eq!(said[7..], ["mal: You’ve hit your usage limit.", "van 5", "fin 0"]);
+    assert_eq!(
+        said[7..],
+        [
+            "mal: Codex ha llegado a su límite de uso: You’ve hit your usage limit.",
+            "van 5",
+            "fin 0"
+        ]
+    );
     let args = f.read("args");
     let args: Vec<_> = args.lines().collect();
     assert!(args[0].ends_with("--model=un-modelo -") && !args[0].contains("resume"), "{args:?}");
