@@ -40,7 +40,7 @@ fn greeting(ix: usize) -> &'static str {
 }
 
 impl Home {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::PROJECTS | Changes::SESSIONS, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
             if changes.intersects(Changes::VIEW) {
@@ -53,7 +53,7 @@ impl Home {
             }
         })
         .detach();
-        let comets = cx.new(|cx| Comets::new(model.clone(), cx));
+        let comets = cx.new(|cx| Comets::new(model.clone(), window, cx));
         Self { model, comets, greeting: now_ms() as usize, shown: false }
     }
 

@@ -9,7 +9,7 @@ use stardust_texts::t;
 
 use super::{act, phases::*, shell::center_width, watch, widgets::*};
 use crate::{
-    layout::{self, GAP_X, Layout, NODE_H, NODE_W},
+    layout::{GAP_X, Kept, Layout, NODE_H, NODE_W},
     model::{Changes, Model, NodeKey, Tab},
     theme::*,
 };
@@ -18,6 +18,7 @@ const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=1.5;
 
 pub struct Dag {
     model: Entity<Model>,
+    layout: Kept,
     moved: HashMap<NodeKey, Point<Pixels>>,
     drag: Option<(NodeKey, Point<Pixels>)>,
     zoom: Option<f32>,
@@ -37,7 +38,14 @@ fn cable_look(from: &Node, to: &Node) -> (f32, Rgba) {
 impl Dag {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::JOBS | Changes::VIEW | Changes::STATUS | Changes::CLOCK, cx);
-        Self { model, moved: HashMap::new(), drag: None, zoom: None, scroll: ScrollHandle::new() }
+        Self {
+            model,
+            layout: Kept::default(),
+            moved: HashMap::new(),
+            drag: None,
+            zoom: None,
+            scroll: ScrollHandle::new(),
+        }
     }
 
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
@@ -200,7 +208,7 @@ impl Render for Dag {
             return placeholder(t!(graph.choose_job)).into_any_element();
         };
         let selected = model.selected.clone();
-        let layout = layout::layout(wf.nodes.iter().map(|n| &n.spec.id), &wf.spec.edges);
+        let layout = self.layout.of(wf.id, wf.nodes.iter().map(|n| &n.spec.id), &wf.spec.edges);
         let z = self.zoom.unwrap_or_else(|| (center_width(window) / layout.width).clamp(0.85, 1.));
         let positions = self.positions(&wf, &layout);
         let index = |id: &NodeId| wf.nodes.iter().position(|n| n.spec.id == *id);
