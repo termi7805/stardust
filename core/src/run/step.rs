@@ -88,6 +88,12 @@ pub enum Outcome {
     Skipped,
 }
 
+impl Outcome {
+    pub fn after(error: &Failure) -> Self {
+        if error.is_limit() { Self::Limit } else { Self::Failed }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Pending,

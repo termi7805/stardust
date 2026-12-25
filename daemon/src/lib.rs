@@ -5,6 +5,7 @@ mod delivery;
 mod engine;
 mod execute;
 mod prompt;
+mod scribe;
 mod server;
 mod store;
 #[cfg(test)]

@@ -22,6 +22,7 @@ use stardust_core::{
         self, AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo,
         Reply, Request, ServerMessage,
     },
+    run as outline,
 };
 use stardust_runtime::{
     git::{Checkout as Folder, Committed, Worktree},
@@ -44,6 +45,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     backend::{Backend, Target},
     config::Config,
+    engine::Msg,
+    execute::{Finish, Task, Work, execute},
+    prompt,
     server::read_line,
 };
 
@@ -79,6 +83,7 @@ struct Fake {
     busy: RefCell<HashSet<PathBuf>>,
     commands_fail: Cell<u32>,
     commands_error: Cell<bool>,
+    empty_fix: Cell<bool>,
     asks: Cell<u32>,
     flood: Cell<bool>,
     git_hangs: Cell<bool>,
@@ -152,7 +157,13 @@ impl Fake {
             detail: detail.into(),
         };
         events.send(step("s1", "ls\x1b[2J")).await?;
-        events.send(RunEvent::Spent(Spent { tokens: Some(10), cost_usd: Some(0.5) })).await?;
+        if let run::Job::Agent { engine, .. } = &request.job {
+            let model = format!("{}-real", engine.model.as_deref().unwrap_or("uno"));
+            events.send(RunEvent::Model(model)).await?;
+            events.send(RunEvent::Text(format!("Voy con {}", request.name))).await?;
+            let spent = Spent { tokens: Some(10), cost_usd: Some(0.5) };
+            events.send(RunEvent::Spent(spent)).await?;
+        }
         let lines = vec![format!("salida de {}", request.name); 3];
         self.logs.borrow_mut().insert(request.log_path.clone(), lines);
         events.send(RunEvent::LogLines(3)).await?;
@@ -185,6 +196,9 @@ impl Fake {
         {
             self.asks.set(self.asks.get() - 1);
             return Ok(Outcome::Asks(vec!["¿A o B?".into(), "¿Y C?".into()]));
+        }
+        if fixing && self.empty_fix.get() {
+            return Ok(Outcome::Failed { code: 1, tail: String::new() });
         }
         if let run::Job::Command { .. } = request.job {
             if self.commands_error.get() {
@@ -1366,7 +1380,7 @@ fn failing_check_is_fixed_and_repeated() {
         let verify = node(&wf, "verify");
         assert_eq!(
             (verify.attempt, verify.spent.tokens, verify.spent.cost_usd),
-            (1, Some(50), Some(2.5))
+            (1, Some(20), Some(1.))
         );
         assert!(verify.summary.contains("intento 3") && verify.summary.contains("resumen de f2"));
         let rounds: Vec<_> = verify
@@ -1390,6 +1404,155 @@ fn failing_check_is_fixed_and_repeated() {
         assert_eq!(log.len() as u64, verify.log_lines);
         assert_eq!((log.len(), log[4].as_str()), (20, "── Corrección 1 ──"));
         assert_eq!(log[8..10], ["── verify, intento 2 ──", "salida de wf1-verify-1-r2"]);
+    });
+}
+
+async fn reported(fake: Fake, spec: JobSpec, name: &str) -> (outline::Run, Result<Finish>) {
+    let job = Job::new(WF, spec, 0).unwrap();
+    let node = node(&job, name);
+    let work = match &node.spec.kind {
+        NodeKind::Agent { prompt, engine, .. } => Work::Agent {
+            prompt: prompt.clone(),
+            engine: engine.clone(),
+            may_ask: false,
+            read_only: true,
+        },
+        NodeKind::Command { run, fix } => Work::Command {
+            run: run.clone(),
+            fix: fix.clone().map(|fix| (fix, prompt::fix(&job, node, run))),
+        },
+        NodeKind::Gate => Work::Gate,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let task = Task {
+        target: Target { repo: "/r".into(), base: "main".into() },
+        path: dir.path().join("wt"),
+        branch: "b".into(),
+        reuse: false,
+        stale: None,
+        parents: vec!["base".into()],
+        base: "base".into(),
+        name: node.spec.name.clone(),
+        message: "m".into(),
+        work,
+        run_name: format!("wf1-{name}-1"),
+        logs: dir.path().into(),
+        limits: run::Limits { memory_mb: 1, max_tasks: 1, timeout_secs: 1, max_log_bytes: 1 },
+        git_limit: GIT_LIMIT,
+    };
+    let (tx, mut rx) = mpsc::channel(256);
+    let key = (WF, node.spec.id.clone());
+    let done = execute(Rc::new(fake), task, 1, key, tx, CancellationToken::new()).await;
+
+    let id = outline::RunId::Workflow(WF);
+    let mut run =
+        outline::Run::new(id, None, "Demo".into(), outline::Abilities::default(), 0).unwrap();
+    let step: outline::Id = name.try_into().unwrap();
+    let info = outline::StepInfo {
+        id: step.clone(),
+        parent: None,
+        name: node.spec.name.clone(),
+        kind: outline::StepKind::Command,
+        engine: None,
+        worktree: None,
+    };
+    run.apply(outline::Report::Step { step: info }).unwrap();
+    run.apply(outline::Report::Started { step, attempt: 1, at: 1 }).unwrap();
+    while let Some(Msg::Progress { batch, .. }) = rx.recv().await {
+        for report in batch.reports {
+            let applied = run.apply(report.clone()).unwrap();
+            assert!(applied.changed(), "{report:?}");
+            assert!(!run.apply(report).unwrap().changed(), "repetirlo no cambia nada");
+        }
+    }
+    (run, done)
+}
+
+fn talk<'a>(run: &'a outline::Run, step: &str) -> Vec<&'a outline::Content> {
+    let step = run.step(&step.try_into().unwrap()).unwrap();
+    let transcript = step.current().unwrap().transcript().unwrap();
+    transcript.entries.iter().map(|entry| &entry.content).collect()
+}
+
+#[test]
+fn what_an_agent_does_is_told_as_a_run() {
+    local(async {
+        let d = Daemon::new(Fake::default()).await;
+        let mut spec = d.fixing(1);
+        let long = "ñ".repeat(outline::MAX_ENTRY_BYTES);
+        if let NodeKind::Agent { prompt, .. } = &mut spec.workflow.nodes[0].kind {
+            *prompt = long.clone();
+        }
+        let name = spec.workflow.nodes[0].id.to_string();
+        let (run, done) = reported(Fake::default(), spec, &name).await;
+        assert!(done.is_ok());
+        let [asked @ .., outline::Content::Tool(call), outline::Content::Agent { text }] =
+            &talk(&run, &name)[..]
+        else {
+            panic!("{run:?}")
+        };
+        let asked: Vec<_> = asked
+            .iter()
+            .map(|content| match content {
+                outline::Content::Person { text, .. } => &text[..],
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(asked.len() > 1 && asked.concat() == long);
+        assert_eq!((&text[..], &call.tool[..]), ("Voy con wf1-plan-1", "Bash"));
+        assert!(call.started_at.is_some() && call.ended.is_none());
+        let now = run.steps()[0].current().unwrap();
+        assert!(now.model.as_deref().unwrap().ends_with("-real"));
+        assert_eq!((now.tokens, now.cost_usd), (Some(10), Some(0.5)));
+    });
+}
+
+#[test]
+fn each_fix_is_a_step_inside_the_command() {
+    local(async {
+        let d = Daemon::new(Fake::default()).await;
+        let fake = || Fake { commands_fail: Cell::new(2), ..Fake::default() };
+        let (run, done) = reported(fake(), d.fixing(3), "verify").await;
+        assert!(done.is_ok());
+        let steps: Vec<_> = run
+            .steps()
+            .iter()
+            .map(|step| (step.info.id.as_str(), &step.info.name[..], step.status()))
+            .collect();
+        let done = outline::Status::Ended(outline::Outcome::Done);
+        assert_eq!(
+            steps,
+            [
+                ("verify", "verify", outline::Status::Working),
+                ("verify/1/1", "Corrección 1", done),
+                ("verify/1/2", "Corrección 2", done),
+            ]
+        );
+        let fix = &run.steps()[1];
+        assert_eq!(fix.info.parent.as_ref().unwrap().step.as_str(), "verify");
+        assert_eq!(fix.info.kind, outline::StepKind::Agent);
+        assert_eq!(fix.info.engine, Some(Engine::new(Tool::Codex, Some("m"))));
+        assert_eq!((run.tokens(), run.cost_usd()), (Some(20), Some(1.)));
+        assert_eq!(run.steps()[0].tokens(), None, "un comando no gasta");
+        let asked =
+            |content: &&outline::Content| matches!(content, outline::Content::Person { .. });
+        assert_eq!(talk(&run, "verify").iter().filter(|c| asked(c)).count(), 0);
+        assert!(asked(&talk(&run, "verify/1/1")[0]));
+        let rounds: Vec<_> = talk(&run, "verify")
+            .into_iter()
+            .filter_map(|content| match content {
+                outline::Content::Tool(call) if call.tool != "Bash" => call.failed(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rounds, [true, true, false]);
+
+        let fake = Fake { empty_fix: Cell::new(true), ..fake() };
+        let (run, done) = reported(fake, d.fixing(3), "verify").await;
+        assert!(done.is_err());
+        let ended = run.steps()[1].current().unwrap().ended.as_ref().unwrap();
+        assert_eq!(ended.outcome, outline::Outcome::Failed);
+        assert!(ended.error.is_some());
     });
 }
 
