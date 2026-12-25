@@ -22,6 +22,7 @@ mod input;
 mod job;
 mod limits;
 mod log_view;
+mod markdown;
 mod monitor;
 mod notify;
 mod palette;

@@ -119,6 +119,34 @@ impl Sheet {
         self.select(range, Show::Center);
     }
 
+    pub fn is_moving(&self) -> bool {
+        self.show.is_some()
+    }
+
+    fn row_span(&self, row: usize) -> Option<(f64, f64)> {
+        let (page, rows) = self.page.as_ref()?;
+        let start = rows.start_of(row);
+        let next = if row + 1 < rows.len() { rows.start_of(row + 1) } else { page.text.len() };
+        Some((start as f64, (next - start).max(1) as f64))
+    }
+
+    pub fn top_at(&self) -> f64 {
+        let span = self.row_span(self.top.max(0.) as usize);
+        span.map_or(0., |(start, len)| start + self.top.fract() * len)
+    }
+
+    pub fn show_top(&mut self, at: f64, height: f64) {
+        let Some((_, rows)) = &self.page else { return };
+        let row = rows.row_of(at.max(0.) as usize);
+        let Some((start, len)) = self.row_span(row) else { return };
+        let within = ((at - start) / len).clamp(0., 0.999);
+        self.top = (row as f64 + within).min(self.last_top(height));
+    }
+
+    pub fn last_top(&self, height: f64) -> f64 {
+        self.page.as_ref().map_or(0., |(_, rows)| (rows.len() as f64 - height).max(0.))
+    }
+
     pub fn select_all(&mut self) {
         if let Some((page, _)) = &self.page {
             (self.anchor, self.head) = (0, page.text.len());
@@ -574,6 +602,21 @@ mod tests {
 
     fn write(sheet: &mut Sheet, text: &str) {
         sheet.write(sheet.selected(), text).unwrap();
+    }
+
+    #[test]
+    fn the_top_is_found_again_from_its_place_in_the_text() {
+        let mut sheet = sheet("uno\n\ndos ñ\ntres\n");
+        for top in [0., 0.25, 1., 2.5, 4.] {
+            sheet.top = top;
+            let at = sheet.top_at();
+            sheet.top = 0.;
+            sheet.show_top(at, 0.);
+            assert!((sheet.top - top).abs() < 1e-6, "{top}: {}", sheet.top);
+        }
+        sheet.show_top(9999., 2.);
+        assert_eq!(sheet.top, 3.);
+        assert_eq!(Sheet::default().top_at(), 0.);
     }
 
     #[test]

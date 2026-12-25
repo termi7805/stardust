@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
-    StyleRefinement, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, StyleRefinement,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 use stardust_texts::t;
 
@@ -185,7 +185,7 @@ impl Root {
         let mine =
             matches!(model.view, View::Session(_)) && folder(model).as_ref() == Some(&ask.root);
         let beside = self.session.read(cx).room_beside(window).filter(|_| mine && !model.viewing);
-        if !model.viewing && !self.files.focus_handle(cx).contains_focused(window, cx) {
+        if !model.viewing && !self.files.read(cx).is_focused(window, cx) {
             self.came_from = window.focused(cx);
         }
         self.files.update(cx, |files, cx| files.open(ask, beside, window, cx));
@@ -317,7 +317,7 @@ impl Root {
             return;
         }
         let model = self.model.read(cx);
-        let reading = self.files.focus_handle(cx).contains_focused(window, cx);
+        let reading = self.files.read(cx).is_focused(window, cx);
         let idle = self.focus.is_focused(window);
         let beside = model.file_beside().is_some() && (reading || idle);
         if beside && model.notice.is_some() {

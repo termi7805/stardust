@@ -1,0 +1,542 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use gpui::{
+    Action, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
+    KeyBinding, ListAlignment, ListOffset, ListState, Pixels, Task, Window, canvas, div, img, list,
+    prelude::*, px,
+};
+use stardust_texts::t;
+
+use super::{Doc, FileView, Move};
+use crate::{
+    files::Root,
+    page::Page,
+    settings::{Reading, Settings},
+    sheet::{Motion, Sheet},
+    syntax::Lang,
+    text::{clean, live},
+    theme::*,
+    ui::{
+        act,
+        input::{Copy, SelectAll},
+        markdown::{
+            Kind,
+            document::{Document, MAX_BYTES, Place},
+            pictures::{Look, Pictures},
+            within, wrap,
+        },
+        select::{Join, Pieces, Selection, copied, surface},
+        widgets::*,
+    },
+};
+
+const PAUSE: Duration = Duration::from_millis(120);
+const TEXT_W: f32 = 860.;
+const SPLIT_W: f32 = 760.;
+const EDGE: Pixels = px(24.);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = stardust, no_json)]
+pub struct OpenSection {
+    pub path: Option<PathBuf>,
+    pub name: String,
+}
+
+pub fn init(cx: &mut App) {
+    let page = Some("FilePage");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-c", Copy, page),
+        KeyBinding::new("ctrl-a", SelectAll, page),
+    ]);
+    for (key, motion) in [
+        ("up", Motion::Up),
+        ("down", Motion::Down),
+        ("pageup", Motion::PageUp),
+        ("pagedown", Motion::PageDown),
+        ("home", Motion::Top),
+        ("end", Motion::Bottom),
+        ("ctrl-home", Motion::Top),
+        ("ctrl-end", Motion::Bottom),
+    ] {
+        cx.bind_keys([KeyBinding::new(key, Move(motion, false), page)]);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Refused {
+    TooBig,
+    TooMuch,
+}
+
+pub struct Preview {
+    root: Root,
+    path: PathBuf,
+    wanted: Option<Arc<Page>>,
+    stale: bool,
+    document: Option<Arc<Document>>,
+    refused: Option<Refused>,
+    fresh: bool,
+    list: ListState,
+    seen: ListOffset,
+    aim: Option<f64>,
+    selection: Entity<Selection>,
+    pictures: Entity<Pictures>,
+    reading: Option<Task<()>>,
+}
+
+impl Focusable for Preview {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.selection.read(cx).focus().clone()
+    }
+}
+
+impl Preview {
+    fn new(root: Root, path: PathBuf, cx: &mut Context<Self>) -> Self {
+        let list = ListState::new(0, ListAlignment::Top, px(400.));
+        let selection = cx.new(|cx| Selection::new(list.clone(), cx));
+        let pictures = cx.new(Pictures::new);
+        cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
+        Self {
+            root,
+            path,
+            wanted: None,
+            stale: true,
+            document: None,
+            refused: None,
+            fresh: false,
+            list,
+            seen: ListOffset::default(),
+            aim: None,
+            selection,
+            pictures,
+            reading: None,
+        }
+    }
+
+    fn follow(&mut self, page: &Arc<Page>, path: &Path, cx: &mut Context<Self>) {
+        if self.path != path {
+            (self.path, self.wanted) = (path.to_owned(), None);
+            self.reading = None;
+        }
+        if self.wanted.as_ref().is_some_and(|wanted| Arc::ptr_eq(wanted, page)) {
+            return;
+        }
+        self.stale = true;
+        let mut hurry = self.wanted.replace(page.clone()).is_none();
+        if self.reading.is_some() {
+            return;
+        }
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            loop {
+                if !std::mem::take(&mut hurry) {
+                    cx.background_executor().timer(PAUSE).await;
+                }
+                let asked = this.update(cx, |this, _| {
+                    let old = this.document.clone();
+                    Some((this.wanted.clone()?, this.root.clone(), this.path.clone(), old))
+                });
+                let Ok(Some((page, root, path, old))) = asked else { return };
+                let read = cx.background_spawn(async move {
+                    let place = Place::new(&root, &path);
+                    let document = Document::read(&page.text, &place).ok_or_else(|| {
+                        let big = page.text.len() > MAX_BYTES;
+                        if big { Refused::TooBig } else { Refused::TooMuch }
+                    });
+                    let same = document.as_ref().ok().zip(old).map(|(new, old)| new.same(&old));
+                    (page, document, same)
+                });
+                let (page, document, same) = read.await;
+                let more = this.update(cx, |this, cx| {
+                    this.stale = !this.wanted.as_ref().is_some_and(|now| Arc::ptr_eq(now, &page));
+                    this.receive(document, same.unwrap_or_default(), cx);
+                    if !this.stale {
+                        this.reading = None;
+                    }
+                    this.stale
+                });
+                if !more.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn receive(
+        &mut self,
+        document: Result<Document, Refused>,
+        (head, tail): (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let document = match document {
+            Ok(document) => document,
+            Err(refused) => {
+                self.refused = Some(refused);
+                return;
+            }
+        };
+        let old = self.document.as_ref().map_or(0, |old| old.blocks.len());
+        let new = document.blocks.len();
+        if (old, new) != (head, head) {
+            self.selection.update(cx, |selection, cx| selection.clear(cx));
+            self.list.splice(head..old - tail, new - head - tail);
+        }
+        let gone = self.document.replace(Arc::new(document));
+        cx.background_spawn(async move { drop(gone) }).detach();
+        (self.refused, self.fresh) = (None, true);
+        self.pictures.update(cx, |pictures, cx| pictures.check(&self.root, cx));
+    }
+
+    fn span(&self, ix: usize) -> Option<(f64, f64)> {
+        let spots = &self.document.as_ref()?.spots;
+        let start = spots.get(ix)?.from.start as f64;
+        let end = spots.get(ix + 1).map_or(spots[ix].from.end, |next| next.from.start) as f64;
+        Some((start, (end - start).max(1.)))
+    }
+
+    fn at_end(&self) -> bool {
+        let last = self.list.item_count().checked_sub(1);
+        let last = last.and_then(|last| self.list.bounds_for_item(last));
+        let bottom = self.list.viewport_bounds().bottom();
+        last.is_some_and(|last| last.bottom() <= bottom + px(1.))
+    }
+
+    fn reach(&mut self, at: f64) {
+        let Some(document) = &self.document else { return };
+        let ix = document.block_at(at.max(0.) as usize);
+        let Some((start, len)) = self.span(ix) else { return };
+        self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+        if let Some(bounds) = self.list.bounds_for_item(ix) {
+            let share = ((at - start) / len).clamp(0., 1.) as f32;
+            let offset_in_item = bounds.size.height * share;
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item });
+        } else {
+            self.aim = Some(at);
+        }
+    }
+
+    fn settle(&mut self) -> bool {
+        let aim = self.aim.take();
+        if let Some(at) = aim {
+            self.reach(at);
+            self.aim = None;
+        }
+        self.seen = self.list.logical_scroll_top();
+        aim.is_some()
+    }
+
+    fn reached(&self) -> Option<f64> {
+        let ListOffset { item_ix, offset_in_item } = self.list.logical_scroll_top();
+        let (start, len) = self.span(item_ix)?;
+        let height = self.list.bounds_for_item(item_ix).map_or(px(0.), |b| b.size.height);
+        let share = if height > px(0.) { offset_in_item / height } else { 0. };
+        Some(start + f64::from(share.clamp(0., 1.)) * len)
+    }
+
+    fn pace(
+        &mut self,
+        sheet: &mut Sheet,
+        paced: &mut Option<f64>,
+        section: &mut Option<String>,
+        height: Option<f64>,
+    ) {
+        let Some(document) = &self.document else { return };
+        let fresh = std::mem::take(&mut self.fresh);
+        if fresh && height.is_some() {
+            *paced = None;
+        } else if fresh && paced.is_some() {
+            self.seen = self.list.logical_scroll_top();
+        }
+        let asked = section.take().and_then(|name| document.section(&name));
+        if let Some(ix) = asked {
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+            if let Some((at, _)) = self.span(ix) {
+                sheet.show_top(at, height.unwrap_or_default());
+            }
+            *paced = Some(sheet.top);
+            return;
+        }
+        let page_height = self.list.viewport_bounds().size.height.to_f64() / ROW.to_f64();
+        if height.is_none() && sheet.is_moving() && page_height > 0. {
+            sheet.place(page_height);
+        }
+        let height = height.unwrap_or(page_height);
+        if *paced != Some(sheet.top) {
+            if self.stale {
+                return;
+            }
+            let last = sheet.last_top(height);
+            if last > 0. && sheet.top >= last - 0.01 && height > 0. {
+                self.list.scroll_to_end();
+            } else {
+                self.reach(sheet.top_at());
+            }
+        } else if self.list.logical_scroll_top() != self.seen {
+            match self.reached() {
+                Some(_) if self.at_end() => sheet.top = sheet.last_top(height),
+                Some(at) => sheet.show_top(at, height),
+                None => {}
+            }
+        }
+        *paced = Some(sheet.top);
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let range = self.selection.read(cx).range();
+        let Some((range, document)) = range.zip(self.document.as_ref()) else {
+            return cx.propagate();
+        };
+        let pieces = document.blocks.iter().flat_map(|block| block.clone().into_pieces());
+        let text = copied(&range, [(0, pieces.collect())]);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let pieces = self.document.as_ref().map_or(0, |document| document.pieces);
+        self.selection.update(cx, |selection, cx| selection.cover(pieces, cx));
+    }
+
+    fn travel(&mut self, Move(motion, _): &Move, cx: &mut Context<Self>) {
+        let page = self.list.viewport_bounds().size.height - ROW;
+        match motion {
+            Motion::Up => self.list.scroll_by(-ROW * 3.),
+            Motion::Down => self.list.scroll_by(ROW * 3.),
+            Motion::PageUp => self.list.scroll_by(-page),
+            Motion::PageDown => self.list.scroll_by(page),
+            Motion::Top => self.list.scroll_to(ListOffset::default()),
+            Motion::Bottom => self.list.scroll_to_end(),
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
+fn paper(preview: &Entity<Preview>) -> Div {
+    let (copy, all, travel) = (preview.clone(), preview.clone(), preview.clone());
+    div()
+        .size_full()
+        .key_context("FilePage")
+        .on_action(move |_: &Copy, _, cx| copy.update(cx, Preview::copy))
+        .on_action(move |_: &SelectAll, _, cx| all.update(cx, Preview::select_all))
+        .on_action(move |go: &Move, _, cx| travel.update(cx, |this, cx| this.travel(go, cx)))
+        .child(preview.clone())
+}
+
+struct Sheaf {
+    document: Arc<Document>,
+    root: Root,
+    selection: Entity<Selection>,
+    pictures: Entity<Pictures>,
+}
+
+impl Sheaf {
+    fn row(&self, ix: usize, cx: &mut App) -> AnyElement {
+        let Some(block) = self.document.blocks.get(ix) else { return div().into_any_element() };
+        let (spot, shared) = (&self.document.spots[ix], self.document.shared[ix]);
+        let inside = match &block.kind {
+            Kind::Picture(path) => {
+                let look = Pictures::look(&self.pictures, path, &self.root, cx);
+                picture(look, &block.inline.text)
+            }
+            _ => {
+                let mut pieces = Pieces::new(self.selection.clone(), 0).after(spot.piece);
+                let inside = within(block, &mut pieces, Some(&self.root));
+                let code = matches!(block.kind, Kind::Code { .. });
+                inside.when(code, |d| d.bg(veil(0.05)))
+            }
+        };
+        let follows = matches!(block.kind, Kind::Row(_) | Kind::Code { .. });
+        let gap = match (block.join, &block.kind) {
+            _ if ix == 0 => EDGE / 2.,
+            (Join::Break, Kind::Title(1 | 2)) => px(20.),
+            (Join::Break, _) => px(12.),
+            (Join::Line, _) if !follows => px(4.),
+            _ => px(0.),
+        };
+        let (outer, inner) = block.layers.split_at(shared.min(block.layers.len()));
+        let inside = div().pt(gap).child(wrap(inner, inside));
+        let last = ix + 1 == self.document.blocks.len();
+        let inside = div().w_full().max_w(px(TEXT_W)).child(wrap(outer, inside));
+        div()
+            .w_full()
+            .px(EDGE)
+            .when(last, |d| d.pb(EDGE))
+            .flex()
+            .justify_center()
+            .child(inside)
+            .into_any_element()
+    }
+}
+
+fn picture(look: Look, name: &str) -> Div {
+    match look {
+        Look::Ready(picture) => {
+            let image = img(picture.image).size_full().aria_label(name.to_owned());
+            let frame = div().w_full().max_w(px(picture.width));
+            div().flex().child(frame.aspect_ratio(picture.width / picture.height).child(image))
+        }
+        Look::Reading => muted().text_size(SMALL).child(name.to_owned()),
+        Look::Failed => {
+            muted().text_size(SMALL).child(t!(viewer.no_picture, name = clean(name, 200)))
+        }
+    }
+}
+
+impl Render for Preview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = div().size_full().min_h_0();
+        let Some(document) = self.document.clone() else {
+            return page.child(placeholder(t!(viewer.previewing)));
+        };
+        self.pictures.update(cx, |pictures, cx| pictures.sweep(cx));
+        let sheaf = Sheaf {
+            document,
+            root: self.root.clone(),
+            selection: self.selection.clone(),
+            pictures: self.pictures.clone(),
+        };
+        let view = cx.entity();
+        let rows = list(self.list.clone(), move |ix, _, cx: &mut App| sheaf.row(ix, cx));
+        let settled = canvas(
+            move |_, window, cx| {
+                if view.update(cx, |this, _| this.settle()) {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        );
+        let rows = surface(&self.selection, rows.size_full(), cx).size_full();
+        page.font_family(sans())
+            .text_size(TITLE)
+            .line_height(px(22.))
+            .child(rows.child(settled.absolute().size_0()))
+    }
+}
+
+impl FileView {
+    fn reads(&self, doc: &Doc, cx: &App) -> Reading {
+        let refused = || doc.preview.as_ref().is_some_and(|p| p.read(cx).refused.is_some());
+        match self.reading {
+            Reading::Preview | Reading::Both if Lang::is_markdown(&doc.path) && !refused() => {
+                self.reading
+            }
+            _ => Reading::Code,
+        }
+    }
+
+    pub(super) fn is_split(&self, room: f32, cx: &App) -> bool {
+        let both = |doc: &Doc| self.reads(doc, cx) == Reading::Both;
+        room >= SPLIT_W && self.doc().is_some_and(both)
+    }
+
+    pub(super) fn read_as(
+        &mut self,
+        reading: Reading,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.doc().is_some_and(|doc| Lang::is_markdown(&doc.path)) {
+            return;
+        }
+        self.reading = reading;
+        window.focus(&self.focus, cx);
+        cx.notify();
+        let settings = Settings { markdown: reading, ..Settings::load() };
+        if let Err(e) = settings.save() {
+            act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
+        }
+    }
+
+    pub(super) fn open_section(&mut self, ask: &OpenSection, cx: &mut Context<Self>) {
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let here = |path: &PathBuf| doc.root.join(path) == doc.root.join(&doc.path);
+        if ask.path.as_ref().is_none_or(here) {
+            doc.section = Some(ask.name.clone());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn pace(&mut self, cx: &mut Context<Self>) {
+        if self.reading == Reading::Code {
+            return;
+        }
+        let height = (self.reading == Reading::Both).then(|| self.height());
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let Some(page) = doc.sheet.page.as_ref().map(|(page, _)| page.clone()) else { return };
+        if !Lang::is_markdown(&doc.path) {
+            return;
+        }
+        let preview = doc.preview.get_or_insert_with(|| {
+            let preview = cx.new(|cx| Preview::new(doc.root.clone(), doc.path.clone(), cx));
+            cx.observe(&preview, |_, _, cx| cx.notify()).detach();
+            preview
+        });
+        let (sheet, paced, section) = (&mut doc.sheet, &mut doc.paced, &mut doc.section);
+        let seen = preview.read(cx).list.viewport_bounds();
+        if height.is_none() && !seen.is_empty() {
+            self.bounds = seen;
+        }
+        preview.update(cx, |preview, cx| {
+            preview.follow(&page, &doc.path, cx);
+            preview.pace(sheet, paced, section, height);
+        });
+    }
+
+    pub(super) fn lags(&self) -> bool {
+        let moved = |doc: &Doc| doc.paced.is_some_and(|paced| paced != doc.sheet.top);
+        self.reading == Reading::Both && self.doc().is_some_and(moved)
+    }
+
+    pub(super) fn readings(&self, doc: &Doc, cx: &mut Context<Self>) -> Option<Div> {
+        let choice =
+            |id, label: &'static str, reading| {
+                tab(id, label, self.reading == reading).h(px(24.)).px_2().text_size(SMALL).on_click(
+                    cx.listener(move |this, _, window, cx| this.read_as(reading, window, cx)),
+                )
+            };
+        Lang::is_markdown(&doc.path).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .gap_0p5()
+                .child(choice("as-code", t!(viewer.as_code), Reading::Code))
+                .child(choice("as-preview", t!(viewer.as_preview), Reading::Preview))
+                .child(choice("as-both", t!(viewer.as_both), Reading::Both))
+        })
+    }
+
+    pub(super) fn refusal(&self, doc: &Doc, cx: &App) -> Option<Div> {
+        let refused = doc.preview.as_ref()?.read(cx).refused?;
+        let text = match refused {
+            Refused::TooBig => t!(viewer.preview_too_big, max = MAX_BYTES >> 20),
+            Refused::TooMuch => t!(viewer.preview_too_much).into(),
+        };
+        (self.reading != Reading::Code)
+            .then(|| muted().flex_none().mx_4().mb_2().text_size(SMALL).child(text))
+    }
+
+    pub(super) fn pages(&self, doc: &Doc, window: &Window, cx: &mut Context<Self>) -> Div {
+        let whole = div().size_full().min_h_0();
+        let preview = doc.preview.as_ref().map(paper);
+        match (self.reads(doc, cx), preview) {
+            (Reading::Preview, Some(preview)) => whole.child(preview.track_focus(&self.focus)),
+            (Reading::Both, Some(preview)) => {
+                let split = self.is_split(self.width_of(window, cx), cx);
+                let half = || div().flex_1().min_w_0().min_h_0().overflow_hidden();
+                let edge = half().border_color(COLOR_BORDER_SUBTLE);
+                let edge = if split { edge.border_l_1() } else { edge.border_t_1() };
+                whole
+                    .flex()
+                    .when(!split, |d| d.flex_col())
+                    .child(half().child(self.body(cx)))
+                    .child(edge.child(preview))
+            }
+            _ => whole.child(self.body(cx)),
+        }
+    }
+}

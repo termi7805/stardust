@@ -5,7 +5,10 @@ use std::{
 
 use gpui::{App, FontWeight, HighlightStyle, UnderlineStyle, Window, px};
 
-use super::{explorer::OpenFolder, file_view::OpenFile};
+use super::{
+    explorer::OpenFolder,
+    file_view::{OpenFile, OpenSection},
+};
 use crate::{
     files::Root,
     page::{Lines, split_lines},
@@ -25,7 +28,7 @@ pub enum Span<'a> {
 
 pub type Highlights = Vec<(Range<usize>, HighlightStyle)>;
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Inline {
     pub text: String,
     pub styles: Highlights,
@@ -37,10 +40,11 @@ pub struct Inline {
 pub enum Goal {
     Web(String),
     Path { path: PathBuf, folder: bool, lines: Option<Lines> },
+    Section { path: Option<PathBuf>, name: String },
 }
 
 impl Goal {
-    fn new(target: &str, path: Option<&Path>) -> Self {
+    pub fn new(target: &str, path: Option<&Path>) -> Self {
         let Some(path) = path else { return Self::Web(target.into()) };
         let named = path.to_string_lossy();
         let (file, _) = split_lines(&named);
@@ -59,6 +63,12 @@ impl Goal {
             }
             Self::Path { path, lines, .. } => {
                 window.dispatch_action(Box::new(OpenFile { root, path, lines }), cx);
+            }
+            Self::Section { path, name } => {
+                if let Some(path) = path.clone() {
+                    window.dispatch_action(Box::new(OpenFile { root, path, lines: None }), cx);
+                }
+                window.dispatch_action(Box::new(OpenSection { path, name }), cx);
             }
         }
     }
@@ -122,7 +132,8 @@ fn link<'a>(rest: &'a str, root: Option<&Path>) -> Option<(Span<'a>, usize)> {
         None => {
             let whole = quoted.is_some() || !target.contains(char::is_whitespace);
             let named = target.contains(['/', '.']) || target == text.trim_matches('`');
-            Some(resolve(root.filter(|_| whole && named)?, target)?)
+            let root = root.filter(|_| whole && named)?;
+            Some(resolve(root, root, target)?)
         }
     };
     Some((Span::Link { text: spans(text, false, root), target, path }, close + end + 2))
@@ -155,11 +166,11 @@ fn web(target: &str) -> Option<&str> {
     target.strip_prefix("https://").or(target.strip_prefix("http://"))
 }
 
-fn is_web(target: &str) -> bool {
+pub fn is_web(target: &str) -> bool {
     web(target).is_some_and(|w| !w.is_empty() && !w.contains(char::is_whitespace))
 }
 
-fn resolve(root: &Path, target: &str) -> Option<PathBuf> {
+pub fn resolve(root: &Path, from: &Path, target: &str) -> Option<PathBuf> {
     let path = target.split('#').next().filter(|path| !path.is_empty())?;
     if let Some((scheme, rest)) = path.split_once(':')
         && !scheme.contains(['/', '.'])
@@ -168,7 +179,7 @@ fn resolve(root: &Path, target: &str) -> Option<PathBuf> {
         return None;
     }
     let mut full = PathBuf::new();
-    for part in root.join(path).components() {
+    for part in from.join(path).components() {
         match part {
             Component::ParentDir if !full.pop() => return None,
             Component::ParentDir | Component::CurDir => {}
@@ -194,51 +205,88 @@ pub fn paint(spans: &[Span]) -> Inline {
 fn paint_into(spans: &[Span], base: HighlightStyle, out: &mut Inline) {
     for span in spans {
         match span {
-            Span::Text(text) => push(text, base, out),
-            Span::Code(code) => {
-                let style = HighlightStyle {
-                    color: Some(COLOR_ACCENT_CERENKOV.into()),
-                    background_color: Some(COLOR_SURFACE_ELEVATED.into()),
-                    ..base
-                };
-                push(code, style, out);
-            }
-            Span::Bold(inner) => {
-                let bold = HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..base };
-                paint_into(inner, bold, out);
-            }
+            Span::Text(text) => out.push(text, base),
+            Span::Code(code) => out.code(code, base),
+            Span::Bold(inner) => paint_into(inner, bold(base), out),
             Span::Link { text, target, path } => {
-                let (from, goal) = (out.text.len(), Goal::new(target, path.as_deref()));
-                if let Goal::Path { folder, .. } = goal {
-                    out.icons.push((from, if folder { "folder" } else { "file" }));
-                    out.text.extend([SLOT; 2]);
-                }
-                let start = out.text.len();
-                let blue = HighlightStyle {
-                    color: Some(COLOR_ACCENT_CERENKOV.into()),
-                    underline: Some(UnderlineStyle {
-                        thickness: px(1.),
-                        color: Some(fade(COLOR_ACCENT_CERENKOV, 0.5).into()),
-                        wavy: false,
-                    }),
-                    ..base
-                };
-                paint_into(text, blue, out);
-                out.links.push((from..out.text.len(), goal));
-                if hides(&out.text[start..], target) {
-                    let gray = HighlightStyle { color: Some(COLOR_TEXT_MUTED.into()), ..base };
-                    push(&format!(" ({target})"), gray, out);
-                }
+                let goal = Goal::new(target, path.as_deref());
+                let link = out.begin_link(&goal);
+                paint_into(text, blue(base), out);
+                out.end_link(link, goal, target, base);
             }
         }
     }
 }
 
-fn push(text: &str, style: HighlightStyle, out: &mut Inline) {
-    let start = out.text.len();
-    out.text.push_str(text);
-    if style != HighlightStyle::default() {
-        out.styles.push((start..out.text.len(), style));
+pub fn bold(base: HighlightStyle) -> HighlightStyle {
+    HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..base }
+}
+
+pub fn blue(base: HighlightStyle) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(COLOR_ACCENT_CERENKOV.into()),
+        underline: Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(fade(COLOR_ACCENT_CERENKOV, 0.5).into()),
+            wavy: false,
+        }),
+        ..base
+    }
+}
+
+pub fn gray(base: HighlightStyle) -> HighlightStyle {
+    HighlightStyle { color: Some(COLOR_TEXT_MUTED.into()), ..base }
+}
+
+impl Inline {
+    pub fn push(&mut self, text: &str, style: HighlightStyle) {
+        let start = self.text.len();
+        self.text.push_str(text);
+        if text.is_empty() || style == HighlightStyle::default() {
+            return;
+        }
+        match self.styles.last_mut() {
+            Some((range, last)) if range.end == start && *last == style => {
+                range.end = self.text.len();
+            }
+            _ => self.styles.push((start..self.text.len(), style)),
+        }
+    }
+
+    pub fn code(&mut self, code: &str, base: HighlightStyle) {
+        let style = HighlightStyle {
+            color: Some(COLOR_ACCENT_CERENKOV.into()),
+            background_color: Some(COLOR_SURFACE_ELEVATED.into()),
+            ..base
+        };
+        self.push(code, style);
+    }
+
+    pub fn begin_link(&mut self, goal: &Goal) -> Range<usize> {
+        let from = self.text.len();
+        let icon = match goal {
+            Goal::Path { folder: true, .. } => Some("folder"),
+            Goal::Path { .. } | Goal::Section { path: Some(_), .. } => Some("file"),
+            Goal::Web(_) | Goal::Section { .. } => None,
+        };
+        if let Some(icon) = icon {
+            self.icons.push((from, icon));
+            self.text.extend([SLOT; 2]);
+        }
+        from..self.text.len()
+    }
+
+    pub fn end_link(
+        &mut self,
+        begun: Range<usize>,
+        goal: Goal,
+        target: &str,
+        base: HighlightStyle,
+    ) {
+        self.links.push((begun.start..self.text.len(), goal));
+        if hides(&self.text[begun.end..], target) {
+            self.push(&format!(" ({target})"), gray(base));
+        }
     }
 }
 
@@ -252,7 +300,7 @@ mod tests {
 
     fn linked<'a>(text: Vec<Span<'a>>, target: &'a str) -> Span<'a> {
         let file = target.strip_prefix("file://").map(|path| path.split('#').next().unwrap());
-        let inside = || resolve(Path::new("/p"), target);
+        let inside = || resolve(Path::new("/p"), Path::new("/p"), target);
         let path = if is_web(target) { None } else { file.map(PathBuf::from).or_else(inside) };
         Link { text, target, path }
     }
@@ -336,14 +384,14 @@ mod tests {
             ("a.rs:12", "/p/a.rs:12"),
             ("/p/src/a.rs", "/p/src/a.rs"),
         ] {
-            assert_eq!(resolve(Path::new("/p"), target), Some(path.into()));
+            assert_eq!(resolve(Path::new("/p"), Path::new("/p"), target), Some(path.into()));
             let line = format!("[a]({target})");
             assert_eq!(parse(&line, root()), [link("a", target)]);
             assert_eq!(parse(&line, None), [Text(&line)]);
         }
         assert_eq!(parse("[LICENSE](LICENSE)", root()), [link("LICENSE", "LICENSE")]);
         assert_eq!(parse("[a](<src/a b.rs>)", root()), [link("a", "src/a b.rs")]);
-        assert_eq!(resolve(Path::new("/p"), "/p2/a.rs"), None);
+        assert_eq!(resolve(Path::new("/p"), Path::new("/p"), "/p2/a.rs"), None);
     }
 
     #[test]

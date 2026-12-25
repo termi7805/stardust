@@ -49,6 +49,10 @@ impl Lang {
         file.or_else(ending).or_else(|| Self::opening(first))
     }
 
+    pub fn is_markdown(path: &Path) -> bool {
+        Self::of(path, "").is_some_and(|lang| matches!(lang.grammar().shape, Shape::Markdown))
+    }
+
     pub fn labelled(label: &str, first: &str) -> Option<Self> {
         let label = label.trim().trim_start_matches(['{', '.']);
         let word = label.split([' ', ',', '{', '}']).next().unwrap_or_default();

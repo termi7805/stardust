@@ -349,7 +349,16 @@ impl Root {
         Ok(Stamp(files::stamp(&new.metadata()?)))
     }
 
-    pub fn read_now(&self, file: &Path, reach: Reach) -> Result<Text, Trouble> {
+    pub fn bytes(&self, file: &Path, reach: Reach, max: u64) -> Result<Vec<u8>, Trouble> {
+        Ok(self.open_whole(file, reach, max)?.0)
+    }
+
+    fn open_whole(
+        &self,
+        file: &Path,
+        reach: Reach,
+        max: u64,
+    ) -> Result<(Vec<u8>, PathBuf), Trouble> {
         let found = self.open(file, reach)?;
         let meta = found.metadata()?;
         if meta.is_dir() {
@@ -358,14 +367,19 @@ impl Root {
         if !meta.is_file() {
             return Err(Trouble::Special);
         }
-        if meta.len() > MAX_BYTES {
+        if meta.len() > max {
             return Err(Trouble::TooBig);
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
-        found.file()?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
+        found.file()?.take(max + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max {
             return Err(Trouble::TooBig);
         }
+        Ok((bytes, found.real))
+    }
+
+    pub fn read_now(&self, file: &Path, reach: Reach) -> Result<Text, Trouble> {
+        let (bytes, path) = self.open_whole(file, reach, MAX_BYTES)?;
         if bytes[..bytes.len().min(PROBE)].contains(&0) {
             return Err(Trouble::Binary);
         }
@@ -373,7 +387,7 @@ impl Root {
             Ok(content) => (content, false),
             Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
         };
-        Ok(Text { path: found.real, content, lossy })
+        Ok(Text { path, content, lossy })
     }
 }
 

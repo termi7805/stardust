@@ -29,6 +29,25 @@ impl Language {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reading {
+    #[default]
+    Code,
+    Preview,
+    Both,
+}
+
+impl Reading {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Code => Self::Preview,
+            Self::Preview => Self::Both,
+            Self::Both => Self::Code,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -43,6 +62,7 @@ pub struct Settings {
     pub attended: BTreeSet<SessionId>,
     pub folded: BTreeSet<ProjectId>,
     pub changes_hidden: bool,
+    pub markdown: Reading,
     pub side_width: Option<f32>,
     pub usage: HashMap<Backend, UsageRead>,
 }
