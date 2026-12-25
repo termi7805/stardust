@@ -1,10 +1,17 @@
-use std::cell::Cell;
+use std::{
+    cell::{Cell, RefCell},
+    fs::OpenOptions,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use stardust_core::{Attachment, Engine, Failure};
 
-use super::{MAX_ERROR, Place, Provider, SessionEvent, offered};
+use super::{MAX_ERROR, Place, Provider, SessionEvent, offered, with_paths};
 use crate::{
     engines::{self, Launch},
     sandbox::Tools,
@@ -15,6 +22,9 @@ pub const READY: bool = true;
 
 const SETTINGS: &str = r#"--settings={"cleanupPeriodDays":36500}"#;
 const SPENT: &str = "stardust-gastado";
+const MAX_SENT: u64 = 20 << 20;
+const MAX_PDF: u64 = 4 << 20;
+const PDF: &str = "application/pdf";
 
 const HIDDEN: &[&str] = &[
     "/clear",
@@ -48,6 +58,7 @@ pub struct Claude {
     interrupts: u32,
     ask: Cell<bool>,
     spent_usd: Cell<f64>,
+    worktree: RefCell<PathBuf>,
 }
 
 impl Provider for Claude {
@@ -76,14 +87,38 @@ impl Provider for Claude {
         launch.env.push(("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".into()));
         self.ask.set(resume.is_some());
         self.spent_usd.set(0.);
+        self.worktree.replace(place.path.clone());
         Ok(launch)
     }
 
-    fn message(&mut self, text: &str, _files: &[Attachment]) -> String {
-        let message = json!({
-            "type": "user",
-            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
-        });
+    fn takes(&self, _file: &Attachment) -> bool {
+        true
+    }
+
+    fn message(&mut self, text: &str, files: &[Attachment]) -> String {
+        let said = |text: &str| json!({ "type": "text", "text": text });
+        let (mut content, mut others, mut room) = (vec![], vec![], MAX_SENT);
+        for file in files {
+            let Some((kind, bytes)) = read(&file.path, room, &self.worktree.borrow()) else {
+                others.push(file);
+                continue;
+            };
+            room -= bytes.len() as u64;
+            content.push(said(&format!("{}:", file.path.display())));
+            content.push(json!({
+                "type": if kind == PDF { "document" } else { "image" },
+                "source": {
+                    "type": "base64",
+                    "media_type": kind,
+                    "data": BASE64_STANDARD.encode(bytes),
+                },
+            }));
+        }
+        if !others.is_empty() {
+            content.push(said(&with_paths("", others.into_iter())));
+        }
+        content.push(said(text));
+        let message = json!({ "type": "user", "message": { "role": "user", "content": content } });
         if !self.ask.take() {
             return format!("{message}\n");
         }
@@ -134,6 +169,36 @@ impl Provider for Claude {
     fn max_kept_mb(&self) -> u64 {
         64
     }
+}
+
+fn kind(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        [b'B', b'M', _, _, _, _, 0, 0, 0, 0, ..] => Some("image/bmp"),
+        [b'%', b'P', b'D', b'F', b'-', ..] => Some(PDF),
+        _ => None,
+    }
+}
+
+fn read(path: &Path, room: u64, worktree: &Path) -> Option<(&'static str, Vec<u8>)> {
+    let flags = libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW;
+    let mut file = OpenOptions::new().read(true).custom_flags(flags).open(path).ok()?;
+    let moved = path.starts_with(worktree) && path.canonicalize().ok()? != path;
+    if moved || !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = vec![];
+    file.by_ref().take(16).read_to_end(&mut bytes).ok()?;
+    let kind = kind(&bytes)?;
+    let max = if kind == PDF { room.min(MAX_PDF) } else { room };
+    if file.metadata().ok()?.len() > max {
+        return None;
+    }
+    file.take(max).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max).then_some((kind, bytes))
 }
 
 fn usd(value: &Value) -> f64 {
@@ -253,6 +318,70 @@ mod tests {
         let limit = json!({"type": "result", "subtype": "success", "is_error": true, "result": "You've hit your limit", "total_cost_usd": 0.5});
         let error = Some(Failure::other("You've hit your limit"));
         assert_eq!(parse(&limit), [SessionEvent::TurnEnded { cost_usd: 0.5, error }]);
+    }
+
+    #[test]
+    fn images_and_small_pdfs_are_sent_and_the_rest_goes_by_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (tree, outside) = (base.join("proyecto"), base.join("fuera"));
+        for folder in [&tree, &outside] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let file = |path: PathBuf| Attachment { name: "x".into(), path, bytes: 0 };
+        let write = |name: &str, head: &[u8], size: u64| {
+            let path = tree.join(name);
+            std::fs::write(&path, head).unwrap();
+            let whole = OpenOptions::new().write(true).open(&path).unwrap();
+            whole.set_len(size.max(head.len() as u64)).unwrap();
+            file(path)
+        };
+        let png = b"\x89PNG\r\n\x1a\n";
+        let sent = [
+            (write("a.txt", png, 0), "image", "image/png"),
+            (write("b.png", b"\xff\xd8\xff\xe0", 0), "image", "image/jpeg"),
+            (write("c", b"GIF89a", 0), "image", "image/gif"),
+            (write("d", b"RIFF\x01\0\0\0WEBPVP8 ", 0), "image", "image/webp"),
+            (write("f", b"BM\x36\0\0\0\0\0\0\0", 0), "image", "image/bmp"),
+            (write("e", b"%PDF-1.7", MAX_PDF), "document", PDF),
+        ];
+        write("fuera.png", png, 0);
+        std::fs::rename(tree.join("fuera.png"), outside.join("x.png")).unwrap();
+        std::os::unix::fs::symlink(&outside, tree.join("carpeta")).unwrap();
+        std::os::unix::fs::symlink(outside.join("x.png"), tree.join("enlace.png")).unwrap();
+        let pipe = tree.join("tuberia.png");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let named = [
+            write("falsa.bmp", b"BMW es una marca", 0),
+            write("vacia.png", b"", 0),
+            write("larga.pdf", b"%PDF-1.7", MAX_PDF + 1),
+            write("enorme.png", png, MAX_SENT + 1),
+            write("no-cabe.png", png, MAX_SENT - MAX_PDF),
+            file(tree.join("borrada.png")),
+            file(tree.join("carpeta/x.png")),
+            file(tree.join("enlace.png")),
+            file(tree.clone()),
+            file(pipe),
+        ];
+        let files: Vec<_> = sent.iter().map(|(file, ..)| file).chain(&named).cloned().collect();
+        let mut claude = Claude::default();
+        claude.worktree.replace(tree);
+        assert!(files.iter().all(|file| claude.takes(file)));
+        let message: Value = serde_json::from_str(&claude.message("/mio hola", &files)).unwrap();
+        let content = message["message"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), sent.len() * 2 + 2);
+        for (blocks, (file, kind, media)) in content.chunks(2).zip(&sent) {
+            assert_eq!(blocks[0]["text"], format!("{}:", file.path.display()));
+            assert_eq!(
+                (&blocks[1]["type"], &blocks[1]["source"]["media_type"]),
+                (&json!(kind), &json!(media))
+            );
+            let data = blocks[1]["source"]["data"].as_str().unwrap();
+            assert!(BASE64_STANDARD.decode(data).unwrap() == std::fs::read(&file.path).unwrap());
+        }
+        let [paths, text] = &content[sent.len() * 2..] else { panic!() };
+        assert_eq!(paths["text"], with_paths("", named.iter()));
+        assert_eq!(text["text"], "/mio hola");
     }
 
     fn replay(claude: &mut Claude, recording: &str) -> Vec<SessionEvent> {

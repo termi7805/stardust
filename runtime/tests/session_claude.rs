@@ -6,12 +6,12 @@ use std::{
     time::Duration,
 };
 
-use stardust_core::{Backend, Engine};
+use stardust_core::{Attachment, Backend, Engine};
 use stardust_runtime::{
     Program, Tools, accounts,
     git::Repo,
     run::Limits,
-    session::{self, Input, SessionEvent, SessionRequest},
+    session::{self, Input, Message, SessionEvent, SessionRequest},
 };
 use tempfile::TempDir;
 use tokio::{sync::mpsc, time::timeout};
@@ -132,7 +132,7 @@ impl Fixture {
     async fn talk(
         &self,
         request: SessionRequest,
-        messages: &[&str],
+        messages: &[impl Clone + Into<Message>],
     ) -> (Result<(), String>, Vec<SessionEvent>) {
         let (input, inputs) = mpsc::channel(8);
         let (events, mut heard) = mpsc::channel(8);
@@ -144,8 +144,8 @@ impl Fixture {
             loop {
                 if std::mem::take(&mut say) {
                     match messages.next() {
-                        Some(text) => {
-                            let message = Input::Message((*text).into());
+                        Some(message) => {
+                            let message = Input::Message(message.clone().into());
                             input.as_ref().unwrap().send(message).await.unwrap();
                         }
                         None => input = None,
@@ -216,6 +216,31 @@ async fn a_dead_agent_continues_its_conversation() {
     let (result, events) = f.talk(f.resuming(ID), &["cinco", "seis"]).await;
     result.unwrap();
     assert_eq!((texts(&events), costs(&events)), (vec!["5", "6"], vec![1., 2.]));
+}
+
+#[tokio::test]
+async fn images_reach_a_new_a_live_and_a_resumed_conversation() {
+    let f = Fixture::new().await;
+    let message = |name: &str| {
+        let path = f.request.worktree.canonicalize().unwrap().join(name);
+        fs::write(&path, format!("GIF89a{name}")).unwrap();
+        Message { text: name.into(), files: vec![Attachment { name: name.into(), path, bytes: 0 }] }
+    };
+    f.talk(f.request.clone(), &["uno", "dos"].map(message)).await.0.unwrap();
+    f.talk(f.resuming(ID), &["tres"].map(message)).await.0.unwrap();
+    let kept = f.request.state.join(format!(".claude/projects/-w/{ID}.jsonl"));
+    let heard = fs::read_to_string(&kept).unwrap();
+    for (line, data) in heard.lines().zip(["R0lGODlhdW5v", "R0lGODlhZG9z", "R0lGODlhdHJlcw=="]) {
+        assert!(line.contains(&format!(r#""data":"{data}""#)), "{line}");
+    }
+    assert_eq!(heard.lines().count(), 3);
+
+    let (result, events) = f.talk(f.resuming(OTHER), &["cuatro"].map(message)).await;
+    result.unwrap();
+    assert!(events.contains(&SessionEvent::Relayed));
+    let heard = fs::read_to_string(&kept).unwrap();
+    assert!(heard.lines().count() == 1 && heard.contains(r#""data":"R0lGODlhY3VhdHJv""#));
+    assert!(heard.contains("<conversacion>") && heard.contains(r#""media_type":"image/gif""#));
 }
 
 #[tokio::test]
