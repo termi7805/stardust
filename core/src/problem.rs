@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Backend, JobId, NodeId, ProjectId, SessionId, SpecError, StillWorking, TransitionError,
-    WorktreeError, WorktreeId, run::RunId,
+    WorktreeError, WorktreeId,
+    run::{Refused, Rejected, RunId},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +111,18 @@ impl From<WorktreeError> for Problem {
     }
 }
 
+impl From<Refused> for Problem {
+    fn from(why: Refused) -> Self {
+        Self::Refused(why)
+    }
+}
+
+impl From<Rejected> for Problem {
+    fn from(why: Rejected) -> Self {
+        Self::Report(why)
+    }
+}
+
 impl From<StillWorking> for Problem {
     fn from(StillWorking: StillWorking) -> Self {
         Self::StillWorking
@@ -122,6 +135,8 @@ pub enum Problem {
     Spec(SpecError),
     Transition(TransitionError),
     Worktree(WorktreeError),
+    Refused(Refused),
+    Report(Rejected),
     StillWorking,
     CommandEnded { code: Option<i32>, fixes: u32, tail: String },
     ToolEnded { tool: Backend, code: Option<i32>, silent: bool, tail: String },

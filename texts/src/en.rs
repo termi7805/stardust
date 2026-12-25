@@ -1164,6 +1164,34 @@ The agents work with it: if you do not want them to have access to your account,
         of_job(job) = "this worktree belongs to {job}";
     }
 
+    refused {
+        unsupported = "this run does not support that order";
+        disconnected = "the program behind it is not connected";
+        closed = "the run is already closed";
+        not_working = "that step is not running";
+        still_working = "that step has not finished yet";
+        not_waiting = "that step is no longer waiting for that answer";
+        commit_changed = "the content has changed since you saw it";
+    }
+
+    rejected {
+        bad_id = "invalid identifier";
+        bad_text = "empty or invalid text";
+        bad_amount = "invalid amount";
+        bad_commit = "invalid commit";
+        too_long(max) = "too long: at most {max} bytes";
+        too_many(max) = "too many items: at most {max}";
+        unknown_need(need) = "the request {need} does not exist";
+        cycle = "the steps form a cycle";
+        gap(expected) = "something is missing before: expected {expected}";
+        not_started = "that attempt has not started";
+        still_open = "the previous one has not finished yet";
+        ended = "that attempt has already finished";
+        conflict = "it contradicts what was already reported";
+        not_allowed = "this run cannot report that";
+        not_loaded = "its conversation has not been read yet";
+    }
+
     action {
         open_repository = "open the repository";
         check_tools = "check the tools";
