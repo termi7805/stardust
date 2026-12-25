@@ -34,7 +34,7 @@ use crate::{
     files::Root,
     model::{Changes, Inside, Model, Open, Shown, github_url},
     settings::Settings,
-    text::{self, LINE_CHARS, Live, clean, live, told},
+    text::{self, LINE_CHARS, Live, clean, live, sentence, told},
     theme::*,
 };
 
@@ -730,10 +730,7 @@ impl SessionView {
             .justify_end()
             .gap_2()
             .children(why.map(|e| {
-                let text = e.to_string();
-                let mut chars = text.chars();
-                let first = chars.next().into_iter().flat_map(char::to_uppercase);
-                let text = first.chain(chars).chain(['.']).collect::<String>();
+                let text = sentence(&Problem::from(e).into());
                 muted().w_full().text_size(SMALL).child(text)
             }))
             .children(request)
