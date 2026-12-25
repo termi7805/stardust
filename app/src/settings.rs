@@ -30,7 +30,7 @@ impl Language {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub language: Language,
@@ -44,6 +44,7 @@ pub struct Settings {
     pub attended: BTreeSet<SessionId>,
     pub folded: BTreeSet<ProjectId>,
     pub changes_hidden: bool,
+    pub side_width: Option<f32>,
     pub usage: HashMap<Backend, UsageRead>,
 }
 

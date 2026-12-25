@@ -1,12 +1,13 @@
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, FontWeight,
-    ListAlignment, ListOffset, ListState, Stateful, Window, actions, deferred, div, image_cache,
-    list, prelude::*, px, retain_all,
+    AnyElement, App, ClipboardItem, Context, Div, DragMoveEvent, Entity, Focusable, FollowMode,
+    FontWeight, ListAlignment, ListOffset, ListState, Stateful, Task, Window, actions, deferred,
+    div, image_cache, list, prelude::*, px, retain_all,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
@@ -19,6 +20,7 @@ use super::{
     commands::{self, Asked, CommandMenu, Own},
     diff_list::{self, DiffList, Owner},
     engine::{self, EngineEvent, EnginePicker},
+    file_view::FileView,
     inline::{paint, parse},
     input::{Copy, Hint, TextInput},
     select::{Piece, Pieces, Selection, copied, surface},
@@ -38,7 +40,11 @@ use crate::{
 
 actions!(session, [Send]);
 
-const DIFF_W: f32 = 520.;
+const SIDE_W: f32 = 520.;
+const SIDE_MIN: f32 = 340.;
+const TALK_MIN: f32 = 420.;
+const SIDE_GAP: f32 = 12.;
+const SAVE_AFTER: Duration = Duration::from_millis(400);
 pub const TEXT_W: f32 = 760.;
 const ICON_IN: f32 = -7.;
 
@@ -55,6 +61,9 @@ pub struct SessionView {
     menu: bool,
     changes_hidden: bool,
     diff: Entity<DiffList>,
+    files: Entity<FileView>,
+    side: Option<f32>,
+    saving: Task<()>,
     asking: Option<Ask>,
 }
 
@@ -65,8 +74,15 @@ enum Ask {
 }
 
 impl SessionView {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::SESSIONS | Changes::TALK | Changes::STATUS, cx);
+    pub fn new(
+        model: Entity<Model>,
+        files: Entity<FileView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mask = Changes::SESSIONS | Changes::TALK | Changes::STATUS | Changes::VIEW;
+        watch(&model, mask, cx);
+        let settings = Settings::load();
         let input =
             cx.new(|cx| TextInput::new(|| t!(session.placeholder), 10, cx).bare().with_files());
         let tray = cx.new(|cx| Tray::new(model.clone(), &input, cx));
@@ -116,7 +132,10 @@ impl SessionView {
             tray,
             drafts: vec![],
             menu: false,
-            changes_hidden: Settings::load().changes_hidden,
+            changes_hidden: settings.changes_hidden,
+            files,
+            side: settings.side_width,
+            saving: Task::ready(()),
             asking: None,
         }
     }
@@ -131,12 +150,77 @@ impl SessionView {
         if model.viewing || !shown {
             return;
         }
-        self.changes_hidden = !self.changes_hidden;
-        let settings = Settings { changes_hidden: self.changes_hidden, ..Settings::load() };
+        self.changes_hidden = match model.file_beside() {
+            Some(_) => false,
+            None => !self.changes_hidden,
+        };
+        act(&self.model, cx, Model::close_beside);
+        self.remember(cx);
+        cx.notify();
+    }
+
+    fn remember(&self, cx: &mut Context<Self>) {
+        let (changes_hidden, side_width) = (self.changes_hidden, self.side);
+        let settings = Settings { changes_hidden, side_width, ..Settings::load() };
         if let Err(e) = settings.save() {
             act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
         }
+    }
+
+    fn resize(&mut self, width: Option<f32>, window: &Window, cx: &mut Context<Self>) {
+        self.side = width.map(|width| fitted(width, center_width(window)));
+        self.saving = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let _ = this.update(cx, |this, cx| this.remember(cx));
+        });
         cx.notify();
+    }
+
+    fn side_width(&self, window: &Window) -> f32 {
+        let center = center_width(window);
+        let usual = (center * 0.46).min(SIDE_W);
+        self.side.filter(|_| roomy(center)).map_or(usual, |width| fitted(width, center))
+    }
+
+    pub fn room_beside(&self, window: &Window) -> Option<f32> {
+        roomy(center_width(window)).then(|| self.side_width(window))
+    }
+
+    fn file(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.model.read(cx).file_beside()?;
+        let alone = center_width(window) - 2. * SIDE_GAP;
+        let width = self.room_beside(window).unwrap_or(alone);
+        self.files.update(cx, |files, cx| files.fill(width, cx));
+        let fill = gpui::StyleRefinement::default().size_full();
+        Some(side(width).text_size(TEXT).line_height(LINE).child(self.files.clone().cached(fill)))
+    }
+
+    fn handle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id("resize")
+            .absolute()
+            .left(px(-6.))
+            .top_0()
+            .w(px(10.))
+            .h_full()
+            .flex()
+            .justify_center()
+            .group("resize")
+            .occlude()
+            .cursor_col_resize()
+            .aria_label(t!(session.resize))
+            .on_drag(Resizing, |_, _, _, cx| cx.new(|_| gpui::Empty))
+            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
+                if ev.click_count() == 2 {
+                    this.resize(None, window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .w(px(2.))
+                    .h_full()
+                    .group_hover("resize", |s| s.bg(fade(COLOR_ACCENT_CERENKOV, 0.6))),
+            )
     }
 
     fn follow(&self, cx: &mut Context<Self>) {
@@ -336,7 +420,8 @@ impl SessionView {
         });
         let compared = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
         let changes = worktree.filter(|_| compared).map(|worktree| {
-            let (label, count) = match self.changes_hidden {
+            let hidden = self.changes_hidden || model.file_beside().is_some();
+            let (label, count) = match hidden {
                 true => (t!(changes.show), files(worktree.diff)),
                 false => (t!(changes.hide), None),
             };
@@ -624,25 +709,28 @@ impl SessionView {
                 d.child(deliver("merge", merge, look, DeliveryKind::Merge))
             });
         let warnings = diff.borrow().warnings.clone();
-        let width = changes_width(window);
+        let width = self.side_width(window);
+        let root = Root::new(&worktree.path);
+        let open = Some(self.files.read(cx).open_in(&root)).filter(|n| *n > 0).map(|n| {
+            button("to-files", t!(session.open_files, n = n), Look::Soft, true).on_click(
+                cx.listener(|this, _, window, cx| {
+                    act(&this.model, cx, Model::open_beside);
+                    this.files.update(cx, |files, cx| files.focus(window, cx));
+                }),
+            )
+        });
         let shown = diff_list::Shown {
             owner: Owner::Session(session),
             text: diff.clone(),
             truncated: *truncated,
-            root: Some(Root::new(&worktree.path)),
+            root: Some(root),
         };
         self.diff.update(cx, |list, _| list.show(shown, width, window));
         let warn = |text: String| {
             div().px_4().pb_2().text_color(COLOR_SEMANTIC_FAULT).child(text).flex_none()
         };
         Some(
-            card()
-                .w(px(width))
-                .flex_none()
-                .mr_3()
-                .mb_3()
-                .flex()
-                .flex_col()
+            side(width)
                 .text_size(TEXT)
                 .child(
                     div()
@@ -653,7 +741,8 @@ impl SessionView {
                         .items_center()
                         .gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(t!(changes.title)))
-                        .child(muted().child(title)),
+                        .child(muted().flex_1().min_w_0().truncate().child(title))
+                        .children(open),
                 )
                 .children(
                     warnings.into_iter().take(4).map(|(file, w)| warn(format!("{file}: {}", w()))),
@@ -717,8 +806,18 @@ impl SessionView {
     }
 }
 
-fn changes_width(window: &Window) -> f32 {
-    (center_width(window) * 0.46).min(DIFF_W)
+struct Resizing;
+
+fn roomy(center: f32) -> bool {
+    center >= SIDE_MIN + TALK_MIN + SIDE_GAP
+}
+
+fn fitted(width: f32, center: f32) -> f32 {
+    width.min(center - TALK_MIN - SIDE_GAP).max(SIDE_MIN)
+}
+
+fn side(width: f32) -> Div {
+    card().relative().w(px(width)).flex_none().mr(px(SIDE_GAP)).mb_3().flex().flex_col()
 }
 
 fn can_write(model: &Model, session: &Session) -> bool {
@@ -1075,8 +1174,12 @@ impl Render for SessionView {
             }
         });
         let rows = surface(&self.selection, rows.size_full(), cx);
-        let changes = self.changes(id, worktree.as_ref(), diff.as_ref(), window, cx);
-        let taken = changes.as_ref().map_or(0., |_| changes_width(window) + 12.);
+        let file = self.file(window, cx);
+        let alone = file.is_some() && !roomy(center_width(window));
+        let changes = file
+            .or_else(|| self.changes(id, worktree.as_ref(), diff.as_ref(), window, cx))
+            .map(|side| side.when(roomy(center_width(window)), |d| d.child(self.handle(cx))));
+        let taken = changes.as_ref().map_or(0., |_| self.side_width(window) + SIDE_GAP);
         let talk = center_width(window) - taken;
         let conversation = drops(&self.tray, div())
             .key_context("Talk")
@@ -1111,7 +1214,19 @@ impl Render for SessionView {
             .line_height(px(22.))
             .child(self.header(&session, cx))
             .children(self.confirmation(&session, cx))
-            .child(div().flex_1().min_h_0().flex().child(conversation).children(changes))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<Resizing>, window, cx| {
+                        let width = ev.bounds.right() - ev.event.position.x;
+                        this.resize(Some(f32::from(width) - SIDE_GAP), window, cx);
+                    }))
+                    .when(alone, |d| d.pl_3())
+                    .when(!alone, |d| d.child(conversation))
+                    .children(changes),
+            )
     }
 }
 

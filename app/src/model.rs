@@ -1,7 +1,7 @@
 use std::{
     cell::RefCell,
     cmp::Reverse,
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     ops::{BitOr, BitOrAssign, Range},
     path::{Path, PathBuf},
     rc::Rc,
@@ -258,6 +258,7 @@ pub struct Model {
     pub arrived: Vec<(SessionId, Message)>,
     pub view: View,
     pub viewing: bool,
+    beside: HashSet<SessionId>,
     pub active: Option<JobId>,
     pub selected: Option<NodeKey>,
     follow: bool,
@@ -301,6 +302,7 @@ impl Model {
             arrived: vec![],
             view: View::Welcome,
             viewing: false,
+            beside: HashSet::new(),
             active: None,
             selected: None,
             follow: true,
@@ -1059,6 +1061,29 @@ impl Model {
         self.changes |= Changes::VIEW;
     }
 
+    pub fn file_beside(&self) -> Option<SessionId> {
+        match self.view {
+            View::Session(id) if !self.viewing && self.beside.contains(&id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn open_beside(&mut self) {
+        if let View::Session(id) = self.view {
+            self.viewing = false;
+            self.beside.insert(id);
+            self.changes |= Changes::VIEW;
+        }
+    }
+
+    pub fn close_beside(&mut self) {
+        if let View::Session(id) = self.view
+            && self.beside.remove(&id)
+        {
+            self.changes |= Changes::VIEW;
+        }
+    }
+
     pub fn open_session(&mut self, id: SessionId) {
         if self.viewing && self.view == View::Session(id) {
             return self.back();
@@ -1813,6 +1838,25 @@ mod tests {
         let (job, node) = model.selection().unwrap();
         let folder = job.folder_of(&node.spec.id).as_str();
         assert_eq!(model.phase_folder(), Some(PathBuf::from("/d/wf-1").join(folder)));
+    }
+
+    #[test]
+    fn each_session_remembers_its_file_beside() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        model.open_beside();
+        assert_eq!(model.file_beside(), None);
+        model.view = View::Session(SessionId(1));
+        model.open_beside();
+        assert_eq!(model.file_beside(), Some(SessionId(1)));
+        model.view = View::Session(SessionId(2));
+        assert_eq!(model.file_beside(), None);
+        model.view = View::Session(SessionId(1));
+        model.view_files();
+        assert_eq!(model.file_beside(), None);
+        model.back();
+        assert_eq!(model.file_beside(), Some(SessionId(1)));
+        model.close_beside();
+        assert_eq!((model.file_beside(), model.view), (None, View::Session(SessionId(1))));
     }
 
     #[test]

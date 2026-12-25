@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -11,10 +12,11 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollEvent, ShapedLine, SharedString, Task,
     TextAlign, TextRun, Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
 };
+use stardust_core::SessionId;
 use stardust_texts::t;
 
 use super::{
-    Dismiss, act, explorer,
+    Dismiss, ToggleChanges, act, explorer,
     input::{Changed, Copy, SelectAll, TextInput},
     shell::center_width,
     widgets::*,
@@ -149,6 +151,9 @@ pub struct FileView {
     sheets: Vec<Sheet>,
     active: usize,
     next_id: usize,
+    room: f32,
+    compared: bool,
+    last: HashMap<SessionId, usize>,
     width: usize,
     bounds: Bounds<Pixels>,
     bar: Option<Bar>,
@@ -174,6 +179,10 @@ pub fn folder(model: &Model) -> Option<Root> {
         _ => return None,
     };
     Some(Root::new(path))
+}
+
+fn compared(model: &Model) -> bool {
+    model.open_one().is_some_and(|(_, open)| open.diff.is_some())
 }
 
 impl Sheet {
@@ -269,11 +278,24 @@ impl Sheet {
     }
 }
 
+impl Focusable for FileView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl FileView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&model, |this, _, changes, cx| {
+        cx.subscribe(&model, |this, model, changes, cx| {
             if changes.intersects(Changes::VIEW) {
+                this.sit(cx);
                 this.watch(cx);
+                cx.notify();
+            }
+            let compared = compared(model.read(cx));
+            if this.compared != compared {
+                this.compared = compared;
+                cx.notify();
             }
         })
         .detach();
@@ -290,6 +312,9 @@ impl FileView {
             sheets: vec![],
             active: 0,
             next_id: 0,
+            room: 0.,
+            compared: false,
+            last: HashMap::new(),
             width: 0,
             bounds: Bounds::default(),
             bar: None,
@@ -305,7 +330,13 @@ impl FileView {
         }
     }
 
-    pub fn open(&mut self, ask: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(
+        &mut self,
+        ask: &OpenFile,
+        beside: Option<f32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let full = ask.root.join(&ask.path);
         let known = self.sheets.iter().position(|sheet| sheet.root.join(&sheet.path) == full);
         let ix = known.unwrap_or_else(|| {
@@ -335,8 +366,43 @@ impl FileView {
         if let Some(lines) = &ask.lines {
             self.sheets[ix].go(lines);
         }
-        self.width = columns(window);
+        self.room = beside.unwrap_or(self.room);
+        act(&self.model, cx, |m| if beside.is_some() { m.open_beside() } else { m.view_files() });
+        self.width = self.columns(window, cx);
         self.switch(ix, window, cx);
+    }
+
+    pub fn fill(&mut self, room: f32, cx: &mut Context<Self>) {
+        if self.room != room {
+            self.room = room;
+            cx.notify();
+        }
+    }
+
+    pub fn open_in(&self, root: &Root) -> usize {
+        self.sheets.iter().filter(|sheet| sheet.root == *root).count()
+    }
+
+    fn sit(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let Some((id, root)) = model.file_beside().zip(folder(model)) else { return };
+        let last = self.last.get(&id);
+        let known = self.sheets.iter().position(|s| Some(&s.id) == last && s.root == root);
+        match known {
+            Some(ix) if ix != self.active => self.seat(ix, cx),
+            Some(_) => {}
+            None => self.stay_in(&root, cx),
+        }
+    }
+
+    fn seat(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.rest();
+        self.active = ix;
+        (self.dragging, self.pull) = (false, None);
+        self.matches.clear();
+        self.find(false, cx);
+        self.watch(cx);
+        cx.notify();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -346,13 +412,7 @@ impl FileView {
     pub fn stay_in(&mut self, root: &Root, cx: &mut Context<Self>) {
         if self.sheet().is_none_or(|sheet| sheet.root != *root) {
             let known = self.sheets.iter().rposition(|sheet| sheet.root == *root);
-            self.rest();
-            self.active = known.unwrap_or(self.sheets.len());
-            (self.dragging, self.pull) = (false, None);
-            self.matches.clear();
-            self.find(false, cx);
-            self.watch(cx);
-            cx.notify();
+            self.seat(known.unwrap_or(self.sheets.len()), cx);
         }
     }
 
@@ -371,40 +431,63 @@ impl FileView {
     }
 
     fn switch(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.rest();
-        self.active = ix.min(self.sheets.len().saturating_sub(1));
-        (self.dragging, self.pull) = (false, None);
         self.bar = self.bar.filter(|bar| *bar == Bar::Find);
-        act(&self.model, cx, Model::view_files);
-        cx.emit(Shown(self.sheet().map(|sheet| (sheet.root.clone(), sheet.path.clone()))));
+        self.seat(ix.min(self.sheets.len().saturating_sub(1)), cx);
+        let model = self.model.read(cx);
+        if let (View::Session(id), Some(sheet)) = (model.view, self.sheet())
+            && folder(model).as_ref() == Some(&sheet.root)
+        {
+            self.last.insert(id, sheet.id);
+        }
+        cx.emit(self.shown());
         if let Some(sheet) = self.sheet() {
             window.focus(&self.focus, cx);
             if sheet.page.is_none() && sheet.trouble.is_none() && sheet.loading.is_none() {
                 self.load(sheet.id, cx);
             }
         }
-        self.matches.clear();
-        self.find(false, cx);
-        self.watch(cx);
-        cx.notify();
+    }
+
+    fn tabbed(&self, cx: &App) -> Vec<usize> {
+        let model = self.model.read(cx);
+        let only = model.file_beside().and_then(|_| folder(model));
+        let shown = |sheet: &Sheet| only.as_ref().is_none_or(|root| sheet.root == *root);
+        (0..self.sheets.len()).filter(|ix| shown(&self.sheets[*ix])).collect()
+    }
+
+    fn shown(&self) -> Shown {
+        Shown(self.sheet().map(|sheet| (sheet.root.clone(), sheet.path.clone())))
     }
 
     fn turn(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.sheets.len() as isize;
-        if len > 0 {
-            self.switch((self.active as isize + by).rem_euclid(len) as usize, window, cx);
+        let tabs = self.tabbed(cx);
+        let at = tabs.iter().position(|ix| *ix == self.active).unwrap_or(tabs.len());
+        if !tabs.is_empty() {
+            let to = (at as isize + by).rem_euclid(tabs.len() as isize);
+            self.switch(tabs[to as usize], window, cx);
         }
     }
 
     fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.sheets.len() {
             let none = self.is_empty();
-            self.sheets.remove(ix);
+            let gone = self.sheets.remove(ix);
+            if self.open_in(&gone.root) == 0 && folder(self.model.read(cx)) == Some(gone.root) {
+                let beside = self.model.read(cx).file_beside().is_some();
+                act(&self.model, cx, Model::close_beside);
+                if beside {
+                    self.active = self.sheets.len();
+                    return cx.notify();
+                }
+            }
             if none {
                 self.active = self.sheets.len();
                 return cx.notify();
             }
-            self.switch(self.active - (ix < self.active) as usize, window, cx);
+            let next = self.active - (ix < self.active) as usize;
+            let tabs = self.tabbed(cx);
+            let near = tabs.iter().rfind(|ix| **ix <= next).or(tabs.first());
+            self.switch(near.copied().unwrap_or(next), window, cx);
         }
     }
 
@@ -471,7 +554,8 @@ impl FileView {
 
     fn watch(&mut self, cx: &mut Context<Self>) {
         self.watching = None;
-        let viewing = self.model.read(cx).viewing;
+        let model = self.model.read(cx);
+        let viewing = model.viewing || model.file_beside().is_some();
         if !viewing {
             self.rest();
         }
@@ -488,7 +572,7 @@ impl FileView {
     }
 
     fn fit(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.width = columns(window);
+        self.width = self.columns(window, cx);
         let width = self.width;
         let Some(sheet) = self.sheets.get_mut(self.active) else { return };
         let Some((page, rows)) = &sheet.page else { return };
@@ -847,9 +931,21 @@ impl FileView {
             .child(paper.size_full())
     }
 
+    fn columns(&self, window: &Window, cx: &App) -> usize {
+        let room = match self.model.read(cx).file_beside() {
+            Some(_) => self.room,
+            None => center_width(window) - explorer::WIDTH,
+        };
+        let room = (room - 2. * f32::from(PAD)).max(0.);
+        ((room / f32::from(char_width(window))) as usize).saturating_sub(GAP)
+    }
+
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
+        let model = self.model.read(cx);
+        let beside = model.file_beside().is_some();
         let last = |sheet: &Sheet| sheet.path.file_name().map(|name| name.to_owned());
-        let tabs = self.sheets.iter().enumerate().map(|(ix, sheet)| {
+        let shown = self.tabbed(cx).into_iter().map(|ix| (ix, &self.sheets[ix]));
+        let tabs = shown.map(|(ix, sheet)| {
             let twin = self.sheets.iter().any(|s| s.id != sheet.id && last(s) == last(sheet));
             let folder = sheet.path.parent().and_then(Path::file_name).filter(|_| twin);
             let name = last(sheet).unwrap_or_else(|| sheet.path.clone().into());
@@ -873,6 +969,15 @@ impl FileView {
             .flex()
             .items_center()
             .gap_2()
+            .when(beside && self.compared, |d| {
+                d.child(
+                    button("to-changes", t!(changes.title), Look::Soft, true).flex_none().on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(ToggleChanges), cx);
+                        },
+                    ),
+                )
+            })
             .child(
                 div()
                     .id("tabs")
@@ -888,6 +993,18 @@ impl FileView {
                     cx.listener(|this, _, window, cx| this.show_bar(Bar::Find, window, cx)),
                 ),
             )
+            .when(beside, |d| {
+                let whole = icon_button("whole", "maximize", t!(viewer.whole), Look::Ghost, true)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        act(&this.model, cx, Model::view_files);
+                        window.focus(&this.focus, cx);
+                        cx.emit(this.shown());
+                    }));
+                let close = dismiss("close-beside").on_click(cx.listener(|this, _, _, cx| {
+                    act(&this.model, cx, Model::close_beside);
+                }));
+                d.child(whole).child(close)
+            })
     }
 
     fn place(&self, sheet: &Sheet, cx: &mut Context<Self>) -> Div {
@@ -1019,7 +1136,9 @@ impl Render for FileView {
                 Some(_) => this.hide_bar(window, cx),
                 None => cx.propagate(),
             }));
-        let view = view.when(!self.sheets.is_empty(), |view| view.child(self.tabs(cx)));
+        let beside = self.model.read(cx).file_beside().is_some();
+        let some = beside || !self.sheets.is_empty();
+        let view = view.when(some, |view| view.child(self.tabs(cx)));
         let Some(sheet) = self.sheet() else {
             let choose = placeholder(t!(viewer.choose));
             return view.child(div().flex_1().min_h_0().child(choose));
@@ -1031,11 +1150,6 @@ impl Render for FileView {
 fn char_width(window: &Window) -> Pixels {
     let font = window.text_system().resolve_font(&font(mono()));
     window.text_system().ch_advance(font, TEXT).unwrap_or(px(8.))
-}
-
-fn columns(window: &Window) -> usize {
-    let room = center_width(window) - explorer::WIDTH - 2. * f32::from(PAD);
-    ((room / f32::from(char_width(window))) as usize).saturating_sub(GAP)
 }
 
 fn gutter(page: &Page, window: &Window) -> Pixels {
