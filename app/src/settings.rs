@@ -43,6 +43,7 @@ pub struct Settings {
     pub notifications_off: bool,
     pub attended: BTreeSet<SessionId>,
     pub folded: BTreeSet<ProjectId>,
+    pub changes_hidden: bool,
     pub usage: HashMap<Backend, UsageRead>,
 }
 

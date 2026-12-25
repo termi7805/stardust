@@ -25,7 +25,8 @@ use super::{
 use crate::{
     diff::{DiffText, LineKind},
     model::{Changes, Model, Shown, github_url},
-    text::{self, LINE_CHARS, Live, clean, told},
+    settings::Settings,
+    text::{self, LINE_CHARS, Live, clean, live, told},
     theme::*,
 };
 
@@ -45,6 +46,7 @@ pub struct SessionView {
     shown: Option<(SessionId, u64, usize)>,
     drafts: Vec<(SessionId, String)>,
     menu: bool,
+    changes_hidden: bool,
     asking: Option<Ask>,
 }
 
@@ -101,8 +103,23 @@ impl SessionView {
             shown: None,
             drafts: vec![],
             menu: false,
+            changes_hidden: Settings::load().changes_hidden,
             asking: None,
         }
+    }
+
+    pub fn toggle_changes(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let shown = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
+        if model.viewing || !shown {
+            return;
+        }
+        self.changes_hidden = !self.changes_hidden;
+        let settings = Settings { changes_hidden: self.changes_hidden, ..Settings::load() };
+        if let Err(e) = settings.save() {
+            act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
+        }
+        cx.notify();
     }
 
     fn follow(&self, cx: &mut Context<Self>) {
@@ -279,6 +296,19 @@ impl SessionView {
                 ))
                 .children(shared.map(text))
         });
+        let compared = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
+        let changes = worktree.filter(|_| compared).map(|worktree| {
+            let (label, count) = match self.changes_hidden {
+                true => (t!(changes.show), files(worktree.diff)),
+                false => (t!(changes.hide), None),
+            };
+            button("changes", "", Look::Ghost, true)
+                .aria_label(label)
+                .px_2()
+                .child(glyph("panel", 16., COLOR_TEXT_MUTED))
+                .children(count)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)))
+        });
         let more = icon_button("more", "more", t!(session.more), Look::Ghost, true)
             .when(self.menu, |b| b.bg(veil(0.11)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -315,6 +345,7 @@ impl SessionView {
                     .children(git),
             )
             .child(badge(label, color).text_size(SMALL))
+            .children(changes)
             .child(div().relative().flex_none().child(more).children(menu))
     }
 
@@ -488,6 +519,9 @@ impl SessionView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        if self.changes_hidden {
+            return None;
+        }
         let ((commit, diff, truncated), worktree) = (shown?, worktree?);
         let title = files(worktree.diff).unwrap_or_default();
         let blocked = worktree.clone().deliver(commit).err();

@@ -390,6 +390,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         home = "Ir a Home";
         work = "Ir a Pendientes";
         events = "Mostrar u ocultar los eventos";
+        changes = "Mostrar u ocultar los cambios";
         graph = "Ver el grafo del job";
         files = "Volver a los ficheros abiertos";
         open_file(path) = "Abrir el fichero {path}";
@@ -535,6 +536,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
 
     changes {
         title = "Cambios";
+        hide = "Ocultar los cambios";
+        show = "Ver los cambios";
         too_many = "Son demasiados para verlos enteros: aquí no se pueden entregar.";
         choose_phase = "Elige una fase para ver sus cambios.";
         delivered = "Todo lo que se entregó";
