@@ -254,6 +254,8 @@ pub struct Model {
     unsure: Vec<Unsure>,
     pub arrived: Vec<(SessionId, String)>,
     pub view: View,
+    pub viewing: bool,
+    pub files: usize,
     pub active: Option<JobId>,
     pub selected: Option<NodeKey>,
     follow: bool,
@@ -296,6 +298,8 @@ impl Model {
             unsure: vec![],
             arrived: vec![],
             view: View::Welcome,
+            viewing: false,
+            files: 0,
             active: None,
             selected: None,
             follow: true,
@@ -1024,11 +1028,24 @@ impl Model {
         self.diff = None;
         self.confirming = None;
         self.open = None;
+        self.viewing = false;
         self.view = view;
         self.changes |= Changes::VIEW | Changes::DIFF;
     }
 
+    pub fn on(&self, view: View) -> bool {
+        !self.viewing && self.view == view
+    }
+
+    pub fn view_files(&mut self, files: usize) {
+        (self.files, self.viewing) = (files, files > 0);
+        self.changes |= Changes::VIEW;
+    }
+
     pub fn open_session(&mut self, id: SessionId) {
+        if self.viewing && self.view == View::Session(id) {
+            return self.back();
+        }
         self.show(View::Session(id));
         self.open = Some(Open { id, conversation: None, diff: None, reading: None });
         self.changes |= Changes::TALK;
@@ -1047,7 +1064,11 @@ impl Model {
     fn reopen(&mut self) {
         if let View::Session(id) = self.view {
             match self.session(id) {
-                Some(_) => self.open_session(id),
+                Some(_) => {
+                    let viewing = std::mem::take(&mut self.viewing);
+                    self.open_session(id);
+                    self.viewing = viewing;
+                }
                 None => self.show(View::NewSession),
             }
         }
@@ -1284,6 +1305,11 @@ impl Model {
     }
 
     pub fn back(&mut self) {
+        if self.viewing {
+            self.viewing = false;
+            self.changes |= Changes::VIEW;
+            return;
+        }
         match self.view {
             View::Welcome
             | View::Home
@@ -1318,6 +1344,7 @@ impl Model {
 
     pub fn open_diff(&mut self) {
         self.open = None;
+        self.viewing = false;
         self.view = View::Job(Tab::Changes);
         self.changes |= Changes::VIEW | Changes::DIFF;
         let Some((key, commit)) = self
@@ -2090,6 +2117,30 @@ mod tests {
 
         send(&mut model, ServerMessage::SessionDeleted { session: SessionId(3) });
         assert_eq!(model.view, View::NewSession);
+    }
+
+    #[test]
+    fn looking_at_files_keeps_the_talk_as_it_was() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        model.receive(Incoming::Message(ServerMessage::Session { session: session() }));
+        model.open_session(SessionId(3));
+        let id = sent(&rx).last().unwrap().id;
+        let conversation = Conversation::default();
+        reply(&mut model, id, Ok(Reply::Conversation { conversation }));
+        let talking = |model: &Model| model.open.as_ref().is_some_and(|o| o.conversation.is_some());
+
+        for back in [Model::back, |m: &mut Model| m.open_session(SessionId(3))] {
+            model.view_files(1);
+            assert!(!model.on(View::Session(SessionId(3))) && talking(&model));
+            back(&mut model);
+            assert!(model.on(View::Session(SessionId(3))) && talking(&model));
+        }
+        assert!(sent(&rx).is_empty(), "no se vuelve a pedir");
+        model.view_files(1);
+        model.show(View::Home);
+        assert!(model.on(View::Home));
+        model.view_files(0);
+        assert!(model.on(View::Home), "sin ficheros no hay nada que ver");
     }
 
     #[test]

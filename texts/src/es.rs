@@ -275,6 +275,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         finished = "Terminados";
         home = "Home";
         work = "Pendientes";
+        files = "Ficheros";
         sessions = "Sesiones";
         search = "Buscar";
         search_label = "Buscar un proyecto, una sesión o una acción";
@@ -297,6 +298,23 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         not_a_folder = "No es una carpeta.";
         is_a_folder = "Es una carpeta.";
         unreadable(reason) = "No se ha podido leer: {reason}";
+    }
+
+    viewer {
+        back = "Volver";
+        reading = "Abriendo…";
+        anyway = "Abrir de todas formas";
+        stale(why) = "Se muestra la última versión leída. {why}";
+        lossy = "No es UTF-8: hay caracteres que no se pueden mostrar";
+        place(line, lines) = "Línea {line} de {lines}";
+        find = "Buscar en el fichero (Ctrl F)";
+        find_hint = "Buscar en el fichero…";
+        line_hint = "Ir a una línea o a un rango, como 120 o 120-140…";
+        previous = "Coincidencia anterior";
+        next = "Coincidencia siguiente";
+        none = "Sin resultados";
+        match_of(ix, n) = "{ix} de {n}";
+        matches(n) = match n { 1 => "{n} resultado", _ => "{n} resultados" };
     }
 
     home {
@@ -373,6 +391,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         work = "Ir a Pendientes";
         events = "Mostrar u ocultar los eventos";
         graph = "Ver el grafo del job";
+        files = "Volver a los ficheros abiertos";
+        open_file(path) = "Abrir el fichero {path}";
+        file_help = "Escribe una ruta para abrir un fichero de aquí, como src/main.rs o src/main.rs:12";
         project = "Proyecto";
         session = "Sesión";
         job = "Job";

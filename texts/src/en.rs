@@ -275,6 +275,7 @@ The agents work with it: if you do not want them to have access to your account,
         finished = "Finished";
         home = "Home";
         work = "Pending";
+        files = "Files";
         sessions = "Sessions";
         search = "Search";
         search_label = "Search for a project, a session or an action";
@@ -297,6 +298,23 @@ The agents work with it: if you do not want them to have access to your account,
         not_a_folder = "It is not a folder.";
         is_a_folder = "It is a folder.";
         unreadable(reason) = "It could not be read: {reason}";
+    }
+
+    viewer {
+        back = "Back";
+        reading = "Opening…";
+        anyway = "Open anyway";
+        stale(why) = "This is the last version read. {why}";
+        lossy = "Not UTF-8: some characters cannot be shown";
+        place(line, lines) = "Line {line} of {lines}";
+        find = "Search in the file (Ctrl F)";
+        find_hint = "Search in the file…";
+        line_hint = "Go to a line or a range, like 120 or 120-140…";
+        previous = "Previous match";
+        next = "Next match";
+        none = "No results";
+        match_of(ix, n) = "{ix} of {n}";
+        matches(n) = match n { 1 => "{n} result", _ => "{n} results" };
     }
 
     home {
@@ -373,6 +391,9 @@ The agents work with it: if you do not want them to have access to your account,
         work = "Go to Pending";
         events = "Show or hide events";
         graph = "View the job graph";
+        files = "Back to the open files";
+        open_file(path) = "Open the file {path}";
+        file_help = "Type a path to open a file from here, like src/main.rs or src/main.rs:12";
         project = "Project";
         session = "Session";
         job = "Job";

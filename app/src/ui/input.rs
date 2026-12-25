@@ -190,7 +190,7 @@ impl TextInput {
         self.move_to(end, cx);
     }
 
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.selection = 0..self.content.len();
         self.reversed = false;
         cx.notify();
