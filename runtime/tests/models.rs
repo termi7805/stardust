@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use stardust_core::Backend;

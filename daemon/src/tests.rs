@@ -27,7 +27,10 @@ use stardust_runtime::{
     run::{self, Outcome, RunEvent, RunRequest},
     session::{Input, SessionEvent, SessionRequest},
 };
-use stardust_system::link::waiting::{self as link, ReadHalf, WriteHalf};
+use stardust_system::{
+    link::waiting::{self as link, ReadHalf, WriteHalf},
+    meter::Memory,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
     sync::{Notify, mpsc},
@@ -37,7 +40,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    backend::{Backend, Memory, Target},
+    backend::{Backend, Target},
     config::Config,
     server::read_line,
 };
@@ -104,6 +107,7 @@ struct Fake {
     pull_state: Cell<Option<DeliveryState>>,
     commit_fails: Cell<bool>,
     unchanged: Cell<bool>,
+    exposed: Cell<bool>,
 }
 
 impl Fake {
@@ -457,6 +461,10 @@ impl Backend for Fake {
         }
         fs::create_dir_all(dest)?;
         Ok(())
+    }
+
+    fn isolates(&self) -> bool {
+        !self.exposed.get()
     }
 
     fn memory(&self) -> Memory {
@@ -1134,6 +1142,28 @@ fn unsafe_runtime_dir_is_refused() {
         fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(dir.path(), run.join("stardust")).unwrap();
         assert!(start(dir.path(), &Rc::default()).1.await.unwrap().is_err(), "enlace simbólico");
+    });
+}
+
+#[test]
+fn nothing_starts_where_agents_cannot_be_isolated() {
+    local(async {
+        let d = Daemon::new(Fake { exposed: Cell::new(true), ..Fake::default() }).await;
+        let mut c = d.client().await;
+        let place = Place::Folder { repo: d.dir.path().join("repo") };
+        let open = Command::OpenSession {
+            place,
+            base: None,
+            new_worktree: true,
+            engine: Engine::default(),
+            text: "hola".into(),
+            files: vec![],
+        };
+        for command in [Command::Create { spec: d.spec() }, open] {
+            let refused = c.call(command).await.unwrap_err();
+            assert!(refused.contains("aislar"), "{refused}");
+        }
+        assert!(d.fake.runs().is_empty() && d.fake.worktrees.borrow().is_empty());
     });
 }
 

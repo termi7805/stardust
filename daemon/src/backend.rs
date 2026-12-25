@@ -21,6 +21,7 @@ use stardust_runtime::{
     session::{self, Input, SessionEvent, SessionRequest},
     usage,
 };
+use stardust_system::meter::Memory;
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -28,12 +29,6 @@ use tokio_util::sync::CancellationToken;
 pub struct Target {
     pub repo: PathBuf,
     pub base: String,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Memory {
-    pub available_mb: u64,
-    pub total_mb: u64,
 }
 
 pub trait Backend: 'static {
@@ -104,6 +99,9 @@ pub trait Backend: 'static {
         cancel: &CancellationToken,
     ) -> Result<()>;
     fn memory(&self) -> Memory;
+    fn isolates(&self) -> bool {
+        stardust_runtime::ISOLATES
+    }
 }
 
 #[derive(Default)]
@@ -306,25 +304,8 @@ impl Backend for RealBackend {
     }
 
     fn memory(&self) -> Memory {
-        parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default())
+        stardust_system::meter::memory()
     }
-}
-
-fn parse_meminfo(text: &str) -> Memory {
-    let mb = |key: &str| {
-        text.lines()
-            .find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok())
-            .unwrap_or(0)
-            / 1024
-    };
-    Memory { available_mb: mb("MemAvailable:"), total_mb: mb("MemTotal:") }
-}
-
-#[test]
-fn meminfo_is_parsed() {
-    let m = parse_meminfo("MemTotal:  8020000 kB\nMemFree: 1 kB\nMemAvailable:  4096 kB\n");
-    assert_eq!((m.total_mb, m.available_mb), (7832, 4));
-    assert_eq!(parse_meminfo("").available_mb, 0);
 }
 
 #[test]

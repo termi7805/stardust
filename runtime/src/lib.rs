@@ -15,4 +15,4 @@ pub mod session;
 mod text;
 pub mod usage;
 
-pub use sandbox::{Program, Tools, cleanup_stale};
+pub use sandbox::{ISOLATES, Program, Tools, cleanup_stale};

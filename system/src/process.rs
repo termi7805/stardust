@@ -2,4 +2,9 @@
 #[cfg_attr(windows, path = "process/windows.rs")]
 mod kind;
 
-pub use kind::{LINKS, detach, inherits, is_program, link};
+pub use kind::{
+    Group, LINKS, adopt_orphans, close_inherited, detach, inherits, is_program, link, own_group,
+    unblock,
+};
+#[cfg(feature = "tokio")]
+pub use kind::{Pipe, pipe, told_to_stop};

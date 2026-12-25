@@ -19,6 +19,14 @@ pub fn open(path: &Path) -> io::Result<Found> {
     Ok(Found { real: real(path)? })
 }
 
+pub fn inside(root: &Path, path: &Path) -> io::Result<Found> {
+    let found = open(&root.join(path))?;
+    match found.real.starts_with(real(root)?) {
+        true => Ok(found),
+        false => Err(io::ErrorKind::PermissionDenied.into()),
+    }
+}
+
 impl Found {
     pub fn metadata(&self) -> io::Result<Metadata> {
         fs::metadata(&self.real)

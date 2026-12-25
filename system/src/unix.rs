@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use nix::unistd::geteuid;
+use nix::{fcntl::OFlag, unistd::geteuid};
 use stardust_core::{Failure, Problem};
 
 use crate::{failed, link::Refusal, os::peer};
@@ -16,7 +16,7 @@ pub type Stream = UnixStream;
 
 pub fn private_dir(path: &Path) -> Result<(), Failure> {
     let cannot = |e| failed(e, Problem::CannotCreate { path: path.into() });
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path).map_err(cannot)?;
+    private_folder(path).map_err(cannot)?;
     let meta = fs::symlink_metadata(path).map_err(cannot)?;
     if !meta.is_dir() {
         return Err(Problem::NotADirectory { path: path.into() }.into());
@@ -123,4 +123,30 @@ pub fn private_file(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
 pub fn stamp(meta: &fs::Metadata) -> [i64; 7] {
     let (id, len) = ([meta.dev() as i64, meta.ino() as i64], meta.len() as i64);
     [id[0], id[1], len, meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()]
+}
+
+pub fn private_folder(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+pub fn new_private_folder(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+pub fn is_private(meta: &fs::Metadata) -> bool {
+    meta.is_dir() && meta.mode() & 0o077 == 0
+}
+
+pub fn read_only(file: &fs::File) -> io::Result<()> {
+    file.set_permissions(fs::Permissions::from_mode(0o400))
+}
+
+pub fn peek(path: &Path, links: bool) -> io::Result<fs::File> {
+    let mut flags = OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
+    flags.set(OFlag::O_NOFOLLOW, !links);
+    fs::OpenOptions::new().read(true).custom_flags(flags.bits()).open(path)
+}
+
+pub fn place(meta: &fs::Metadata) -> [u64; 2] {
+    [meta.dev(), meta.ino()]
 }

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rustix::fs::OFlags;
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 
 pub struct Found {
     held: File,
@@ -18,6 +18,17 @@ pub fn real(path: &Path) -> io::Result<PathBuf> {
 
 pub fn open(path: &Path) -> io::Result<Found> {
     let held = OpenOptions::new().read(true).custom_flags(OFlags::PATH.bits() as i32).open(path)?;
+    found(held)
+}
+
+pub fn inside(root: &Path, path: &Path) -> io::Result<Found> {
+    let flags = OFlags::PATH | OFlags::CLOEXEC;
+    let root = openat2(CWD, root, flags, Mode::empty(), ResolveFlags::empty())?;
+    let inside = ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS;
+    found(File::from(openat2(root, path, flags, Mode::empty(), inside)?))
+}
+
+fn found(held: File) -> io::Result<Found> {
     let real = fs::read_link(handle(&held))?;
     Ok(Found { held, real })
 }

@@ -1,15 +1,15 @@
 use std::{
     cell::RefCell,
     collections::{HashSet, VecDeque},
-    fs::{File, OpenOptions},
+    fs::File,
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
 use anyhow::Result;
 use serde_json::Value;
 use stardust_core::{Attachment, Engine, Failure};
+use stardust_system::files::peek;
 use stardust_texts::t;
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, offered, with_paths};
@@ -188,8 +188,7 @@ impl Codex {
 }
 
 fn open(path: &Path, max: u64) -> Option<File> {
-    let flags = libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW;
-    let file = OpenOptions::new().read(true).custom_flags(flags).open(path).ok()?;
+    let file = peek(path, false).ok()?;
     file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= max).then_some(file)
 }
 
@@ -359,7 +358,7 @@ mod tests {
             assert!(!takes(name, content), "{name}");
         }
         takes("grande.png", png);
-        let large = OpenOptions::new().write(true).open(file("grande.png").path).unwrap();
+        let large = std::fs::OpenOptions::new().write(true).open(file("grande.png").path).unwrap();
         large.set_len(MAX_IMAGE + 1).unwrap();
         std::os::unix::fs::symlink(file("sin").path, file("enlace.png").path).unwrap();
         let queue = file("cola.png").path;

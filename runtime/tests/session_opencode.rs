@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
 
 use stardust_core::{Attachment, Backend, Engine, Failure, Problem};

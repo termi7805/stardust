@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use stardust_core::Problem;
-use stardust_runtime::{problem::Because, run::Limits};
+use stardust_runtime::run::Limits;
 use stardust_system::{check_base, private_dir};
 
 #[derive(Clone, Debug)]
@@ -57,18 +57,6 @@ fn set<T: FromStr + PartialEq + Default>(target: &mut T, name: &str) -> Result<(
     match value.to_str().and_then(|v| v.parse().ok()) {
         Some(v) if v != T::default() => *target = v,
         _ => bail!(Problem::PositiveInteger { name: name.into() }),
-    }
-    Ok(())
-}
-
-pub fn close_inherited_fds() -> Result<()> {
-    let open: Vec<i32> = fs::read_dir("/proc/self/fd")
-        .because(Problem::CannotRead { path: "/proc/self/fd".into() })?
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|fd| *fd > 2)
-        .collect();
-    for fd in open {
-        let _ = nix::unistd::close(fd);
     }
     Ok(())
 }

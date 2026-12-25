@@ -1,8 +1,9 @@
-use std::{cell::RefCell, fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{cell::RefCell, io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 use stardust_core::{Attachment, Engine, Failure, protocol::AgentCommand};
+use stardust_system::files::peek;
 use stardust_texts::t;
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, with_paths};
@@ -212,7 +213,7 @@ fn is_image(path: &Path) -> bool {
         return false;
     }
     let mut start = vec![];
-    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);
+    let file = peek(path, true);
     let file = file
         .ok()
         .filter(|file| file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_IMAGE));

@@ -2,7 +2,13 @@
 #[cfg_attr(not(target_os = "linux"), path = "meter/other.rs")]
 mod reading;
 
-pub use reading::read;
+pub use reading::{memory, read};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    pub available_mb: u64,
+    pub total_mb: u64,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Reading {

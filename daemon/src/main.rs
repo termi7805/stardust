@@ -1,10 +1,8 @@
 use anyhow::Result;
 use stardust_runtime::problem::explain;
-use stardustd::{Config, close_inherited_fds};
-use tokio::{
-    signal::unix::{SignalKind, signal},
-    task::LocalSet,
-};
+use stardust_system::process::{close_inherited, told_to_stop};
+use stardustd::Config;
+use tokio::task::LocalSet;
 use tokio_util::sync::CancellationToken;
 
 fn main() {
@@ -15,7 +13,7 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    close_inherited_fds()?;
+    close_inherited()?;
     let config = Config::from_env()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -23,11 +21,9 @@ fn run() -> Result<()> {
         .build()?;
     LocalSet::new().block_on(&runtime, async {
         let stop = CancellationToken::new();
-        let (mut term, mut int) =
-            (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
-        let on_signal = stop.clone();
+        let (told, on_signal) = (told_to_stop()?, stop.clone());
         tokio::task::spawn_local(async move {
-            tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+            told.await;
             on_signal.cancel();
         });
         stardustd::run(config, stop).await

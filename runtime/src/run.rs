@@ -2,8 +2,6 @@ use std::{
     collections::VecDeque,
     ffi::OsString,
     io::ErrorKind,
-    os::fd::OwnedFd,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
@@ -12,10 +10,13 @@ use std::{
 
 use anyhow::{Result, bail};
 use stardust_core::{Engine, Problem, StepStatus, protocol::MAX_LOG_LINES};
+use stardust_system::{
+    files::private_file,
+    process::{self, Pipe},
+};
 use tokio::{
     fs::File,
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter},
-    net::unix::pipe,
     sync::mpsc,
     time::{Instant, MissedTickBehavior, interval, sleep},
 };
@@ -126,7 +127,7 @@ async fn execute(
     let mut sandbox = Sandbox::new(tools, &request.name, quota)?;
     sandbox.developer()?;
     let (reader, writer) = std::io::pipe()?;
-    let plain = pipe::Receiver::from_owned_fd(OwnedFd::from(reader))?;
+    let plain = process::pipe(reader)?;
     let (program, agent, stdin, stdout): (Vec<OsString>, _, _, Stdio) = match &request.job {
         Job::Command { run } => {
             sandbox.file(run.as_bytes(), Path::new(SCRIPT))?;
@@ -176,7 +177,7 @@ struct Agent {
 
 async fn drive(
     running: &mut Running,
-    mut plain: pipe::Receiver,
+    mut plain: Pipe,
     agent: Option<Agent>,
     log: &mut Log,
     events: &mpsc::Sender<RunEvent>,
@@ -312,7 +313,8 @@ impl Log {
             tokio::fs::create_dir_all(parent).await?;
         }
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true).mode(0o600);
+        options.write(true).create(true).truncate(true);
+        private_file(&mut options);
         let file = tokio::fs::OpenOptions::from(options)
             .open(path)
             .await

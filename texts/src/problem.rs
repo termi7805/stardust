@@ -163,6 +163,7 @@ fn problem(problem: &Problem) -> String {
         Problem::MissingPath { path } => t!(problem.missing_path, path = path),
         Problem::NotADirectory { path } => t!(problem.not_a_directory, path = path),
         Problem::ForeignOwner { path } => t!(problem.foreign_owner, path = path),
+        Problem::NoIsolation => t!(problem.no_isolation).into(),
         Problem::NotPrivate { path } => t!(problem.not_private, path = path),
         Problem::OpenToOthers { path } => t!(problem.open_to_others, path = path),
         Problem::MustBePrivate { path } => t!(problem.must_be_private, path = path),

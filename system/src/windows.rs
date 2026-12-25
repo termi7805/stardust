@@ -138,3 +138,31 @@ pub fn stamp(meta: &fs::Metadata) -> [i64; 7] {
     let times = [meta.last_write_time() as i64, meta.creation_time() as i64];
     [meta.len() as i64, times[0], times[1], 0, 0, 0, 0]
 }
+
+pub fn private_folder(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)
+}
+
+pub fn new_private_folder(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)
+}
+
+pub fn is_private(meta: &fs::Metadata) -> bool {
+    meta.is_dir()
+}
+
+pub fn read_only(_: &fs::File) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn peek(path: &Path, links: bool) -> io::Result<fs::File> {
+    let meta = fs::symlink_metadata(path)?;
+    if !links && meta.is_symlink() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    fs::File::open(path)
+}
+
+pub fn place(meta: &fs::Metadata) -> [u64; 2] {
+    [meta.creation_time(), 0]
+}

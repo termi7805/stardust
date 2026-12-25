@@ -2,11 +2,12 @@ use std::{fs, path::PathBuf};
 
 use nix::unistd::geteuid;
 
-use super::Reading;
+use super::{Memory, Reading};
 
 pub fn read() -> Option<Reading> {
     let text = |path: &str| fs::read_to_string(path).unwrap_or_default();
-    let (used_mb, total_mb) = memory(&text("/proc/meminfo"));
+    let Memory { available_mb, total_mb } = memory();
+    let used_mb = total_mb.saturating_sub(available_mb);
     let (busy, all) = processor(&text("/proc/stat"));
     let (agents_us, agents_mb) = agents();
     Some(Reading { busy, all, used_mb, total_mb, agents_us, agents_mb })
@@ -21,10 +22,13 @@ fn processor(stat: &str) -> (u64, u64) {
     (all - idle, all)
 }
 
-fn memory(info: &str) -> (u64, u64) {
+pub fn memory() -> Memory {
+    parse(&fs::read_to_string("/proc/meminfo").unwrap_or_default())
+}
+
+fn parse(info: &str) -> Memory {
     let mb = |name| field(info, name) / 1024;
-    let total = mb("MemTotal:");
-    (total.saturating_sub(mb("MemAvailable:")), total)
+    Memory { available_mb: mb("MemAvailable:"), total_mb: mb("MemTotal:") }
 }
 
 fn field(text: &str, name: &str) -> u64 {
@@ -62,7 +66,7 @@ mod tests {
     #[test]
     fn memory_in_use_leaves_out_what_can_be_freed() {
         let info = "MemTotal: 8192000 kB\nMemFree: 1 kB\nMemAvailable: 2048000 kB\n";
-        assert_eq!(memory(info), (6000, 8000));
+        assert_eq!(parse(info), Memory { available_mb: 2000, total_mb: 8000 });
         assert_eq!(field("anon 5\nanon_thp 9\n", "anon "), 5);
     }
 
