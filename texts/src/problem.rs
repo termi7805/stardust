@@ -438,10 +438,11 @@ mod tests {
     use stardust_core::Backend;
 
     use super::*;
-    use crate::{Lang, set_lang};
+    use crate::{Lang, lang::TURN, set_lang};
 
     #[test]
     fn a_failure_reads_from_the_outside_in() {
+        let _turn = TURN.lock();
         let slow = Problem::NoAnswer { action: Action::OpenRepository, secs: 30 };
         let error = Failure::from(slow).under(Problem::NotDelivered);
         let limit = Failure::other("429").under(Problem::UsageLimit { tool: Backend::Codex });
