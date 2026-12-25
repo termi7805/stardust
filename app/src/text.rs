@@ -9,6 +9,7 @@ use stardust_core::{Backend, Failure, Notice, text};
 use stardust_texts::t;
 
 pub const LINE_CHARS: usize = 400;
+pub const NAME_CHARS: usize = 200;
 pub const BLOCK_CHARS: usize = 8000;
 
 #[derive(Clone)]

@@ -4,7 +4,7 @@ use gpui::{
     Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Task, Transformation, Window, div,
     percentage, prelude::*, px, svg,
 };
-use stardust_core::{Job, Project, ProjectId, Session, SessionId};
+use stardust_core::{Job, Project, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
@@ -13,6 +13,7 @@ use super::{
 use crate::{
     model::{Changes, Model, View},
     settings::Settings,
+    talk::Session,
     text::live,
     theme::*,
 };
@@ -153,7 +154,7 @@ impl Sidebar {
         let more = all.len().saturating_sub(MAX_SUBAGENTS);
         let shown = if whole { all.len() } else { MAX_SUBAGENTS };
         let open = self.model.read(cx).open.as_ref().filter(|open| open.id == id);
-        let open = open.and_then(|open| open.inside.first()).map(|inside| &inside.id[..]);
+        let open = open.and_then(|open| open.inside.first()).map(|inside| &inside.id);
         let line = |name: (&'static str, usize), on| row(name, on).h(px(26.)).text_size(SMALL);
         div()
             .id(("subagents", id.0))

@@ -435,16 +435,10 @@ impl<B: Backend> Engine<B> {
             Command::Rename { run, title } => self.rename(run, &title),
             Command::SetEngine { run, step, engine } => self.choose_engine(run, &step, engine),
             Command::Instruct { run, step, text } => self.instruct(run, &step, text),
-            Command::ReadConversation { session } => {
-                let reply = self.conversation(session).map_err(failure);
-                return respond.send(reply);
-            }
-            Command::ReadSubagent { session, subagent } => {
-                return self.read_subagent(respond, session, subagent);
-            }
-            Command::LeaveSubagent => {
+            Command::Follow { run, step } => return self.follow(respond, run, step),
+            Command::Leave { run, step } => {
                 if let Some(outbox) = respond.outbox() {
-                    self.leave_subagent(outbox);
+                    self.leave(outbox, run, &step);
                 }
                 Ok(())
             }
@@ -1345,12 +1339,12 @@ impl<B: Backend> Engine<B> {
         let events: Vec<_> = self.recent.iter().cloned().collect();
         let mut order: Vec<_> = self.records.values().map(|r| &r.job).collect();
         order.sort_by_key(|w| (w.status() == JobStatus::Completed, Reverse(w.id)));
-        let sessions = self.sessions.list();
+        let runs = self.sessions.list();
         let worktrees = self.worktrees.list();
         let projects: Vec<_> = self.projects.values().cloned().collect();
         let commands = self.commands.clone();
         let fixed = json_len(&events)
-            + json_len(&sessions)
+            + json_len(&runs)
             + json_len(&worktrees)
             + json_len(&projects)
             + json_len(&commands);
@@ -1366,7 +1360,7 @@ impl<B: Backend> Engine<B> {
         }
         jobs.sort_by_key(|w| w.id);
         let system = self.system();
-        Reply::State { jobs, events, system, sessions, projects, worktrees, commands }
+        Reply::State { jobs, events, system, runs, projects, worktrees, commands }
     }
 }
 

@@ -9,6 +9,8 @@ use stardust_runtime::tool_kind;
 
 use super::rows;
 
+pub mod runs;
+
 pub fn tables(db: &Connection) -> Result<()> {
     let exists = |table: &str| -> Result<bool> {
         let sql = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?";

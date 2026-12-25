@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     env,
     io::{self, BufRead, BufReader, Write},
     net::Shutdown,
@@ -9,16 +10,19 @@ use std::{
 };
 
 use stardust_core::{
-    Attachment, Backend, Billing, Conversation, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine,
-    Engines, Entry, Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, NodeId, NodeKind,
-    NodeSpec, NodeStatus, Notice, Problem, Project, ProjectId, Role, Session, SessionId,
-    SessionStatus, Spent, Subagent, ToolCall, ToolEnd, ToolKind, ToolStep, Update, Usage,
-    UsageRead, UsageWindow, Workflow, Worktree, WorktreeId, WorktreeStatus,
+    Attachment, Backend, Billing, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
+    Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, NodeId, NodeKind, NodeSpec,
+    NodeStatus, Notice, Problem, Project, ProjectId, Role, SessionId, Spent, ToolCall, ToolEnd,
+    ToolKind, ToolStep, Usage, UsageRead, UsageWindow, Workflow, Worktree, WorktreeId,
+    WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
     },
-    run::{Id, Order, RunId},
+    run::{
+        Abilities, Content, Id, Order, Outcome, Parent, Report, Run, RunId, StepInfo, StepKind,
+        Transcript, UNNAMED, Write as Told,
+    },
 };
 use stardust_system::link::{Listener, Stream};
 
@@ -33,7 +37,8 @@ struct State {
     events: Vec<Event>,
     system: System,
     clients: Vec<Stream>,
-    sessions: Vec<Session>,
+    sessions: Vec<Run>,
+    inside: HashMap<(SessionId, Id), Transcript>,
     truncated: bool,
 }
 
@@ -41,19 +46,7 @@ fn sessions_wanted() -> bool {
     env::args().any(|a| a == "--sesiones")
 }
 
-fn talks() -> Vec<Session> {
-    let session = |(id, tree, title, engine, model): (u32, u32, &str, Engine, &str)| Session {
-        id: SessionId(id),
-        title: title.into(),
-        worktree: WorktreeId(tree),
-        engine,
-        status: if id == 1 { SessionStatus::Working } else { SessionStatus::Done },
-        archived: false,
-        model: Some(model.into()),
-        spent: Spent { tokens: Some(18_400), cost_usd: Some(0.42) },
-        created_at: 1_798_000_000_000,
-        subagents: if id == 1 { subagents() } else { vec![] },
-    };
+fn talks() -> Vec<Run> {
     let claude = Engine::new(Backend::Claude, Some("claude-opus-5-6")).with_effort(Some("high"));
     let codex = Engine::new(Backend::Codex, Some("gpt-6.3-astra"));
     let all = [
@@ -61,56 +54,142 @@ fn talks() -> Vec<Session> {
         (2, 1, "Ordenar los pagos por fecha", codex, "gpt-6.3-astra"),
         (3, 2, "Cambiar el color del botón", claude, "claude-opus-5-6"),
     ];
-    if sessions_wanted() { all.map(session).into() } else { vec![] }
+    if sessions_wanted() { all.map(talk).into() } else { vec![] }
 }
 
-fn subagents() -> Vec<Subagent> {
-    let details = [
-        "Revisar los tests",
-        "Buscar todos los usos de token en el proyecto",
-        "",
-        "Comparar con main",
-        "Leer la documentación",
-    ];
-    let named =
-        |(ix, detail): (usize, &str)| Subagent { id: format!("sub-{ix}"), detail: detail.into() };
-    details.into_iter().enumerate().map(named).collect()
+fn talk((id, tree, title, engine, model): (u32, u32, &str, Engine, &str)) -> Run {
+    let (id, at) = (SessionId(id), 1_798_000_000_000);
+    let can = Abilities { say: true, interrupt: true, ..Abilities::default() };
+    let mut run = Run::new(id.into(), None, title.into(), can, at).unwrap();
+    let chat = StepInfo {
+        id: Id::chat(),
+        parent: None,
+        name: engine.backend.label().into(),
+        kind: StepKind::Agent,
+        engine: Some(engine),
+        worktree: Some(WorktreeId(tree)),
+    };
+    let (step, attempt) = (Id::chat(), 1);
+    for report in [
+        Report::Step { step: chat.clone() },
+        Report::Started { step: step.clone(), attempt, at },
+        Report::Progress {
+            step,
+            attempt,
+            model: Some(model.into()),
+            tokens: Some(18_400),
+            cost_usd: Some(0.42),
+            log_lines: None,
+        },
+    ] {
+        run.apply(report).unwrap();
+    }
+    let ok = tool_end(false);
+    let files = if id.0 == 1 { vec![] } else { samples() };
+    tell(&mut run, |t| vec![t.starting(at)]);
+    tell(&mut run, |t| vec![t.adding(Content::Person { text: title.into(), files })]);
+    if id.0 != 1 {
+        tell(&mut run, |t| t.saying(ANSWER));
+        tell(&mut run, |t| {
+            vec![working_step(t, "suyo", ToolKind::Subagent, "Agent", "Ordenar las pruebas")]
+        });
+        tell(&mut run, |t| t.ending(&own("suyo"), ok).into_iter().collect());
+        tell(&mut run, |t| t.saying("Listo."));
+        tell(&mut run, |t| {
+            t.finishing(Outcome::Done, Some(0.42), at + 95_000).into_iter().collect()
+        });
+        return run;
+    }
+    for (ix, detail) in SUBAGENTS.into_iter().enumerate() {
+        let id = own(&format!("sub-{ix}"));
+        tell(&mut run, |t| t.saying(&ANSWER.repeat(4)));
+        tell(&mut run, |t| vec![working_step(t, id.as_str(), ToolKind::Subagent, "Agent", detail)]);
+        let step = StepInfo {
+            id: id.clone(),
+            parent: Some(Parent { step: Id::chat(), attempt }),
+            name: if detail.is_empty() { UNNAMED } else { detail }.into(),
+            engine: None,
+            worktree: None,
+            ..chat.clone()
+        };
+        run.apply(Report::Step { step }).unwrap();
+        run.apply(Report::Started { step: id, attempt, at }).unwrap();
+    }
+    for (id, failed) in [("bien", false), ("mal", true)] {
+        tell(&mut run, |t| vec![working_step(t, id, ToolKind::Subagent, "Agent", "ls")]);
+        tell(&mut run, |t| t.ending(&own(id), tool_end(failed)).into_iter().collect());
+    }
+    run
 }
 
-fn working_step(id: &str, kind: ToolKind, tool: &str, detail: &str) -> Update {
-    let (id, tool, detail) = (id.into(), tool.into(), detail.into());
-    let call = ToolCall { kind, tool, detail, started_at: Some(now()), ended: None };
-    Update::Add { entry: Entry::Step(ToolStep { id, call }) }
+const SUBAGENTS: [&str; 5] = [
+    "Revisar los tests",
+    "Buscar todos los usos de token en el proyecto",
+    "",
+    "Comparar con main",
+    "Leer la documentación",
+];
+
+fn own(id: &str) -> Id {
+    id.try_into().unwrap()
+}
+
+fn transcript(run: &Run) -> &Transcript {
+    let chat = run.step(&Id::chat()).and_then(|step| step.current());
+    chat.and_then(|now| now.transcript()).unwrap()
+}
+
+fn tell(run: &mut Run, say: impl FnOnce(&Transcript) -> Vec<Told>) -> Vec<Told> {
+    let writes = say(transcript(run));
+    for write in &writes {
+        let write = Report::Write { step: Id::chat(), attempt: 1, write: write.clone() };
+        run.apply(write).unwrap();
+    }
+    writes
+}
+
+fn working_step(talk: &Transcript, id: &str, kind: ToolKind, tool: &str, detail: &str) -> Told {
+    let (tool, detail) = (tool.into(), detail.into());
+    talk.calling(id, ToolCall { kind, tool, detail, started_at: Some(now()), ended: None })
 }
 
 fn tool_end(failed: bool) -> ToolEnd {
     ToolEnd { at: Some(now()), failed }
 }
 
-fn inside(subagent: &str) -> Vec<Update> {
+fn inside(subagent: &str) -> Transcript {
     let asked = "Revisa los tests de src/auth y dime cuáles fallan. No cambies nada.";
-    let ended = |id: &str, failed| Update::StepEnded { id: id.into(), end: tool_end(failed) };
-    let mut updates = vec![
-        Update::TurnStarted { text: asked.into(), files: vec![], at: now() - 48_000 },
-        Update::Text { text: "Miro primero qué pruebas hay en `src/auth`.".into() },
-        working_step("lee", ToolKind::Read, "Read", "src/auth/deviceFlow.test.ts"),
-        ended("lee", false),
-        working_step("busca", ToolKind::Search, "Grep", "ttl"),
-        ended("busca", false),
-        working_step("falla", ToolKind::Run, "Bash", "cargo test auth"),
-        ended("falla", true),
-        Update::Text { text: ANSWER.into() },
-        working_step("nieta", ToolKind::Subagent, "Agent", "Comprobar la caducidad"),
-    ];
+    let mut talk = Transcript::default();
+    let mut put = |say: &dyn Fn(&Transcript) -> Vec<Told>| {
+        for write in say(&talk) {
+            talk.write(write).unwrap();
+        }
+    };
+    let used = |id: &'static str, kind, tool: &'static str, detail: &'static str| {
+        move |t: &Transcript| vec![working_step(t, id, kind, tool, detail)]
+    };
+    let ended = |id: &'static str, failed| {
+        move |t: &Transcript| t.ending(&own(id), tool_end(failed)).into_iter().collect::<Vec<_>>()
+    };
+    put(&|t| vec![t.starting(now() - 48_000)]);
+    put(&|t| vec![t.adding(Content::Person { text: asked.into(), files: vec![] })]);
+    put(&|t| t.saying("Miro primero qué pruebas hay en `src/auth`."));
+    put(&used("lee", ToolKind::Read, "Read", "src/auth/deviceFlow.test.ts"));
+    put(&ended("lee", false));
+    put(&used("busca", ToolKind::Search, "Grep", "ttl"));
+    put(&ended("busca", false));
+    put(&used("falla", ToolKind::Run, "Bash", "cargo test auth"));
+    put(&ended("falla", true));
+    put(&|t| t.saying(ANSWER));
+    put(&used("nieta", ToolKind::Subagent, "Agent", "Comprobar la caducidad"));
     if subagent.starts_with("sub") {
-        updates.push(working_step("prueba", ToolKind::Run, "Bash", "cargo test"));
+        put(&used("prueba", ToolKind::Run, "Bash", "cargo test"));
     } else {
-        let status = SessionStatus::Done;
-        updates.push(ended("nieta", false));
-        updates.push(Update::Text { text: "Fallan **dos** pruebas de caducidad.".into() });
-        updates.push(Update::TurnEnded { status, cost_usd: None, at: now() });
+        put(&ended("nieta", false));
+        put(&|t| t.saying("Fallan **dos** pruebas de caducidad."));
+        put(&|t| t.finishing(Outcome::Done, None, now()).into_iter().collect());
     }
-    updates
+    talk
 }
 
 fn offered(backend: Backend, repo: &str, commands: Vec<AgentCommand>) -> AgentCommands {
@@ -295,7 +374,7 @@ impl State {
                     jobs: self.jobs.clone(),
                     events: self.events.clone(),
                     system: self.system,
-                    sessions: self.sessions.clone(),
+                    runs: self.sessions.iter().map(Run::outline).collect(),
                     projects: projects(),
                     worktrees: worktrees(&self.jobs),
                     commands: vec![
@@ -400,56 +479,23 @@ impl State {
                 ];
                 return Ok(Reply::Models { models: models.map(model).into() });
             }
-            Command::ReadConversation { session } => {
-                let Some(talk) = self.session(session).cloned() else {
-                    return Err("no existe la sesión".into());
+            Command::Follow { run: RunId::Session(id), step } => {
+                let run = self.session(id).ok_or("no existe la sesión")?;
+                let codex = |engine: &Engine| engine.backend == Backend::Codex;
+                let chat = run.step(&Id::chat()).and_then(|step| step.info.engine.as_ref());
+                let (chat, offered) = (transcript(run).clone(), !chat.is_some_and(codex));
+                let transcript = match step.as_str() {
+                    "chat" => chat,
+                    "sub-3" | "mal" => Transcript::default(),
+                    _ if !offered => Transcript::default(),
+                    name => {
+                        let known = self.inside.entry((id, step.clone()));
+                        known.or_insert_with(|| inside(name)).clone()
+                    }
                 };
-                let mut conversation = Conversation::default();
-                if !talk.subagents.is_empty() {
-                    conversation.apply(Update::TurnStarted {
-                        text: talk.title,
-                        files: vec![],
-                        at: talk.created_at,
-                    });
-                    for subagent in talk.subagents {
-                        conversation.apply(Update::Text { text: ANSWER.repeat(4) });
-                        let kind = ToolKind::Subagent;
-                        let step = working_step(&subagent.id, kind, "Agent", &subagent.detail);
-                        conversation.apply(step);
-                    }
-                    for (id, failed) in [("bien", false), ("mal", true)] {
-                        let step = id.to_owned();
-                        conversation.apply(working_step(id, ToolKind::Subagent, "Agent", "ls"));
-                        conversation.apply(Update::StepEnded { id: step, end: tool_end(failed) });
-                    }
-                    return Ok(Reply::Conversation { conversation });
-                }
-                for update in [
-                    Update::TurnStarted { text: talk.title, files: samples(), at: talk.created_at },
-                    Update::Text { text: ANSWER.into() },
-                    working_step("suyo", ToolKind::Subagent, "Agent", "Ordenar las pruebas"),
-                    Update::StepEnded { id: "suyo".into(), end: tool_end(false) },
-                    Update::Text { text: "Listo.".into() },
-                    Update::TurnEnded {
-                        status: SessionStatus::Done,
-                        cost_usd: Some(0.42),
-                        at: talk.created_at + 95_000,
-                    },
-                ] {
-                    conversation.apply(update);
-                }
-                return Ok(Reply::Conversation { conversation });
+                return Ok(Reply::Transcript { attempt: 1, transcript, offered });
             }
-            Command::ReadSubagent { session, subagent } => {
-                let talk = self.session(session).ok_or("no existe la sesión")?;
-                let offered = talk.engine.backend != Backend::Codex;
-                let mut conversation = Conversation::default();
-                if offered && subagent != "sub-3" && subagent != "mal" {
-                    inside(&subagent).into_iter().for_each(|update| conversation.apply(update));
-                }
-                return Ok(Reply::Subagent { conversation, offered });
-            }
-            Command::LeaveSubagent => {}
+            Command::Leave { .. } => {}
             Command::Models { backend: Backend::Claude } => {
                 let model = |(name, label): (&str, &str)| ModelInfo {
                     efforts: ["low", "medium", "high", "xhigh", "max"].map(Into::into).into(),
@@ -536,10 +582,13 @@ impl State {
                 return Ok(Reply::Branches { current: Some("main".into()), branches });
             }
             Command::SetEngine { run: RunId::Session(session), engine, .. } => {
-                self.change(session, |s| drop(s.choose(engine)))?;
+                let run = self.session(session).ok_or("no existe la sesión")?;
+                let info = run.step(&Id::chat()).unwrap().info.clone();
+                let step = StepInfo { engine: Some(engine), ..info };
+                self.change(session, Report::Step { step })?;
             }
             Command::Rename { run: RunId::Session(session), title } => {
-                self.change(session, |s| s.title = title)?;
+                self.change(session, Report::Title { title })?;
             }
             Command::CreateProject { .. }
             | Command::CloneProject { .. }
@@ -552,6 +601,7 @@ impl State {
             | Command::SetEngine { .. }
             | Command::Instruct { .. }
             | Command::ReadLog { .. }
+            | Command::Follow { .. }
             | Command::ReadDiff { .. }
             | Command::Deliver { .. }
             | Command::Archive { .. }
@@ -568,42 +618,64 @@ impl State {
         Ok(Reply::Done)
     }
 
-    fn session(&self, id: SessionId) -> Option<&Session> {
-        self.sessions.iter().find(|s| s.id == id)
+    fn session(&self, id: SessionId) -> Option<&Run> {
+        self.sessions.iter().find(|run| run.id() == id.into())
     }
 
-    fn change(&mut self, id: SessionId, f: impl FnOnce(&mut Session)) -> Result<(), String> {
-        let found = self.sessions.iter_mut().find(|s| s.id == id);
-        let session = found.ok_or("no existe la sesión")?;
-        f(session);
-        let session = session.clone();
-        self.broadcast(&ServerMessage::Session { session });
+    fn change(&mut self, id: SessionId, report: Report) -> Result<(), String> {
+        let found = self.sessions.iter_mut().find(|run| run.id() == id.into());
+        let run = found.ok_or("no existe la sesión")?;
+        run.apply(report).map_err(|e| e.to_string())?;
+        let run = run.outline();
+        self.broadcast(&ServerMessage::Run { run });
         Ok(())
+    }
+
+    fn say(&mut self, say: impl FnOnce(&Transcript) -> Vec<Told>) {
+        let Some(run) = self.sessions.first_mut() else { return };
+        let writes = tell(run, say);
+        let (id, outline) = (run.id(), run.outline());
+        self.broadcast(&ServerMessage::Writes { run: id, step: Id::chat(), attempt: 1, writes });
+        self.broadcast(&ServerMessage::Run { run: outline });
+    }
+
+    fn say_inside(&mut self, say: impl FnOnce(&Transcript) -> Vec<Told>) {
+        let (session, step) = (SessionId(1), own("sub-0"));
+        let known = self.inside.entry((session, step.clone()));
+        let talk = known.or_insert_with(|| inside("sub-0"));
+        let writes = say(talk);
+        for write in &writes {
+            talk.write(write.clone()).unwrap();
+        }
+        let run = session.into();
+        self.broadcast(&ServerMessage::Writes { run, step, attempt: 1, writes });
     }
 
     fn console(&mut self, line: &str) {
         match line {
             "trabaja" => {
-                let _ = self.change(SessionId(1), |s| s.status = SessionStatus::Working);
+                self.say(|t| t.finishing(Outcome::Done, None, now()).into_iter().collect());
+                self.say(|t| vec![t.starting(now())]);
             }
             "avanza" => {
                 let detail = format!("cargo test {}", now() % 1000);
-                for update in [
-                    Update::StepEnded { id: "prueba".into(), end: tool_end(false) },
-                    Update::Text { text: "Sigue en verde. Voy con el resto.".into() },
-                    working_step("prueba", ToolKind::Run, "Bash", &detail),
-                ] {
-                    let (session, subagent) = (SessionId(1), "sub-0".to_owned());
-                    let updates = vec![update];
-                    self.broadcast(&ServerMessage::Subagent { session, subagent, updates });
-                }
+                self.say_inside(|t| {
+                    let open = t.entries.iter().rev().find(|entry| match &entry.content {
+                        Content::Tool(call) => call.kind == ToolKind::Run && call.ended.is_none(),
+                        _ => false,
+                    });
+                    open.and_then(|e| t.ending(&e.id, tool_end(false))).into_iter().collect()
+                });
+                self.say_inside(|t| t.saying("Sigue en verde. Voy con el resto."));
+                self.say_inside(|t| {
+                    vec![working_step(t, "prueba", ToolKind::Run, "Bash", &detail)]
+                });
             }
             "rechaza" => {
                 let claude = |model| Engine::new(Backend::Claude, Some(model));
                 let (refused, kept) = (claude("claude-raro"), claude("claude-opus-5-6"));
                 let notice = Notice::ModelRefused { refused, kept };
-                let updates = vec![Update::Add { entry: Entry::Note { notice } }];
-                self.broadcast(&ServerMessage::Conversation { session: SessionId(1), updates });
+                self.say(|t| vec![t.adding(Content::Note { notice })]);
             }
             "commit" => {
                 let Some(ix) = self.jobs.iter().position(|w| w.id == REVIEW) else { return };
@@ -656,6 +728,7 @@ impl State {
             system: System { running_nodes: 1, max_running: 3, available_mb: 3174, total_mb: 7782 },
             clients: vec![],
             sessions: talks(),
+            inside: HashMap::new(),
             truncated: false,
         };
 

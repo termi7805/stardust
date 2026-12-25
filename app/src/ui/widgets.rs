@@ -4,10 +4,13 @@ use gpui::{
     AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, TextRun, Window, div,
     font, img, prelude::*, px, svg,
 };
-use stardust_core::{Backend, DiffStat, Session, SessionStatus, Worktree, WorktreeStatus};
+use stardust_core::{Backend, DiffStat, Worktree, WorktreeStatus};
 use stardust_texts::t;
 
-use crate::theme::*;
+use crate::{
+    talk::{Session, SessionStatus},
+    theme::*,
+};
 
 pub enum Look {
     Solid(Rgba),

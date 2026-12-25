@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Failure, JobId, Problem, ProjectId, SessionId};
 
+mod pen;
+#[cfg(test)]
+mod pen_tests;
 mod report;
 mod step;
 #[cfg(test)]
@@ -18,7 +21,8 @@ pub use step::{
     Ask, Attempt, Changes, End, Id, Link, Need, Outcome, Parent, Status, Step, StepInfo, StepKind,
 };
 pub use transcript::{
-    Change, Content, Entry, MAX_ENTRY_BYTES, MAX_RESULT_BYTES, Transcript, Turn, TurnEnd, Write,
+    Change, Content, Entry, MAX_ENTRY_BYTES, MAX_RESULT_BYTES, MAX_TRANSCRIPT_BYTES, Transcript,
+    Turn, TurnEnd, Write,
 };
 
 const MAX_STEPS: usize = 500;
@@ -28,6 +32,7 @@ const MAX_ATTEMPTS: usize = 1000;
 const MAX_NEEDS: usize = 20;
 const MAX_QUESTIONS: usize = 10;
 const MAX_NAME_CHARS: usize = 200;
+pub const UNNAMED: &str = "…";
 const MAX_TEXTS_BYTES: usize = 256 * 1024;
 
 type Result<T = (), E = Rejected> = std::result::Result<T, E>;
@@ -166,6 +171,9 @@ impl Run {
         if self.needs().next().is_some() {
             return Status::Waiting;
         }
+        if self.steps.is_empty() && self.closed_at.is_some() {
+            return Status::Ended(Stopped);
+        }
         let top = self.steps.iter().filter(|s| s.info.parent.is_none());
         let all: Vec<_> = top.map(Step::status).collect();
         for outcome in [Limit, Failed] {
@@ -191,6 +199,16 @@ impl Run {
         self.steps.iter().filter_map(Step::cost_usd).reduce(|a, b| a + b)
     }
 
+    pub fn outline(&self) -> Self {
+        let steps = self.steps.iter().map(|step| Step {
+            info: step.info.clone(),
+            attempts: step.attempts.iter().map(Attempt::outline).collect(),
+        });
+        let links = self.links.clone();
+        let (program, title) = (self.program.clone(), self.title.clone());
+        Self { program, title, steps: steps.collect(), links, ..*self }
+    }
+
     pub fn load(&mut self, step: &Id, attempt: u32, transcript: Transcript) -> Result {
         let found = self.attempt_mut(step, attempt)?;
         found.transcript.get_or_insert(transcript);
@@ -204,6 +222,17 @@ impl Run {
         }
         found.transcript = None;
         Ok(())
+    }
+
+    pub fn forget(&mut self, step: &Id) {
+        let mut gone = vec![step.clone()];
+        for step in &self.steps {
+            if step.info.parent.as_ref().is_some_and(|above| gone.contains(&above.step)) {
+                gone.push(step.info.id.clone());
+            }
+        }
+        self.steps.retain(|step| !gone.contains(&step.info.id));
+        self.links.retain(|link| !gone.contains(&link.from) && !gone.contains(&link.to));
     }
 
     pub fn accepts(&self, order: &Order) -> Result<(), Refused> {
@@ -233,6 +262,10 @@ impl Run {
             open.map(|(_, need)| &need.ask).ok_or(Refused::NotWaiting)
         };
         match order {
+            Order::Say { .. } if step.info.kind != StepKind::Agent => Err(Refused::Unsupported),
+            Order::Say { .. } if step.info.parent.is_some() && step.is_over() => {
+                Err(Refused::NotWorking)
+            }
             Order::Say { .. } | Order::Cancel => Ok(()),
             Order::Interrupt { .. } => match status {
                 Status::Working | Status::Waiting => Ok(()),

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DeliveryKind, Failure, Notice, Problem, SessionId, Spent, ToolStep, WorktreeId,
-    run::{Ask, Id, Need},
+    run::{Ask, Id, Need, RunId},
     spec::{JobSpec, NodeId, NodeKind, NodeSpec, SpecError},
 };
 
@@ -125,24 +125,19 @@ pub enum EventKind {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Subject {
     System,
-    Session { session: SessionId },
-    Job { job: JobId, node: Option<NodeId> },
+    Run { run: RunId, step: Option<Id> },
     Worktree { worktree: WorktreeId },
 }
 
 impl Subject {
-    pub fn job(&self) -> Option<JobId> {
-        if let Self::Job { job, .. } = self { Some(*job) } else { None }
-    }
-
-    pub fn node(&self) -> Option<&NodeId> {
-        if let Self::Job { node, .. } = self { node.as_ref() } else { None }
+    pub fn step(&self) -> Option<&Id> {
+        if let Self::Run { step, .. } = self { step.as_ref() } else { None }
     }
 }
 
 impl From<SessionId> for Subject {
     fn from(session: SessionId) -> Self {
-        Self::Session { session }
+        Self::Run { run: session.into(), step: None }
     }
 }
 
@@ -154,13 +149,13 @@ impl From<WorktreeId> for Subject {
 
 impl From<JobId> for Subject {
     fn from(job: JobId) -> Self {
-        Self::Job { job, node: None }
+        Self::Run { run: job.into(), step: None }
     }
 }
 
 impl From<(JobId, &NodeId)> for Subject {
     fn from((job, node): (JobId, &NodeId)) -> Self {
-        Self::Job { job, node: Some(node.clone()) }
+        Self::Run { run: job.into(), step: Some(node.into()) }
     }
 }
 

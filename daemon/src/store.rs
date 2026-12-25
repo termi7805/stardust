@@ -8,19 +8,19 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stardust_core::{
-    Conversation, Engine, Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults,
-    ProjectId, Session, SessionId, Worktree, WorktreeId, protocol::AgentCommands,
+    Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults, ProjectId, SessionId,
+    Worktree, WorktreeId, protocol::AgentCommands, run::Transcript,
 };
 
 use stardust_runtime::problem::{Because, failure};
 
-use crate::config;
+use crate::{chat::SessionRecord, config};
 
 mod migrate;
 
 const MAX_EVENTS: u64 = 5000;
 const MAX_SUBAGENTS: u32 = 50;
-const SCHEMA: u32 = 8;
+const SCHEMA: u32 = 9;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
@@ -35,16 +35,6 @@ pub struct Record {
     pub discarding: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SessionRecord {
-    pub session: Session,
-    pub conversation: Conversation,
-    #[serde(default)]
-    pub resume: Option<String>,
-    #[serde(default)]
-    pub accepted: Option<Engine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,7 +147,7 @@ impl Store {
         &mut self,
         (sessions, subagents, worktrees): (
             impl Iterator<Item = &'a SessionRecord>,
-            impl Iterator<Item = (SessionId, &'a str, &'a Conversation)>,
+            impl Iterator<Item = (SessionId, &'a str, &'a Transcript)>,
             impl Iterator<Item = &'a Worktree>,
         ),
         (removed, gone): (&[SessionId], &[WorktreeId]),
@@ -165,11 +155,11 @@ impl Store {
         let tx = self.db.transaction()?;
         for r in sessions {
             tx.prepare_cached("INSERT OR REPLACE INTO sessions VALUES (?, ?)")?
-                .execute(params![r.session.id.0, serde_json::to_string(r)?])?;
+                .execute(params![r.id.0, r.json()?])?;
         }
-        for (session, id, conversation) in subagents {
+        for (session, id, transcript) in subagents {
             tx.prepare_cached("INSERT OR REPLACE INTO subagents VALUES (?, ?, ?)")?
-                .execute(params![session.0, id, serde_json::to_string(conversation)?])?;
+                .execute(params![session.0, id, serde_json::to_string(transcript)?])?;
             tx.prepare_cached(
                 "DELETE FROM subagents WHERE session = ?1 AND rowid NOT IN
                  (SELECT rowid FROM subagents WHERE session = ?1 ORDER BY rowid DESC LIMIT ?2)",
@@ -192,7 +182,7 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    pub fn subagent(&self, session: SessionId, id: &str) -> Result<Option<Conversation>> {
+    pub fn subagent(&self, session: SessionId, id: &str) -> Result<Option<Transcript>> {
         let sql = "SELECT data FROM subagents WHERE session = ? AND id = ?";
         let data: Option<String> =
             self.db.query_row(sql, params![session.0, id], |r| r.get(0)).optional()?;
@@ -282,6 +272,10 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     if (1..8).contains(&version) {
         migrate::spent(&tx)?;
     }
+    if (1..9).contains(&version) {
+        migrate::runs::sessions(&tx)?;
+        migrate::runs::events(&tx)?;
+    }
     let (mut records, mut warnings) = (vec![], vec![]);
     for (id, data) in rows(&tx, "SELECT id, data FROM jobs ORDER BY id")? {
         match parse_record(id, &data, version) {
@@ -318,10 +312,10 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     }
     let mut sessions = vec![];
     for (id, data) in rows(&tx, "SELECT id, data FROM sessions ORDER BY id")? {
-        match serde_json::from_slice::<SessionRecord>(&data) {
-            Ok(record)
-                if i64::from(record.session.id.0) == id
-                    && worktrees.iter().any(|w| w.id == record.session.worktree) =>
+        match SessionRecord::read(&data) {
+            Some(record)
+                if i64::from(record.id.0) == id
+                    && worktrees.iter().any(|w| w.id == record.worktree()) =>
             {
                 sessions.push(record);
             }
@@ -466,8 +460,8 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
 mod tests {
     use super::*;
     use stardust_core::{
-        Backend, DiffStat, Engine, Entry, Notice, Spent, ToolCall, ToolEnd, ToolKind, ToolStep,
-        Update, WorktreeStatus,
+        Backend, DiffStat, Engine, Notice, Spent, ToolCall, ToolEnd, ToolKind, WorktreeStatus,
+        run::{Content, Outcome, Status},
     };
 
     fn open(dir: &Path) -> (Store, Saved) {
@@ -477,6 +471,14 @@ mod tests {
     fn said(failure: &Failure) -> String {
         stardust_texts::set_lang(stardust_texts::Lang::Es);
         stardust_texts::failure(failure)
+    }
+
+    fn contents(talk: &Transcript) -> Vec<Content> {
+        talk.entries.iter().map(|entry| entry.content.clone()).collect()
+    }
+
+    fn spent(record: &SessionRecord) -> Spent {
+        Spent { tokens: record.now().tokens, cost_usd: record.now().cost_usd }
     }
 
     #[test]
@@ -591,12 +593,13 @@ mod tests {
             assert_eq!(w[0].path, dir.path().join("worktrees/sesion-1"));
             assert_eq!((w[0].branch.as_str(), w[0].commit()), ("stardust/sesion-1", Some("t")));
             assert_eq!(w[0].delivery().unwrap().state, stardust_core::DeliveryState::Open);
-            assert!(w[1].unsaved && !saved.sessions[1].session.status.waiting());
+            assert!(w[1].unsaved && saved.sessions[1].idle().is_err());
             assert_eq!(w[2].deliveries[0].state, stardust_core::DeliveryState::Merged);
-            assert_eq!(saved.sessions[2].session.worktree, WorktreeId(4));
+            assert_eq!(saved.sessions[2].worktree(), WorktreeId(4));
             assert_eq!(saved.sessions[0].resume.as_deref(), Some("abc"));
-            let entry = Entry::Problem { failure: Failure::other("sin red") };
-            assert_eq!(saved.sessions[0].conversation.entries, [entry]);
+            assert_eq!(saved.sessions[0].now().status(), Status::Ended(Outcome::Done));
+            let entry = Content::Problem { failure: Failure::other("sin red") };
+            assert_eq!(contents(saved.sessions[0].transcript()), [entry]);
         }
         let copy = Connection::open(dir.path().join("stardust.db.formato-2")).unwrap();
         let version: u32 = copy.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
@@ -606,18 +609,10 @@ mod tests {
     #[test]
     fn version_3_texts_become_notices_and_a_copy_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let session = Session {
-            id: SessionId(2),
-            title: "Hola".into(),
-            worktree: WorktreeId(1),
-            engine: Engine::default(),
-            status: stardust_core::SessionStatus::Done,
-            archived: false,
-            model: None,
-            spent: Spent::default(),
-            created_at: 1,
-            subagents: vec![],
-        };
+        let session = json!({
+            "id": 2, "title": "Hola", "worktree": 1, "engine": Engine::default(),
+            "status": "done", "model": null, "cost_usd": null, "created_at": 1,
+        });
         let mut record: Value = serde_json::from_str(V1).unwrap();
         let mut job = record["workflow"].take();
         job["nodes"][0]["kind"] = json!({ "type": "agent", "prompt": "x", "engine": {} });
@@ -711,24 +706,21 @@ mod tests {
             let rejected = Problem::Rejected { reason: "falta un test".into() };
             assert_eq!(nodes[1].error, Some(rejected.into()));
             let expected = [
-                Entry::Person { text: "aprobado".into(), files: vec![] },
-                Entry::Note { notice: Notice::TurnStopped },
-                Entry::Note {
+                Content::Person { text: "aprobado".into(), files: vec![] },
+                Content::Note { notice: Notice::TurnStopped },
+                Content::Note {
                     notice: Notice::Merged { base: "main".into(), commit: String::new() },
                 },
-                Entry::Note { notice: Notice::PullRequest { url: "https://x/pull/1".into() } },
-                Entry::Note { notice: Notice::Text { text: "otra nota".into() } },
-                Entry::Problem { failure: Problem::AgentClosed.into() },
-                Entry::Problem { failure: Failure::other("sin red") },
-                Entry::Step(ToolStep {
-                    id: "a".into(),
-                    call: ToolCall {
-                        kind: ToolKind::Run,
-                        tool: "run_command".into(),
-                        detail: "ls".into(),
-                        started_at: None,
-                        ended: Some(ToolEnd { at: None, failed: false }),
-                    },
+                Content::Note { notice: Notice::PullRequest { url: "https://x/pull/1".into() } },
+                Content::Note { notice: Notice::Text { text: "otra nota".into() } },
+                Content::Problem { failure: Problem::AgentClosed.into() },
+                Content::Problem { failure: Failure::other("sin red") },
+                Content::Tool(ToolCall {
+                    kind: ToolKind::Run,
+                    tool: "run_command".into(),
+                    detail: "ls".into(),
+                    started_at: None,
+                    ended: Some(ToolEnd { at: None, failed: false }),
                 }),
             ];
             let read = ToolCall {
@@ -740,8 +732,7 @@ mod tests {
             };
             assert_eq!(saved.records[0].job.nodes[0].steps[0].call, read);
             assert_eq!(saved.records[0].job.nodes[0].spent, Spent::default());
-            let entries: Vec<_> = saved.sessions[0].conversation.entries.iter().cloned().collect();
-            assert_eq!(entries, expected);
+            assert_eq!(contents(saved.sessions[0].transcript()), expected);
             let notices: Vec<_> = saved.events.into_iter().map(|e| e.notice).collect();
             assert_eq!(notices, texts.clone().map(|(_, _, notice)| notice));
         }
@@ -841,16 +832,16 @@ mod tests {
         for _ in 0..2 {
             let (store, saved) = open(dir.path());
             assert_eq!(saved.warnings, []);
-            let costs: Vec<_> = saved.sessions.iter().map(|s| s.session.spent).collect();
+            let costs: Vec<_> = saved.sessions.iter().map(spent).collect();
             let cost = |cost_usd| Spent { tokens: None, cost_usd };
             assert_eq!(costs, [cost(None), cost(Some(1.5))]);
             let inside = store.subagent(SessionId(3), "sub").unwrap().unwrap();
-            for talk in [&saved.sessions[0].conversation, &inside] {
+            for talk in [saved.sessions[0].transcript(), &inside] {
                 let costs: Vec<_> =
                     talk.turns.iter().map(|t| t.ended.map(|end| end.cost_usd)).collect();
                 assert_eq!(costs, [Some(None), Some(Some(0.5)), None]);
-                let ends = talk.entries.iter().map(|entry| match entry {
-                    Entry::Step(step) => step.call.ended,
+                let ends = talk.entries.iter().map(|entry| match &entry.content {
+                    Content::Tool(call) => call.ended,
                     other => panic!("{other:?}"),
                 });
                 let end = |failed| Some(ToolEnd { at: None, failed });
@@ -901,12 +892,12 @@ mod tests {
         let none = || std::iter::empty::<&SessionRecord>();
         let places = || std::iter::empty::<&Worktree>();
         let id = SessionId(3);
-        let mut talk = Conversation::default();
-        talk.apply(Update::Text { text: "hola".into() });
+        let mut talk = Transcript::default();
+        talk.write(talk.adding(Content::Agent { text: "hola".into() })).unwrap();
         {
             let (mut store, saved) = open(dir.path());
             assert_eq!(saved.warnings, []);
-            assert_eq!(saved.sessions[0].conversation.entries.len(), 1);
+            assert_eq!(saved.sessions[0].transcript().entries.len(), 1);
             assert_eq!(store.subagent(id, "sub").unwrap(), None);
             for n in 0..=MAX_SUBAGENTS {
                 let name = format!("a{n}");
@@ -919,7 +910,7 @@ mod tests {
         assert_eq!(store.subagent(id, "sub").unwrap(), Some(talk.clone()));
         assert_eq!(store.subagent(id, "a1").unwrap(), None, "solo quedan las últimas");
         assert_eq!(store.subagent(id, "a50").unwrap(), Some(talk));
-        let nobody = std::iter::empty::<(SessionId, &str, &Conversation)>();
+        let nobody = std::iter::empty::<(SessionId, &str, &Transcript)>();
         store.save_sessions((none(), nobody, places()), (&[id], &[])).unwrap();
         assert_eq!(store.subagent(id, "sub").unwrap(), None);
     }
@@ -957,5 +948,98 @@ mod tests {
         let (_, saved) = open(dir.path());
         assert!(said(&saved.warnings[0]).contains("más nueva"));
         assert!(dir.path().join("stardust.db.apartado-2").exists());
+    }
+
+    #[test]
+    fn version_8_sessions_become_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = json!({
+            "id": 1, "path": "/w", "branch": "b", "repo": "/r", "base_branch": "main",
+            "base": "b", "tip": "t", "created_at": 1, "diff": DiffStat::default(),
+            "status": WorktreeStatus::Free, "ready": true,
+        });
+        let engine = Engine::new(Backend::Claude, Some("opus"));
+        let session = |id: u32, status: &str, model: &str| {
+            json!({ "id": id, "title": "Hola", "worktree": 1, "engine": engine, "status": status,
+                    "archived": id == 1, "model": model, "tokens": 12, "cost_usd": 0.5,
+                    "created_at": 1, "subagents": [{ "id": "a", "detail": "x" }] })
+        };
+        let person = |text: &str| json!({ "type": "person", "text": text });
+        let tool = |id: &str| {
+            json!({ "type": "step", "id": id, "kind": "run", "tool": "Bash", "detail": "ls",
+                    "ended": null })
+        };
+        let long = "x".repeat(150_000);
+        let talk = json!({
+            "forgotten": 5,
+            "turns": [
+                { "first": 3, "started_at": 2, "ended": { "at": 3, "status": "limit", "cost_usd": 0.5 } },
+                { "first": 8, "started_at": 4, "ended": null },
+            ],
+            "entries": [tool("a"), { "type": "agent", "text": long }, tool("a"), person("dos"),
+                        tool("4")],
+        });
+        let empty = json!({ "entries": [], "forgotten": 0 });
+        let db = Connection::open(dir.path().join("stardust.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE worktrees (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             PRAGMA user_version = 8;",
+        )
+        .unwrap();
+        db.execute("INSERT INTO worktrees VALUES (1, ?)", [worktree.to_string()]).unwrap();
+        for (id, session, talk) in [
+            (1, session(1, "stopped", "opus-5"), &empty),
+            (2, session(2, "working", "opus-5"), &talk),
+        ] {
+            let record = json!({ "session": session, "conversation": talk, "resume": "abc",
+                                 "accepted": Engine::default() });
+            db.execute("INSERT INTO sessions VALUES (?, ?)", params![id, record.to_string()])
+                .unwrap();
+        }
+        for (seq, about) in [
+            json!({ "type": "session", "session": 2 }),
+            json!({ "type": "job", "job": 4, "node": "plan" }),
+            json!({ "type": "worktree", "worktree": 1 }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let event = json!({ "seq": seq, "at": 1, "about": about, "kind": "system",
+                                "notice": Notice::Finished });
+            db.execute("INSERT INTO events VALUES (?, ?)", params![seq, event.to_string()])
+                .unwrap();
+        }
+        drop(db);
+        for _ in 0..2 {
+            let (_, mut saved) = open(dir.path());
+            assert_eq!(saved.warnings, []);
+            let plan = "plan".try_into().unwrap();
+            let abouts: Vec<_> = saved.events.iter().map(|event| event.about.clone()).collect();
+            assert_eq!(
+                abouts,
+                [SessionId(2).into(), (JobId(4), &plan).into(), WorktreeId(1).into()]
+            );
+            let first = &saved.sessions[0];
+            assert_eq!(first.now().status(), Status::Ended(Outcome::Stopped));
+            assert!(first.run.archived() && first.transcript().turns.is_empty());
+            assert_eq!(first.now().model.as_deref(), Some("opus-5"));
+            assert_eq!(spent(first), Spent { tokens: Some(12), cost_usd: Some(0.5) });
+            assert_eq!((first.engine(), &first.accepted), (&engine, &Some(Engine::default())));
+            assert_eq!((first.resume.as_deref(), first.run.steps().len()), (Some("abc"), 1));
+
+            let second = &mut saved.sessions[1];
+            let talk = second.transcript();
+            let ids: Vec<_> = talk.entries.iter().map(|entry| entry.id.as_str()).collect();
+            assert_eq!(ids, ["a", "6", "7", "8", "9", "10", "11"]);
+            let turns: Vec<_> = talk.turns.iter().map(|t| (t.number, t.first)).collect();
+            assert_eq!(turns, [(1, 3), (2, 10)]);
+            assert_eq!(talk.turns[0].ended.unwrap().outcome, Outcome::Limit);
+            assert!(second.recover(9) && second.idle().is_ok());
+            assert_eq!(second.now().status(), Status::Ended(Outcome::Failed));
+            assert_eq!(second.transcript().next(), 13);
+        }
+        assert!(dir.path().join("stardust.db.formato-8").exists());
     }
 }

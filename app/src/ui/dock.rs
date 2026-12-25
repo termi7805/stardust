@@ -4,11 +4,12 @@ use gpui::{
     Context, Entity, FontWeight, StyleRefinement, UniformListScrollHandle, Window, div, prelude::*,
     px, uniform_list,
 };
+use stardust_core::{Subject, run::RunId};
 use stardust_texts::t;
 
 use super::{act, phases::phase_name, shell::sheet, widgets::*};
 use crate::{
-    model::{Changes, Model, Tab},
+    model::{Changes, Model, NodeKey, Tab},
     text::{self, told},
     theme::*,
 };
@@ -112,7 +113,7 @@ impl Render for EventBus {
                     .map(|(ix, event)| {
                         let (kind, color) = event_style(event.kind);
                         let about = model.subject(&event.about);
-                        let key = event.about.job().zip(event.about.node().cloned());
+                        let key = node_key(&event.about);
                         let phase = key.as_ref().and_then(|key| model.node(key));
                         let phase = phase.map(phase_name);
                         let model = this.model.clone();
@@ -160,4 +161,9 @@ impl Render for EventBus {
             .child(list.track_scroll(&self.scroll).size_full())
             .into_any_element()
     }
+}
+
+fn node_key(about: &Subject) -> Option<NodeKey> {
+    let Subject::Run { run: RunId::Workflow(job), step: Some(step) } = about else { return None };
+    Some((*job, step.as_str().try_into().ok()?))
 }

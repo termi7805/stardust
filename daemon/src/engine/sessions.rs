@@ -1,7 +1,8 @@
 use anyhow::ensure;
 use stardust_core::{
-    Conversation, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus, Spent, Update,
-    WorktreeEntry, WorktreeId, protocol::AgentCommand, split_text,
+    Engine as Tool, Place, SessionId, Spent, WorktreeEntry, WorktreeId,
+    protocol::AgentCommand,
+    run::{Outcome, Run as Outline, Transcript},
 };
 use stardust_runtime::{
     git::{Checkout as Folder, OWN, Worktree as Checkout},
@@ -10,20 +11,19 @@ use stardust_runtime::{
 
 use super::{
     projects::open_repo,
-    subagents::{Subagents, update},
+    subagents::{Subagents, call},
     worktrees::worktree_target,
     *,
 };
 use crate::{
     attachments::{self, Attached},
-    store::SessionRecord,
+    chat::{Names, SessionRecord},
     text::reveal,
 };
 
 const MAX_SESSIONS: usize = 100;
 const MAX_ARCHIVED: usize = 300;
 const FLUSH: Duration = Duration::from_millis(50);
-const MAX_BATCH_TEXT: usize = 128 * 1024;
 
 pub enum Opening {
     Apart((PathBuf, String, String)),
@@ -48,10 +48,13 @@ struct Live {
 
 pub(super) struct Chat {
     pub(super) record: SessionRecord,
+    pub(super) names: Names,
+    fresh: Vec<Write>,
+    changed: bool,
     subagents: Subagents,
     live: Option<Live>,
     stopping: bool,
-    ending: Option<SessionStatus>,
+    ending: Option<Outcome>,
     using: Tool,
     turn: Spent,
     closing: Option<Vec<Responder>>,
@@ -71,37 +74,16 @@ impl Sessions {
     pub fn new(records: Vec<SessionRecord>, next: u32) -> Self {
         let mut sessions = Self { next, ..Self::default() };
         for mut record in records {
-            let id = record.session.id;
-            if !record.session.status.waiting() {
-                record.session.finish(SessionStatus::Failed);
-                record.conversation.apply(Update::StepsStopped { at: now_ms() });
-                let failure = Problem::StardustClosed.into();
-                record.conversation.apply(Update::Add { entry: Entry::Problem { failure } });
-                let status = SessionStatus::Failed;
-                let ended = Update::TurnEnded { status, cost_usd: None, at: now_ms() };
-                record.conversation.apply(ended);
-                sessions.unsaved.insert(id);
+            if record.recover(now_ms()) {
+                sessions.unsaved.insert(record.id);
             }
-            record.conversation.refit();
-            let using = record.session.engine.clone();
-            let chat = Chat {
-                record,
-                subagents: Subagents::default(),
-                using,
-                live: None,
-                stopping: false,
-                ending: None,
-                turn: Spent::default(),
-                closing: None,
-                deleting: false,
-            };
-            sessions.chats.insert(id, chat);
+            sessions.chats.insert(record.id, Chat::new(record));
         }
         sessions
     }
 
-    pub fn list(&self) -> Vec<Session> {
-        self.chats.values().map(|c| c.record.session.clone()).collect()
+    pub fn list(&self) -> Vec<Outline> {
+        self.chats.values().map(|c| c.record.run.outline()).collect()
     }
 
     pub fn record(&self, id: SessionId) -> Option<&SessionRecord> {
@@ -112,7 +94,7 @@ impl Sessions {
         self.chats.get_mut(&id).map(|c| &mut c.subagents)
     }
 
-    pub fn unsaved_subagents(&self) -> impl Iterator<Item = (SessionId, &str, &Conversation)> {
+    pub fn unsaved_subagents(&self) -> impl Iterator<Item = (SessionId, &str, &Transcript)> {
         let all = self.chats.iter();
         all.flat_map(|(id, chat)| chat.subagents.unsaved().map(|(sub, c)| (*id, sub, c)))
     }
@@ -122,13 +104,13 @@ impl Sessions {
     }
 
     pub fn any_in(&self, worktree: WorktreeId) -> bool {
-        self.chats.values().any(|c| c.record.session.worktree == worktree)
+        self.chats.values().any(|c| c.record.worktree() == worktree)
     }
 
     pub fn title_in(&self, worktree: WorktreeId) -> Option<String> {
-        let sessions = self.chats.values().map(|c| &c.record.session);
-        let here = sessions.filter(|s| s.worktree == worktree);
-        here.max_by_key(|s| !s.archived).map(|s| s.title.clone())
+        let here = self.chats.values().filter(|c| c.record.worktree() == worktree);
+        let last = here.map(|c| &c.record.run).max_by_key(|run| !run.archived());
+        last.map(|run| run.title().to_owned())
     }
 
     pub fn cancel_all(&self) {
@@ -143,57 +125,60 @@ impl Sessions {
     pub fn busy(&self) -> bool {
         self.chats
             .values()
-            .any(|c| c.live.is_some() || c.closing.is_some() || !c.record.session.status.waiting())
+            .any(|c| c.live.is_some() || c.closing.is_some() || c.record.idle().is_err())
     }
 }
 
 impl Chat {
-    fn session(&mut self) -> &mut Session {
-        &mut self.record.session
+    fn new(record: SessionRecord) -> Self {
+        let using = record.engine().clone();
+        Self {
+            record,
+            names: Names::default(),
+            fresh: vec![],
+            changed: false,
+            subagents: Subagents::default(),
+            using,
+            live: None,
+            stopping: false,
+            ending: None,
+            turn: Spent::default(),
+            closing: None,
+            deleting: false,
+        }
     }
 
     fn choose(&mut self, engine: Tool) {
-        let before = self.record.session.choose(engine);
+        let before = self.record.engine().clone();
+        self.record.choose(engine);
         let accepted = self.record.accepted.take().unwrap_or(before);
-        self.record.accepted = Some(accepted).filter(|kept| *kept != self.record.session.engine);
+        self.record.accepted = Some(accepted).filter(|kept| kept != self.record.engine());
     }
 
     fn accept(&mut self) {
-        let differs = self.using != self.record.session.engine;
+        let differs = self.using != *self.record.engine();
         self.record.accepted = differs.then(|| self.using.clone());
     }
 
     fn refuse(&mut self, refused: &Tool, kept: Tool) {
         self.using = kept.clone();
-        if self.record.session.engine == *refused {
-            self.record.session.choose(kept);
+        if self.record.engine() == refused {
+            self.record.choose(kept);
         }
         self.accept();
     }
 }
 
-pub(super) fn batches(updates: Vec<Update>) -> Vec<Vec<Update>> {
+pub(super) fn batches(writes: Vec<Write>) -> Vec<Vec<Write>> {
     let (mut all, mut bytes) = (vec![vec![]], 0);
-    let mut add = |update, len| {
-        if bytes + len > MAX_RAW_BYTES {
+    for write in writes {
+        let len = json_len(&write);
+        if bytes + len > MAX_LINE_BYTES / 2 {
             all.push(vec![]);
             bytes = 0;
         }
         bytes += len;
-        all.last_mut().expect("nunca está vacío").push(update);
-    };
-    for update in updates {
-        match update {
-            Update::Text { text } => {
-                let mut rest = text.as_str();
-                while !rest.is_empty() {
-                    let (now, next) = split_text(rest, MAX_BATCH_TEXT);
-                    add(Update::Text { text: now.into() }, now.len());
-                    rest = next;
-                }
-            }
-            update => add(update, MAX_TEXT_BYTES),
-        }
+        all.last_mut().expect("nunca está vacío").push(write);
     }
     all
 }
@@ -216,6 +201,10 @@ fn check_message(text: &str, files: usize) -> Result<()> {
         bail!(Problem::MessageLength { max: MAX_PROMPT_BYTES as u32 });
     }
     Ok(())
+}
+
+fn note(notice: Notice) -> Content {
+    Content::Note { notice }
 }
 
 async fn attach(files: Vec<PathBuf>, project: Option<PathBuf>, store: PathBuf) -> Result<Attached> {
@@ -303,7 +292,7 @@ impl<B: Backend> Engine<B> {
 
     fn room_for_session(&self) -> Result<()> {
         ensure!(self.backend.isolates(), Problem::NoIsolation);
-        let active = self.sessions.chats.values().filter(|c| !c.record.session.archived);
+        let active = self.sessions.chats.values().filter(|c| !c.record.run.archived());
         if active.count() >= MAX_SESSIONS {
             bail!(Problem::TooManySessions);
         }
@@ -364,9 +353,9 @@ impl<B: Backend> Engine<B> {
     ) {
         let checked = attachments::check(&files).and_then(|()| {
             check_message(&text, files.len())?;
-            let session = &self.chat(id)?.record.session;
-            session.idle()?;
-            Ok(session.worktree)
+            let record = &self.chat(id)?.record;
+            record.idle()?;
+            Ok(record.worktree())
         });
         let worktree = match checked {
             Ok(worktree) => worktree,
@@ -405,37 +394,14 @@ impl<B: Backend> Engine<B> {
             [first, ..] if text.trim().is_empty() => title(&first.name),
             _ => title(&text),
         };
-        let session = Session {
-            id,
-            title: title.clone(),
-            worktree,
-            engine,
-            status: SessionStatus::Failed,
-            archived: false,
-            model: None,
-            spent: Spent::default(),
-            created_at: now_ms(),
-            subagents: vec![],
-        };
-        let using = session.engine.clone();
-        let conversation = Conversation::default();
-        let record = SessionRecord { session, conversation, resume: None, accepted: None };
-        let chat = Chat {
-            record,
-            subagents: Subagents::default(),
-            using,
-            live: None,
-            stopping: false,
-            ending: None,
-            turn: Spent::default(),
-            closing: None,
-            deleting: false,
-        };
+        let record = SessionRecord::new(id, title.clone(), worktree, engine, now_ms());
+        let chat = Chat::new(record);
         self.sessions.chats.insert(id, chat);
         self.event(id, EventKind::Spawn, Notice::SessionOpened { title });
         if let Err(e) = self.say(id, text, attached) {
             let failure = shown(&failure(e));
-            self.told(id, vec![Update::Add { entry: Entry::Problem { failure } }]);
+            self.tell(id, |talk| vec![talk.adding(Content::Problem { failure })]);
+            self.flush(id);
             self.session_changed(id);
         }
         id
@@ -448,9 +414,9 @@ impl<B: Backend> Engine<B> {
         mut attached: Attached,
     ) -> Result<()> {
         check_message(&text, attached.files().len())?;
-        let session = &self.chat(id)?.record.session;
-        session.idle()?;
-        let (worktree, archived) = (session.worktree, session.archived);
+        let record = &self.chat(id)?.record;
+        record.idle()?;
+        let (worktree, archived) = (record.worktree(), record.run.archived());
         if archived {
             self.room_for_session()?;
         }
@@ -464,7 +430,7 @@ impl<B: Backend> Engine<B> {
         let chat = self.chat(id)?;
         let running = chat.live.is_some();
         let messages =
-            [Input::Engine(chat.session().engine.clone()), Input::Message(message.clone())];
+            [Input::Engine(chat.record.engine().clone()), Input::Message(message.clone())];
         let send = |live: &Live| messages.into_iter().all(|m| live.input.try_send(m).is_ok());
         let sent = ready && chat.live.as_ref().is_some_and(send);
         if running && !sent {
@@ -479,13 +445,14 @@ impl<B: Backend> Engine<B> {
             self.start_agent(id, message, entry);
         }
         let chat = self.chat(id)?;
-        chat.session().start()?;
+        chat.record.start(now_ms());
         chat.stopping = false;
-        chat.using = chat.record.session.engine.clone();
+        chat.using = chat.record.engine().clone();
         chat.turn = Spent::default();
         attached.keep();
-        self.told(id, vec![Update::TurnStarted { text: reveal(&text), files, at: now_ms() }]);
-        self.session_changed(id);
+        self.tell(id, |talk| vec![talk.starting(now_ms())]);
+        self.tell(id, |talk| vec![talk.adding(Content::Person { text: reveal(&text), files })]);
+        self.flush(id);
         Ok(())
     }
 
@@ -494,16 +461,16 @@ impl<B: Backend> Engine<B> {
         let run = self.sessions.next_run;
         let limits = self.config.limits;
         let (state, attachments) = (self.session_state(id), self.attachments_of(id));
-        let worktree = self.sessions.chats[&id].record.session.worktree;
+        let worktree = self.sessions.chats[&id].record.worktree();
         let worktree = self.worktrees.get(worktree).expect("acaba de entrar en él").clone();
         let trees = self.trees_of(&worktree);
-        let backend = self.sessions.chats[&id].record.session.engine.backend;
+        let backend = self.sessions.chats[&id].record.engine().backend;
         let known = self.commands.iter().find(|c| c.backend == backend && c.repo == worktree.repo);
         let commands = known.map(|c| c.commands.clone());
         let chat = self.sessions.chats.get_mut(&id).expect("quien llama la ha encontrado");
-        let history = session::history(&chat.record.conversation);
+        let history = session::history(chat.record.transcript());
         let (input, inputs) = mpsc::channel(8);
-        let engine = chat.record.session.engine.clone();
+        let engine = chat.record.engine().clone();
         let _ = input.try_send(Input::Engine(engine.clone()));
         let _ = input.try_send(Input::Message(message));
         let cancel = CancellationToken::new();
@@ -549,7 +516,7 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn interrupt(&mut self, id: SessionId) -> Result<()> {
         let chat = self.chat(id)?;
-        if chat.record.session.status.waiting() {
+        if chat.record.idle().is_ok() {
             bail!(Problem::NotWorking);
         }
         let live = chat.live.as_ref().because(Problem::AgentStarting)?;
@@ -569,81 +536,79 @@ impl<B: Backend> Engine<B> {
         if !self.is_live(id, run) {
             return;
         }
-        let mut updates = vec![];
+        let mut said = String::new();
         for event in events {
-            let update = match event {
-                SessionEvent::Subagent { id: subagent, event } => {
-                    self.heard_inside(id, subagent, *event);
-                    continue;
-                }
-                SessionEvent::Started { id: resume } => {
-                    let chat = self.sessions.chats.get_mut(&id).expect("está viva");
-                    chat.record.resume = Some(resume);
-                    self.sessions.unsaved.insert(id);
-                    self.urgent = true;
-                    continue;
-                }
-                SessionEvent::Relayed => {
-                    let chat = self.sessions.chats.get_mut(&id).expect("está viva");
-                    chat.record.resume = None;
-                    self.sessions.unsaved.insert(id);
-                    Update::Add { entry: Entry::Note { notice: Notice::AgentReplaced } }
-                }
-                SessionEvent::Refused { refused, kept } => {
-                    let chat = self.sessions.chats.get_mut(&id).expect("está viva");
-                    chat.refuse(&refused, kept.clone());
-                    self.session_changed(id);
-                    let notice = Notice::ModelRefused { refused, kept };
-                    Update::Add { entry: Entry::Note { notice } }
-                }
-                SessionEvent::Model(model) => {
-                    let chat = self.sessions.chats.get_mut(&id).expect("está viva");
-                    let model = Some(clip(&visible_line(&model), 100));
-                    if chat.session().model != model {
-                        chat.session().model = model;
-                        self.session_changed(id);
-                    }
-                    continue;
-                }
-                SessionEvent::Commands(commands) => {
-                    self.offers(id, commands);
-                    continue;
-                }
-                SessionEvent::Usage(_) | SessionEvent::Asked(_) => continue,
-                SessionEvent::Text(text) => match updates.last_mut() {
-                    Some(Update::Text { text: all }) => {
-                        all.push_str(&text);
-                        continue;
-                    }
-                    _ => Update::Text { text },
-                },
-                step @ SessionEvent::Step { .. } => update(step).expect("un paso se cuenta"),
-                SessionEvent::StepEnded { id: step, failed } => {
-                    self.subagent_ended(id, &step, failed);
-                    let end = ToolEnd { at: Some(now_ms()), failed };
-                    Update::StepEnded { id: step, end }
-                }
-                SessionEvent::TurnEnded { spent, error } => {
-                    self.told(id, std::mem::take(&mut updates));
-                    let chat = self.sessions.chats.get_mut(&id).expect("está viva");
-                    chat.turn += spent;
-                    chat.session().spent += spent;
-                    if error.is_none() {
-                        chat.accept();
-                    }
-                    self.end_turn(id, error);
-                    continue;
-                }
-            };
-            updates.push(update);
+            if let SessionEvent::Text(text) = event {
+                said.push_str(&text);
+                continue;
+            }
+            if !said.is_empty() {
+                let text = std::mem::take(&mut said);
+                self.tell(id, |talk| talk.saying(&text));
+            }
+            self.happened(id, event);
         }
-        self.told(id, updates);
+        self.tell(id, |talk| talk.saying(&said));
+        self.flush(id);
+    }
+
+    fn happened(&mut self, id: SessionId, event: SessionEvent) {
+        let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
+        match event {
+            SessionEvent::Subagent { id: subagent, event } => {
+                if let Some(subagent) = chat.names.find(&subagent) {
+                    self.heard_inside(id, &subagent, *event);
+                }
+            }
+            SessionEvent::Started { id: resume } => {
+                chat.record.resume = Some(resume);
+                self.sessions.unsaved.insert(id);
+                self.urgent = true;
+            }
+            SessionEvent::Relayed => {
+                chat.record.resume = None;
+                self.sessions.unsaved.insert(id);
+                self.tell(id, |talk| vec![talk.adding(note(Notice::AgentReplaced))]);
+            }
+            SessionEvent::Refused { refused, kept } => {
+                chat.refuse(&refused, kept.clone());
+                self.session_changed(id);
+                let notice = Notice::ModelRefused { refused, kept };
+                self.tell(id, |talk| vec![talk.adding(note(notice))]);
+            }
+            SessionEvent::Model(model) => {
+                if chat.record.runs_on(clip(&visible_line(&model), 100)) {
+                    self.session_changed(id);
+                }
+            }
+            SessionEvent::Commands(commands) => self.offers(id, commands),
+            SessionEvent::Step { id: step, tool, detail } => {
+                let write = chat.record.transcript().calling(&step, call(tool, detail));
+                chat.names.keep(&step, &write);
+                self.tell(id, |_| vec![write]);
+            }
+            SessionEvent::StepEnded { id: step, failed } => {
+                let Some(step) = chat.names.find(&step) else { return };
+                self.subagent_ended(id, &step, failed);
+                let end = ToolEnd { at: Some(now_ms()), failed };
+                self.tell(id, |talk| talk.ending(&step, end).into_iter().collect());
+            }
+            SessionEvent::TurnEnded { spent, error } => {
+                chat.turn += spent;
+                chat.record.spend(spent);
+                if error.is_none() {
+                    chat.accept();
+                }
+                self.end_turn(id, error);
+            }
+            SessionEvent::Text(_) | SessionEvent::Usage(_) | SessionEvent::Asked(_) => {}
+        }
     }
 
     fn offers(&mut self, id: SessionId, commands: Vec<AgentCommand>) {
-        let session = &self.sessions.chats[&id].record.session;
-        let backend = session.engine.backend;
-        let Some(worktree) = self.worktrees.get(session.worktree) else { return };
+        let record = &self.sessions.chats[&id].record;
+        let backend = record.engine().backend;
+        let Some(worktree) = self.worktrees.get(record.worktree()) else { return };
         let offered = AgentCommands { backend, repo: worktree.repo.clone(), commands };
         if self.commands.contains(&offered) {
             return;
@@ -659,25 +624,21 @@ impl<B: Backend> Engine<B> {
 
     fn end_turn(&mut self, id: SessionId, error: Option<Failure>) {
         let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
-        if chat.record.session.status.waiting() || chat.ending.is_some() {
+        if chat.record.idle().is_ok() || chat.ending.is_some() {
             return;
         }
         let stopped = std::mem::take(&mut chat.stopping);
-        let status = match &error {
-            _ if stopped => SessionStatus::Stopped,
-            error => SessionStatus::after(error.as_ref()),
+        let (outcome, entry) = match &error {
+            _ if stopped => (Outcome::Stopped, Some(note(Notice::TurnStopped))),
+            Some(e) => (Outcome::after(e), Some(Content::Problem { failure: shown(e) })),
+            None => (Outcome::Done, None),
         };
-        let entry = match error {
-            _ if stopped => Some(Entry::Note { notice: Notice::TurnStopped }),
-            Some(e) => Some(Entry::Problem { failure: shown(&e) }),
-            None => None,
-        };
-        chat.ending = Some(status);
-        let unfinished = if stopped { status } else { SessionStatus::Failed };
-        let worktree = chat.record.session.worktree;
-        let mut updates = vec![Update::StepsStopped { at: now_ms() }];
-        updates.extend(entry.map(|entry| Update::Add { entry }));
-        self.told(id, updates);
+        chat.ending = Some(outcome);
+        let unfinished = if stopped { outcome } else { Outcome::Failed };
+        let worktree = chat.record.worktree();
+        self.tell(id, |talk| talk.stopping(now_ms()));
+        self.tell(id, |talk| entry.map(|entry| talk.adding(entry)).into_iter().collect());
+        self.flush(id);
         self.close_subagents(id, unfinished);
         if !self.leave_worktree(worktree, id) {
             self.finish_turn(id);
@@ -686,26 +647,24 @@ impl<B: Backend> Engine<B> {
 
     fn finish_turn(&mut self, id: SessionId) {
         let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
-        let Some(status) = chat.ending.take() else { return };
-        chat.session().finish(status);
+        let Some(outcome) = chat.ending.take() else { return };
         let cost_usd = chat.turn.cost_usd;
-        self.told(id, vec![Update::TurnEnded { status, cost_usd, at: now_ms() }]);
-        match status {
-            SessionStatus::Failed => self.event(id, EventKind::Fault, Notice::TurnFailed),
-            SessionStatus::Limit => {
-                self.event(id, EventKind::Fault, Notice::LimitReached);
-            }
+        self.tell(id, |talk| talk.finishing(outcome, cost_usd, now_ms()).into_iter().collect());
+        self.flush(id);
+        match outcome {
+            Outcome::Failed => self.event(id, EventKind::Fault, Notice::TurnFailed),
+            Outcome::Limit => self.event(id, EventKind::Fault, Notice::LimitReached),
             _ => {}
         }
-        self.session_changed(id);
+        self.urgent = true;
         if self.sessions.chats[&id].closing.is_some() {
             self.close_now(id);
         }
     }
 
     fn sessions_in(&self, worktree: WorktreeId) -> Vec<SessionId> {
-        let here = |c: &&Chat| c.record.session.worktree == worktree;
-        self.sessions.chats.values().filter(here).map(|c| c.record.session.id).collect()
+        let here = |c: &&Chat| c.record.worktree() == worktree;
+        self.sessions.chats.values().filter(here).map(|c| c.record.id).collect()
     }
 
     pub(super) fn finish_turns_in(&mut self, worktree: WorktreeId, problem: Option<Failure>) {
@@ -714,20 +673,21 @@ impl<B: Backend> Engine<B> {
                 continue;
             }
             if let Some(failure) = problem.clone() {
-                self.told(id, vec![Update::Add { entry: Entry::Problem { failure } }]);
+                self.tell(id, |talk| vec![talk.adding(Content::Problem { failure })]);
             }
             self.finish_turn(id);
         }
     }
 
-    pub(super) fn tell_sessions_in(&mut self, worktree: WorktreeId, update: &Update) {
+    pub(super) fn tell_sessions_in(&mut self, worktree: WorktreeId, notice: &Notice) {
         for id in self.sessions_in(worktree) {
-            self.told(id, vec![update.clone()]);
+            self.tell(id, |talk| vec![talk.adding(note(notice.clone()))]);
+            self.flush(id);
         }
     }
 
     pub(super) fn cancel_agents_in(&self, worktree: WorktreeId) -> bool {
-        let here = self.sessions.chats.values().filter(|c| c.record.session.worktree == worktree);
+        let here = self.sessions.chats.values().filter(|c| c.record.worktree() == worktree);
         let live = here.filter_map(|c| c.live.as_ref());
         live.map(|l| l.cancel.cancel()).count() > 0
     }
@@ -738,7 +698,7 @@ impl<B: Backend> Engine<B> {
         }
         let chat = self.sessions.chats.get_mut(&id).expect("está viva");
         chat.live = None;
-        let (closing, worktree) = (chat.closing.is_some(), chat.record.session.worktree);
+        let (closing, worktree) = (chat.closing.is_some(), chat.record.worktree());
         let error = match result {
             Ok(()) => Problem::AgentClosed.into(),
             Err(e) => failure(e),
@@ -752,36 +712,28 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    fn told(&mut self, id: SessionId, updates: Vec<Update>) {
-        if updates.is_empty() {
+    fn tell(&mut self, id: SessionId, say: impl FnOnce(&Transcript) -> Vec<Write>) {
+        let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
+        for write in say(chat.record.transcript()) {
+            let applied = chat.record.write(write);
+            chat.changed |= applied.outline;
+            chat.fresh.extend(applied.writes.into_iter().map(|written| written.write));
+        }
+    }
+
+    fn flush(&mut self, id: SessionId) {
+        let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
+        let fresh = std::mem::take(&mut chat.fresh);
+        if fresh.is_empty() {
             return;
         }
-        if !self.sessions.chats.contains_key(&id) {
-            return;
-        }
-        let step = |update: &Update| {
-            matches!(
-                update,
-                Update::Add { entry: Entry::Step(_) }
-                    | Update::StepEnded { .. }
-                    | Update::StepsStopped { .. }
-            )
-        };
-        let steps = updates.iter().any(step);
-        for updates in batches(updates) {
-            let chat = self.sessions.chats.get_mut(&id).expect("existe");
-            for update in &updates {
-                chat.record.conversation.apply(update.clone());
-            }
-            self.broadcast(|| ServerMessage::Conversation { session: id, updates });
-        }
-        if steps {
-            let chat = self.sessions.chats.get_mut(&id).expect("existe");
-            let subagents = chat.record.conversation.subagents();
-            if chat.record.session.subagents != subagents {
-                chat.session().subagents = subagents;
-                self.session_changed(id);
-            }
+        let text =
+            |write: &Write| matches!(write, Write::Entry { change: Change::Text { .. }, .. });
+        chat.changed |= !fresh.iter().all(text) && chat.record.follow_subagents(now_ms());
+        let changed = std::mem::take(&mut chat.changed);
+        self.send_writes(id.into(), &Id::chat(), 1, fresh);
+        if changed {
+            self.session_changed(id);
         }
         self.sessions.unsaved.insert(id);
         self.save_at.get_or_insert_with(|| Instant::now() + SOFT_SAVE_DELAY);
@@ -789,21 +741,16 @@ impl<B: Backend> Engine<B> {
 
     fn session_changed(&mut self, id: SessionId) {
         let Some(chat) = self.sessions.chats.get(&id) else { return };
-        let session = chat.record.session.clone();
-        self.broadcast(|| ServerMessage::Session { session });
+        let run = chat.record.run.outline();
+        self.broadcast(|| ServerMessage::Run { run });
         self.sessions.unsaved.insert(id);
         self.urgent = true;
-    }
-
-    pub(super) fn conversation(&mut self, id: SessionId) -> Result<Reply> {
-        let conversation = self.chat(id)?.record.conversation.clone();
-        Ok(Reply::Conversation { conversation })
     }
 
     pub(super) fn set_engine(&mut self, id: SessionId, engine: Tool) -> Result<()> {
         engine.check().map_err(Problem::Spec)?;
         let chat = self.chat(id)?;
-        let now = &chat.record.session.engine;
+        let now = chat.record.engine();
         if engine.backend != now.backend {
             bail!(Problem::OtherAgent { tool: now.backend });
         }
@@ -819,13 +766,13 @@ impl<B: Backend> Engine<B> {
         if new.is_empty() {
             bail!(Problem::EmptyTitle);
         }
-        self.chat(id)?.session().title = new;
+        self.chat(id)?.record.apply(Report::Title { title: new });
         self.session_changed(id);
         Ok(())
     }
 
     pub(super) fn archive_session(&mut self, id: SessionId, archived: bool) -> Result<()> {
-        let kept = self.sessions.chats.values().filter(|c| c.record.session.archived).count();
+        let kept = self.sessions.chats.values().filter(|c| c.record.run.archived()).count();
         if archived && kept >= MAX_ARCHIVED {
             bail!(Problem::TooManyArchived);
         }
@@ -833,7 +780,8 @@ impl<B: Backend> Engine<B> {
             self.room_for_session()?;
         }
         let chat = self.chat(id)?;
-        chat.session().archive(archived)?;
+        chat.record.idle()?;
+        chat.record.archive(archived);
         if archived && let Some(live) = &chat.live {
             live.cancel.cancel();
         }
@@ -886,13 +834,13 @@ impl<B: Backend> Engine<B> {
         let Some(chat) = self.sessions.chats.remove(&id) else { return };
         self.sessions.unsaved.remove(&id);
         self.sessions.removed.push(id);
-        self.broadcast(|| ServerMessage::SessionDeleted { session: id });
-        let title = chat.record.session.title.clone();
+        self.broadcast(|| ServerMessage::RunRemoved { run: id.into() });
+        let title = chat.record.run.title().to_owned();
         self.event(id, EventKind::System, Notice::ConversationDeleted { title });
         for respond in chat.closing.unwrap_or_default() {
             respond.send(Ok(Reply::Done));
         }
-        self.tidy(chat.record.session.worktree);
+        self.tidy(chat.record.worktree());
         self.urgent = true;
     }
 }

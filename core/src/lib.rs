@@ -27,8 +27,7 @@ pub use problem::{Action, Failure, PathText, Problem};
 pub use project::{Place, Project, ProjectDefaults, ProjectId};
 pub use schedule::{Capacity, ready_nodes};
 pub use session::{
-    Attachment, Conversation, Entry, MAX_ATTACHED_MB, MAX_ATTACHMENTS, Session, SessionId,
-    SessionStatus, StillWorking, Subagent, Turn, TurnEnd, Update, split_text,
+    Attachment, MAX_ATTACHED_MB, MAX_ATTACHMENTS, SessionId, StillWorking, split_text,
 };
 pub use spec::{
     Backend, EdgeSpec, Engine, FixLoop, JobSpec, NodeId, NodeKind, NodeSpec, Role, SpecError,
