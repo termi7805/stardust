@@ -1,6 +1,6 @@
 use stardust_core::{
     Conversation, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus, Update,
-    WorktreeEntry, WorktreeId, split_text,
+    WorktreeEntry, WorktreeId, protocol::AgentCommand, split_text,
 };
 use stardust_runtime::{
     git::{Checkout as Folder, OWN, Worktree as Checkout},
@@ -372,6 +372,7 @@ impl<B: Backend> Engine<B> {
             state,
             resume: chat.record.resume.clone(),
             history,
+            commands: self.commands.get(&chat.record.session.engine.backend).cloned(),
             limits,
         };
         let agent = Agent {
@@ -447,6 +448,10 @@ impl<B: Backend> Engine<B> {
                     }
                     continue;
                 }
+                SessionEvent::Commands(commands) => {
+                    self.offers(id, commands);
+                    continue;
+                }
                 SessionEvent::Usage(_) => continue,
                 SessionEvent::Text(text) => match updates.last_mut() {
                     Some(Update::Text { text: all }) => {
@@ -471,6 +476,18 @@ impl<B: Backend> Engine<B> {
             updates.push(update);
         }
         self.told(id, updates);
+    }
+
+    fn offers(&mut self, id: SessionId, commands: Vec<AgentCommand>) {
+        let backend = self.sessions.chats[&id].record.session.engine.backend;
+        if self.commands.get(&backend) == Some(&commands) {
+            return;
+        }
+        self.commands.insert(backend, commands.clone());
+        if let Err(e) = self.store.save_commands(&self.commands) {
+            eprintln!("stardustd: {}", t!(daemon.unsaved, error = explain(&e)));
+        }
+        self.broadcast(|| ServerMessage::Commands { backend, commands });
     }
 
     fn end_turn(&mut self, id: SessionId, error: Option<Failure>) {

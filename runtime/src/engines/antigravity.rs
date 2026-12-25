@@ -59,12 +59,15 @@ const MAX_PENDING: usize = 16 * 1024;
 impl Parser for Events {
     fn event(&mut self, event: &Value, progress: &mut Progress) {
         for update in self.client.receive(event) {
-            let same = matches!(update, Update::Text { new: false, .. } | Update::Usage(_));
+            let same = matches!(
+                update,
+                Update::Text { new: false, .. } | Update::Usage(_) | Update::Commands(_)
+            );
             if !same || self.pending.len() > MAX_PENDING {
                 self.flush(progress);
             }
             match update {
-                Update::Started(_) => {}
+                Update::Started(_) | Update::Commands(_) => {}
                 Update::Model(model) => progress.model(&model.into()),
                 Update::Text { text, .. } => self.pending.push_str(&text),
                 Update::Tool { id, name, input } => progress.start(&id, &name, &input),

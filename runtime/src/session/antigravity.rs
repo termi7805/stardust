@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::Value;
 use stardust_core::{Engine, Failure};
 
-use super::{MAX_ERROR, Place, Provider, SessionEvent};
+use super::{MAX_ERROR, Place, Provider, SessionEvent, offered};
 use crate::{
     acp::{Client, Update},
     engines::{self, Launch},
@@ -16,13 +16,7 @@ pub const READY: bool = true;
 
 #[derive(Default)]
 pub struct Antigravity {
-    process: RefCell<Process>,
-}
-
-#[derive(Default)]
-struct Process {
-    client: Client,
-    place: Option<String>,
+    client: RefCell<Client>,
 }
 
 impl Provider for Antigravity {
@@ -43,34 +37,30 @@ impl Provider for Antigravity {
     ) -> Result<Launch> {
         let mut client = Client::for_engine(engine, resume);
         client.cwd = place.path.clone();
-        self.process
-            .replace(Process { client, place: resume.is_none().then(|| place.told.clone()) });
+        self.client.replace(client);
         engines::launch(tools, engine, &place.told, "")
     }
 
     fn message(&mut self, text: &str) -> String {
-        let Process { client, place } = self.process.get_mut();
-        match place.take() {
-            Some(place) => client.prompt(&engines::with_place(&place, text)),
-            None => client.prompt(text),
-        }
+        let client = self.client.get_mut();
+        client.prompt(text);
         client.output()
     }
 
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
-        self.process.get_mut().client.receive(event).into_iter().filter_map(translate).collect()
+        self.client.get_mut().receive(event).into_iter().filter_map(translate).collect()
     }
 
     fn reply(&mut self) -> String {
-        self.process.get_mut().client.output()
+        self.client.get_mut().output()
     }
 
     fn busy(&self) -> bool {
-        self.process.borrow().client.busy()
+        self.client.borrow().busy()
     }
 
     fn broken(&self) -> bool {
-        self.process.borrow().client.broken()
+        self.client.borrow().broken()
     }
 
     fn lost(&self, error: &str) -> bool {
@@ -82,7 +72,7 @@ impl Provider for Antigravity {
     }
 
     fn moving(&self) -> bool {
-        self.process.borrow().client.working()
+        self.client.borrow().working()
     }
 }
 
@@ -93,6 +83,10 @@ fn translate(update: Update) -> Option<SessionEvent> {
         Update::Text { text, new } => {
             let text = text::reveal(&text);
             SessionEvent::Text(if new { format!("\n\n{text}") } else { text })
+        }
+        Update::Commands(all) => {
+            let all = all.iter().map(|(name, about)| (&name[..], about.as_deref()));
+            SessionEvent::Commands(offered('/', all))
         }
         Update::Tool { id, name, input } => SessionEvent::Step {
             id: text::one_line(&id, 100),
@@ -123,11 +117,6 @@ mod tests {
 
     fn replay(agent: &mut Antigravity, lines: &str) -> Vec<SessionEvent> {
         lines.lines().flat_map(|l| agent.parse(&serde_json::from_str(l).unwrap())).collect()
-    }
-
-    fn resuming(id: &str) -> Antigravity {
-        let process = Process { client: Client::new(None, Some(id)), place: None };
-        Antigravity { process: process.into() }
     }
 
     #[test]
@@ -195,17 +184,11 @@ mod tests {
     }
 
     #[test]
-    fn a_new_conversation_learns_the_place() {
-        let told = |agent: &mut Antigravity| {
-            agent.message("uno");
-            replay(
-                agent,
-                recording!("two-turns.jsonl").split_inclusive("\"id\":2}").next().unwrap(),
-            );
-            agent.reply().contains("worktree aislado")
-        };
-        let process = Process { place: Some("un worktree aislado".into()), ..Process::default() };
-        assert!(told(&mut Antigravity { process: process.into() }));
-        assert!(!told(&mut resuming("x")));
+    fn the_commands_are_offered_with_their_description() {
+        let events = replay(&mut Antigravity::default(), recording!("commands.jsonl"));
+        let [SessionEvent::Commands(commands)] = &events[..] else { panic!("{events:?}") };
+        let shown = commands.iter().map(|c| (&c.name[..], c.description.as_deref()));
+        let shown: Vec<_> = shown.collect();
+        assert_eq!(shown, [("/compact", Some("Compact the conversation")), ("/init", None)]);
     }
 }

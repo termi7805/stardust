@@ -13,6 +13,7 @@ use stardust_texts::t;
 
 use super::{
     NewSession, accounts, act,
+    commands::{self, CommandMenu},
     inline::{paint, parse},
     input::{Copy, Hint, TextInput},
     select::{Piece, Pieces, Selection, copied, surface},
@@ -38,6 +39,7 @@ pub struct SessionView {
     list: ListState,
     selection: Entity<Selection>,
     input: Entity<TextInput>,
+    commands: Entity<CommandMenu>,
     shown: Option<(SessionId, u64, usize)>,
     drafts: Vec<(SessionId, String)>,
     menu: bool,
@@ -64,8 +66,9 @@ impl SessionView {
         list.set_follow_mode(FollowMode::Tail);
         let selection = cx.new(|cx| Selection::new(list.clone(), cx));
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        let commands = cx.new(|cx| CommandMenu::new(model.clone(), input.clone(), cx));
         let (shown, drafts) = (None, vec![]);
-        Self { model, list, selection, input, shown, drafts, menu: false, asking: None }
+        Self { model, list, selection, input, commands, shown, drafts, menu: false, asking: None }
     }
 
     fn sync(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<Self>) {
@@ -525,7 +528,7 @@ impl SessionView {
         )
     }
 
-    fn composer(&self, session: &Session, cx: &mut Context<Self>) -> Div {
+    fn composer(&self, session: &Session, window: &Window, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
         let (online, ready) = (model.online(), can_write(model, session));
         let id = session.id;
@@ -543,8 +546,9 @@ impl SessionView {
                     this.focus_input(window, cx);
                 }))
         };
-        composer(self.input.clone(), None, action)
-            .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
+        let composer = composer(self.input.clone(), None, action)
+            .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)));
+        commands::attach(&self.commands, session.engine.backend, composer, window, cx)
     }
 }
 
@@ -617,28 +621,19 @@ pub fn composer(
         .rounded(px(RADIUS_MATRIX_CARD))
         .border_color(COLOR_BORDER_STRONG)
         .shadow_md();
-    div()
-        .key_context("Composer")
-        .flex_none()
-        .w_full()
-        .flex()
-        .justify_center()
-        .px_6()
-        .pb_4()
-        .pt_2()
-        .child(match under {
-            Some(under) => body
-                .flex_col()
-                .gap_2()
-                .pt_3p5()
-                .child(input)
-                .child(div().flex().items_center().gap_2().child(under).child(action)),
-            None => body
-                .items_end()
-                .gap_2()
-                .child(div().flex_1().min_w_0().py_1().child(input))
-                .child(action),
-        })
+    div().flex_none().w_full().flex().justify_center().px_6().pb_4().pt_2().child(match under {
+        Some(under) => body
+            .flex_col()
+            .gap_2()
+            .pt_3p5()
+            .child(input)
+            .child(div().flex().items_center().gap_2().child(under).child(action)),
+        None => body
+            .items_end()
+            .gap_2()
+            .child(div().flex_1().min_w_0().py_1().child(input))
+            .child(action),
+    })
 }
 
 fn pieces(entry: &Entry, root: Option<&Path>) -> Vec<Piece> {
@@ -944,7 +939,7 @@ impl Render for SessionView {
             .flex()
             .flex_col()
             .child(rows.flex_1().min_h_0())
-            .child(self.composer(&session, cx));
+            .child(self.composer(&session, window, cx));
         div()
             .size_full()
             .when(self.menu, |d| {

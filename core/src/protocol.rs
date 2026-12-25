@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +8,7 @@ use crate::{
     Worktree, WorktreeId,
 };
 
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -158,6 +158,7 @@ pub enum Reply {
         sessions: Vec<Session>,
         projects: Vec<Project>,
         worktrees: Vec<Worktree>,
+        commands: HashMap<Backend, Vec<AgentCommand>>,
     },
     ProjectCreated {
         project: ProjectId,
@@ -233,6 +234,12 @@ impl ModelInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCommand {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Branch {
     pub name: String,
     pub worktree: Option<PathBuf>,
@@ -269,6 +276,7 @@ pub enum ServerMessage {
     Worktree { worktree: Worktree },
     WorktreeRemoved { worktree: WorktreeId },
     Conversation { session: SessionId, updates: Vec<Update> },
+    Commands { backend: Backend, commands: Vec<AgentCommand> },
     Event { event: Event },
     System { system: System },
 }

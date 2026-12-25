@@ -107,6 +107,7 @@ impl Fixture {
             state: base.join("guardado"),
             resume: None,
             history: String::new(),
+            commands: None,
             limits: Limits {
                 memory_mb: 300,
                 max_tasks: 64,

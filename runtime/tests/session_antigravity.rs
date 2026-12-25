@@ -37,7 +37,8 @@ while read -r line; do
     *'"method":"session/new"'*)
       case "$line" in *"\"cwd\":\"$PWD\""*) ;; *) exit 4;; esac
       id=conv-$(date +%s%N)
-      say "\"id\":$n,\"result\":{\"sessionId\":\"$id\",\"models\":{\"currentModelId\":\"m\"}}";;
+      say "\"id\":$n,\"result\":{\"sessionId\":\"$id\",\"models\":{\"currentModelId\":\"m\"}}"
+      say '"method":"session/update","params":{"update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Resume"}]}}';;
     *'"method":"session/resume"'*)
       old=1
       id=${line#*\"sessionId\":\"}
@@ -109,6 +110,7 @@ impl Fixture {
             state: base.join("guardado"),
             resume: None,
             history: String::new(),
+            commands: None,
             limits: Limits {
                 memory_mb: 300,
                 max_tasks: 64,
@@ -144,6 +146,7 @@ struct Chat {
     heard: mpsc::Receiver<SessionEvent>,
     id: Option<String>,
     relayed: bool,
+    commands: Vec<String>,
 }
 
 impl Chat {
@@ -155,6 +158,9 @@ impl Chat {
         loop {
             match self.heard.recv().await? {
                 SessionEvent::Started { id } => self.id = Some(id),
+                SessionEvent::Commands(all) => {
+                    self.commands = all.into_iter().map(|c| c.name).collect();
+                }
                 SessionEvent::Relayed => self.relayed = true,
                 SessionEvent::Text(text) if !text.trim().is_empty() => return Some(Ok(text)),
                 SessionEvent::TurnEnded { error, .. } => {
@@ -198,7 +204,7 @@ async fn with<T>(
     let (events, heard) = mpsc::channel(8);
     let run = session::run_with(&f.tools, request, inputs, events, CancellationToken::new());
     let talk = async {
-        let mut chat = Chat { input, heard, id: None, relayed: false };
+        let mut chat = Chat { input, heard, id: None, relayed: false, commands: vec![] };
         talk(&mut chat).await
     };
     let (result, value) = tokio::join!(run, talk);
@@ -280,6 +286,45 @@ async fn interrupting_kills_it_and_the_next_message_resumes() {
     })
     .await;
     result.unwrap();
+}
+
+#[tokio::test]
+async fn a_command_goes_alone_and_the_next_message_brings_the_context() {
+    let f = Fixture::new(AGENT).await;
+    let asked = || -> Vec<String> {
+        let kept = fs::read_dir(f.kept()).unwrap().next().unwrap().unwrap().path();
+        let text = |line: &str| {
+            let request: serde_json::Value = serde_json::from_str(line).unwrap();
+            request["params"]["prompt"][0]["text"].as_str().unwrap().to_owned()
+        };
+        fs::read_to_string(kept).unwrap().lines().map(text).collect()
+    };
+    let history = "Persona: uno\n\n".to_owned();
+    let request = SessionRequest { history, ..f.request.clone() };
+    let (result, id) = with(&f, request.clone(), async |chat| {
+        chat.turn("/compact").await;
+        assert_eq!(chat.commands, ["/compact"]);
+        chat.turn("/compact lo de antes").await;
+        chat.id.take()
+    })
+    .await;
+    result.unwrap();
+    assert_eq!(asked(), ["/compact", "/compact lo de antes"]);
+
+    let request = SessionRequest { resume: id, ..request };
+    let (result, ()) = with(&f, request.clone(), async |chat| {
+        chat.turn("/home/x/a.rs está roto").await;
+        chat.turn("dos").await;
+    })
+    .await;
+    result.unwrap();
+    let (result, _) = with(&f, request, async |chat| chat.turn("tres").await).await;
+    result.unwrap();
+    let asked = asked();
+    let late = &asked[2];
+    assert!(late.contains("worktree") && late.contains("Persona: uno"), "{late}");
+    assert!(late.ends_with("Mensaje nuevo:\n\n/home/x/a.rs está roto"), "{late}");
+    assert_eq!(asked[3..], ["dos", "tres"]);
 }
 
 #[tokio::test]
@@ -384,6 +429,7 @@ HOME=/tmp/casa exec {} "$@""#,
     request.limits.max_tasks = 256;
     let (result, id) = with(&f, request.clone(), async |chat| {
         assert_eq!(chat.turn("PRIMERO").await.trim(), "PRIMERO");
+        assert!(!chat.commands.is_empty());
         chat.say("SEGUNDO LENTO").await;
         tokio::time::sleep(Duration::from_secs(2)).await;
         chat.interrupt().await;

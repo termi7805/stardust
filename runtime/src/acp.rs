@@ -27,6 +27,7 @@ pub(crate) enum Update {
     Started(String),
     Model(String),
     Text { text: String, new: bool },
+    Commands(Vec<(String, Option<String>)>),
     Tool { id: String, name: String, input: Value },
     ToolEnded { id: String, output: String, failed: bool },
     Usage(u64),
@@ -258,6 +259,9 @@ impl Client {
             let call = ToolCallUpdate::deserialize(update);
             return call.map(|call| self.tool(call, true)).unwrap_or_default();
         }
+        if update["sessionUpdate"] == "available_commands_update" {
+            return commands(&update["availableCommands"]).into_iter().collect();
+        }
         match SessionUpdate::deserialize(update) {
             Ok(SessionUpdate::AgentMessageChunk(chunk)) => self.chunk(chunk),
             Ok(SessionUpdate::ToolCallUpdate(call)) => self.tool(call, false),
@@ -327,6 +331,13 @@ impl Client {
         }
         updates
     }
+}
+
+fn commands(all: &Value) -> Option<Update> {
+    let own = |value: &Value| value.as_str().map(str::to_owned);
+    let known = all.as_array()?.iter();
+    let known = known.filter_map(|one| Some((own(&one["name"])?, own(&one["description"]))));
+    Some(Update::Commands(known.collect()))
 }
 
 fn permission(params: &Value) -> RequestPermissionOutcome {
@@ -507,6 +518,8 @@ mod tests {
             json!({ "sessionUpdate": 3 }),
             json!({ "sessionUpdate": "plan", "entries": "x" }),
             json!({ "sessionUpdate": "usage_update" }),
+            json!({ "sessionUpdate": "available_commands_update" }),
+            json!({ "sessionUpdate": "available_commands_update", "availableCommands": "x" }),
             json!({ "sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": { "x": 1 } }),
             json!({ "sessionUpdate": "tool_call", "title": "sin id" }),
             json!({ "sessionUpdate": "tool_call_update", "status": "completed" }),
@@ -523,6 +536,20 @@ mod tests {
         let (updates, _) = reply(&mut client, json!({ "stopReason": "motivo_nuevo", "x": 1 }));
         assert_eq!(updates, [Update::Ended(Err("motivo_nuevo".into()))]);
         assert!(!client.broken());
+    }
+
+    #[test]
+    fn the_commands_it_offers_survive_unknown_details() {
+        let mut client = talking();
+        let mut offer = |commands: Value| {
+            let kind = "available_commands_update";
+            update(&mut client, json!({ "sessionUpdate": kind, "availableCommands": commands }))
+        };
+        let commands = json!([{ "name": "compact", "description": "Resume", "input": 3 }, 7,
+            { "description": "sin nombre" }, { "name": "init", "description": null }]);
+        let known = vec![("compact".into(), Some("Resume".into())), ("init".into(), None)];
+        assert_eq!(offer(commands), [Update::Commands(known)]);
+        assert_eq!(offer(json!([])), [Update::Commands(vec![])]);
     }
 
     #[test]

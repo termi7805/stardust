@@ -20,8 +20,8 @@ use stardust_core::{
     Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin, Worktree, WorktreeId,
     WorktreeStatus,
     protocol::{
-        BackendInfo, Branch, Command, ModelInfo, Reply, Request, ServerMessage, System, VERSION,
-        socket_path,
+        AgentCommand, BackendInfo, Branch, Command, ModelInfo, Reply, Request, ServerMessage,
+        System, VERSION, socket_path,
     },
 };
 
@@ -63,6 +63,29 @@ fn talks() -> Vec<Session> {
         (3, 2, "Cambiar el color del botón", claude, "claude-opus-5-6"),
     ];
     if sessions_wanted() { all.map(session).into() } else { vec![] }
+}
+
+fn commands() -> Vec<AgentCommand> {
+    let command = |(name, description): (&str, Option<&str>)| AgentCommand {
+        name: name.into(),
+        description: description.map(Into::into),
+    };
+    let long = "Revisa los cambios de la rama y propone arreglos, uno por uno, con su prueba, su \
+                explicación y un resumen final de lo que queda por hacer antes de entregar";
+    [
+        ("/compact", Some("Resume la conversación para liberar contexto")),
+        ("/init", Some("Crea las instrucciones del proyecto")),
+        ("/code-review", Some(long)),
+        ("/context", None),
+        ("/cost", None),
+        ("/plugin:publicar", Some("Publica una versión")),
+        ("/review", None),
+        ("/security-review", None),
+        ("/simplify", None),
+        ("/verify", None),
+    ]
+    .map(command)
+    .into()
 }
 
 fn projects() -> Vec<Project> {
@@ -208,6 +231,7 @@ impl State {
                     sessions: talks(),
                     projects: projects(),
                     worktrees: worktrees(),
+                    commands: [(Backend::Claude, commands())].into(),
                 });
             }
             Command::Create { spec } => {
@@ -433,6 +457,10 @@ impl State {
                     if gate.commit.as_deref() == Some(COMMIT_A) { COMMIT_B } else { COMMIT_A };
                 gate.commit = Some(other.into());
                 self.broadcast_job(ix);
+            }
+            "comandos" => {
+                let commands = commands().into_iter().take(2).collect();
+                self.broadcast(&ServerMessage::Commands { backend: Backend::Codex, commands });
             }
             "recorta" => self.truncated = !self.truncated,
             "cae" => {

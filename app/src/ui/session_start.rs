@@ -14,6 +14,7 @@ use stardust_texts::t;
 
 use super::{
     Confirm, Dismiss, OpenSignIn, accounts, act,
+    commands::{self, CommandMenu},
     effort::trail,
     folder_picker::{FolderPicker, Picked},
     input::TextInput,
@@ -40,6 +41,7 @@ enum Menu {
 pub struct SessionStart {
     model: Entity<Model>,
     input: Entity<TextInput>,
+    commands: Entity<CommandMenu>,
     project: Option<ProjectId>,
     worktree: Option<WorktreeId>,
     repo: String,
@@ -109,12 +111,14 @@ impl SessionStart {
         })
         .detach();
         let input = cx.new(|cx| TextInput::new(|| t!(start.placeholder), 10, cx).bare());
+        let commands = cx.new(|cx| CommandMenu::new(model.clone(), input.clone(), cx));
         let typed = cx.new(|cx| TextInput::new(|| t!(start.model_name), 1, cx).bare());
         let Engine { backend, model: model_name, effort } = engine;
         let model_name = model_name.unwrap_or_default();
         Self {
             model,
             input,
+            commands,
             project,
             worktree: None,
             repo,
@@ -924,7 +928,7 @@ pub(super) fn repo_error(repo: &Path) -> Option<Live> {
 }
 
 impl Render for SessionStart {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let sending = model.starting == Create::Sending;
         let ready = model.online() && !sending;
@@ -934,6 +938,9 @@ impl Render for SessionStart {
             icon_button("start", "send", t!(start.start), Look::Solid(COLOR_ACCENT_CERENKOV), ready)
         };
         let send = send.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
+        let composer = composer(self.input.clone(), Some(self.pickers(cx)), send)
+            .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)));
+        let composer = commands::attach(&self.commands, self.backend, composer, window, cx);
         div()
             .size_full()
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| match this.menu {
@@ -961,32 +968,16 @@ impl Render for SessionStart {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t!(nav.new_session)),
             )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .child(
-                        composer(self.input.clone(), Some(self.pickers(cx)), send).on_action(
-                            cx.listener(|this, _: &Send, window, cx| this.send(window, cx)),
-                        ),
-                    )
-                    .children(self.error.clone().filter(|_| self.menu.is_none()).map(|e| {
-                        let close =
-                            dismiss("dismiss-error").on_click(cx.listener(|this, _, _, cx| {
-                                this.error = None;
-                                cx.notify();
-                            }));
-                        let card = fault(&e.to_string()).w_full().max_w(px(TEXT_W)).child(close);
-                        div()
-                            .absolute()
-                            .top_full()
-                            .w_full()
-                            .px_6()
-                            .flex()
-                            .justify_center()
-                            .child(card)
-                    })),
-            )
+            .child(div().relative().w_full().child(composer).children(
+                self.error.clone().filter(|_| self.menu.is_none()).map(|e| {
+                    let close = dismiss("dismiss-error").on_click(cx.listener(|this, _, _, cx| {
+                        this.error = None;
+                        cx.notify();
+                    }));
+                    let card = fault(&e.to_string()).w_full().max_w(px(TEXT_W)).child(close);
+                    div().absolute().top_full().w_full().px_6().flex().justify_center().child(card)
+                }),
+            ))
     }
 }
 

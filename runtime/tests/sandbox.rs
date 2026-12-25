@@ -837,6 +837,7 @@ done"#,
         state: f.tools.home.join("sesion"),
         resume: None,
         history: String::new(),
+        commands: None,
         limits: f.request.limits,
     };
     let (input, inputs) = mpsc::channel(8);
@@ -956,6 +957,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x","total_
         state: f.tools.home.join("sesion"),
         resume: None,
         history: String::new(),
+        commands: None,
         limits: f.request.limits,
     };
     let (input, inputs) = mpsc::channel(8);
