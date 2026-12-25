@@ -8,6 +8,7 @@ mod launch;
 mod layout;
 mod log;
 mod model;
+mod page;
 mod settings;
 mod sign_in;
 mod text;

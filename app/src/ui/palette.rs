@@ -8,15 +8,19 @@ use stardust_core::{JobId, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
-    Confirm, NewProject, NewSession, SelectDown, SelectUp, ShowGraph, ShowHome, ShowSettings,
-    ShowWork, ToggleEvents, act,
+    Confirm, NewProject, NewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome,
+    ShowSettings, ShowWork, ToggleEvents, act,
+    file_view::OpenFile,
     input::{Changed, TextInput},
     phases::phase_name,
     widgets::*,
 };
 use crate::{
+    files::Root,
     fuzzy,
     model::{Model, NodeKey, Tab, View},
+    page::split_lines,
+    text::clean,
     theme::*,
 };
 
@@ -42,8 +46,10 @@ struct Item {
 
 pub struct Palette {
     model: Entity<Model>,
+    root: Option<Root>,
     query: Entity<TextInput>,
     items: Vec<Item>,
+    known: usize,
     matches: Vec<usize>,
     selected: usize,
     scroll: UniformListScrollHandle,
@@ -52,19 +58,39 @@ pub struct Palette {
 impl EventEmitter<Picked> for Palette {}
 
 impl Palette {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        root: Option<Root>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let query = cx.new(|cx| TextInput::new(|| t!(nav.search_hint), 1, cx).bare());
         window.focus(&query.focus_handle(cx), cx);
         cx.subscribe(&query, |this, _, _: &Changed, cx| this.filter(cx)).detach();
         let items = items(model.read(cx));
-        let matches = (0..items.len()).collect();
+        let known = items.len();
+        let matches = (0..known).collect();
         let scroll = UniformListScrollHandle::new();
-        Self { model, query, items, matches, selected: 0, scroll }
+        Self { model, root, query, items, known, matches, selected: 0, scroll }
     }
 
     fn filter(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).text();
-        self.matches = fuzzy::filter(query, self.items.iter().map(|i| i.label.as_str()));
+        let query = self.query.read(cx).text().trim().to_owned();
+        self.items.truncate(self.known);
+        self.matches = fuzzy::filter(&query, self.items.iter().map(|i| i.label.as_str()));
+        if let Some(root) = self.root.clone().filter(|_| !query.is_empty()) {
+            let (path, lines) = split_lines(&query);
+            let open = OpenFile { root, path: path.into(), lines };
+            self.items.push(Item {
+                label: t!(palette.open_file, path = clean(&query, 200)),
+                hint: "",
+                icon: Some("file"),
+                color: COLOR_TEXT_MUTED,
+                target: Target::Action(Box::new(open)),
+            });
+            let at = if query.contains(['/', '.']) { 0 } else { self.matches.len() };
+            self.matches.insert(at, self.known);
+        }
         self.select(0, cx);
     }
 
@@ -113,6 +139,9 @@ fn items(model: &Model) -> Vec<Item> {
     ];
     if model.active.is_some() {
         items.push(action("graph", t!(palette.graph), "Ctrl G", Box::new(ShowGraph)));
+    }
+    if model.files > 0 {
+        items.push(action("file", t!(palette.files), "Ctrl E", Box::new(ShowFiles)));
     }
     items.extend(model.projects.iter().map(|p| Item {
         label: p.name.clone(),
@@ -216,7 +245,8 @@ impl Render for Palette {
                     .py_1()
                     .text_size(SMALL)
                     .text_color(COLOR_SYNTAX_COMMENT)
-                    .child(t!(palette.help)),
+                    .child(t!(palette.help))
+                    .children(self.root.as_ref().map(|_| div().child(t!(palette.file_help)))),
             )
     }
 }

@@ -6,9 +6,13 @@ use std::{
     io::{self, ErrorKind, Read},
     os::{
         fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
     },
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use gpui::{App, Task};
@@ -19,6 +23,7 @@ use stardust_texts::t;
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ITEMS: usize = 10_000;
 const PROBE: usize = 8 * 1024;
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -96,6 +101,9 @@ pub struct Text {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp([i64; 7]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     Project,
     Anywhere,
@@ -109,6 +117,10 @@ impl Root {
         Self(folder.into())
     }
 
+    pub fn join(&self, path: &Path) -> PathBuf {
+        self.0.join(path)
+    }
+
     pub fn list(&self, folder: &Path, reach: Reach, cx: &App) -> Task<Result<Listing, Trouble>> {
         let (root, folder) = (self.clone(), folder.to_owned());
         cx.background_executor().spawn(async move { root.list_now(&folder, reach) })
@@ -117,6 +129,23 @@ impl Root {
     pub fn read(&self, file: &Path, reach: Reach, cx: &App) -> Task<Result<Text, Trouble>> {
         let (root, file) = (self.clone(), file.to_owned());
         cx.background_executor().spawn(async move { root.read_now(&file, reach) })
+    }
+
+    pub fn changed(&self, file: &Path, reach: Reach, known: Option<Stamp>, cx: &App) -> Task<()> {
+        let (root, file) = (self.clone(), file.to_owned());
+        let clock = cx.background_executor().clone();
+        cx.background_executor().spawn(async move {
+            while root.stamp(&file, reach) == known {
+                clock.timer(LOOK_EVERY).await;
+            }
+        })
+    }
+
+    pub fn stamp(&self, file: &Path, reach: Reach) -> Option<Stamp> {
+        let meta = self.open(file, reach).ok()?.0.metadata().ok()?;
+        let (id, len) = ([meta.dev() as i64, meta.ino() as i64], meta.len() as i64);
+        let times = [meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()];
+        Some(Stamp([id[0], id[1], len, times[0], times[1], times[2], times[3]]))
     }
 
     fn open(&self, path: &Path, reach: Reach) -> Result<(File, PathBuf), Trouble> {
@@ -181,7 +210,7 @@ impl Root {
         })
     }
 
-    fn read_now(&self, file: &Path, reach: Reach) -> Result<Text, Trouble> {
+    pub fn read_now(&self, file: &Path, reach: Reach) -> Result<Text, Trouble> {
         let (found, path) = self.open(file, reach)?;
         let meta = found.metadata()?;
         if meta.is_dir() {
@@ -353,6 +382,19 @@ mod tests {
         assert_eq!(kind("tubo"), (Kind::Special, false));
         assert_eq!(kind("roto"), (Kind::Broken, true));
         assert!(!Trouble::TooBig.to_string().is_empty());
+    }
+
+    #[test]
+    fn a_stamp_tells_when_a_file_changes() {
+        let (_dir, root) = project();
+        let stamp = |file: &str| root.stamp(Path::new(file), Reach::Project);
+        let old = stamp("README.md");
+        assert_eq!((old.is_some(), old), (true, stamp("README.md")));
+        fs::write(root.0.join("otro"), "hola").unwrap();
+        fs::rename(root.0.join("otro"), root.0.join("README.md")).unwrap();
+        assert_ne!(stamp("README.md"), old);
+        fs::remove_file(root.0.join("README.md")).unwrap();
+        assert_eq!((stamp("README.md"), stamp("../secreto")), (None, None));
     }
 
     #[test]

@@ -96,7 +96,7 @@ fn projects() -> Vec<Project> {
     let project = |(id, name): (u32, &str)| Project {
         id: ProjectId(id),
         name: name.into(),
-        repo: format!("/repos/{name}").into(),
+        repo: PathBuf::from(env::var_os("REPOS").unwrap_or("/repos".into())).join(name),
         created_at: 0,
         defaults: Default::default(),
     };

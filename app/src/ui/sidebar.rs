@@ -4,7 +4,9 @@ use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div
 use stardust_core::{Job, Project, ProjectId, Session};
 use stardust_texts::t;
 
-use super::{NewProject, NewSession, ShowHome, ShowSettings, ShowWork, act, watch, widgets::*};
+use super::{
+    NewProject, NewSession, ShowFiles, ShowHome, ShowSettings, ShowWork, act, watch, widgets::*,
+};
 use crate::{
     model::{Changes, Model, View},
     settings::Settings,
@@ -89,11 +91,11 @@ impl Sidebar {
         let (target, id) = (self.model.clone(), project.id);
         let folded = self.folded.contains(&id);
         let count = model.sessions_of(Some(id)).count();
-        let inside = model.sessions_of(Some(id)).any(|s| model.view == View::Session(s.id));
-        let active = model.view == View::Project(id) || (folded && inside);
+        let inside = model.sessions_of(Some(id)).any(|s| model.on(View::Session(s.id)));
+        let active = model.on(View::Project(id)) || (folded && inside);
         let color = if active { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
         let sessions =
-            model.sessions_of(Some(id)).map(|s| self.session(s, model.view == View::Session(s.id)));
+            model.sessions_of(Some(id)).map(|s| self.session(s, model.on(View::Session(s.id))));
         div()
             .flex()
             .flex_col()
@@ -144,11 +146,11 @@ impl Render for Sidebar {
         let model = self.model.read(cx);
         let sessions: Vec<_> = model
             .sessions_of(None)
-            .map(|s| self.session(s, model.view == View::Session(s.id)))
+            .map(|s| self.session(s, model.on(View::Session(s.id))))
             .collect();
         let archived: Vec<_> = model
             .archived_of(None)
-            .map(|s| self.session(s, model.view == View::Session(s.id)))
+            .map(|s| self.session(s, model.on(View::Session(s.id))))
             .collect();
         let pending = model.pending();
         let projects: Vec<_> = model.projects.iter().map(|p| self.project(p, model, cx)).collect();
@@ -162,7 +164,7 @@ impl Render for Sidebar {
             .pr_1()
             .child(section(t!(nav.projects)))
             .child(add);
-        let open = matches!(model.view, View::Job(_) | View::Graph);
+        let open = !model.viewing && matches!(model.view, View::Job(_) | View::Graph);
         let active = |wf: &Job| open && model.active == Some(wf.id);
         let groups = model.groups();
         let running = groups.running.iter().map(|w| (*w, job_color(w))).collect();
@@ -188,14 +190,14 @@ impl Render for Sidebar {
                         ("home", "home"),
                         t!(nav.home),
                         "Ctrl H",
-                        model.view == View::Home,
+                        model.on(View::Home),
                         ShowHome,
                     ))
                     .child(place(
                         ("new", "plus"),
                         t!(nav.new_session),
                         "Ctrl N",
-                        model.view == View::NewSession,
+                        model.on(View::NewSession),
                         NewSession,
                     ))
                     .child(
@@ -203,7 +205,7 @@ impl Render for Sidebar {
                             ("work", "work"),
                             t!(nav.work),
                             if pending > 0 { "" } else { "Ctrl T" },
-                            model.view == View::Work,
+                            model.on(View::Work),
                             ShowWork,
                         )
                         .when(pending > 0, |d| {
@@ -211,7 +213,16 @@ impl Render for Sidebar {
                                 badge(pending.to_string(), COLOR_ACCENT_CERENKOV).text_size(SMALL),
                             )
                         }),
-                    ),
+                    )
+                    .when(model.files > 0, |d| {
+                        d.child(place(
+                            ("files", "file"),
+                            t!(nav.files),
+                            "Ctrl E",
+                            model.viewing,
+                            ShowFiles,
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -254,7 +265,7 @@ impl Render for Sidebar {
                 ("settings", "settings"),
                 t!(nav.settings),
                 "Ctrl ,",
-                model.view == View::Settings,
+                model.on(View::Settings),
                 ShowSettings,
             )))
     }

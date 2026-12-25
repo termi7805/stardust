@@ -7,10 +7,11 @@ use gpui::{
 use stardust_texts::t;
 
 use super::{
-    Dismiss, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, OpenSignIn, ShowGraph,
-    ShowHome, ShowSettings, ShowWork, ToggleEvents, act,
+    Dismiss, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, OpenSignIn, ShowFiles,
+    ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleEvents, act,
     answer::Answers,
     dock::Dock,
+    file_view::{FileView, OpenFile, folder},
     home::Home,
     job::JobView,
     limits::Limits,
@@ -49,6 +50,7 @@ pub struct Root {
     session: Entity<SessionView>,
     project: Entity<ProjectView>,
     settings: Entity<SettingsView>,
+    files: Entity<FileView>,
     start: Entity<SessionStart>,
     palette: Option<(Entity<Palette>, Subscription)>,
     sign_in: Option<(Entity<SignIn>, Subscription)>,
@@ -88,6 +90,7 @@ impl Root {
             session: cx.new(|cx| SessionView::new(model.clone(), window, cx)),
             project: cx.new(|cx| ProjectView::new(model.clone(), cx)),
             settings: cx.new(|cx| SettingsView::new(model.clone(), cx)),
+            files: cx.new(|cx| FileView::new(model.clone(), window, cx)),
             start,
             model,
             palette: None,
@@ -115,7 +118,11 @@ impl Root {
     }
 
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
-        let palette = cx.new(|cx| Palette::new(self.model.clone(), window, cx));
+        let files = self.files.read(cx).root();
+        let model = self.model.read(cx);
+        let here = folder(model);
+        let root = if model.viewing { files.or(here) } else { here.or(files) };
+        let palette = cx.new(|cx| Palette::new(self.model.clone(), root, window, cx));
         let picked = cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
             this.close_palette(window, cx);
             if let Some(action) = &picked.0 {
@@ -146,6 +153,10 @@ impl Root {
         self.sign_in = None;
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    fn open_file(&mut self, ask: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.update(cx, |files, cx| files.open(ask, window, cx));
     }
 
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
@@ -290,6 +301,9 @@ impl Render for Root {
         let fill = || StyleRefinement::default().size_full();
         let view = self.model.read(cx).view;
         let center = match view {
+            _ if self.model.read(cx).viewing => {
+                self.files.clone().cached(fill()).into_any_element()
+            }
             View::Welcome => self.welcome.clone().cached(fill()).into_any_element(),
             View::Home => self.home.clone().cached(fill()).into_any_element(),
             View::Work => self.work.clone().cached(fill()).into_any_element(),
@@ -310,6 +324,7 @@ impl Render for Root {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_sign_in))
+            .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))
@@ -319,6 +334,9 @@ impl Render for Root {
                 this.close_palette(window, cx);
                 this.show(View::Settings, cx);
                 this.settings.update(cx, |settings, cx| settings.enter(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
+                this.files.update(cx, |files, cx| files.enter(window, cx))
             }))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
             .on_action(cx.listener(|this, _: &ToggleEvents, _, cx| {
