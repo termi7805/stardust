@@ -408,6 +408,13 @@ The agents work with it: if you do not want them to have access to your account,
         close_others = "Close the others";
         close_all = "Close all";
         show_in_tree = "Show in the explorer";
+        as_code = "Code";
+        as_preview = "Preview";
+        as_both = "Both";
+        previewing = "Preparing the preview…";
+        preview_too_big(max) = "Shown as code: the preview is for files of up to {max} MB.";
+        preview_too_much = "Shown as code: it has too many parts for the preview.";
+        no_picture(name) = "The image {name} cannot be shown";
     }
 
     home {

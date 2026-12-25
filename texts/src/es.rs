@@ -408,6 +408,13 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         close_others = "Cerrar las demás";
         close_all = "Cerrar todas";
         show_in_tree = "Mostrar en el explorador";
+        as_code = "Código";
+        as_preview = "Vista previa";
+        as_both = "Los dos";
+        previewing = "Preparando la vista previa…";
+        preview_too_big(max) = "Se muestra como código: la vista previa es para ficheros de hasta {max} MB.";
+        preview_too_much = "Se muestra como código: tiene demasiadas partes para la vista previa.";
+        no_picture(name) = "No se puede mostrar la imagen {name}";
     }
 
     home {

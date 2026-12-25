@@ -95,8 +95,10 @@ impl FileView {
         });
         let lossy = sheet.lossy.then(|| badge(t!(viewer.lossy), COLOR_SEMANTIC_CHECKPOINT));
         muted()
-            .h(px(28.))
+            .min_h(px(28.))
             .flex_none()
+            .flex_wrap()
+            .justify_end()
             .pl_4()
             .pr_3()
             .pb_1()
@@ -106,6 +108,7 @@ impl FileView {
             .text_size(SMALL)
             .child(div().flex_1().min_w_0().truncate().child(path))
             .children(lossy)
+            .children(self.readings(doc, cx))
             .children(self.saver(doc, cx))
             .children(line)
     }

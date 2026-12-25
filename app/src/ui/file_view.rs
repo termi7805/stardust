@@ -1,6 +1,7 @@
 mod bar;
 mod doubts;
 mod moves;
+mod preview;
 mod tabs;
 
 use std::{
@@ -20,7 +21,10 @@ use gpui::{
 use stardust_core::SessionId;
 use stardust_texts::t;
 
-use self::bar::{Ask, Bar};
+use self::{
+    bar::{Ask, Bar},
+    preview::Preview,
+};
 use super::{
     Dismiss, ToggleChanges, act,
     context_menu::{ContextMenu, OpenMenu},
@@ -34,11 +38,13 @@ use crate::{
     ink::{Code, Colors, Ink, Splice, clip},
     model::{Changes, Model, View},
     page::{Lines, Page},
+    settings::{Reading, Settings},
     sheet::{Fresh, Matches, Motion, Sheet},
     syntax::Spans,
     text::{clean, reveal},
     theme::*,
 };
+pub use preview::OpenSection;
 
 const PAD: Pixels = px(16.);
 const GAP: usize = 2;
@@ -73,6 +79,7 @@ actions!(
         Redo,
         Indent,
         DeleteNextWord,
+        SwitchReading,
     ]
 );
 
@@ -89,6 +96,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-s", Save, view),
         KeyBinding::new("shift-f10", OpenMenu, view),
         KeyBinding::new("menu", OpenMenu, view),
+        KeyBinding::new("ctrl-shift-m", SwitchReading, view),
         KeyBinding::new("enter", Next, bar),
         KeyBinding::new("shift-enter", Previous, bar),
         KeyBinding::new("ctrl-c", Copy, text),
@@ -127,6 +135,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new(extending, Move(motion, true), text),
         ]);
     }
+    preview::init(cx);
 }
 
 struct Doc {
@@ -141,6 +150,9 @@ struct Doc {
     saving: Option<Task<()>>,
     closing: bool,
     held: bool,
+    preview: Option<Entity<Preview>>,
+    paced: Option<f64>,
+    section: Option<String>,
 }
 
 struct Painted {
@@ -170,6 +182,7 @@ pub struct FileView {
     asking: Option<usize>,
     leaving: Vec<usize>,
     menu: Option<(Entity<ContextMenu>, Subscription)>,
+    reading: Reading,
 }
 
 pub struct Shown(pub Option<(Root, PathBuf)>);
@@ -194,6 +207,14 @@ fn compared(model: &Model) -> bool {
 }
 
 impl Doc {
+    fn settle(&mut self, change: impl FnOnce(&mut Sheet)) {
+        let kept = self.paced == Some(self.sheet.top) && !self.sheet.is_moving();
+        change(&mut self.sheet);
+        if kept {
+            self.paced = Some(self.sheet.top);
+        }
+    }
+
     fn name(&self, path: &Path) -> String {
         clean(&path.to_string_lossy(), NAME_CHARS)
     }
@@ -245,6 +266,7 @@ impl FileView {
             asking: None,
             leaving: vec![],
             menu: None,
+            reading: Settings::load().markdown,
         }
     }
 
@@ -271,6 +293,9 @@ impl FileView {
                 saving: None,
                 closing: false,
                 held: false,
+                preview: None,
+                paced: None,
+                section: None,
             });
             self.docs.len() - 1
         });
@@ -333,6 +358,12 @@ impl FileView {
             let known = self.docs.iter().rposition(|doc| doc.root == *root);
             self.seat(known.unwrap_or(self.docs.len()), cx);
         }
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        let preview = self.doc().and_then(|doc| doc.preview.as_ref());
+        self.focus.contains_focused(window, cx)
+            || preview.is_some_and(|p| p.focus_handle(cx).contains_focused(window, cx))
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -667,7 +698,7 @@ impl FileView {
         }
         if page.text.len() <= QUICK_BYTES {
             let rows = page.wrap(width);
-            return doc.sheet.rewrap(rows);
+            return doc.settle(|sheet| sheet.rewrap(rows));
         }
         let (id, page) = (doc.id, page.clone());
         let wrap = cx.background_spawn(async move { page.wrap(width) });
@@ -676,7 +707,7 @@ impl FileView {
             let _ = this.update(cx, |this, cx| {
                 if let Some(doc) = this.docs.iter_mut().find(|doc| doc.id == id) {
                     doc.wrapping = None;
-                    doc.sheet.rewrap(rows);
+                    doc.settle(|sheet| sheet.rewrap(rows));
                     cx.notify();
                 }
             });
@@ -788,7 +819,7 @@ impl FileView {
         self.bounds = bounds;
         let height = self.height();
         let Some(doc) = self.docs.get_mut(self.active) else { return vec![] };
-        doc.sheet.place(height);
+        doc.settle(|sheet| sheet.place(height));
         let (sheet, ink) = (&doc.sheet, &doc.ink);
         let Some((page, rows)) = &sheet.page else { return vec![] };
         let (selected, focused) = (sheet.selected(), self.focus.is_focused(window));
@@ -854,7 +885,11 @@ impl FileView {
         let paper = canvas(
             move |bounds, window, cx| {
                 let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                (hitbox, laid.update(cx, |this, cx| this.lay(bounds, window, cx)))
+                let lines = laid.update(cx, |this, cx| this.lay(bounds, window, cx));
+                if laid.read(cx).lags() {
+                    window.request_animation_frame();
+                }
+                (hitbox, lines)
             },
             move |bounds, (hitbox, lines), window, cx| {
                 window.set_cursor_style(CursorStyle::IBeam, &hitbox);
@@ -927,11 +962,16 @@ impl FileView {
             .child(paper.size_full())
     }
 
-    fn columns(&self, window: &Window, cx: &App) -> usize {
-        let room = match self.model.read(cx).file_beside() {
+    fn width_of(&self, window: &Window, cx: &App) -> f32 {
+        match self.model.read(cx).file_beside() {
             Some(_) => self.room,
             None => center_width(window) - explorer::WIDTH,
-        };
+        }
+    }
+
+    fn columns(&self, window: &Window, cx: &App) -> usize {
+        let room = self.width_of(window, cx);
+        let room = if self.is_split(room, cx) { room / 2. } else { room };
         let room = (room - 2. * f32::from(PAD)).max(0.);
         ((room / f32::from(char_width(window))) as usize).saturating_sub(GAP)
     }
@@ -1011,7 +1051,7 @@ impl FileView {
             })
     }
 
-    fn content(&self, doc: &Doc, cx: &mut Context<Self>) -> Div {
+    fn content(&self, doc: &Doc, window: &Window, cx: &mut Context<Self>) -> Div {
         let whole = div().flex_1().min_h_0().flex().flex_col();
         let anyway = matches!(doc.sheet.trouble, Some(Trouble::Outside { .. })).then(|| {
             button("anyway", t!(viewer.anyway), Look::Soft, true).on_click(cx.listener(
@@ -1033,7 +1073,8 @@ impl FileView {
                 whole
                     .children(trouble)
                     .children(self.doubts(doc, cx))
-                    .child(div().flex_1().min_h_0().pb_2().child(self.body(cx)))
+                    .children(self.refusal(doc, cx))
+                    .child(div().flex_1().min_h_0().pb_2().child(self.pages(doc, window, cx)))
             }
             (None, Some(trouble)) => whole
                 .track_focus(&self.focus)
@@ -1051,6 +1092,7 @@ impl FileView {
 impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fit(window, cx);
+        self.pace(cx);
         let view = div()
             .key_context("FileView")
             .size_full()
@@ -1076,6 +1118,10 @@ impl Render for FileView {
                 this.show_menu(this.active, this.bounds.origin, window, cx);
             }))
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
+            .on_action(cx.listener(|this, _: &SwitchReading, window, cx| {
+                this.read_as(this.reading.next(), window, cx);
+            }))
+            .on_action(cx.listener(|this, ask: &OpenSection, _, cx| this.open_section(ask, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 this.leaving.clear();
                 if this.asking.take().is_some() {
@@ -1093,7 +1139,7 @@ impl Render for FileView {
             let choose = placeholder(t!(viewer.choose));
             return view.child(div().flex_1().min_h_0().child(choose));
         };
-        view.child(self.place(doc, cx)).children(self.asks(cx)).child(self.content(doc, cx))
+        view.child(self.place(doc, cx)).children(self.asks(cx)).child(self.content(doc, window, cx))
     }
 }
 

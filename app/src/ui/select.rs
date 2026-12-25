@@ -25,7 +25,15 @@ pub struct Place {
 pub struct Piece {
     pub lead: String,
     pub text: String,
-    pub gap: bool,
+    pub join: Join,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    Break,
+    Line,
+    Cell,
+    Same,
 }
 
 struct Painted {
@@ -76,6 +84,11 @@ impl Selection {
         self.ends.is_some_and(here)
     }
 
+    pub fn cover(&mut self, blocks: usize, cx: &mut Context<Self>) {
+        let place = |block, at| Place { entry: 0, block, at };
+        self.set(blocks.checked_sub(1).map(|last| (place(0, 0), place(last, usize::MAX))), cx);
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.dragging = false;
         self.set(None, cx);
@@ -90,8 +103,11 @@ impl Selection {
     }
 
     fn nearest(&self, position: Point<Pixels>) -> Option<&Painted> {
-        let above = self.painted.iter().rfind(|p| p.layout.bounds().top() <= position.y);
-        above.or(self.painted.first())
+        let top = |p: &Painted| p.layout.bounds().top();
+        let above = self.painted.iter().rfind(|p| top(p) <= position.y).or(self.painted.first())?;
+        let mut level = self.painted.iter().filter(|p| top(p) == top(above));
+        let first = level.next();
+        level.rfind(|p| p.layout.bounds().left() <= position.x).or(first)
     }
 
     fn place(&self, mut position: Point<Pixels>) -> Option<Place> {
@@ -204,6 +220,11 @@ pub struct Pieces {
 impl Pieces {
     pub fn new(selection: Entity<Selection>, entry: u64) -> Self {
         Self { selection, entry, blocks: 0 }
+    }
+
+    pub fn after(mut self, blocks: usize) -> Self {
+        self.blocks = blocks;
+        self
     }
 
     pub fn entry(&self) -> u64 {
@@ -438,7 +459,13 @@ pub fn copied(
         for (block, piece) in pieces.iter().enumerate() {
             let Some(part) = part(range, entry, block, &piece.text) else { continue };
             if !out.is_empty() {
-                out.push_str(if first || piece.gap { "\n\n" } else { "\n" });
+                out.push_str(match piece.join {
+                    _ if first => "\n\n",
+                    Join::Break => "\n\n",
+                    Join::Line => "\n",
+                    Join::Cell => "\t",
+                    Join::Same => "",
+                });
             }
             if several && part.start == 0 {
                 out.push_str(&piece.lead);
@@ -469,7 +496,8 @@ mod tests {
     }
 
     fn piece(lead: &str, text: &str, gap: bool) -> Piece {
-        Piece { lead: lead.into(), text: text.into(), gap }
+        let join = if gap { Join::Break } else { Join::Line };
+        Piece { lead: lead.into(), text: text.into(), join }
     }
 
     fn talk() -> Vec<(u64, Vec<Piece>)> {

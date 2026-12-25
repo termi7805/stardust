@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -22,9 +21,9 @@ use super::{
     diff_list::{self, DiffList, Owner},
     engine::{self, EngineEvent, EnginePicker},
     file_view::{FileView, Touched},
-    inline::{paint, parse},
     input::{Copy, Hint, TextInput},
-    select::{Piece, Pieces, Selection, copied, surface},
+    markdown::{self, Block, draw},
+    select::{Join, Piece, Pieces, Selection, copied, surface},
     shell::center_width,
     tray::{self, Tray, drops},
     watch,
@@ -979,10 +978,10 @@ fn bar(body: Div) -> Div {
 fn pieces(entry: &Entry, root: Option<&Path>) -> Vec<Piece> {
     match &entry.content {
         Content::Person { text, .. } => {
-            vec![Piece { lead: String::new(), text: text.clone(), gap: false }]
+            vec![Piece { lead: String::new(), text: text.clone(), join: Join::Line }]
         }
         Content::Agent { text } => {
-            blocks(text).into_iter().map(|block| block.piece(root)).collect()
+            markdown::said(text, root).into_iter().flat_map(Block::into_pieces).collect()
         }
         Content::Tool(_) | Content::Note { .. } | Content::Problem { .. } => vec![],
     }
@@ -1012,7 +1011,11 @@ fn entry(
                         .child(pieces.add(text.clone(), vec![])),
                 )
             }),
-        Content::Agent { text } => body.children(markdown(text, pieces, root)),
+        Content::Agent { text } => {
+            let whole = root.map(Root::new);
+            let blocks = markdown::said(text, root);
+            body.children(blocks.iter().map(|block| draw(block, pieces, whole.as_ref())))
+        }
         Content::Tool(call) => {
             let ToolCall { kind, tool, detail, .. } = call;
             let failed = call.failed();
@@ -1125,106 +1128,6 @@ fn tool_icon(kind: ToolKind) -> &'static str {
         ToolKind::Fetch => "globe",
         ToolKind::Subagent | ToolKind::Other => "tool",
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
-    Title,
-    Item(usize),
-    Text,
-    Code,
-}
-
-struct Block<'a> {
-    kind: Kind,
-    label: &'a str,
-    text: Cow<'a, str>,
-    gap: bool,
-}
-
-impl Block<'_> {
-    fn piece(self, root: Option<&Path>) -> Piece {
-        let lead = match self.kind {
-            Kind::Item(depth) => format!("{}- ", " ".repeat(depth)),
-            Kind::Title | Kind::Text | Kind::Code => String::new(),
-        };
-        let text = match self.kind {
-            Kind::Code => self.text.into_owned(),
-            Kind::Title | Kind::Item(_) | Kind::Text => paint(&parse(&self.text, root)).text,
-        };
-        Piece { lead, text, gap: self.gap }
-    }
-}
-
-fn blocks(text: &str) -> Vec<Block<'_>> {
-    let mut blocks = vec![];
-    let mut code: Option<(&str, String, bool)> = None;
-    let mut gap = false;
-    let fence = |(label, code, gap): (_, String, bool)| {
-        let text = code.trim_end().to_owned().into();
-        Block { kind: Kind::Code, label, text, gap }
-    };
-    for line in text.trim().lines() {
-        let start = line.trim_start();
-        if start.starts_with("```") {
-            match code.take() {
-                Some(done) => blocks.push(fence(done)),
-                None => {
-                    let label = start.trim_start_matches('`');
-                    code = Some((label, String::new(), std::mem::take(&mut gap)));
-                }
-            }
-        } else if let Some((_, code, _)) = &mut code {
-            code.push_str(line);
-            code.push('\n');
-        } else if start.is_empty() {
-            gap = true;
-        } else {
-            let title = line.trim_start_matches('#').strip_prefix(' ');
-            let title = title.filter(|_| line.starts_with('#'));
-            let item = start.strip_prefix("- ").or(start.strip_prefix("* "));
-            let (kind, text) = match (title, item) {
-                (Some(title), _) => (Kind::Title, title),
-                (None, Some(item)) => (Kind::Item(line.len() - start.len()), item),
-                (None, None) => (Kind::Text, line),
-            };
-            let gap = std::mem::take(&mut gap);
-            blocks.push(Block { kind, label: "", text: text.into(), gap });
-        }
-    }
-    blocks.extend(code.map(fence));
-    blocks
-}
-
-fn markdown(text: &str, pieces: &mut Pieces, root: Option<&Path>) -> Vec<Div> {
-    let mut paint = |block: Block| {
-        if block.kind == Kind::Code {
-            return boxed()
-                .px_4()
-                .rounded(px(RADIUS_NODE_CARD))
-                .font_family(mono())
-                .text_size(TEXT)
-                .line_height(LINE)
-                .child(pieces.add(block.text.into_owned(), vec![]).code(block.label));
-        }
-        let line = paint(&parse(&block.text, root));
-        let mut text = pieces.add(line.text, line.styles).icons(line.icons);
-        if let Some(root) = root {
-            text = text.links(line.links, &Root::new(root));
-        }
-        match block.kind {
-            Kind::Title => {
-                div().pt_1().font_weight(FontWeight::SEMIBOLD).text_size(px(16.)).child(text)
-            }
-            Kind::Item(depth) => {
-                let bullet = div().flex_none().text_color(COLOR_SYNTAX_COMMENT).child("•");
-                let item = div().flex_1().min_w_0().child(text);
-                div().pl(px(4. + depth as f32 * 6.)).flex().gap_2().child(bullet).child(item)
-            }
-            Kind::Text | Kind::Code => div().child(text),
-        }
-    };
-    blocks(text).into_iter().map(&mut paint).collect()
 }
 
 impl Render for SessionView {
@@ -1349,27 +1252,5 @@ impl Render for SessionView {
                     .when(!alone, |d| d.child(conversation))
                     .children(changes),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_answer_splits_into_the_blocks_it_shows() {
-        let text =
-            "# Hecho\n\nEl **token** dura `10`\n  - uno\n```rust\nfn a() {}\n\n  b\n```\nfin";
-        let shown: Vec<_> = blocks(text).into_iter().map(|b| (b.kind, b.piece(None))).collect();
-        let shown: Vec<_> =
-            shown.iter().map(|(k, p)| (*k, p.lead.as_str(), p.text.as_str(), p.gap)).collect();
-        let expected = [
-            (Kind::Title, "", "Hecho", false),
-            (Kind::Text, "", "El token dura 10", true),
-            (Kind::Item(2), "  - ", "uno", false),
-            (Kind::Code, "", "fn a() {}\n\n  b", false),
-            (Kind::Text, "", "fin", false),
-        ];
-        assert_eq!(shown, expected);
     }
 }
