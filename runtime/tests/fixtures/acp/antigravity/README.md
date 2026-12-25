@@ -19,3 +19,9 @@ Comandos de agy que Stardust no ofrece:
   le faltan sus herramientas.
 - `/schedule` no cabe en un turno. Un temporizador lo deja abierto hasta que salta; una tarea
   periódica independiente sigue consultando al modelo con el turno ya cerrado.
+
+Archivos adjuntos (`rojo.png` y `hoja.pdf`, inventados): agy pasa al modelo como `inlineData` las
+imágenes de los bloques `image` y los PDF de los `resource`. Los guarda en
+`~/.gemini/antigravity-cli/brain`: si falta esa carpeta al reanudar, desaparecen de la conversación.
+Rechaza con el error -32602, sin apuntar el mensaje, lo dañado y lo que pasa de 20 MB. Si es la API
+quien rechaza el mensaje, agy lo deja en la conversación y lo vuelve a mandar en los siguientes.

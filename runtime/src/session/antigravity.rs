@@ -8,7 +8,7 @@ use anyhow::Result;
 use serde_json::Value;
 use stardust_core::{Attachment, Engine, Failure};
 
-use super::{MAX_ERROR, Place, Provider, SessionEvent, offered};
+use super::{MAX_ERROR, Message, Place, Provider, SessionEvent, offered};
 use crate::{
     acp::{Client, Update},
     engines::{self, Launch},
@@ -39,7 +39,10 @@ struct Shown {
 
 impl Provider for Antigravity {
     fn kept(&self) -> &'static [(&'static str, &'static str)] {
-        &[(".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/conversations")]
+        &[
+            (".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/conversations"),
+            (".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/brain"),
+        ]
     }
 
     fn stays(&self) -> bool {
@@ -60,10 +63,14 @@ impl Provider for Antigravity {
         engines::launch(tools, engine, &place.told, "")
     }
 
-    fn message(&mut self, text: &str, _files: &[Attachment]) -> String {
+    fn takes(&self, _file: &Attachment) -> bool {
+        true
+    }
+
+    fn message(&mut self, text: &str, files: &[Attachment]) -> String {
         self.shown.get_mut().asked.push_back(text.into());
         let client = self.client.get_mut();
-        client.prompt(text);
+        client.attach(Message { text: text.into(), files: files.into() });
         client.output()
     }
 
