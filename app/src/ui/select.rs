@@ -4,13 +4,15 @@ use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Div, ElementId, Entity, FocusHandle,
     GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, LayoutId,
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, StyledText, Task, TextLayout, Window, WrappedLineLayout, canvas, div, fill,
-    point, prelude::*, px, size,
+    SharedString, StyledText, Task, TextLayout, TransformationMatrix, Window, WrappedLineLayout,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::inline::SLOT;
 use crate::theme::*;
 
+const ICON: Pixels = px(14.);
 const PULL_EVERY: Duration = Duration::from_millis(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -204,6 +206,7 @@ impl Pieces {
             block,
             styled: StyledText::new(text.clone()).with_highlights(styles),
             text,
+            icons: vec![],
         }
     }
 }
@@ -214,6 +217,14 @@ pub struct Selectable {
     block: usize,
     text: SharedString,
     styled: StyledText,
+    icons: Vec<(usize, &'static str)>,
+}
+
+impl Selectable {
+    pub fn icons(mut self, icons: Vec<(usize, &'static str)>) -> Self {
+        self.icons = icons;
+        self
+    }
 }
 
 impl Element for Selectable {
@@ -273,6 +284,13 @@ impl Element for Selectable {
                 let _ = layout.paint_foreground(window, cx);
             }
             None => self.styled.paint(id, inspector, bounds, state, &mut (), window, cx),
+        }
+        for (at, icon) in &self.icons {
+            let Some(from) = layout.position_for_index(*at) else { continue };
+            let top = from.y + (layout.line_height() - ICON) / 2.;
+            let spot = Bounds::new(point(from.x, top), size(ICON, ICON));
+            let (still, blue) = (TransformationMatrix::unit(), COLOR_ACCENT_CERENKOV.into());
+            let _ = window.paint_svg(spot, (*icon).into(), None, still, blue, cx);
         }
         let text = self.text.clone();
         let painted = Painted { entry: self.entry, block: self.block, text, layout };
@@ -371,7 +389,7 @@ pub fn copied(
             first = false;
         }
     }
-    out
+    out.replace(SLOT, "")
 }
 
 fn word_at(text: &str, at: usize) -> Range<usize> {

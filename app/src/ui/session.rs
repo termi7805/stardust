@@ -1,9 +1,9 @@
-use std::{borrow::Cow, cell::RefCell, ops::Range};
+use std::{borrow::Cow, cell::RefCell, ops::Range, path::Path};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, FontWeight,
-    HighlightStyle, ListAlignment, ListState, Stateful, Window, actions, deferred, div, font, list,
-    prelude::*, px, uniform_list,
+    ListAlignment, ListState, Stateful, Window, actions, deferred, div, font, list, prelude::*, px,
+    uniform_list,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Entry, Notice, Session, SessionId, SessionStatus, Turn, Worktree,
@@ -13,6 +13,7 @@ use stardust_texts::t;
 
 use super::{
     NewSession, accounts, act,
+    inline::{paint, parse},
     input::{Copy, Hint, TextInput},
     select::{Piece, Pieces, Selection, copied, surface},
     shell::center_width,
@@ -123,8 +124,11 @@ impl SessionView {
     }
 
     fn copy_selection(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        let open = self.model.read(cx).open.as_ref();
+        let model = self.model.read(cx);
+        let (session, open) = model.open_one().unzip();
         let conversation = open.and_then(|open| open.conversation.as_ref());
+        let worktree = session.and_then(|session| model.worktree(session.worktree));
+        let root = worktree.map(|worktree| worktree.path.as_path());
         let range = self.selection.read(cx).range();
         let (Some(conversation), Some(range)) = (conversation, range) else {
             return cx.propagate();
@@ -133,7 +137,7 @@ impl SessionView {
             .zip(&conversation.entries)
             .skip_while(|(ix, _)| *ix < range.start.entry)
             .take_while(|(ix, _)| *ix <= range.end.entry)
-            .map(|(ix, entry)| (ix, pieces(entry)));
+            .map(|(ix, entry)| (ix, pieces(entry, root)));
         let text = copied(&range, entries);
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -611,12 +615,12 @@ pub fn composer(
         })
 }
 
-fn pieces(entry: &Entry) -> Vec<Piece> {
+fn pieces(entry: &Entry, root: Option<&Path>) -> Vec<Piece> {
     match entry {
         Entry::Person { text } => {
             vec![Piece { lead: String::new(), text: text.clone(), gap: false }]
         }
-        Entry::Agent { text } => blocks(text).into_iter().map(Block::piece).collect(),
+        Entry::Agent { text } => blocks(text).into_iter().map(|block| block.piece(root)).collect(),
         Entry::Step { .. } | Entry::Note { .. } | Entry::Problem { .. } => vec![],
     }
 }
@@ -626,6 +630,7 @@ fn entry(
     follows_step: bool,
     precedes_step: bool,
     pieces: &mut Pieces,
+    root: Option<&Path>,
 ) -> AnyElement {
     let body = div().w_full().max_w(px(TEXT_W)).flex().flex_col().gap_2();
     let body = match entry {
@@ -638,7 +643,7 @@ fn entry(
                 .bg(COLOR_SURFACE_ELEVATED)
                 .child(pieces.add(text.clone(), vec![])),
         ),
-        Entry::Agent { text } => body.children(markdown(text, pieces)),
+        Entry::Agent { text } => body.children(markdown(text, pieces, root)),
         Entry::Step { tool, detail, failed, .. } => {
             let (name, color) = match failed {
                 None => (tool_icon(tool), COLOR_ACCENT_CERENKOV),
@@ -784,14 +789,14 @@ struct Block<'a> {
 }
 
 impl Block<'_> {
-    fn piece(self) -> Piece {
+    fn piece(self, root: Option<&Path>) -> Piece {
         let lead = match self.kind {
             Kind::Item(depth) => format!("{}- ", " ".repeat(depth)),
             Kind::Title | Kind::Text | Kind::Code => String::new(),
         };
         let text = match self.kind {
             Kind::Code => self.text.into_owned(),
-            Kind::Title | Kind::Item(_) | Kind::Text => inline(&self.text).0,
+            Kind::Title | Kind::Item(_) | Kind::Text => paint(&parse(&self.text, root)).text,
         };
         Piece { lead, text, gap: self.gap }
     }
@@ -833,7 +838,7 @@ fn blocks(text: &str) -> Vec<Block<'_>> {
     blocks
 }
 
-fn markdown(text: &str, pieces: &mut Pieces) -> Vec<Div> {
+fn markdown(text: &str, pieces: &mut Pieces, root: Option<&Path>) -> Vec<Div> {
     let mut paint = |block: Block| {
         if block.kind == Kind::Code {
             return boxed()
@@ -844,8 +849,8 @@ fn markdown(text: &str, pieces: &mut Pieces) -> Vec<Div> {
                 .line_height(LINE)
                 .child(pieces.add(block.text.into_owned(), vec![]));
         }
-        let (text, styles) = inline(&block.text);
-        let text = pieces.add(text, styles);
+        let line = paint(&parse(&block.text, root));
+        let text = pieces.add(line.text, line.styles).icons(line.icons);
         match block.kind {
             Kind::Title => {
                 div().pt_1().font_weight(FontWeight::SEMIBOLD).text_size(px(16.)).child(text)
@@ -861,38 +866,6 @@ fn markdown(text: &str, pieces: &mut Pieces) -> Vec<Div> {
     blocks(text).into_iter().map(&mut paint).collect()
 }
 
-fn inline(line: &str) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
-    let mut out = String::new();
-    let mut styles: Vec<(Range<usize>, HighlightStyle)> = vec![];
-    let mut rest = line;
-    while let Some(at) = rest.find(['`', '*']) {
-        let mark = if rest[at..].starts_with("**") { "**" } else { &rest[at..at + 1] };
-        let after = &rest[at + mark.len()..];
-        let end = if mark == "*" { None } else { after.find(mark).filter(|e| *e > 0) };
-        let Some(end) = end else {
-            out.push_str(&rest[..at + mark.len()]);
-            rest = after;
-            continue;
-        };
-        out.push_str(&rest[..at]);
-        let start = out.len();
-        out.push_str(&after[..end]);
-        let style = if mark == "`" {
-            HighlightStyle {
-                color: Some(COLOR_ACCENT_CERENKOV.into()),
-                background_color: Some(COLOR_SURFACE_ELEVATED.into()),
-                ..Default::default()
-            }
-        } else {
-            HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }
-        };
-        styles.push((start..out.len(), style));
-        rest = &after[end + mark.len()..];
-    }
-    out.push_str(rest);
-    (out, styles)
-}
-
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let whole = self.model.clone();
@@ -905,6 +878,7 @@ impl Render for SessionView {
         let diff = open.diff.clone();
         let talk = self.model.clone();
         let selection = self.selection.clone();
+        let root = worktree.as_ref().map(|w| w.path.clone());
         let rows = list(self.list.clone(), move |ix, _: &mut Window, cx: &mut App| {
             let conversation = talk.read(cx).open.as_ref().and_then(|o| o.conversation.as_ref());
             let entries = conversation.map(|c| &c.entries);
@@ -917,7 +891,13 @@ impl Render for SessionView {
                     let end = conversation.and_then(|c| c.turn_ending_at(ix)).and_then(turn_end);
                     let place = conversation.map_or(0, |c| c.forgotten) + ix as u64;
                     let mut pieces = Pieces::new(selection.clone(), place);
-                    let shown = entry(shown, is_step && before, is_step && after, &mut pieces);
+                    let shown = entry(
+                        shown,
+                        is_step && before,
+                        is_step && after,
+                        &mut pieces,
+                        root.as_deref(),
+                    );
                     div().w_full().child(shown).children(end).into_any_element()
                 }
                 None => div().into_any_element(),
@@ -968,7 +948,7 @@ mod tests {
     fn an_answer_splits_into_the_blocks_it_shows() {
         let text =
             "# Hecho\n\nEl **token** dura `10`\n  - uno\n```rust\nfn a() {}\n\n  b\n```\nfin";
-        let shown: Vec<_> = blocks(text).into_iter().map(|b| (b.kind, b.piece())).collect();
+        let shown: Vec<_> = blocks(text).into_iter().map(|b| (b.kind, b.piece(None))).collect();
         let shown: Vec<_> =
             shown.iter().map(|(k, p)| (*k, p.lead.as_str(), p.text.as_str(), p.gap)).collect();
         let expected = [
