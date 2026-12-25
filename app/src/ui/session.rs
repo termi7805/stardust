@@ -24,6 +24,7 @@ use super::{
 };
 use crate::{
     diff::{DiffText, LineKind},
+    files::Root,
     model::{Changes, Model, Shown, github_url},
     settings::Settings,
     text::{self, LINE_CHARS, Live, clean, live, told},
@@ -973,7 +974,10 @@ fn markdown(text: &str, pieces: &mut Pieces, root: Option<&Path>) -> Vec<Div> {
                 .child(pieces.add(block.text.into_owned(), vec![]));
         }
         let line = paint(&parse(&block.text, root));
-        let text = pieces.add(line.text, line.styles).icons(line.icons);
+        let mut text = pieces.add(line.text, line.styles).icons(line.icons);
+        if let Some(root) = root {
+            text = text.links(line.links, &Root::new(root));
+        }
         match block.kind {
             Kind::Title => {
                 div().pt_1().font_weight(FontWeight::SEMIBOLD).text_size(px(16.)).child(text)

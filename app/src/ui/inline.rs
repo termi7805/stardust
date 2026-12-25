@@ -1,11 +1,18 @@
 use std::{
+    ffi::OsString,
     ops::Range,
+    os::unix::ffi::OsStringExt,
     path::{Component, Path, PathBuf},
 };
 
-use gpui::{FontWeight, HighlightStyle, UnderlineStyle, px};
+use gpui::{App, FontWeight, HighlightStyle, UnderlineStyle, Window, px};
 
-use crate::theme::*;
+use super::{explorer::OpenFolder, file_view::OpenFile};
+use crate::{
+    files::Root,
+    page::{Lines, split_lines},
+    theme::*,
+};
 
 pub const SLOT: char = '\u{2007}';
 
@@ -24,6 +31,49 @@ pub struct Inline {
     pub text: String,
     pub styles: Highlights,
     pub icons: Vec<(usize, &'static str)>,
+    pub links: Vec<(Range<usize>, Goal)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Goal {
+    Web(String),
+    Path { path: PathBuf, folder: bool, lines: Option<Lines> },
+}
+
+impl Goal {
+    fn new(target: &str, path: Option<&Path>) -> Self {
+        let Some(path) = path else { return Self::Web(target.into()) };
+        let named = path.to_string_lossy();
+        let (file, _) = split_lines(&named);
+        let path = [file.into(), unescaped(file)].into_iter().find(|path: &PathBuf| path.exists());
+        let path = path.unwrap_or_else(|| file.into());
+        let folder = target.ends_with('/') || path.is_dir();
+        Self::Path { path, folder, lines: split_lines(target).1 }
+    }
+
+    pub fn open(&self, root: &Root, window: &mut Window, cx: &mut App) {
+        let root = root.clone();
+        match self.clone() {
+            Self::Web(url) => cx.open_url(&url),
+            Self::Path { path, folder: true, .. } => {
+                window.dispatch_action(Box::new(OpenFolder { root, path }), cx);
+            }
+            Self::Path { path, lines, .. } => {
+                window.dispatch_action(Box::new(OpenFile { root, path, lines }), cx);
+            }
+        }
+    }
+}
+
+fn unescaped(path: &str) -> PathBuf {
+    let (mut out, mut rest) = (vec![], path.as_bytes());
+    while let [first, tail @ ..] = rest {
+        let code = tail.get(..2).filter(|code| *first == b'%' && code.is_ascii());
+        let code = code.and_then(|code| u8::from_str_radix(str::from_utf8(code).ok()?, 16).ok());
+        out.push(code.filter(|code| *code != 0).unwrap_or(*first));
+        rest = if code.is_some_and(|code| code != 0) { &tail[2..] } else { tail };
+    }
+    OsString::from_vec(out).into()
 }
 
 pub fn parse<'a>(line: &'a str, root: Option<&Path>) -> Vec<Span<'a>> {
@@ -170,9 +220,9 @@ fn paint_into(spans: &[Span], base: HighlightStyle, out: &mut Inline) {
                 paint_into(inner, bold, out);
             }
             Span::Link { text, target, path } => {
-                if let Some(path) = path {
-                    let folder = target.ends_with('/') || path.is_dir();
-                    out.icons.push((out.text.len(), if folder { "folder" } else { "file" }));
+                let (from, goal) = (out.text.len(), Goal::new(target, path.as_deref()));
+                if let Goal::Path { folder, .. } = goal {
+                    out.icons.push((from, if folder { "folder" } else { "file" }));
                     out.text.extend([SLOT; 2]);
                 }
                 let start = out.text.len();
@@ -186,6 +236,7 @@ fn paint_into(spans: &[Span], base: HighlightStyle, out: &mut Inline) {
                     ..base
                 };
                 paint_into(text, blue, out);
+                out.links.push((from..out.text.len(), goal));
                 if hides(&out.text[start..], target) {
                     let gray = HighlightStyle { color: Some(COLOR_TEXT_MUTED.into()), ..base };
                     push(&format!(" ({target})"), gray, out);
@@ -317,6 +368,35 @@ mod tests {
         let names: Vec<_> = icons.iter().map(|(_, icon)| *icon).collect();
         assert_eq!(names, ["folder", "file", "folder", "file"]);
         assert!(icons.iter().all(|(at, _)| text[*at..].starts_with(SLOT)));
+    }
+
+    #[test]
+    fn a_link_knows_where_it_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("a b.rs"), "").unwrap();
+        let goal = |target: &str| {
+            let line = format!("ver [**a**]({target}).");
+            let Inline { text, links, .. } = paint(&parse(&line, Some(dir.path())));
+            let [(range, goal)] = &links[..] else { panic!("{links:?}") };
+            assert_eq!(text[range.clone()].trim_matches(SLOT), "a");
+            goal.clone()
+        };
+        let path = |name: &str, folder, lines| {
+            let path = dir.path().join(name);
+            Goal::Path { path, folder, lines }
+        };
+        assert_eq!(goal("x.rs"), path("x.rs", false, None));
+        assert_eq!(goal("x.rs:12"), path("x.rs", false, Some(12..=12)));
+        assert_eq!(goal("x.rs:12:5"), path("x.rs", false, Some(12..=12)));
+        assert_eq!(goal("x.rs#L10-L20"), path("x.rs", false, Some(10..=20)));
+        assert_eq!(goal("x.md#titulo"), path("x.md", false, None));
+        assert_eq!(goal("./src"), path("src", true, None));
+        assert_eq!(goal("no/"), path("no", true, None));
+        let encoded = format!("file://{}/a%20b.rs#L3", dir.path().display());
+        assert_eq!(goal(&encoded), path("a b.rs", false, Some(3..=3)));
+        assert_eq!(goal("100%.rs"), path("100%.rs", false, None));
+        assert_eq!(goal("https://a.example/x:1"), Goal::Web("https://a.example/x:1".into()));
     }
 
     #[test]
