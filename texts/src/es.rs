@@ -582,6 +582,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         load_current = "Cargar los cambios actuales";
         none = "Sin cambios respecto a la base.";
         missing = "… aquí faltan cambios …";
+        folder_gone = "Esa carpeta de trabajo ya no existe: sus archivos no se pueden abrir.";
+        file_deleted(file) = "«{file}» se borró en estos cambios.";
+        file_gone(file) = "«{file}» ya no está en la carpeta de trabajo.";
     }
 
     project {

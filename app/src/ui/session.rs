@@ -1,14 +1,12 @@
 use std::{
     borrow::Cow,
-    cell::RefCell,
-    ops::Range,
     path::{Path, PathBuf},
 };
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, FontWeight,
-    ListAlignment, ListOffset, ListState, Stateful, StyledText, Window, actions, deferred, div,
-    font, image_cache, list, prelude::*, px, retain_all, uniform_list,
+    ListAlignment, ListOffset, ListState, Stateful, Window, actions, deferred, div, image_cache,
+    list, prelude::*, px, retain_all,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
@@ -19,6 +17,7 @@ use stardust_texts::t;
 use super::{
     NewSession, ShowFiles, accounts, act,
     commands::{self, Asked, CommandMenu, Own},
+    diff_list::{self, DiffList, Owner},
     engine::{self, EngineEvent, EnginePicker},
     inline::{paint, parse},
     input::{Copy, Hint, TextInput},
@@ -30,7 +29,6 @@ use super::{
 };
 use crate::{
     attach::{Files, Message},
-    diff::{DiffText, LineKind},
     files::Root,
     model::{Changes, Model, Shown, github_url},
     settings::Settings,
@@ -41,7 +39,6 @@ use crate::{
 actions!(session, [Send]);
 
 const DIFF_W: f32 = 520.;
-const GUTTER: f32 = 48.;
 pub const TEXT_W: f32 = 760.;
 const ICON_IN: f32 = -7.;
 
@@ -57,6 +54,7 @@ pub struct SessionView {
     drafts: Vec<(SessionId, Message)>,
     menu: bool,
     changes_hidden: bool,
+    diff: Entity<DiffList>,
     asking: Option<Ask>,
 }
 
@@ -107,6 +105,7 @@ impl SessionView {
         })
         .detach();
         Self {
+            diff: cx.new(|cx| DiffList::new(model.clone(), cx)),
             model,
             list,
             selection,
@@ -557,6 +556,7 @@ impl SessionView {
 
     fn changes(
         &self,
+        session: SessionId,
         worktree: Option<&Worktree>,
         shown: Option<&Shown>,
         window: &Window,
@@ -625,15 +625,13 @@ impl SessionView {
             });
         let warnings = diff.borrow().warnings.clone();
         let width = changes_width(window);
-        let font = window.text_system().resolve_font(&font(mono()));
-        let char_w = window.text_system().ch_advance(font, SMALL).unwrap_or(px(8.));
-        let room = width - GUTTER - 24.;
-        diff.borrow_mut().wrap((room / f32::from(char_w)) as usize);
-        let (rows, text, view) = (diff.borrow().len(), diff.clone(), cx.entity_id());
-        let rows = uniform_list("diff", rows, move |range: Range<usize>, _, cx| {
-            text.borrow().look(&range, view, cx);
-            range.map(|ix| diff_row(&text, ix)).collect()
-        });
+        let shown = diff_list::Shown {
+            owner: Owner::Session(session),
+            text: diff.clone(),
+            truncated: *truncated,
+            root: Some(Root::new(&worktree.path)),
+        };
+        self.diff.update(cx, |list, _| list.show(shown, width, window));
         let warn = |text: String| {
             div().px_4().pb_2().text_color(COLOR_SEMANTIC_FAULT).child(text).flex_none()
         };
@@ -661,7 +659,7 @@ impl SessionView {
                     warnings.into_iter().take(4).map(|(file, w)| warn(format!("{file}: {}", w()))),
                 )
                 .when(*truncated, |d| d.child(warn(t!(changes.too_many).into())))
-                .child(div().flex_1().min_h_0().child(rows.size_full()))
+                .child(div().flex_1().min_h_0().child(self.diff.clone()))
                 .child(actions),
         )
     }
@@ -934,39 +932,6 @@ fn tool_icon(tool: &str) -> &'static str {
     }
 }
 
-fn diff_row(diff: &RefCell<DiffText>, ix: usize) -> Div {
-    let diff = diff.borrow();
-    let line = diff.row(ix);
-    let (color, background) = match line.kind {
-        LineKind::Added => (COLOR_TEXT_PRIMARY, fade(COLOR_SEMANTIC_VERIFIED, 0.13)),
-        LineKind::Removed => (COLOR_TEXT_PRIMARY, fade(COLOR_SEMANTIC_FAULT, 0.15)),
-        LineKind::Warning => (COLOR_SEMANTIC_FAULT, fade(COLOR_SEMANTIC_FAULT, 0.12)),
-        LineKind::File => (COLOR_TEXT_PRIMARY, COLOR_SURFACE_ELEVATED),
-        LineKind::Hunk => (COLOR_ACCENT_CERENKOV, fade(COLOR_ACCENT_CERENKOV, 0.06)),
-        LineKind::Context | LineKind::Meta => (COLOR_TEXT_MUTED, veil(0.)),
-    };
-    let number = line.number.map(|n| n.to_string()).unwrap_or_default();
-    div()
-        .h(ROW)
-        .w_full()
-        .flex()
-        .font_family(mono())
-        .text_size(SMALL)
-        .whitespace_nowrap()
-        .text_color(color)
-        .bg(background)
-        .child(
-            div()
-                .w(px(GUTTER))
-                .flex_none()
-                .pr_3()
-                .text_right()
-                .text_color(COLOR_SYNTAX_COMMENT)
-                .child(number),
-        )
-        .child(StyledText::new(line.text.to_owned()).with_highlights(line.styles))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Title,
@@ -1110,7 +1075,7 @@ impl Render for SessionView {
             }
         });
         let rows = surface(&self.selection, rows.size_full(), cx);
-        let changes = self.changes(worktree.as_ref(), diff.as_ref(), window, cx);
+        let changes = self.changes(id, worktree.as_ref(), diff.as_ref(), window, cx);
         let taken = changes.as_ref().map_or(0., |_| changes_width(window) + 12.);
         let talk = center_width(window) - taken;
         let conversation = drops(&self.tray, div())

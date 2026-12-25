@@ -582,6 +582,9 @@ The agents work with it: if you do not want them to have access to your account,
         load_current = "Load the current changes";
         none = "No changes from the base.";
         missing = "… changes are missing here …";
+        folder_gone = "That working folder no longer exists, so its files cannot be opened.";
+        file_deleted(file) = "“{file}” was deleted in these changes.";
+        file_gone(file) = "“{file}” is no longer in the working folder.";
     }
 
     project {

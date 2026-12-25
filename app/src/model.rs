@@ -332,6 +332,12 @@ impl Model {
         self.job(self.active?)
     }
 
+    pub fn phase_folder(&self) -> Option<PathBuf> {
+        let (job, node) = self.selection()?;
+        let last = self.worktrees.iter().find(|worktree| worktree.job == Some(job.id))?;
+        Some(last.path.with_file_name(job.folder_of(&node.spec.id).as_str()))
+    }
+
     pub fn selection(&self) -> Option<(&Job, &Node)> {
         let (id, node) = self.selected.as_ref()?;
         let job = self.job(*id)?;
@@ -1795,6 +1801,18 @@ mod tests {
         merged.approve(&gate().1, 3).unwrap();
         update(&mut model, merged);
         assert_eq!(model.approval(), Approval::None);
+    }
+
+    #[test]
+    fn a_phase_opens_its_files_in_the_folder_it_worked_in() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        assert_eq!(model.phase_folder(), None);
+        let mut last = worktree(8, "/r", Some("aaa1"));
+        (last.job, last.path) = (Some(JobId(1)), "/d/wf-1/ultima".into());
+        model.receive(Incoming::Message(ServerMessage::Worktree { worktree: last }));
+        let (job, node) = model.selection().unwrap();
+        let folder = job.folder_of(&node.spec.id).as_str();
+        assert_eq!(model.phase_folder(), Some(PathBuf::from("/d/wf-1").join(folder)));
     }
 
     #[test]

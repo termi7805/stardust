@@ -114,7 +114,7 @@ fn projects() -> Vec<Project> {
     if sessions_wanted() { [(1, "payments-api"), (2, "web")].map(project).into() } else { vec![] }
 }
 
-fn worktrees() -> Vec<Worktree> {
+fn worktrees(jobs: &[Job]) -> Vec<Worktree> {
     let tree = |project: Project| Worktree {
         id: WorktreeId(project.id.0),
         in_place: project.id.0 == 1,
@@ -136,7 +136,15 @@ fn worktrees() -> Vec<Worktree> {
         deliveries: vec![],
         created_at: 0,
     };
-    projects().into_iter().map(tree).collect()
+    let mut trees: Vec<_> = projects().into_iter().map(tree).collect();
+    let Some(like) = trees.first().cloned() else { return trees };
+    trees.extend(jobs.iter().filter_map(|job| {
+        let last = job.folder_of(&job.nodes.last()?.spec.id).as_str();
+        let id = WorktreeId(100 + job.id.0);
+        let path = like.repo.join(format!("wf-{}", job.id.0)).join(last);
+        Some(Worktree { id, path, job: Some(job.id), in_place: false, ..like.clone() })
+    }));
+    trees
 }
 
 fn main() -> io::Result<()> {
@@ -242,7 +250,7 @@ impl State {
                     system: self.system,
                     sessions: self.sessions.clone(),
                     projects: projects(),
-                    worktrees: worktrees(),
+                    worktrees: worktrees(&self.jobs),
                     commands: vec![
                         offered(Backend::Claude, "payments-api", commands()),
                         offered(Backend::Claude, "web", commands().split_off(4)),
@@ -820,7 +828,15 @@ index 1b2c3d4..5e6f7a8 100644\n\
   const code = randomCode();\n\
 -  return { code };\n\
 +  return { code, expires_in: ttl };\n \
-}\n";
+}\n\
+diff --git a/src/auth/legacy.ts b/src/auth/legacy.ts\n\
+deleted file mode 100644\n\
+index 1b2c3d4..0000000\n\
+--- a/src/auth/legacy.ts\n\
++++ /dev/null\n\
+@@ -1,2 +0,0 @@\n\
+-export const legacy = true;\n\
+-export const ttl = 300;\n";
 
 fn id(s: &str) -> NodeId {
     s.try_into().unwrap()

@@ -61,6 +61,7 @@ pub struct Root {
     palette: Option<(Entity<Palette>, Subscription)>,
     sign_in: Option<(Entity<SignIn>, Subscription)>,
     notice_timer: Task<()>,
+    came_from: Option<FocusHandle>,
     _focus_lost: Subscription,
 }
 
@@ -105,6 +106,7 @@ impl Root {
             palette: None,
             sign_in: None,
             notice_timer: Task::ready(()),
+            came_from: None,
             _focus_lost: focus_lost,
         }
     }
@@ -165,6 +167,9 @@ impl Root {
     }
 
     fn open_file(&mut self, ask: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.model.read(cx).viewing {
+            self.came_from = window.focused(cx);
+        }
         self.files.update(cx, |files, cx| files.open(ask, window, cx));
     }
 
@@ -213,7 +218,9 @@ impl Root {
         if self.sign_in.is_some() {
             return self.close_sign_in(window, cx);
         }
-        window.focus(&self.focus, cx);
+        let leaving = self.model.read(cx).viewing && self.model.read(cx).notice.is_none();
+        let focus = self.came_from.take_if(|_| leaving).unwrap_or_else(|| self.focus.clone());
+        window.focus(&focus, cx);
         act(&self.model, cx, |m| if m.notice.is_some() { m.dismiss_notice() } else { m.back() });
     }
 
