@@ -1,0 +1,119 @@
+use stardust_core::run::{Order, RunId};
+
+use super::*;
+
+impl<B: Backend> Engine<B> {
+    pub(super) fn order(&mut self, respond: Responder, run: RunId, order: Order) {
+        let done = match run {
+            RunId::Session(id) => {
+                let step = match &order {
+                    Order::Say { step, .. } | Order::Interrupt { step } => step,
+                    _ => return respond.send(Err(Problem::CannotDo { run }.into())),
+                };
+                if let Err(e) = self.is_chat(id, step) {
+                    return respond.send(Err(failure(e)));
+                }
+                match order {
+                    Order::Say { text, files, .. } if !files.is_empty() => {
+                        return self.attach_and_say(respond, id, (text, files));
+                    }
+                    Order::Say { text, .. } => self.say(id, text, Default::default()),
+                    _ => self.interrupt(id),
+                }
+            }
+            RunId::Workflow(id) => match order {
+                Order::Approve { step, need, commit } => {
+                    let node = self.still_asks(id, &step, &need);
+                    match node.and_then(|node| {
+                        let changed = Problem::ContentChanged { node: node.clone() };
+                        Ok((node, commit.because(changed)?))
+                    }) {
+                        Ok((node, commit)) => return self.approve(respond, id, node, &commit),
+                        Err(e) => Err(e),
+                    }
+                }
+                Order::Reject { step, need, reason } => {
+                    let node = self.still_asks(id, &step, &need);
+                    node.and_then(|node| self.reject(id, node, reason))
+                }
+                Order::Answer { step, need, text } => {
+                    let node = self.still_asks(id, &step, &need);
+                    node.and_then(|node| self.answer(id, node, text))
+                }
+                Order::Retry { step } => node_id(&step).and_then(|node| self.retry(id, node)),
+                Order::Cancel => self.cancel(id),
+                Order::Say { .. } | Order::Interrupt { .. } => {
+                    Err(anyhow!(Problem::CannotDo { run }))
+                }
+            },
+            RunId::External(_) => Err(anyhow!(Problem::CannotDo { run })),
+        };
+        respond.send(done.map(|()| Reply::Done).map_err(failure));
+    }
+
+    pub(super) fn rename(&mut self, run: RunId, title: &str) -> Result<()> {
+        self.rename_session(session(run)?, title)
+    }
+
+    pub(super) fn archive(&mut self, run: RunId, archived: bool) -> Result<()> {
+        self.archive_session(session(run)?, archived)
+    }
+
+    pub(super) fn delete(&mut self, respond: Responder, run: RunId) {
+        match run {
+            RunId::Session(id) => self.delete_session(respond, id),
+            RunId::Workflow(id) => self.discard(respond, id),
+            RunId::External(_) => respond.send(Err(Problem::CannotDo { run }.into())),
+        }
+    }
+
+    pub(super) fn choose_engine(
+        &mut self,
+        run: RunId,
+        step: &Id,
+        engine: stardust_core::Engine,
+    ) -> Result<()> {
+        let id = session(run)?;
+        self.is_chat(id, step)?;
+        self.set_engine(id, engine)
+    }
+
+    pub(super) fn instruct(&mut self, run: RunId, step: &Id, text: String) -> Result<()> {
+        self.directive(job(run)?, node_id(step)?, text)
+    }
+
+    pub(super) fn phase(&self, run: RunId, step: &Id) -> Result<Key> {
+        Ok((job(run)?, node_id(step)?))
+    }
+
+    fn is_chat(&mut self, id: SessionId, step: &Id) -> Result<()> {
+        self.chat(id)?;
+        if *step != Id::chat() {
+            bail!(Problem::UnknownStep { step: step.to_string() });
+        }
+        Ok(())
+    }
+
+    fn still_asks(&mut self, id: JobId, step: &Id, need: &Id) -> Result<NodeId> {
+        let node = node_id(step)?;
+        let open = self.record(id)?.job.node(&node)?.need();
+        if open.is_some_and(|open| open.id != *need) {
+            bail!(Problem::ContentChanged { node });
+        }
+        Ok(node)
+    }
+}
+
+fn session(run: RunId) -> Result<SessionId> {
+    let RunId::Session(id) = run else { bail!(Problem::CannotDo { run }) };
+    Ok(id)
+}
+
+fn job(run: RunId) -> Result<JobId> {
+    let RunId::Workflow(id) = run else { bail!(Problem::CannotDo { run }) };
+    Ok(id)
+}
+
+fn node_id(step: &Id) -> Result<NodeId> {
+    NodeId::try_from(step.as_str()).ok().because(Problem::UnknownStep { step: step.to_string() })
+}

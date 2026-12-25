@@ -51,6 +51,8 @@ fn problem(problem: &Problem) -> String {
         Problem::UnknownJob { job } => t!(problem.unknown_job, job = job),
         Problem::Discarding { job } => t!(problem.discarding, job = job),
         Problem::DeliveryRunning { job } => t!(problem.delivery_running, job = job),
+        Problem::UnknownStep { step } => t!(problem.unknown_step, step = step),
+        Problem::CannotDo { run } => t!(problem.cannot_do, run = run),
         Problem::NotWaiting { node } => t!(problem.not_waiting, node = node),
         Problem::ContentChanged { node } => t!(problem.content_changed, node = node),
         Problem::NoStartCommit => t!(problem.no_start_commit).into(),

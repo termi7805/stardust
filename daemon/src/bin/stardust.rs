@@ -10,6 +10,7 @@ use stardust_core::{
     GithubRepo, Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project,
     Subject, Workflow, Worktree,
     protocol::{self, CloneStage, Command, Reply, Request, ServerMessage},
+    run::{Id, Order},
 };
 use stardust_runtime::{Tools, accounts, problem::explain};
 use stardust_system::link::{
@@ -72,13 +73,15 @@ async fn run(args: &[&str]) -> Result<()> {
             return if status.success() { Ok(()) } else { bail!(t!(cli_login.logout_failed)) };
         }
         ["answer", wf, node, text] => {
-            Command::Answer { job: job(wf)?, node: node_id(node)?, text: (*text).into() }
+            let (id, node, text) = (job(wf)?, node_id(node)?, (*text).into());
+            return decide(id, &node, |step, need| Order::Answer { step, need, text }).await;
         }
         ["reject", wf, node, reason] => {
-            Command::Reject { job: job(wf)?, node: node_id(node)?, reason: (*reason).into() }
+            let (id, node, reason) = (job(wf)?, node_id(node)?, (*reason).into());
+            return decide(id, &node, |step, need| Order::Reject { step, need, reason }).await;
         }
-        ["retry", wf, node] => Command::Retry { job: job(wf)?, node: node_id(node)? },
-        ["cancel", wf] => Command::Cancel { job: job(wf)? },
+        ["retry", wf, node] => order(job(wf)?, Order::Retry { step: Id::from(&node_id(node)?) }),
+        ["cancel", wf] => order(job(wf)?, Order::Cancel),
         ["shutdown"] => {
             Client::open().await?.0.request(Command::Shutdown).await?;
             return print_line(t!(cli.done));
@@ -86,9 +89,22 @@ async fn run(args: &[&str]) -> Result<()> {
         _ => bail!("{}\n\n{}", t!(cli.bad_command), t!(cli.usage)),
     };
     match Client::connect().await?.request(command).await? {
-        Reply::Created { job } => print(&format!("{job}\n")),
+        Reply::Created { run } => print(&format!("{run}\n")),
         _ => print_line(t!(cli.done)),
     }
+}
+
+fn order(job: JobId, order: Order) -> Command {
+    Command::Order { run: job.into(), order }
+}
+
+async fn decide(id: JobId, node: &NodeId, decision: impl FnOnce(Id, Id) -> Order) -> Result<()> {
+    let mut client = Client::connect().await?;
+    let (jobs, ..) = client.state().await?;
+    let known = jobs.iter().find(|w| w.id == id).and_then(|w| w.node(node).ok());
+    let need = known.map_or_else(|| 0.into(), Node::need_id);
+    client.request(order(id, decision(node.into(), need))).await?;
+    print_line(t!(cli.done))
 }
 
 fn job(s: &str) -> Result<JobId> {
@@ -257,7 +273,7 @@ async fn run_job(flags: Flags<'_>) -> Result<()> {
         workflow: Workflow::standard(flags.setup.unwrap_or(&defaults.setup), check, &engines),
     };
     match client.request(Command::Create { spec }).await? {
-        Reply::Created { job } => print(&format!("{job}\n")),
+        Reply::Created { run } => print(&format!("{run}\n")),
         _ => bail!(t!(cli.unexpected_reply)),
     }
 }
@@ -431,7 +447,7 @@ impl Client {
     }
 
     async fn diff(&mut self, job: JobId, node: NodeId) -> Result<(String, String, bool)> {
-        match self.request(Command::ReadDiff { job, node }).await? {
+        match self.request(Command::ReadDiff { run: job.into(), step: (&node).into() }).await? {
             Reply::Diff { commit, text, truncated } => Ok((commit, text, truncated)),
             _ => bail!(t!(cli.unexpected_reply)),
         }
@@ -594,7 +610,7 @@ async fn log(job: JobId, node: NodeId) -> Result<()> {
     let mut start = 0;
     loop {
         let count = protocol::MAX_LOG_LINES;
-        let command = Command::ReadLog { job, node: node.clone(), start, count };
+        let command = Command::ReadLog { run: job.into(), step: (&node).into(), start, count };
         let Reply::Log { lines, .. } = client.request(command).await? else {
             bail!(t!(cli.unexpected_reply))
         };
@@ -653,7 +669,8 @@ async fn approve(id: JobId, node: NodeId, yes: bool) -> Result<()> {
     }
     print(&out)?;
     ensure!(yes || confirm(t!(cli_approve.question))?, t!(cli_approve.declined));
-    client.request(Command::Approve { job: id, node, commit }).await?;
+    let (step, need) = ((&node).into(), gate.need_id());
+    client.request(order(id, Order::Approve { step, need, commit: Some(commit) })).await?;
     print_line(t!(cli_approve.done))
 }
 
@@ -670,7 +687,7 @@ async fn discard(id: JobId, yes: bool) -> Result<()> {
     let wf = jobs.iter().find(|w| w.id == id).with_context(|| t!(cli.no_job, job = id))?;
     print(&discard_summary(wf, delivered(&worktrees, id)))?;
     ensure!(yes || confirm(t!(cli_discard.question))?, t!(cli_discard.declined));
-    client.request(Command::Discard { job: id }).await?;
+    client.request(Command::Delete { run: id.into() }).await?;
     print_line(t!(cli_discard.done))
 }
 

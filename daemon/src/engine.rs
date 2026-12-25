@@ -14,7 +14,7 @@ use anyhow::{Result, anyhow, bail};
 use stardust_core::{
     Action, Backend as Tool, Capacity, Delivery, DeliveryKind, Event, EventKind, Failure, Job,
     JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project,
-    ProjectId, SpecError, Spent, Subject, ToolCall, ToolEnd, ToolStep, Usage, UsageRead,
+    ProjectId, SessionId, SpecError, Spent, Subject, ToolCall, ToolEnd, ToolStep, Usage, UsageRead,
     is_deceptive,
     protocol::{
         AgentCommands, BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply,
@@ -55,6 +55,7 @@ pub use worktrees::WorktreeMsg;
 use worktrees::Worktrees;
 
 mod clones;
+mod orders;
 mod projects;
 mod sessions;
 mod subagents;
@@ -341,7 +342,7 @@ impl<B: Backend> Engine<B> {
                     spec.repo = repo;
                     self.create(spec).map_err(failure)
                 });
-                respond.send(created.map(|job| Reply::Created { job }));
+                respond.send(created.map(|job| Reply::Created { run: job.into() }));
             }
             Msg::Pinned { job, result } => self.pinned(job, result),
             Msg::Progress { key, attempt, batch } => self.progress(&key, attempt, batch),
@@ -395,14 +396,16 @@ impl<B: Backend> Engine<B> {
                 return respond.send(Ok(state));
             }
             Command::Create { spec } => return self.check(respond, spec),
-            Command::Approve { job, node, commit } => {
-                return self.approve(respond, job, node, &commit);
-            }
-            Command::ReadLog { job, node, start, count } => {
-                return self.read_log(respond, job, node, start, count);
-            }
-            Command::ReadDiff { job, node } => return self.read_diff(respond, job, node),
-            Command::Discard { job } => return self.discard(respond, job),
+            Command::Order { run, order } => return self.order(respond, run, order),
+            Command::Delete { run } => return self.delete(respond, run),
+            Command::ReadLog { run, step, start, count } => match self.phase(run, &step) {
+                Ok(key) => return self.read_log(respond, key, start, count),
+                Err(e) => Err(e),
+            },
+            Command::ReadDiff { run, step } => match self.phase(run, &step) {
+                Ok(key) => return self.read_diff(respond, key),
+                Err(e) => Err(e),
+            },
             Command::Backends => return self.list_backends(respond),
             Command::Models { backend } => return self.list_models(respond, backend),
             Command::Usage { backend } => return self.read_usage(respond, backend),
@@ -414,7 +417,7 @@ impl<B: Backend> Engine<B> {
                 return self.clone_project(respond, name, &source, dest);
             }
             Command::Branches { place } => return self.read_branches(respond, place),
-            Command::OpenSession { place, base, new_worktree, engine, text, files } => {
+            Command::Open { place, base, new_worktree, engine, text, files } => {
                 let start = (place, base, new_worktree);
                 return self.open_session(respond, start, engine, (text, files));
             }
@@ -428,10 +431,10 @@ impl<B: Backend> Engine<B> {
             Command::DiscardWorktree { worktree } => {
                 return self.retire_worktree(respond, worktree, true);
             }
-            Command::DeleteSession { session } => return self.delete_session(respond, session),
-            Command::ArchiveSession { session, archived } => {
-                self.archive_session(session, archived)
-            }
+            Command::Archive { run, archived } => self.archive(run, archived),
+            Command::Rename { run, title } => self.rename(run, &title),
+            Command::SetEngine { run, step, engine } => self.choose_engine(run, &step, engine),
+            Command::Instruct { run, step, text } => self.instruct(run, &step, text),
             Command::ReadConversation { session } => {
                 let reply = self.conversation(session).map_err(failure);
                 return respond.send(reply);
@@ -450,18 +453,6 @@ impl<B: Backend> Engine<B> {
                 self.update_project(project, &name, defaults)
             }
             Command::RemoveProject { project } => self.remove_project(project),
-            Command::SetEngine { session, engine } => self.set_engine(session, engine),
-            Command::RenameSession { session, title } => self.rename_session(session, &title),
-            Command::Say { session, text, files } if !files.is_empty() => {
-                return self.attach_and_say(respond, session, (text, files));
-            }
-            Command::Say { session, text, .. } => self.say(session, text, Default::default()),
-            Command::Interrupt { session } => self.interrupt(session),
-            Command::Answer { job, node, text } => self.answer(job, node, text),
-            Command::Reject { job, node, reason } => self.reject(job, node, reason),
-            Command::Retry { job, node } => self.retry(job, node),
-            Command::Cancel { job } => self.cancel(job),
-            Command::Directive { job, node, text } => self.directive(job, node, text),
             Command::Shutdown => {
                 self.stopping = true;
                 Ok(())
@@ -851,7 +842,7 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    fn read_log(&mut self, respond: Responder, id: JobId, node: NodeId, start: u64, count: u32) {
+    fn read_log(&mut self, respond: Responder, (id, node): Key, start: u64, count: u32) {
         let found = self.record(id).and_then(|r| {
             let n = r.job.node(&node)?;
             let segments = r.logs.get(&node).cloned();
@@ -876,7 +867,7 @@ impl<B: Backend> Engine<B> {
         });
     }
 
-    fn read_diff(&mut self, respond: Responder, id: JobId, node: NodeId) {
+    fn read_diff(&mut self, respond: Responder, (id, node): Key) {
         let range = self.record(id).and_then(|r| {
             let n = r.job.node(&node)?;
             let base = if n.spec.kind == NodeKind::Gate {

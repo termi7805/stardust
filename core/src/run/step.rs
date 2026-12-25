@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::{Rejected, Transcript, Turn};
-use crate::{DiffStat, Engine, Failure, WorktreeId};
+use crate::{DiffStat, Engine, Failure, NodeId, WorktreeId};
 
 const MAX_ID_BYTES: usize = 120;
 
@@ -12,6 +12,10 @@ const MAX_ID_BYTES: usize = 120;
 pub struct Id(String);
 
 impl Id {
+    pub fn chat() -> Self {
+        Self("chat".into())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -32,6 +36,18 @@ impl TryFrom<&str> for Id {
 
     fn try_from(s: &str) -> Result<Self, Rejected> {
         s.to_owned().try_into()
+    }
+}
+
+impl From<&NodeId> for Id {
+    fn from(node: &NodeId) -> Self {
+        Self(node.to_string())
+    }
+}
+
+impl From<u64> for Id {
+    fn from(number: u64) -> Self {
+        Self(number.to_string())
     }
 }
 

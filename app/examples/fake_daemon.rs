@@ -18,6 +18,7 @@ use stardust_core::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
     },
+    run::{Id, Order, RunId},
 };
 use stardust_system::link::{Listener, Stream};
 
@@ -252,6 +253,10 @@ fn send(stream: &mut Stream, message: &ServerMessage) -> io::Result<()> {
     stream.write_all(&line)
 }
 
+fn phase(step: &Id) -> Result<NodeId, String> {
+    NodeId::try_from(step.as_str()).map_err(|_| format!("no existe {step}"))
+}
+
 fn live(state: &Mutex<State>) {
     for i in 1..=u64::MAX {
         thread::sleep(Duration::from_millis(300));
@@ -308,58 +313,64 @@ impl State {
                 self.jobs.push(job);
                 self.event(id.0, "contexto", EventKind::Spawn, "job creado");
                 self.broadcast_job(self.jobs.len() - 1);
-                return Ok(Reply::Created { job: id });
+                return Ok(Reply::Created { run: id.into() });
             }
-            Command::Approve { job, node, commit } => {
+            Command::Order { run: RunId::Workflow(job), order } => {
                 let ix = position(&self.jobs, job)?;
-                let current = &self.jobs[ix].node(&node).map_err(|e| e.to_string())?.commit;
-                if current.as_deref() != Some(&commit) {
-                    return Err("el gate ya tiene otro commit".into());
+                match order {
+                    Order::Approve { step, commit, .. } => {
+                        let current =
+                            &self.jobs[ix].node(&phase(&step)?).map_err(|e| e.to_string())?.commit;
+                        if *current != commit {
+                            return Err("el gate ya tiene otro commit".into());
+                        }
+                        self.jobs[ix].approve(&phase(&step)?, now()).map_err(|e| e.to_string())?;
+                        let worktree =
+                            worktrees(&self.jobs).into_iter().find(|w| w.job == Some(job));
+                        if let Some(worktree) = worktree {
+                            self.broadcast(&ServerMessage::Worktree { worktree });
+                        }
+                        self.event(job.0, step.as_str(), EventKind::Merged, "trabajo entregado");
+                    }
+                    Order::Reject { step, reason, .. } => {
+                        self.jobs[ix]
+                            .reject(&phase(&step)?, reason, now())
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Order::Retry { step } => {
+                        self.jobs[ix].retry(&phase(&step)?).map_err(|e| e.to_string())?;
+                        self.event(job.0, step.as_str(), EventKind::Retry, "vuelve a la cola");
+                    }
+                    Order::Cancel => {
+                        let wf = &mut self.jobs[ix];
+                        for node in wf.recover(now()) {
+                            wf.node_mut(&node).unwrap().error = Some(Problem::Stopped.into());
+                        }
+                        self.event(job.0, "implementar", EventKind::Cancelled, "detenido por ti");
+                    }
+                    Order::Answer { step, text, .. } => {
+                        let wf = &mut self.jobs[ix];
+                        wf.retry(&phase(&step)?).map_err(|e| e.to_string())?;
+                        wf.node_mut(&phase(&step)?)
+                            .map_err(|e| e.to_string())?
+                            .directives
+                            .push(text);
+                    }
+                    Order::Say { .. } | Order::Interrupt { .. } => {
+                        return Err("no admite eso".into());
+                    }
                 }
-                self.jobs[ix].approve(&node, now()).map_err(|e| e.to_string())?;
-                let worktree = worktrees(&self.jobs).into_iter().find(|w| w.job == Some(job));
-                if let Some(worktree) = worktree {
-                    self.broadcast(&ServerMessage::Worktree { worktree });
-                }
-                self.event(job.0, node.as_str(), EventKind::Merged, "trabajo entregado");
                 changed = Some(ix);
             }
-            Command::Reject { job, node, reason } => {
-                let ix = position(&self.jobs, job)?;
-                self.jobs[ix].reject(&node, reason, now()).map_err(|e| e.to_string())?;
-                changed = Some(ix);
-            }
-            Command::Retry { job, node } => {
-                let ix = position(&self.jobs, job)?;
-                self.jobs[ix].retry(&node).map_err(|e| e.to_string())?;
-                self.event(job.0, node.as_str(), EventKind::Retry, "vuelve a la cola");
-                changed = Some(ix);
-            }
-            Command::Cancel { job } => {
-                let ix = position(&self.jobs, job)?;
-                let wf = &mut self.jobs[ix];
-                for node in wf.recover(now()) {
-                    wf.node_mut(&node).unwrap().error = Some(Problem::Stopped.into());
-                }
-                self.event(job.0, "implementar", EventKind::Cancelled, "detenido por ti");
-                changed = Some(ix);
-            }
-            Command::Discard { job } => {
+            Command::Delete { run: RunId::Workflow(job) } => {
                 let ix = position(&self.jobs, job)?;
                 self.jobs.remove(ix);
                 self.broadcast(&ServerMessage::Discarded { job });
             }
-            Command::Directive { job, node, text } => {
+            Command::Instruct { run: RunId::Workflow(job), step, text } => {
                 let ix = position(&self.jobs, job)?;
-                let target = self.jobs[ix].node_mut(&node).map_err(|e| e.to_string())?;
+                let target = self.jobs[ix].node_mut(&phase(&step)?).map_err(|e| e.to_string())?;
                 target.directives.push(text);
-                changed = Some(ix);
-            }
-            Command::Answer { job, node, text } => {
-                let ix = position(&self.jobs, job)?;
-                let wf = &mut self.jobs[ix];
-                wf.retry(&node).map_err(|e| e.to_string())?;
-                wf.node_mut(&node).map_err(|e| e.to_string())?.directives.push(text);
                 changed = Some(ix);
             }
             Command::Backends => {
@@ -497,9 +508,10 @@ impl State {
                     url: format!("https://github.com/dev/payments-api/issues/{number}"),
                 });
             }
-            Command::ReadLog { job, node, start, count } => {
+            Command::ReadLog { run: RunId::Workflow(job), step, start, count } => {
                 let ix = position(&self.jobs, job)?;
-                let total = self.jobs[ix].node(&node).map_err(|e| e.to_string())?.log_lines;
+                let total =
+                    self.jobs[ix].node(&phase(&step)?).map_err(|e| e.to_string())?.log_lines;
                 let end = (start + count as u64).min(total);
                 return Ok(Reply::Log {
                     start,
@@ -507,11 +519,11 @@ impl State {
                     lines: (start..end).map(log_line).collect(),
                 });
             }
-            Command::ReadDiff { job, node } => {
+            Command::ReadDiff { run: RunId::Workflow(job), step } => {
                 let ix = position(&self.jobs, job)?;
-                let shown = self.jobs[ix].node(&node).map_err(|e| e.to_string())?;
+                let shown = self.jobs[ix].node(&phase(&step)?).map_err(|e| e.to_string())?;
                 let commit = shown.commit.clone().unwrap_or_default();
-                let text = if node.as_str() == "firma" { big_diff() } else { DIFF.into() };
+                let text = if step.as_str() == "firma" { big_diff() } else { DIFF.into() };
                 return Ok(Reply::Diff { commit, text, truncated: self.truncated });
             }
             Command::ReadWorktreeDiff { .. } => {
@@ -523,10 +535,10 @@ impl State {
                 let branches = ["main", "pagos-v2", "arreglar-token"].map(branch).into();
                 return Ok(Reply::Branches { current: Some("main".into()), branches });
             }
-            Command::SetEngine { session, engine } => {
+            Command::SetEngine { run: RunId::Session(session), engine, .. } => {
                 self.change(session, |s| drop(s.choose(engine)))?;
             }
-            Command::RenameSession { session, title } => {
+            Command::Rename { run: RunId::Session(session), title } => {
                 self.change(session, |s| s.title = title)?;
             }
             Command::CreateProject { .. }
@@ -534,12 +546,16 @@ impl State {
             | Command::CancelClone { .. }
             | Command::UpdateProject { .. }
             | Command::RemoveProject { .. }
-            | Command::OpenSession { .. }
-            | Command::Say { .. }
-            | Command::Interrupt { .. }
+            | Command::Open { .. }
+            | Command::Order { .. }
+            | Command::Rename { .. }
+            | Command::SetEngine { .. }
+            | Command::Instruct { .. }
+            | Command::ReadLog { .. }
+            | Command::ReadDiff { .. }
             | Command::Deliver { .. }
-            | Command::ArchiveSession { .. }
-            | Command::DeleteSession { .. }
+            | Command::Archive { .. }
+            | Command::Delete { .. }
             | Command::RetireWorktree { .. }
             | Command::DiscardWorktree { .. } => {
                 return Err("el daemon de mentira no tiene proyectos ni sesiones".into());

@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Access, Backend, Conversation, DeliveryKind, Engine, Event, Failure, Job, JobId, JobSpec,
-    NodeId, Place, Project, ProjectDefaults, ProjectId, Session, SessionId, Update, UsageRead,
-    Worktree, WorktreeId,
+    Place, Project, ProjectDefaults, ProjectId, Session, SessionId, Update, UsageRead, Worktree,
+    WorktreeId,
+    run::{Id, Order, RunId},
 };
 
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -29,34 +30,29 @@ pub enum Command {
     Create {
         spec: JobSpec,
     },
-    Approve {
-        job: JobId,
-        node: NodeId,
-        commit: String,
+    Order {
+        run: RunId,
+        order: Order,
     },
-    Reject {
-        job: JobId,
-        node: NodeId,
-        reason: String,
+    Rename {
+        run: RunId,
+        title: String,
     },
-    Retry {
-        job: JobId,
-        node: NodeId,
+    Archive {
+        run: RunId,
+        archived: bool,
     },
-    Cancel {
-        job: JobId,
+    Delete {
+        run: RunId,
     },
-    Discard {
-        job: JobId,
+    SetEngine {
+        run: RunId,
+        step: Id,
+        engine: Engine,
     },
-    Directive {
-        job: JobId,
-        node: NodeId,
-        text: String,
-    },
-    Answer {
-        job: JobId,
-        node: NodeId,
+    Instruct {
+        run: RunId,
+        step: Id,
         text: String,
     },
     Backends,
@@ -71,14 +67,14 @@ pub enum Command {
         number: u64,
     },
     ReadLog {
-        job: JobId,
-        node: NodeId,
+        run: RunId,
+        step: Id,
         start: u64,
         count: u32,
     },
     ReadDiff {
-        job: JobId,
-        node: NodeId,
+        run: RunId,
+        step: Id,
     },
     CreateProject {
         name: String,
@@ -103,7 +99,7 @@ pub enum Command {
     Branches {
         place: Place,
     },
-    OpenSession {
+    Open {
         place: Place,
         base: Option<String>,
         new_worktree: bool,
@@ -120,30 +116,6 @@ pub enum Command {
         subagent: String,
     },
     LeaveSubagent,
-    Say {
-        session: SessionId,
-        text: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        files: Vec<PathBuf>,
-    },
-    Interrupt {
-        session: SessionId,
-    },
-    SetEngine {
-        session: SessionId,
-        engine: Engine,
-    },
-    RenameSession {
-        session: SessionId,
-        title: String,
-    },
-    ArchiveSession {
-        session: SessionId,
-        archived: bool,
-    },
-    DeleteSession {
-        session: SessionId,
-    },
     ReadWorktreeDiff {
         worktree: WorktreeId,
     },
@@ -166,7 +138,7 @@ pub enum Command {
 pub enum Reply {
     Done,
     Created {
-        job: JobId,
+        run: RunId,
     },
     State {
         jobs: Vec<Job>,
@@ -179,9 +151,6 @@ pub enum Reply {
     },
     ProjectCreated {
         project: ProjectId,
-    },
-    SessionOpened {
-        session: SessionId,
     },
     Conversation {
         conversation: Conversation,
@@ -316,7 +285,10 @@ mod tests {
 
     #[test]
     fn request_format_is_stable() {
-        let json = r#"{"id":7,"command":{"type":"approve","job":1,"node":"gate","commit":"abc"}}"#;
+        let json = concat!(
+            r#"{"id":7,"command":{"type":"order","run":{"workflow":1},"#,
+            r#""order":{"type":"approve","step":"gate","need":"2","commit":"abc"}}}"#
+        );
         let req: Request = serde_json::from_str(json).unwrap();
         assert_eq!(serde_json::to_string(&req).unwrap(), json);
     }

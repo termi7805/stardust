@@ -16,6 +16,7 @@ use stardust_core::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
         ServerMessage, System,
     },
+    run::{Id, Order, RunId},
     valid_effort,
 };
 
@@ -916,7 +917,7 @@ impl Model {
             },
             Pending::OpenSession => {
                 self.starting = match result {
-                    Ok(Reply::SessionOpened { session }) => {
+                    Ok(Reply::Created { run: RunId::Session(session) }) => {
                         self.open_session(session);
                         Create::Created
                     }
@@ -1409,7 +1410,7 @@ impl Model {
             return;
         }
         let (files, text) = (message.files.paths(), message.text);
-        let command = Command::OpenSession { place, base, new_worktree, engine, text, files };
+        let command = Command::Open { place, base, new_worktree, engine, text, files };
         self.starting = match self.request(command, Pending::OpenSession) {
             Ok(()) => Create::Sending,
             Err(e) => Create::Failed(e),
@@ -1419,7 +1420,8 @@ impl Model {
 
     pub fn say(&mut self, session: SessionId, message: Message) -> bool {
         let (text, files) = (message.text.clone(), message.files.paths());
-        let command = Command::Say { session, text, files };
+        let order = Order::Say { step: Id::chat(), text, files };
+        let command = Command::Order { run: session.into(), order };
         let known = self.open.as_ref().filter(|o| o.id == session);
         let after = known.and_then(|o| o.conversation.as_ref());
         let after = after.map_or(0, |c| c.forgotten + c.entries.len() as u64);
@@ -1435,7 +1437,8 @@ impl Model {
         if engine == before {
             return;
         }
-        let command = Command::SetEngine { session, engine: engine.clone() };
+        let command =
+            Command::SetEngine { run: session.into(), step: Id::chat(), engine: engine.clone() };
         match self.request(command, Pending::Engine { session, before }) {
             Ok(()) => drop(self.sessions[at].choose(engine)),
             Err(e) => self.fail(e),
@@ -1451,14 +1454,16 @@ impl Model {
     }
 
     pub fn rename_session(&mut self, session: SessionId, title: String) -> bool {
-        let sent = self.request(Command::RenameSession { session, title }, Pending::Quiet);
+        let sent = self.request(Command::Rename { run: session.into(), title }, Pending::Quiet);
         let Err(e) = sent else { return true };
         self.fail(e);
         false
     }
 
     pub fn interrupt(&mut self, session: SessionId) {
-        if let Err(e) = self.request(Command::Interrupt { session }, Pending::Quiet) {
+        let order = Order::Interrupt { step: Id::chat() };
+        let command = Command::Order { run: session.into(), order };
+        if let Err(e) = self.request(command, Pending::Quiet) {
             self.fail(e);
         }
     }
@@ -1481,11 +1486,11 @@ impl Model {
     pub fn archive_session(&mut self, session: SessionId, archived: bool) {
         let done =
             if archived { live!(toast.session_archived) } else { live!(toast.session_restored) };
-        self.action(Command::ArchiveSession { session, archived }, done);
+        self.action(Command::Archive { run: session.into(), archived }, done);
     }
 
     pub fn delete_session(&mut self, session: SessionId) {
-        self.action(Command::DeleteSession { session }, live!(toast.conversation_deleted));
+        self.action(Command::Delete { run: session.into() }, live!(toast.conversation_deleted));
     }
 
     pub fn retire_worktree(&mut self, worktree: WorktreeId) {
@@ -1579,7 +1584,7 @@ impl Model {
         if current {
             return;
         }
-        let command = Command::ReadDiff { job: key.0, node: key.1.clone() };
+        let command = Command::ReadDiff { run: key.0.into(), step: (&key.1).into() };
         let pending = Pending::Diff { node: key.clone(), commit: commit.clone() };
         let state = match self.request(command, pending) {
             Ok(()) => DiffState::Loading,
@@ -1624,8 +1629,9 @@ impl Model {
 
     pub fn approve(&mut self) {
         let Approval::Ready { node, commit } = self.approval() else { return };
+        let approved = Some(commit.clone());
         let command =
-            Command::Approve { job: node.0, node: node.1.clone(), commit: commit.clone() };
+            self.decision(&node, |step, need| Order::Approve { step, need, commit: approved });
         match self.request(command, Pending::Approve { node: node.clone() }) {
             Ok(()) => self.approving.push((node, commit)),
             Err(e) => self.fail(e),
@@ -1633,18 +1639,24 @@ impl Model {
         self.changes |= Changes::DIFF;
     }
 
-    pub fn reject(&mut self, (job, node): NodeKey, reason: String) {
-        let done = live!(toast.rejected);
-        self.action(Command::Reject { job, node, reason }, done);
+    fn decision(&self, key: &NodeKey, order: impl FnOnce(Id, Id) -> Order) -> Command {
+        let need = self.node(key).map_or_else(|| 0.into(), Node::need_id);
+        Command::Order { run: key.0.into(), order: order((&key.1).into(), need) }
+    }
+
+    pub fn reject(&mut self, key: NodeKey, reason: String) {
+        let command = self.decision(&key, |step, need| Order::Reject { step, need, reason });
+        self.action(command, live!(toast.rejected));
     }
 
     pub fn retry(&mut self, (job, node): NodeKey) {
-        let done = live!(toast.requeued);
-        self.action(Command::Retry { job, node }, done);
+        let order = Order::Retry { step: (&node).into() };
+        self.action(Command::Order { run: job.into(), order }, live!(toast.requeued));
     }
 
     pub fn cancel(&mut self, job: JobId) {
-        self.action(Command::Cancel { job }, live!(toast.job_stopped));
+        let command = Command::Order { run: job.into(), order: Order::Cancel };
+        self.action(command, live!(toast.job_stopped));
     }
 
     pub fn resume(&mut self, job: JobId) {
@@ -1672,7 +1684,7 @@ impl Model {
         if self.discarding(job) {
             return;
         }
-        match self.request(Command::Discard { job }, Pending::Discard { job }) {
+        match self.request(Command::Delete { run: job.into() }, Pending::Discard { job }) {
             Ok(()) => self.discarding.push(job),
             Err(e) => self.fail(e),
         }
@@ -1681,15 +1693,14 @@ impl Model {
 
     pub fn directive(&mut self, (job, node): NodeKey, text: String) {
         let done = live!(toast.directive_saved);
-        self.action(Command::Directive { job, node, text }, done);
+        self.action(Command::Instruct { run: job.into(), step: (&node).into(), text }, done);
     }
 
     pub fn answer(&mut self, key: NodeKey, text: String) {
         if self.answering(&key) {
             return;
         }
-        let (job, node) = key.clone();
-        let command = Command::Answer { job, node, text };
+        let command = self.decision(&key, |step, need| Order::Answer { step, need, text });
         match self.request(command, Pending::Answer { node: key.clone() }) {
             Ok(()) => self.answering.push(key),
             Err(e) => self.fail(e),
@@ -1715,7 +1726,8 @@ impl Model {
         let Some(source) = self.log.source().cloned() else { return };
         for (start, count) in self.log.want(visible) {
             let ((job, node), _) = source.clone();
-            let command = Command::ReadLog { job, node, start, count };
+            let (run, step) = (job.into(), (&node).into());
+            let command = Command::ReadLog { run, step, start, count };
             let pending = Pending::Log { source: source.clone(), start };
             if let Err(e) = self.request(command, pending) {
                 self.log.receive(&source, start, Err(e));
@@ -1954,7 +1966,9 @@ mod tests {
         model.approve();
         model.approve();
         let [request] = &sent(&rx)[..] else { panic!("debe salir una sola aprobación") };
-        assert!(matches!(&request.command, Command::Approve { commit, .. } if commit == "aaa1"));
+        assert!(matches!(&request.command, Command::Order {
+            order: Order::Approve { commit: Some(commit), .. }, ..
+        } if commit == "aaa1"));
         assert_eq!(model.approval(), Approval::Sent);
 
         reply(&mut model, request.id, Ok(Reply::Done));
@@ -2142,7 +2156,7 @@ mod tests {
         model.discard(id);
         model.discard(id);
         let [request] = &sent(&rx)[..] else { panic!("debe salir un solo descarte") };
-        assert!(matches!(request.command, Command::Discard { job } if job == id));
+        assert!(matches!(request.command, Command::Delete { run } if run == id.into()));
         assert_eq!(model.confirming, None);
 
         reply(&mut model, request.id, Err(Failure::other("ocupado")));
@@ -2177,7 +2191,7 @@ mod tests {
         let (mut model, rx) = model(failed(Problem::Stopped));
         model.resume(JobId(1));
         let [request] = &sent(&rx)[..] else { panic!("se repite solo la fase detenida") };
-        assert!(matches!(request.command, Command::Retry { .. }));
+        assert!(matches!(request.command, Command::Order { order: Order::Retry { .. }, .. }));
     }
 
     fn asking() -> Job {
@@ -2196,7 +2210,9 @@ mod tests {
         model.answer(key.clone(), "A".into());
         model.answer(key.clone(), "A".into());
         let [request] = &sent(&rx)[..] else { panic!("debe salir una sola respuesta") };
-        assert!(matches!(&request.command, Command::Answer { text, .. } if text == "A"));
+        assert!(
+            matches!(&request.command, Command::Order { order: Order::Answer { text, .. }, .. } if text == "A")
+        );
         assert!(model.answering(&key));
         reply(&mut model, request.id, Err(Failure::other("entrega en curso")));
         assert!(!model.answering(&key) && model.notice.as_ref().unwrap().error);

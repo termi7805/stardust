@@ -248,7 +248,7 @@ impl<B: Backend> Engine<B> {
                 let worktree = worktree.expect("sin repositorio hay worktree");
                 if files.is_empty() {
                     let session = self.add_session(worktree, engine, text, attached);
-                    return respond.send(Ok(Reply::SessionOpened { session }));
+                    return respond.send(Ok(Reply::Created { run: session.into() }));
                 }
                 let project = self.worktrees.get(worktree).map(|w| w.path.clone());
                 spawn_local(async move {
@@ -343,7 +343,7 @@ impl<B: Backend> Engine<B> {
                     };
                     Ok(self.add_session(worktree, engine, text, attached))
                 });
-                let reply = opened.map(|session| Reply::SessionOpened { session });
+                let reply = opened.map(|session| Reply::Created { run: session.into() });
                 respond.send(reply.map_err(failure));
             }
             SessionMsg::Attached { respond, session, text, result } => {

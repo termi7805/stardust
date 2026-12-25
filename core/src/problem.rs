@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Backend, JobId, NodeId, ProjectId, SessionId, SpecError, StillWorking, TransitionError,
-    WorktreeError, WorktreeId,
+    WorktreeError, WorktreeId, run::RunId,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +136,8 @@ pub enum Problem {
     UnknownJob { job: JobId },
     Discarding { job: JobId },
     DeliveryRunning { job: JobId },
+    UnknownStep { step: String },
+    CannotDo { run: RunId },
     NotWaiting { node: NodeId },
     ContentChanged { node: NodeId },
     NoStartCommit,

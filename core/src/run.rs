@@ -40,6 +40,18 @@ pub enum RunId {
     External(u32),
 }
 
+impl From<SessionId> for RunId {
+    fn from(id: SessionId) -> Self {
+        Self::Session(id)
+    }
+}
+
+impl From<JobId> for RunId {
+    fn from(id: JobId) -> Self {
+        Self::Workflow(id)
+    }
+}
+
 impl fmt::Display for RunId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

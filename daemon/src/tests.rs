@@ -22,7 +22,7 @@ use stardust_core::{
         self, AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo,
         Reply, Request, ServerMessage,
     },
-    run as outline,
+    run::{self as outline, Id, Order, RunId},
 };
 use stardust_runtime::{
     git::{Checkout as Folder, Committed, Worktree},
@@ -668,7 +668,7 @@ impl Client {
     async fn open_in(&mut self, place: Place, text: &str) -> SessionId {
         let engine = Engine::default();
         match self
-            .call(Command::OpenSession {
+            .call(Command::Open {
                 place,
                 base: None,
                 new_worktree: true,
@@ -678,7 +678,7 @@ impl Client {
             })
             .await
         {
-            Ok(Reply::SessionOpened { session }) => session,
+            Ok(Reply::Created { run: RunId::Session(session) }) => session,
             other => panic!("{other:?}"),
         }
     }
@@ -787,20 +787,16 @@ impl Client {
     }
 
     async fn log(&mut self, node: &str) -> Vec<String> {
-        let (mut node, mut all) = (node.try_into().unwrap(), vec![]);
+        let mut all = vec![];
         loop {
-            let start = all.len() as u64;
-            let read = Command::ReadLog { job: WF, node, start, count: 2 };
-            let Ok(Reply::Log { lines, total, .. }) = self.call(read.clone()).await else {
-                panic!()
-            };
+            let (run, step, start) = (WF.into(), step(node), all.len() as u64);
+            let read = Command::ReadLog { run, step, start, count: 2 };
+            let Ok(Reply::Log { lines, total, .. }) = self.call(read).await else { panic!() };
             if lines.is_empty() {
                 assert_eq!(total, start);
                 return all;
             }
             all.extend(lines);
-            let Command::ReadLog { node: n, .. } = read else { unreachable!() };
-            node = n;
         }
     }
 }
@@ -810,15 +806,39 @@ fn node<'a>(wf: &'a Job, id: &str) -> &'a Node {
 }
 
 fn answer(id: &str, text: &str) -> Command {
-    Command::Answer { job: WF, node: id.try_into().unwrap(), text: text.into() }
+    order(Order::Answer { step: step(id), need: 1.into(), text: text.into() })
 }
 
 fn approve(commit: &str) -> Command {
-    Command::Approve { job: WF, node: "gate".try_into().unwrap(), commit: commit.into() }
+    order(Order::Approve { step: step("gate"), need: 1.into(), commit: Some(commit.into()) })
 }
 
 fn retry(id: &str) -> Command {
-    Command::Retry { job: WF, node: id.try_into().unwrap() }
+    order(Order::Retry { step: step(id) })
+}
+
+fn cancel() -> Command {
+    order(Order::Cancel)
+}
+
+fn reject(reason: String) -> Command {
+    order(Order::Reject { step: step("gate"), need: 1.into(), reason })
+}
+
+fn order(order: Order) -> Command {
+    Command::Order { run: WF.into(), order }
+}
+
+fn step(id: &str) -> Id {
+    id.try_into().unwrap()
+}
+
+fn interrupt(session: SessionId) -> Command {
+    Command::Order { run: session.into(), order: Order::Interrupt { step: Id::chat() } }
+}
+
+fn delete(session: SessionId) -> Command {
+    Command::Delete { run: session.into() }
 }
 
 fn local(test: impl Future<Output = ()>) {
@@ -826,7 +846,7 @@ fn local(test: impl Future<Output = ()>) {
     LocalSet::new().block_on(&runtime, test);
 }
 
-const DISCARD: Command = Command::Discard { job: WF };
+const DISCARD: Command = Command::Delete { run: RunId::Workflow(WF) };
 
 fn traces(d: &Daemon) -> Vec<String> {
     let names = |dir: &str| {
@@ -866,8 +886,7 @@ fn happy_path_until_merge() {
         assert_eq!(*d.fake.worktrees.borrow(), expected, "un worktree por job");
 
         for id in ["gate", "work"] {
-            let node = id.try_into().unwrap();
-            let diff = c.call(Command::ReadDiff { job: WF, node }).await;
+            let diff = c.call(Command::ReadDiff { run: WF.into(), step: step(id) }).await;
             assert!(matches!(diff, Ok(Reply::Diff { truncated: true, .. })));
         }
         let expected = [("base".into(), "c2".into()), ("base".into(), "c1".into())];
@@ -901,6 +920,71 @@ fn stale_commit_is_not_approved() {
         assert!(c.call(approve(&old)).await.unwrap_err().contains("ha cambiado"));
         assert!(d.fake.merges.borrow().is_empty());
         assert_eq!(c.job().await.status(), JobStatus::Checkpoint);
+    });
+}
+
+#[test]
+fn a_decision_is_only_for_what_was_asked() {
+    local(async {
+        let d = Daemon::new(Fake::default()).await;
+        let mut c = d.client().await;
+        let first = c.at_gate(&d).await;
+        c.call(reject("no".into())).await.unwrap();
+        c.call(retry("gate")).await.unwrap();
+        let wf = c.until_status(JobStatus::Checkpoint).await;
+        assert_eq!(node(&wf, "gate").commit.as_ref(), Some(&first), "el mismo contenido");
+        let late = [approve(&first), reject("no".into())];
+        for command in late {
+            assert!(c.call(command).await.unwrap_err().contains("ha cambiado"));
+        }
+        let (step, need) = (step("gate"), 2.into());
+        let blind = order(Order::Approve { step: step.clone(), need, commit: None });
+        assert!(c.call(blind).await.unwrap_err().contains("ha cambiado"), "falta el commit");
+        assert!(d.fake.merges.borrow().is_empty());
+        let approve = Order::Approve { step, need: 2.into(), commit: Some(first) };
+        c.call(order(approve)).await.unwrap();
+        assert_eq!(d.fake.merges.borrow().len(), 1);
+    });
+}
+
+#[test]
+fn each_kind_of_run_refuses_what_it_cannot_do() {
+    local(async {
+        let d = Daemon::new(Fake::default()).await;
+        let mut c = d.client().await;
+        c.at_gate(&d).await;
+        let id = c.open(&d, "hola").await;
+        let refused = |run: RunId| {
+            let (chat, engine) = (Id::chat, Engine::default());
+            let say = Order::Say { step: chat(), text: "a".into(), files: vec![] };
+            match run {
+                RunId::Session(_) => vec![
+                    Command::Order { run, order: Order::Cancel },
+                    Command::Order { run, order: Order::Retry { step: chat() } },
+                    Command::Instruct { run, step: chat(), text: "a".into() },
+                    Command::ReadLog { run, step: chat(), start: 0, count: 1 },
+                    Command::ReadDiff { run, step: chat() },
+                ],
+                _ => vec![
+                    Command::Order { run, order: say },
+                    Command::Order { run, order: Order::Interrupt { step: step("work") } },
+                    Command::Rename { run, title: "a".into() },
+                    Command::Archive { run, archived: true },
+                    Command::SetEngine { run, step: step("work"), engine },
+                ],
+            }
+        };
+        for run in [RunId::Session(id), RunId::Workflow(WF), RunId::External(1)] {
+            for command in refused(run) {
+                let error = c.call(command).await.unwrap_err();
+                assert!(error.contains("no admite esa orden"), "{error}");
+            }
+        }
+        let say = Order::Say { step: step("otro"), text: "a".into(), files: vec![] };
+        let say = Command::Order { run: id.into(), order: say };
+        assert!(c.call(say).await.unwrap_err().contains("no existe el paso otro"));
+        c.turn(id).await;
+        c.call(delete(id)).await.unwrap();
     });
 }
 
@@ -945,7 +1029,7 @@ fn double_approval_merges_once() {
         sleep(Duration::from_millis(50)).await;
         assert!(b.call(approve(&commit)).await.unwrap_err().contains("en curso"));
         assert!(b.call(retry("work")).await.is_err());
-        assert!(b.call(Command::Cancel { job: WF }).await.is_err());
+        assert!(b.call(cancel()).await.is_err());
         d.fake.release.notify_one();
         assert!(matches!(a.reply().await, (7, Ok(Reply::Done))));
         assert!(b.call(approve(&commit)).await.is_err());
@@ -974,15 +1058,12 @@ fn rejection_reaches_the_retried_worker() {
         let d = Daemon::new(Fake::default()).await;
         let mut c = d.client().await;
         c.at_gate(&d).await;
-        let gate = || "gate".try_into().unwrap();
-        let long = Command::Reject { job: WF, node: gate(), reason: "x".repeat(5000) };
-        assert!(c.call(long).await.is_err());
-        let reason = "falta un test".into();
-        c.call(Command::Reject { job: WF, node: gate(), reason }).await.unwrap();
+        assert!(c.call(reject("x".repeat(5000))).await.is_err());
+        c.call(reject("falta un test".into())).await.unwrap();
         assert_eq!(c.job().await.status(), JobStatus::Fault);
         let text = "usa tabs".into();
-        let work = "work".try_into().unwrap();
-        c.call(Command::Directive { job: WF, node: work, text }).await.unwrap();
+        let instruct = Command::Instruct { run: WF.into(), step: step("work"), text };
+        c.call(instruct).await.unwrap();
         c.call(retry("work")).await.unwrap();
         let wf = c.until_status(JobStatus::Checkpoint).await;
         assert_eq!((node(&wf, "plan").attempt, node(&wf, "work").attempt), (1, 2));
@@ -998,10 +1079,10 @@ fn cancel_stops_running_and_keeps_worktree() {
         let mut c = d.client().await;
         c.call(Command::Create { spec: d.spec() }).await.unwrap();
         c.until_node("work", NodeStatus::Running).await;
-        c.call(Command::Cancel { job: WF }).await.unwrap();
+        c.call(cancel()).await.unwrap();
         let wf = c.job().await;
         assert_eq!(node(&wf, "work").error, Some(Problem::Stopped.into()));
-        assert!(c.call(Command::Cancel { job: WF }).await.is_err(), "ya no hay nada en marcha");
+        assert!(c.call(cancel()).await.is_err(), "ya no hay nada en marcha");
         assert!(d.dir.path().join("data/worktrees/wf-1/plan").exists());
         assert!(d.fake.removed.borrow().is_empty());
     });
@@ -1014,7 +1095,7 @@ fn late_result_is_discarded_and_attempts_never_overlap() {
         let mut c = d.client().await;
         c.call(Command::Create { spec: d.spec() }).await.unwrap();
         c.until("herramienta en curso", |wf| !node(wf, "plan").steps.is_empty()).await;
-        c.call(Command::Cancel { job: WF }).await.unwrap();
+        c.call(cancel()).await.unwrap();
         c.call(retry("plan")).await.unwrap();
         sleep(Duration::from_millis(50)).await;
         let wf = c.job().await;
@@ -1097,7 +1178,7 @@ fn slow_client_is_dropped_without_blocking_others() {
         let d = Daemon::new(Fake::default()).await;
         let (mut slow, mut c) = (d.client().await, d.client().await);
         c.at_gate(&d).await;
-        let read = Command::ReadDiff { job: WF, node: "gate".try_into().unwrap() };
+        let read = Command::ReadDiff { run: WF.into(), step: step("gate") };
         for id in 0..8 {
             slow.send(id, read.clone()).await;
         }
@@ -1137,8 +1218,8 @@ fn replies_always_fit_in_a_line() {
         let mut c = d.client().await;
         c.at_gate(&d).await;
         d.fake.huge_log.set(true);
-        let node = "work".try_into().unwrap();
-        let log = Command::ReadLog { job: WF, node, start: 0, count: u32::MAX };
+        let (run, step) = (WF.into(), step("work"));
+        let log = Command::ReadLog { run, step, start: 0, count: u32::MAX };
         let Ok(Reply::Log { total: 3, lines, .. }) = c.call(log).await else { panic!() };
         assert!(!lines.is_empty() && lines.len() <= 3);
     });
@@ -1224,7 +1305,7 @@ fn nothing_starts_where_agents_cannot_be_isolated() {
         let d = Daemon::new(Fake { exposed: Cell::new(true), ..Fake::default() }).await;
         let mut c = d.client().await;
         let place = Place::Folder { repo: d.dir.path().join("repo") };
-        let open = Command::OpenSession {
+        let open = Command::Open {
             place,
             base: None,
             new_worktree: true,
@@ -1289,11 +1370,11 @@ fn job_runs_every_phase_in_one_worktree() {
 
         assert!(d.fake.pull_requests.borrow().is_empty());
         let commit = node(&wf, "aprobacion").commit.clone().unwrap();
-        let approve = Command::Approve {
-            job: WF,
-            node: "aprobacion".try_into().unwrap(),
-            commit: commit.clone(),
-        };
+        let approve = order(Order::Approve {
+            step: step("aprobacion"),
+            need: 1.into(),
+            commit: Some(commit.clone()),
+        });
         assert!(c.call(approve.clone()).await.is_err());
         assert_eq!(c.job().await.status(), JobStatus::Checkpoint);
         d.fake.delivery_error.set(false);
@@ -1345,7 +1426,11 @@ fn questions_are_answered_once_and_reach_the_next_attempt() {
         let prompt = d.fake.prompt("wf1-plan-2");
         assert!(prompt.contains("¿A o B?") && prompt.contains(chosen));
 
-        a.call(answer("plan", "la segunda")).await.unwrap();
+        let late = a.call(answer("plan", "la segunda")).await.unwrap_err();
+        assert!(late.contains("ha cambiado"), "responde a la primera ronda: {late}");
+        let text = "la segunda".into();
+        let second = Order::Answer { step: step("plan"), need: 2.into(), text };
+        a.call(order(second)).await.unwrap();
         a.until_status(JobStatus::Checkpoint).await;
         let prompt = d.fake.prompt("wf1-plan-3");
         assert_eq!(prompt.matches("¿A o B?").count(), 2, "las dos rondas");
@@ -1585,7 +1670,7 @@ fn cancelling_a_fix_stops_the_loop() {
         let mut c = d.client().await;
         c.create(d.fixing(3)).await;
         c.until("corrigiendo", |_| d.fake.runs().last().is_some_and(|r| r.ends_with("-f1"))).await;
-        c.call(Command::Cancel { job: WF }).await.unwrap();
+        c.call(cancel()).await.unwrap();
         sleep(Duration::from_millis(100)).await;
         assert!(d.fake.runs().last().unwrap().ends_with("-f1"), "no repite la comprobación");
         let wf = c.job().await;
@@ -1604,7 +1689,7 @@ fn retrying_an_earlier_phase_waits_for_the_shared_worktree() {
         let mut c = d.client().await;
         c.create(d.spec()).await;
         c.until("work en marcha", |_| d.fake.runs().len() == 2).await;
-        c.call(Command::Cancel { job: WF }).await.unwrap();
+        c.call(cancel()).await.unwrap();
         d.fake.hold.borrow_mut().clear();
         c.call(retry("plan")).await.unwrap();
         sleep(Duration::from_millis(100)).await;
@@ -1646,7 +1731,7 @@ fn hung_git_can_be_cancelled_and_expires() {
         let mut c = d.client().await;
         c.create(d.spec()).await;
         c.until_node("plan", NodeStatus::Running).await;
-        c.call(Command::Cancel { job: WF }).await.unwrap();
+        c.call(cancel()).await.unwrap();
         c.call(retry("plan")).await.unwrap();
         c.until("segundo intento", |wf| node(wf, "plan").attempt == 2).await;
         sleep(GIT_LIMIT).await;
@@ -1772,10 +1857,10 @@ fn unreadable_state_does_not_prevent_startup() {
         };
         assert_eq!(jobs.iter().map(|w| w.id.0).collect::<Vec<_>>(), [2]);
         assert!(events.iter().any(|e| told(e).contains("J-01 no se pudo leer")));
-        let Ok(Reply::Created { job }) = c.call(Command::Create { spec: d.spec() }).await else {
+        let Ok(Reply::Created { run }) = c.call(Command::Create { spec: d.spec() }).await else {
             panic!()
         };
-        assert_eq!(job, JobId(3));
+        assert_eq!(run, JobId(3).into());
     });
 }
 
@@ -1798,7 +1883,7 @@ fn discard_waits_for_the_dying_and_forgets_everything() {
         assert!(d.fake.removed.borrow().is_empty(), "el agente aún no ha muerto");
         let wf = b.job().await;
         assert_eq!(node(&wf, "work").error, Some(Problem::Stopped.into()));
-        for command in [retry("work"), answer("work", "x"), Command::Cancel { job: WF }] {
+        for command in [retry("work"), answer("work", "x"), cancel()] {
             assert!(b.call(command).await.is_err(), "ya no admite órdenes");
         }
         d.fake.release.notify_one();
@@ -1822,7 +1907,7 @@ fn discard_waits_for_the_dying_and_forgets_everything() {
         let Ok(Reply::State { jobs, .. }) = c.call(Command::Subscribe).await else { panic!() };
         assert!(jobs.is_empty());
         let created = c.call(Command::Create { spec: d.spec() }).await;
-        let new = matches!(created, Ok(Reply::Created { job: JobId(2) }));
+        let new = matches!(created, Ok(Reply::Created { run: RunId::Workflow(JobId(2)) }));
         assert!(new, "no reutiliza el número: {created:?}");
     });
 }
@@ -1900,7 +1985,8 @@ fn interrupted_discard_is_resumed() {
 }
 
 fn say(session: SessionId, text: &str) -> Command {
-    Command::Say { session, text: text.into(), files: vec![] }
+    let order = Order::Say { step: Id::chat(), text: text.into(), files: vec![] };
+    Command::Order { run: session.into(), order }
 }
 
 fn problem(entries: &[Entry]) -> String {
@@ -1961,7 +2047,7 @@ async fn sessions_go_but_their_changes_stay_until_asked() {
             let id = client.open(&daemon, "hola").await;
             client.turn(id).await;
             let tree = client.worktree(id).await;
-            let archive = |archived| Command::ArchiveSession { session: id, archived };
+            let archive = |archived| Command::Archive { run: id.into(), archived };
             client.call(archive(true)).await.unwrap();
             while daemon.fake.talking.get() > 0 {
                 sleep(Duration::from_millis(5)).await;
@@ -1975,7 +2061,7 @@ async fn sessions_go_but_their_changes_stay_until_asked() {
             client.call(say(id, "sigue")).await.unwrap();
             assert!(!client.turn(id).await.0.archived, "escribir la retoma");
 
-            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            client.call(delete(id)).await.unwrap();
             assert!(client.sessions().await.is_empty());
             assert_eq!(daemon.fake.talking.get(), 0);
             assert!(tree.path.exists() && daemon.fake.removed.borrow().is_empty());
@@ -1997,7 +2083,7 @@ async fn sessions_go_but_their_changes_stay_until_asked() {
             assert_eq!(*daemon.fake.removed.borrow(), ["stardust/wt-1"]);
             let clean = client.worktree(other).await;
             assert_eq!((clean.status, clean.commit()), (WorktreeStatus::Pending, None));
-            client.call(Command::DeleteSession { session: other }).await.unwrap();
+            client.call(delete(other)).await.unwrap();
             client.until_worktrees("se olvida", |w| w.is_empty()).await;
         })
         .await;
@@ -2025,11 +2111,11 @@ async fn several_sessions_share_a_worktree() {
             };
             assert!(client.call(deliver).await.unwrap_err().contains("espera a que terminen"));
 
-            client.call(Command::Interrupt { session: first }).await.unwrap();
+            client.call(interrupt(first)).await.unwrap();
             assert_eq!(client.turn(first).await.0.status, SessionStatus::Stopped);
             let shared = client.worktree(first).await;
             assert_eq!((shared.status, shared.commit()), (WorktreeStatus::Free, Some("c1")));
-            client.call(Command::DeleteSession { session: first }).await.unwrap();
+            client.call(delete(first)).await.unwrap();
             assert!(tree.path.exists());
         })
         .await;
@@ -2050,7 +2136,7 @@ async fn unsaved_changes_and_lost_folders_are_survived() {
             let retire = || Command::RetireWorktree { worktree: tree.id };
             assert!(client.call(retire()).await.unwrap_err().contains("no cabe"));
             assert!(tree.path.exists());
-            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            client.call(delete(id)).await.unwrap();
             assert!(tree.path.exists(), "borrar la conversación no pierde nada");
             daemon.fake.commit_fails.set(false);
 
@@ -2082,7 +2168,7 @@ async fn pull_requests_are_followed_on_github() {
             let commit = tree.commit().unwrap().to_owned();
             let kind = DeliveryKind::PullRequest;
             client.call(Command::Deliver { worktree: tree.id, commit, kind }).await.unwrap();
-            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            client.call(delete(id)).await.unwrap();
             assert!(client.worktrees().await[0].delivery().is_some(), "aún puede cerrarse");
             daemon.fake.unchanged.set(true);
             daemon.fake.pull_state.set(Some(DeliveryState::Merged));
@@ -2105,7 +2191,7 @@ async fn a_session_survives_stops_crashes_and_restarts() {
                 sleep(Duration::from_millis(5)).await;
             }
             assert!(client.call(say(id, "y más")).await.unwrap_err().contains("trabajando"));
-            client.call(Command::Interrupt { session: id }).await.unwrap();
+            client.call(interrupt(id)).await.unwrap();
             let (_, entries) = client.turn(id).await;
             assert!(matches!(entries.last(), Some(Entry::Note { .. })), "{entries:?}");
             assert!(matches!(&entries[2], Entry::Step(step) if step.call.failed() == Some(true)));
@@ -2143,7 +2229,7 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             assert_eq!(client.turn(id).await.0.spent.cost_usd, Some(1.));
             assert_eq!(daemon.fake.resumed.borrow().last().unwrap().0, Some(first.0));
 
-            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            client.call(delete(id)).await.unwrap();
             daemon.restart().await;
             let mut client = daemon.client().await;
             assert!(client.sessions().await.is_empty());
@@ -2198,7 +2284,7 @@ async fn sessions_need_a_repository_memory_and_a_valid_model() {
         .run_until(async {
             let daemon = Daemon::new(Fake::default()).await;
             let mut client = daemon.client().await;
-            let open = |repo: PathBuf, model| Command::OpenSession {
+            let open = |repo: PathBuf, model| Command::Open {
                 place: Place::Folder { repo },
                 base: None,
                 new_worktree: true,
@@ -2235,7 +2321,7 @@ async fn a_session_lists_its_subagents_while_they_work() {
                 sleep(Duration::from_millis(5)).await;
             }
             assert_eq!((&listed[0].id[..], &listed[0].detail[..]), ("sub", "revisa"));
-            client.call(Command::Interrupt { session: id }).await.unwrap();
+            client.call(interrupt(id)).await.unwrap();
             let (session, _) = client.turn(id).await;
             assert_eq!((session.status, session.subagents), (SessionStatus::Stopped, vec![]));
         })
@@ -2278,7 +2364,7 @@ async fn what_a_subagent_does_is_told_to_who_looks_and_kept() {
             );
 
             talk(&mut client, "sub").await;
-            client.call(Command::Interrupt { session: id }).await.unwrap();
+            client.call(interrupt(id)).await.unwrap();
             client.turn(id).await;
             other.turn(id).await;
             let told = |client: &Client| {
@@ -2302,7 +2388,7 @@ async fn what_a_subagent_does_is_told_to_who_looks_and_kept() {
             daemon.restart().await;
             let mut client = daemon.client().await;
             assert_eq!(talk(&mut client, "sub").await, seen);
-            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            client.call(delete(id)).await.unwrap();
             assert!(client.call(read("sub")).await.is_err());
         })
         .await;
@@ -2318,7 +2404,7 @@ async fn attachments_reach_the_agent_and_go_with_the_session() {
             std::fs::write(at("nota.txt"), "uno").unwrap();
             let engine = Engine::default();
             let place = Place::Folder { repo: at("repo") };
-            let open = Command::OpenSession {
+            let open = Command::Open {
                 place,
                 base: None,
                 new_worktree: true,
@@ -2326,7 +2412,7 @@ async fn attachments_reach_the_agent_and_go_with_the_session() {
                 text: String::new(),
                 files: vec![at("nota.txt")],
             };
-            let Ok(Reply::SessionOpened { session: id }) = client.call(open).await else {
+            let Ok(Reply::Created { run: RunId::Session(id) }) = client.call(open).await else {
                 panic!()
             };
             let (session, entries) = client.turn(id).await;
@@ -2337,10 +2423,10 @@ async fn attachments_reach_the_agent_and_go_with_the_session() {
                 other => panic!("{other:?}"),
             };
             assert_eq!(attached(&entries[0]), kept.join("1/nota.txt"));
-            let say = |file: &str| Command::Say {
-                session: id,
-                text: "mira".into(),
-                files: vec![at(file)],
+            let say = |file: &str| {
+                let (text, files) = ("mira".into(), vec![at(file)]);
+                let order = Order::Say { step: Id::chat(), text, files };
+                Command::Order { run: id.into(), order }
             };
             assert!(client.call(say("nada")).await.unwrap_err().contains("nada"));
             client.call(say("nota.txt")).await.unwrap();
@@ -2350,7 +2436,7 @@ async fn attachments_reach_the_agent_and_go_with_the_session() {
             let path = |n: u32| kept.join(format!("{n}/nota.txt"));
             assert!(said[0].ends_with(&format!("- {}\n", path(1).display())), "{said:?}");
             assert!(said[1].starts_with("mira\n\n") && path(2).exists(), "{said:?}");
-            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            client.call(delete(id)).await.unwrap();
             assert!(!kept.exists());
         })
         .await;
@@ -2364,12 +2450,12 @@ async fn a_session_changes_its_model_and_title() {
             let mut client = daemon.client().await;
             let id = client.open(&daemon, "cuelga").await;
             let engine = |model| Engine::new(Tool::Claude, Some(model)).with_effort(Some("high"));
-            let set = |engine| Command::SetEngine { session: id, engine };
+            let set = |engine| Command::SetEngine { run: id.into(), step: Id::chat(), engine };
             while daemon.fake.said.borrow().is_empty() {
                 sleep(Duration::from_millis(5)).await;
             }
             client.call(set(engine("nuevo"))).await.unwrap();
-            client.call(Command::Interrupt { session: id }).await.unwrap();
+            client.call(interrupt(id)).await.unwrap();
             assert_eq!(client.turn(id).await.0.engine, engine("nuevo"));
             for (wrong, why) in [
                 (Engine::new(Tool::Codex, None), "no se puede cambiar"),
@@ -2383,7 +2469,7 @@ async fn a_session_changes_its_model_and_title() {
             assert_eq!(*daemon.fake.chosen.borrow(), [None, Some("nuevo".into())]);
             assert_eq!(daemon.fake.resumed.borrow().len(), 1, "el agente es el mismo");
 
-            let rename = |title: &str| Command::RenameSession { session: id, title: title.into() };
+            let rename = |title: &str| Command::Rename { run: id.into(), title: title.into() };
             assert!(client.call(rename(" \n")).await.unwrap_err().contains("vacío"));
             client.call(rename(" Otro título\nmás")).await.unwrap();
             client.call(set(engine("malo"))).await.unwrap();
@@ -2552,7 +2638,7 @@ async fn a_session_can_start_from_another_branch() {
             let list = client.call(Command::Branches { place: place.clone() }).await;
             let Ok(Reply::Branches { current, branches }) = list else { panic!("{list:?}") };
             assert_eq!((current.as_deref(), branches.len()), (Some("main"), 1));
-            let open = |base: &str| Command::OpenSession {
+            let open = |base: &str| Command::Open {
                 place: place.clone(),
                 base: Some(base.into()),
                 new_worktree: true,
@@ -2562,7 +2648,9 @@ async fn a_session_can_start_from_another_branch() {
             };
             let error = client.call(open("stardust/wt-1")).await.unwrap_err();
             assert!(error.contains("rama de trabajo"), "{error}");
-            let Ok(Reply::SessionOpened { session }) = client.call(open("otra")).await else {
+            let Ok(Reply::Created { run: RunId::Session(session) }) =
+                client.call(open("otra")).await
+            else {
                 panic!()
             };
             client.turn(session).await;
@@ -2582,7 +2670,7 @@ async fn sessions_share_memory() {
             daemon.fake.memory_mb.set(1024 + 700 + 350);
             let mut client = daemon.client().await;
             let first = client.open(&daemon, "cuelga").await;
-            let open = || Command::OpenSession {
+            let open = || Command::Open {
                 place: Place::Folder { repo: daemon.dir.path().join("repo") },
                 base: None,
                 new_worktree: true,
@@ -2593,7 +2681,7 @@ async fn sessions_share_memory() {
             let error = client.call(open()).await.unwrap_err();
             assert!(error.contains("no hay memoria"), "{error}");
             daemon.fake.memory_mb.set(0);
-            client.call(Command::Interrupt { session: first }).await.unwrap();
+            client.call(interrupt(first)).await.unwrap();
             client.turn(first).await;
             client.call(say(first, "sigue")).await.unwrap();
             client.turn(first).await;
@@ -2637,7 +2725,7 @@ async fn sessions_work_in_the_users_folder_unless_asked() {
             let daemon = Daemon::new(Fake::default()).await;
             let mut client = daemon.client().await;
             let repo = daemon.dir.path().join("repo");
-            let open = |base: Option<&str>, text: &str| Command::OpenSession {
+            let open = |base: Option<&str>, text: &str| Command::Open {
                 place: Place::Folder { repo: repo.clone() },
                 base: base.map(Into::into),
                 new_worktree: false,
@@ -2645,7 +2733,9 @@ async fn sessions_work_in_the_users_folder_unless_asked() {
                 text: text.into(),
                 files: vec![],
             };
-            let Ok(Reply::SessionOpened { session }) = client.call(open(None, "hola")).await else {
+            let Ok(Reply::Created { run: RunId::Session(session) }) =
+                client.call(open(None, "hola")).await
+            else {
                 panic!()
             };
             client.turn(session).await;
@@ -2666,7 +2756,7 @@ async fn sessions_work_in_the_users_folder_unless_asked() {
                 assert!(error.contains("tu carpeta"), "{error}");
             }
 
-            let Ok(Reply::SessionOpened { session: other }) =
+            let Ok(Reply::Created { run: RunId::Session(other) }) =
                 client.call(open(None, "cuelga")).await
             else {
                 panic!()
@@ -2674,11 +2764,11 @@ async fn sessions_work_in_the_users_folder_unless_asked() {
             assert_eq!(client.worktree(other).await.id, worktree, "misma carpeta");
             let error = client.call(open(Some("otra"), "hola")).await.unwrap_err();
             assert!(error.contains("agentes"), "{error}");
-            client.call(Command::Interrupt { session: other }).await.unwrap();
+            client.call(interrupt(other)).await.unwrap();
             client.turn(other).await;
 
             for session in [session, other] {
-                client.call(Command::DeleteSession { session }).await.unwrap();
+                client.call(delete(session)).await.unwrap();
             }
             client.until_worktrees("la olvida", |all| all.is_empty()).await;
             assert!(repo.exists(), "la carpeta del usuario no se toca");
