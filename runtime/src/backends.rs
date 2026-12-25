@@ -3,7 +3,7 @@ use std::time::Duration;
 use stardust_core::{Backend, Problem, protocol::BackendInfo};
 use tokio::{task::spawn_blocking, time::timeout};
 
-use crate::{Tools, engines, problem::failure};
+use crate::{Tools, accounts, engines, problem::failure};
 
 pub async fn available() -> Vec<BackendInfo> {
     match Tools::detect() {
@@ -22,19 +22,29 @@ pub async fn available() -> Vec<BackendInfo> {
 }
 
 pub async fn available_with(tools: &Tools) -> Vec<BackendInfo> {
-    let mut all = vec![];
-    for backend in Backend::ALL {
+    let [a, b, c, d] = Backend::ALL.map(|backend| state(tools, backend));
+    let (a, b, c, d) = tokio::join!(a, b, c, d);
+    vec![a, b, c, d]
+}
+
+async fn state(tools: &Tools, backend: Backend) -> BackendInfo {
+    let check = spawn_blocking({
         let tools = tools.clone();
-        let check = spawn_blocking(move || {
+        move || {
             [engines::check, engines::check_session]
                 .map(|check| check(&tools, backend).err().map(failure))
-        });
-        let late = || Some(Problem::CheckTimedOut.into());
-        let [problem, session_problem] = match timeout(Duration::from_secs(2), check).await {
-            Ok(Ok(problems)) => problems,
-            _ => [late(), late()],
-        };
-        all.push(BackendInfo { backend, problem, session_problem });
+        }
+    });
+    let late = || Some(Problem::CheckTimedOut.into());
+    let [mut problem, mut session_problem] = match timeout(Duration::from_secs(2), check).await {
+        Ok(Ok(problems)) => problems,
+        _ => [late(), late()],
+    };
+    if problem.is_none()
+        && let Some(expired) = accounts::expired(tools, backend).await
+    {
+        problem = Some(expired.into());
+        session_problem = problem.clone();
     }
-    all
+    BackendInfo { backend, problem, session_problem }
 }

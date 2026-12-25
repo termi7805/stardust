@@ -22,7 +22,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ask,
+    accounts, ask,
     engines::{self, Stream},
     problem::{Because, describe},
     sandbox::{Quota, Running, SCRIPT, Sandbox, Tools},
@@ -92,7 +92,13 @@ pub async fn run_with(
     let mut log = Log::create(&request.log_path, request.limits.max_log_bytes).await?;
     let result = execute(tools, &request, &mut log, &events, &cancel).await;
     let problem = match &result {
-        Err(error) => Some(describe(error)),
+        Err(error) => {
+            let problem = describe(error);
+            if let Some(backend) = problem.signed_out() {
+                accounts::reject(tools, backend);
+            }
+            Some(problem)
+        }
         Ok(Outcome::Failed { code, .. }) => Some(ended(Some(*code), "").into()),
         Ok(_) => None,
     };
@@ -130,7 +136,10 @@ async fn execute(
         Job::Agent { prompt, engine, may_ask } => {
             let asking = may_ask.then(|| ask::instructions(prompt));
             let prompt = asking.as_deref().unwrap_or(prompt);
-            let launch = engines::launch(tools, engine, prompt)?;
+            let mut launch = engines::launch(tools, engine, engines::ISOLATED, prompt)?;
+            if let Some(client) = &mut launch.acp {
+                client.cwd = request.worktree.canonicalize()?;
+            }
             if launch.long_lived_key {
                 log.write(KEY_WARNING).await?;
             }
@@ -140,7 +149,7 @@ async fn execute(
             let program = [path.into()].into_iter().chain(args).collect();
             let agent = Agent {
                 input: launch.input,
-                stream: Stream::new(engine.backend),
+                stream: Stream::new(engine.backend, launch.acp),
                 may_ask: *may_ask,
             };
             (program, Some(agent), Stdio::piped(), Stdio::piped())
@@ -179,11 +188,17 @@ async fn drive(
         None => Box::pin(tokio::io::empty()),
     };
     let stdin = running.child.stdin.take();
+    let (say, mut said) = mpsc::unbounded_channel::<String>();
+    let _ = say.send(input.unwrap_or_default());
+    let mut say = agent.as_ref().is_some_and(Stream::listening).then_some(say);
     let send_input = async {
-        if let (Some(mut stdin), Some(input)) = (stdin, input) {
-            let _ = stdin.write_all(input.as_bytes()).await;
-            let _ = stdin.shutdown().await;
+        let Some(mut stdin) = stdin else { return };
+        while let Some(text) = said.recv().await {
+            if stdin.write_all(text.as_bytes()).await.is_err() {
+                return;
+            }
         }
+        let _ = stdin.shutdown().await;
     };
     let pump = async {
         let (mut plain_lines, mut json_lines) =
@@ -224,6 +239,12 @@ async fn drive(
                             _ => ("[evento demasiado largo, omitido]".into(), vec![]),
                         };
                         busy += started.elapsed();
+                        if let (Some(agent), Some(open)) = (&mut agent, &say) {
+                            let _ = open.send(agent.reply());
+                            if !agent.listening() {
+                                say = None;
+                            }
+                        }
                         if !text.is_empty() {
                             log.write(text.trim_end_matches('\n')).await?;
                         }
@@ -242,6 +263,9 @@ async fn drive(
                         reported = log.lines;
                     }
                 }
+            }
+            if !json_open {
+                say = None;
             }
         }
         anyhow::Ok(())

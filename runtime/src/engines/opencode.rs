@@ -1,21 +1,28 @@
 use crate::problem::Because;
-use stardust_core::Problem;
-use std::path::Path;
+use stardust_core::{Engine, Problem};
+use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Launch, Parser, Progress, read_session, sum};
+use super::{Launch, Parser, Progress, sum};
 
-pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launch> {
+pub fn launch(session: &Path, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
+    let model = engine.model.as_deref();
     let mut args: Vec<String> =
         ["run", "--standalone", "--archived", "--format=json", "--auto"].map(Into::into).into();
-    args.extend(model.map(|m| format!("--model={m}")));
+    match (model, engine.effort.as_deref()) {
+        (Some(model), Some(effort)) => args.push(format!("--model={}", variant(model, effort))),
+        (Some(model), None) => args.push(format!("--model={model}")),
+        (None, Some(_)) => bail!(Problem::ModelNeedsProvider),
+        (None, None) => {}
+    }
     let (session, long_lived_key) = credentials(session, model)?;
     Ok(Launch {
         args,
-        input: super::with_place(prompt),
+        input: super::with_place(place, prompt),
         files: vec![(".local/share/opencode/auth.json", session)],
         env: vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".into())],
         long_lived_key,
@@ -23,13 +30,15 @@ pub fn launch(session: &Path, model: Option<&str>, prompt: &str) -> Result<Launc
     })
 }
 
+fn variant(model: &str, effort: &str) -> String {
+    let base = model.split_once('#').map_or(model, |(base, _)| base);
+    format!("{base}#{effort}")
+}
+
 pub fn providers(source: &Path) -> Result<Map<String, Value>> {
     let all = match from_database(&source.with_file_name("opencode.db")) {
         Some(all) => all,
-        None => read_session(source, Problem::OpencodeSignedOut)?
-            .as_object()
-            .cloned()
-            .because(Problem::BadOpencodeAccount)?,
+        None => from_file(source)?,
     };
     ensure!(!all.is_empty(), Problem::OpencodeSignedOut);
     Ok(all)
@@ -49,22 +58,48 @@ fn credentials(source: &Path, model: Option<&str>) -> Result<(Vec<u8>, bool)> {
     Ok((json!({ provider: one }).to_string().into_bytes(), true))
 }
 
+#[derive(Deserialize)]
+struct Saved {
+    r#type: String,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+impl Saved {
+    fn shown(self) -> Value {
+        match self.r#type.as_str() {
+            "api" => json!({ "type": "api", "key": self.key }),
+            other => json!({ "type": other }),
+        }
+    }
+}
+
+fn from_file(path: &Path) -> Result<Map<String, Value>> {
+    let raw = std::fs::read(path).ok().because(Problem::OpencodeSignedOut)?;
+    let all: BTreeMap<String, Saved> =
+        serde_json::from_slice(&raw).ok().because(Problem::BadOpencodeAccount)?;
+    Ok(all.into_iter().map(|(provider, saved)| (provider, saved.shown())).collect())
+}
+
+const CREDENTIALS: &str = "SELECT integration_id, json_extract(value, '$.type'),
+    CASE json_extract(value, '$.type') WHEN 'key' THEN json_extract(value, '$.key') END
+    FROM credential WHERE json_valid(value) ORDER BY active";
+
 fn from_database(path: &Path) -> Option<Map<String, Value>> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let mut query =
-        db.prepare("SELECT integration_id, value FROM credential ORDER BY active").ok()?;
-    let rows =
-        query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).ok()?;
+    let mut query = db.prepare(CREDENTIALS).ok()?;
+    let rows = query
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get(2)?)))
+        .ok()?;
     let all: Map<_, _> = rows
         .filter_map(|row| {
-            let (provider, value) = row.ok()?;
-            let value: Value = serde_json::from_str(&value).ok()?;
-            let old = match value["type"].as_str()? {
-                "key" => json!({ "type": "api", "key": value["key"] }),
-                "oauth" => json!({ "type": "oauth" }),
+            let (provider, kind, key): (_, _, Option<String>) = row.ok()?;
+            let kind = match kind.as_str() {
+                "key" => "api",
+                "oauth" => "oauth",
                 _ => return None,
             };
-            Some((provider, old))
+            Some((provider, Saved { r#type: kind.into(), key }.shown()))
         })
         .collect();
     (!all.is_empty()).then_some(all)
@@ -146,6 +181,29 @@ mod tests {
     }
 
     #[test]
+    fn the_effort_goes_as_the_variant_of_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("auth.json");
+        std::fs::write(&source, r#"{"uno":{"type":"api","key":"CLAVE"}}"#).unwrap();
+        let chosen = |model, effort| {
+            let engine = Engine::new(Backend::Opencode, model).with_effort(effort);
+            launch(&source, &engine, "", "hola").map(|launch| {
+                assert_eq!(
+                    launch.args[..5],
+                    ["run", "--standalone", "--archived", "--format=json", "--auto"]
+                );
+                launch.args[5..].join(" ")
+            })
+        };
+        assert_eq!(chosen(Some("uno/a/m"), Some("high")).unwrap(), "--model=uno/a/m#high");
+        assert_eq!(chosen(Some("uno/m#low"), Some("high")).unwrap(), "--model=uno/m#high");
+        assert_eq!(chosen(Some("uno/m"), None).unwrap(), "--model=uno/m");
+        assert_eq!(chosen(None, None).unwrap(), "");
+        let error = crate::problem::said(chosen(None, Some("high")).unwrap_err());
+        assert!(error.contains("proveedor/modelo"), "{error}");
+    }
+
+    #[test]
     fn only_the_chosen_provider_is_shared() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("auth.json");
@@ -171,12 +229,23 @@ mod tests {
         assert!(get(Some("suelto")).unwrap_err().contains("proveedor/modelo"));
         assert!(get(Some("otro/m")).unwrap_err().contains("otro"));
 
+        let shown = Value::from(providers(&source).unwrap()).to_string();
+        assert!(!shown.contains("ACCESO") && !shown.contains("RENOVAR"), "{shown}");
+
         let db = Connection::open(dir.path().join("opencode.db")).unwrap();
         db.execute_batch(
             r#"CREATE TABLE credential (id, integration_id, label, value, active);
-INSERT INTO credential VALUES (1, 'uno', '', '{"type":"key","key":"NUEVA"}', 1);"#,
+INSERT INTO credential VALUES (1, 'uno', '', '{"type":"key","key":"NUEVA"}', 1);
+INSERT INTO credential VALUES (2, 'dos', '', 'roto', 1);"#,
         )
         .unwrap();
         assert_eq!(get(None).unwrap(), json!({ "uno": { "type": "api", "key": "NUEVA" } }));
+
+        db.execute_batch(
+            r#"INSERT INTO credential VALUES (3, 'tres', '', '{"type":"oauth","access":"ACCESO","key":"ACCESO"}', 1);"#,
+        )
+        .unwrap();
+        let shown = providers(&source).unwrap();
+        assert_eq!(shown["tres"], json!({ "type": "oauth" }));
     }
 }

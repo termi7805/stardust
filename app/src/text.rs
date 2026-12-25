@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use stardust_core::{Failure, Notice, is_deceptive};
+use stardust_core::{Backend, Failure, Notice, is_deceptive};
 use stardust_texts::t;
 
 pub const LINE_CHARS: usize = 400;
@@ -77,6 +77,55 @@ pub fn explain(failure: &Failure) -> String {
 
 pub fn told(notice: &Notice) -> String {
     clean(&stardust_texts::notice(notice), LINE_CHARS)
+}
+
+pub fn effort_label(effort: &str) -> String {
+    match effort {
+        "none" => t!(effort.none),
+        "minimal" => t!(effort.minimal),
+        "low" => t!(effort.low),
+        "medium" => t!(effort.medium),
+        "high" => t!(effort.high),
+        "xhigh" => t!(effort.xhigh),
+        "max" => t!(effort.max),
+        "ultra" => t!(effort.ultra),
+        "persistent" => t!(effort.persistent),
+        other => return clean(other, 20),
+    }
+    .to_owned()
+}
+
+pub fn split_model(backend: Backend, model: &str) -> (&str, Option<&str>) {
+    let levels = ["none", "low", "medium", "high", "xhigh", "max"];
+    match model.rsplit_once('-') {
+        Some((name, level)) if backend == Backend::Antigravity && levels.contains(&level) => {
+            (name, Some(level))
+        }
+        _ => (model, None),
+    }
+}
+
+pub fn model_label(name: &str) -> String {
+    let plain = name.rsplit('/').next().unwrap_or(name);
+    let plain = plain.split(['[', '@', '#']).next().unwrap_or(plain);
+    let plain = plain.strip_prefix("claude-").unwrap_or(plain);
+    let digits = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+    let mut label = String::new();
+    let mut after_digits = false;
+    for word in plain.split('-').filter(|word| !(digits(word) && word.len() >= 6)) {
+        let number = digits(word);
+        if !label.is_empty() {
+            label.push(if number && after_digits { '.' } else { ' ' });
+        }
+        after_digits = number;
+        let mut letters = word.chars();
+        match (word, letters.next()) {
+            ("gpt", _) => label.push_str("GPT"),
+            (_, Some(first)) => label.extend(first.to_uppercase().chain(letters)),
+            _ => {}
+        }
+    }
+    clean(if label.is_empty() { name } else { &label }, 80)
 }
 
 pub fn first_line(s: &str) -> String {
@@ -187,6 +236,31 @@ pub fn ago(at: u64) -> String {
     }
 }
 
+pub fn left(seconds: u64) -> Option<String> {
+    let minutes = seconds.div_ceil(60);
+    Some(match minutes {
+        0 => return None,
+        1..60 => t!(usage.minutes, n = minutes),
+        60..1440 => t!(usage.hours, h = minutes / 60, m = minutes % 60),
+        _ => t!(usage.days, d = minutes / 1440, h = minutes % 1440 / 60),
+    })
+}
+
+pub fn period(minutes: Option<u32>) -> String {
+    const HOUR: u32 = 60;
+    const DAY: u32 = 24 * HOUR;
+    let Some(minutes) = minutes else { return t!(usage.limit).into() };
+    let near = |other: u32| minutes.abs_diff(other) <= other / 20;
+    match minutes {
+        _ if near(7 * DAY) => t!(usage.week).into(),
+        _ if near(30 * DAY) => t!(usage.month).into(),
+        _ if near(DAY) => t!(usage.day).into(),
+        m if m >= DAY => t!(usage.span_days, n = (m + DAY / 2) / DAY),
+        m if m >= HOUR => t!(usage.span_hours, n = (m + HOUR / 2) / HOUR),
+        m => t!(usage.span_minutes, n = m),
+    }
+}
+
 pub fn gigabytes(mb: u64) -> String {
     format!("{:.1} GB", mb as f64 / 1024.)
 }
@@ -253,5 +327,39 @@ mod tests {
             [duration(85), duration(21_400), duration(125_000), duration(7_320_000)],
             ["85 ms", "21.4 s", "2m 05s", "2h 02m"]
         );
+    }
+
+    #[test]
+    fn models_are_shown_with_a_readable_name() {
+        for (name, label) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-opus-5-6[1m]", "Opus 5.6"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("opus", "Opus"),
+            ("gemini-4-neon", "Gemini 4 Neon"),
+            ("gpt-6.3-astra", "GPT 6.3 Astra"),
+            ("openai/gpt-7", "GPT 7"),
+            ("---", "---"),
+        ] {
+            assert_eq!(model_label(name), label);
+        }
+        let split = |backend, name| split_model(backend, name);
+        assert_eq!(
+            split(Backend::Antigravity, "gemini-4-neon-high"),
+            ("gemini-4-neon", Some("high"))
+        );
+        assert_eq!(split(Backend::Codex, "gpt-5.1-codex-max"), ("gpt-5.1-codex-max", None));
+    }
+
+    #[test]
+    fn limits_say_their_period_and_what_is_left() {
+        let spans = [(299, "5 horas"), (10_080, "Semana"), (43_200, "Mes"), (1440, "Día")];
+        for (minutes, name) in spans {
+            assert_eq!(period(Some(minutes)), name);
+        }
+        assert_eq!((period(Some(120)), period(None)), ("2 horas".into(), "Límite".into()));
+        assert_eq!(left(0), None);
+        assert_eq!(left(12_000).as_deref(), Some("3 h 20 min"));
+        assert_eq!(left(187_200).as_deref(), Some("2 d 4 h"));
     }
 }

@@ -102,14 +102,17 @@ pub fn logout(
                     })
                     .detach();
                 ended.await;
-                let gone = settled(&model, backend, false, (5, Duration::from_millis(600)), cx);
+                let gone = settled(&model, backend, false, (10, Duration::from_millis(600)), cx);
                 (!gone.await).then(|| live!(sign_in.logout_failed, tool = backend.label()))
             }
         };
         cx.update(|cx| {
             act(&model, cx, |m| match error {
                 Some(e) => m.fail(e),
-                None => m.inform(live!(sign_in.logged_out, tool = backend.label())),
+                None => {
+                    m.forget_usage(backend);
+                    m.inform(live!(sign_in.logged_out, tool = backend.label()));
+                }
             });
             done(cx);
         });

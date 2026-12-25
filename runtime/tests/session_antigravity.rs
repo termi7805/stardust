@@ -10,7 +10,7 @@ use stardust_core::{Backend, Engine};
 use stardust_runtime::{
     Program, Tools, accounts,
     git::Repo,
-    run::Limits,
+    run::{self, Job, Limits, Outcome, RunRequest},
     session::{self, Input, SessionEvent, SessionRequest},
 };
 use tempfile::TempDir;
@@ -26,32 +26,42 @@ const TOKEN: &str = "TOKEN-INVENTADO";
 
 const AGENT: &str = r#"
 kept=$HOME/.gemini/antigravity-cli/conversations
-id=
-for arg; do case "$arg" in --conversation=*) id=${arg#*=};; esac; done
-fail() {
-  echo "error: $1" >&2
-  printf '%s\n' "{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"$2\"}}"
-  exit 1
-}
-[ -e limite ] && fail "Error 429, Message: quota" "Error 429, Message: quota"
-if [ -n "$id" ] && [ ! -e "$kept/$id.db" ]; then
-  fail "conversation \"$id\" not found" "conversation \\\"$id\\\" not found"
-fi
-[ -n "$id" ] && old=1
-id=${id:-conv-$(date +%s%N)}
-printf '%s\n' "{\"event\":\"init\",\"conversation_id\":\"$id\",\"init\":{\"model\":\"m\"}}"
+mkdir -p "$kept"
+[ "$*" = "acp --dangerously-skip-permissions" ] || exit 3
+say() { printf '%s\n' "{\"jsonrpc\":\"2.0\",$1}"; }
 n=0
 while read -r line; do
-  printf '%s\n' "$line" >> "$kept/$id.db"
   n=$((n+1))
-  step="\"conversation_id\":\"$id\",\"step_index\":$n"
-  echo "{\"event\":\"step_update\",\"step_update\":{$step,\"state\":\"DONE\",\"step_type\":\"user_input\"}}"
-  [ -n "$old" ] && [ -e parado ] && { rm parado; sleep 1000; }
-  relay=no; case "$line" in *"<conversacion>"*) relay=si;; esac
-  text="$$ $(wc -l < "$kept/$id.db") $relay"
-  echo "{\"event\":\"step_update\",\"step_update\":{$step,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"$text\"}}"
-  case "$line" in *MUERE*) kill -9 $$;; *ESPERA*) [ $relay = no ] && sleep 1000;; esac
-  echo '{"event":"result","result":{"status":"SUCCESS"}}'
+  case "$line" in
+    *'"method":"initialize"'*) say "\"id\":$n,\"result\":{\"protocolVersion\":1}";;
+    *'"method":"session/new"'*)
+      case "$line" in *"\"cwd\":\"$PWD\""*) ;; *) exit 4;; esac
+      id=conv-$(date +%s%N)
+      say "\"id\":$n,\"result\":{\"sessionId\":\"$id\",\"models\":{\"currentModelId\":\"m\"}}";;
+    *'"method":"session/resume"'*)
+      old=1
+      id=${line#*\"sessionId\":\"}
+      id=${id%%\"*}
+      if [ -e limite ]; then
+        say "\"id\":$n,\"error\":{\"code\":1,\"message\":\"Error 429, Message: quota\"}"
+      elif [ ! -e "$kept/$id.db" ]; then
+        say "\"id\":$n,\"error\":{\"code\":-32603,\"message\":\"Failed to read session $id; retry\"}"
+      else
+        say "\"id\":$n,\"result\":{\"models\":{\"currentModelId\":\"m\"}}"
+      fi;;
+    *'"method":"session/set_config_option"'*)
+      value=${line#*\"value\":\"}
+      printf '%s\n' "${value%%\"*}" >> elegido
+      say "\"id\":$n,\"result\":{}";;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "$line" >> "$kept/$id.db"
+      [ -n "$old" ] && [ -e parado ] && { rm parado; sleep 1000; }
+      relay=no; case "$line" in *"<conversacion>"*) relay=si;; esac
+      text="$$ $(wc -l < "$kept/$id.db") $relay"
+      say "\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"$n\",\"content\":{\"type\":\"text\",\"text\":\"$text\"}}}"
+      case "$line" in *MUERE*) kill -9 $$;; *ESPERA*) [ $relay = no ] && sleep 1000;; esac
+      say "\"id\":$n,\"result\":{\"stopReason\":\"end_turn\"}";;
+  esac
 done"#;
 
 struct Fixture {
@@ -87,14 +97,15 @@ impl Fixture {
         fs::set_permissions(&tools.antigravity.path, fs::Permissions::from_mode(0o755)).unwrap();
         tools.accounts = base.join("cuentas");
         accounts::login(&tools, Backend::Antigravity, &[]).unwrap();
-        let token = "antigravity/.gemini/antigravity-cli/antigravity-oauth-token";
+        let token = "antigravity/.gemini/antigravity-cli/antigravity-oauth-token-unified";
         fs::write(tools.accounts.join(token), TOKEN).unwrap();
         let id = base.file_name().unwrap().to_str().unwrap().to_lowercase();
         let request = SessionRequest {
             name: format!("test-agy-{}", id.trim_start_matches('.')),
-            engine: Engine { backend: Backend::Antigravity, model: None },
+            engine: Engine::new(Backend::Antigravity, None),
             repo,
             worktree,
+            trees: None,
             state: base.join("guardado"),
             resume: None,
             history: String::new(),
@@ -231,7 +242,7 @@ async fn a_dead_agent_continues_its_conversation() {
         assert_eq!(chat.next().await, None);
     })
     .await;
-    assert!(result.is_err());
+    result.unwrap();
     fs::remove_file(request.worktree.join("limite")).unwrap();
 
     fs::remove_dir_all(f.kept()).unwrap();
@@ -303,10 +314,56 @@ async fn getting_stuck_while_resuming_ends_in_a_relay() {
 }
 
 #[tokio::test]
+async fn jobs_and_sessions_ask_for_the_model_with_its_effort() {
+    for (model, effort, sent) in [
+        (Some("gemini-4-neon"), Some("high"), "gemini-4-neon-high\n"),
+        (Some("gemini-4-neon-low"), None, "gemini-4-neon-low\n"),
+        (Some("gemini-4-neon"), None, "gemini-4-neon\n"),
+        (None, None, ""),
+    ] {
+        let f = Fixture::new(AGENT).await;
+        let chosen = f.request.worktree.join("elegido");
+        let take = || {
+            let asked = fs::read_to_string(&chosen).unwrap_or_default();
+            fs::remove_file(&chosen).ok();
+            asked
+        };
+        let engine = Engine::new(Backend::Antigravity, model).with_effort(effort);
+
+        let request = SessionRequest { engine: engine.clone(), ..f.request.clone() };
+        let (result, id) = with(&f, request.clone(), async |chat| {
+            chat.turn("uno").await;
+            chat.id.take()
+        })
+        .await;
+        result.unwrap();
+        assert_eq!(take(), sent, "sesión nueva");
+
+        let request = SessionRequest { resume: id, ..request };
+        let (result, _) = with(&f, request, async |chat| chat.turn("dos").await).await;
+        result.unwrap();
+        assert_eq!(take(), sent, "sesión reanudada");
+
+        let request = RunRequest {
+            name: f.request.name.clone(),
+            job: Job::Agent { prompt: "haz algo".into(), engine, may_ask: false },
+            worktree: f.request.worktree.clone(),
+            repo: f.request.repo.clone(),
+            log_path: f.request.state.join("registro"),
+            limits: f.request.limits,
+        };
+        let (events, _heard) = mpsc::channel(64);
+        let outcome = run::run_with(&f.tools, request, events, CancellationToken::new()).await;
+        assert!(matches!(outcome, Ok(Outcome::Done(_))), "{outcome:?}");
+        assert_eq!(take(), sent, "job");
+    }
+}
+
+#[tokio::test]
 #[ignore = "necesita agy instalado"]
 async fn the_real_program_resumes() {
     let real = Tools::detect().unwrap().antigravity.path.canonicalize().unwrap();
-    let mock = include_str!("fixtures/sessions/antigravity/mock.py");
+    let mock = include_str!("fixtures/acp/antigravity/mock.py");
     let script = format!(
         r#"cat > /tmp/mock.py <<'FIN'
 {mock}
@@ -315,7 +372,10 @@ FIN
 sleep 1
 export GEMINI_API_KEY=clave-inventada GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8080
 export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1
-exec {} '--settings={{"modelProvider":"gemini"}}' "$@""#,
+mkdir -p /tmp/casa/.gemini/antigravity-cli
+ln -s ~/.gemini/antigravity-cli/conversations /tmp/casa/.gemini/antigravity-cli/conversations
+echo '{{"modelProvider":"gemini"}}' > /tmp/casa/.gemini/antigravity-cli/settings.json
+HOME=/tmp/casa exec {} "$@""#,
         real.display()
     );
     let f = Fixture::new(&script).await;

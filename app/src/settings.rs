@@ -1,7 +1,12 @@
-use std::{collections::BTreeSet, env, fs, io, os::unix::fs::OpenOptionsExt, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env, fs, io,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
-use stardust_core::{Engine, ProjectId, SessionId};
+use stardust_core::{Backend, Engine, ProjectId, SessionId, UsageRead};
 use stardust_texts::{Lang, set_lang};
 
 use crate::frame::Frame;
@@ -37,6 +42,8 @@ pub struct Settings {
     pub path_notice_closed: bool,
     pub notifications_off: bool,
     pub attended: BTreeSet<SessionId>,
+    pub folded: BTreeSet<ProjectId>,
+    pub usage: HashMap<Backend, UsageRead>,
 }
 
 fn path() -> Option<PathBuf> {

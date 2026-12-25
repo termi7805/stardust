@@ -707,22 +707,33 @@ async fn every_engine_runs_in_the_sandbox() {
         ),
         (
             Backend::Antigravity,
-            "antigravity/.gemini/antigravity-cli/antigravity-oauth-token",
-            "~/.gemini/antigravity-cli/antigravity-oauth-token",
-            r#"{"event":"result","result":{"status":"SUCCESS","response":"TEXTO"}}"#,
+            "antigravity/.gemini/antigravity-cli/antigravity-oauth-token-unified",
+            "~/.gemini/antigravity-cli/antigravity-oauth-token-unified",
+            r#"{"id":1,"result":{"protocolVersion":1}}
+{"id":2,"result":{"sessionId":"s"}}
+{"id":3,"result":{}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","messageId":"1","content":{"type":"text","text":"TEXTO"}}}}
+{"id":4,"result":{"stopReason":"end_turn"}}"#,
         ),
     ] {
         for (may_ask, expected) in
             [(true, Outcome::Asks(vec!["¿Cuál?".into()])), (false, Outcome::Done(String::new()))]
         {
             let mut f = Fixture::command("").await;
-            let engine = Engine { backend, model: Some("a/modelo".into()) };
+            let engine = Engine::new(backend, Some("a/modelo"));
             f.request.job = Job::Agent { prompt: "haz algo".into(), engine, may_ask };
             let program = session(&f, backend);
             let text = answer.replace("TEXTO", r#"<preguntas>\n[\"¿Cuál?\"]\n</preguntas>"#);
+            let listen = match backend {
+                Backend::Antigravity => {
+                    "while read -r line; do printf '%s\\n' \"$line\" >> entrada; n=$((n+1)); \
+                     sed -n \"${n}p\" respuesta; [ $n = 4 ] && tail -n 1 respuesta; done"
+                }
+                _ => "cat > entrada; cat respuesta",
+            };
             let script = format!(
-                "#!/bin/sh\ncat > entrada; printf '%s\\n' \"$@\" > args; cat {inside} > sesion\n\
-                 ls -A ~ > casa; cat <<'FIN'\n{text}\nFIN\n"
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > args; cat {inside} > sesion\n\
+                 ls -A ~ > casa; cat > respuesta <<'FIN'\n{text}\nFIN\n{listen}\n"
             );
             fs::write(&program.path, script).unwrap();
             fs::set_permissions(&program.path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -743,7 +754,11 @@ async fn every_engine_runs_in_the_sandbox() {
             let read = |name: &str| fs::read_to_string(f.request.worktree.join(name)).unwrap();
             assert!(read("entrada").contains("haz algo"));
             assert_eq!(read("entrada").contains("<preguntas>"), may_ask);
-            assert!(read("args").lines().any(|a| a == "--model=a/modelo"), "{}", read("args"));
+            let chosen = match backend {
+                Backend::Antigravity => read("entrada").contains(r#""value":"a/modelo""#),
+                _ => read("args").lines().any(|a| a == "--model=a/modelo"),
+            };
+            assert!(chosen, "{} {}", read("args"), read("entrada"));
             let copy = read("sesion");
             assert!(copy.contains("ACCESO"), "{copy}");
             assert!(!copy.contains("AJENA"), "{copy}");
@@ -786,6 +801,23 @@ async fn availability_explains_what_is_missing() {
 }
 
 #[tokio::test]
+async fn an_expired_session_is_not_ready() {
+    let state = async |script: &str| {
+        let f = Fixture::agent(script).await;
+        let all = available_with(&f.tools).await;
+        let info = all.into_iter().find(|i| i.backend == Backend::Claude).unwrap();
+        assert_eq!(info.problem.is_some(), info.session_problem.is_some());
+        assert_eq!(f.leftovers(), 0);
+        info.problem.map(|p| p.needs_sign_in())
+    };
+    let asked = r#"[ "$*" = "auth status --json" ] || exit 3"#;
+    let expired = format!("{asked}\necho '{{ \"loggedIn\": false }}'; exit 1");
+    assert_eq!(state(&expired).await, Some(true));
+    assert_eq!(state(&format!("{asked}\necho '{{ \"loggedIn\": true }}'")).await, None);
+    assert_eq!(state("echo sin red >&2; exit 1").await, None);
+}
+
+#[tokio::test]
 async fn a_session_keeps_one_process_and_leaves_none() {
     let f = Fixture::agent(
         r#"n=0
@@ -801,6 +833,7 @@ done"#,
         engine: Engine::default(),
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
+        trees: None,
         state: f.tools.home.join("sesion"),
         resume: None,
         history: String::new(),
@@ -876,4 +909,83 @@ async fn the_real_claude_uses_its_own_folder() {
     assert!(text.contains(f.account("claude/.claude").to_str().unwrap()), "{text}");
     f.tools.claude = real;
     assert!(f.run().await.0.unwrap_err().contains("inicia sesión en"));
+}
+
+#[tokio::test]
+async fn an_agent_in_the_users_folder_commits_but_cannot_rig_git() {
+    let f = Fixture::agent(
+        r#"read -r line
+{
+  echo nuevo > nuevo.txt && git add nuevo.txt && git commit -qm agente && echo commit
+  git worktree add -q -b aparte "$(cat arboles)/aparte" && echo worktree
+  for file in config config.worktree commondir hooks/pre-commit; do
+    echo x > .git/$file || echo "no $file"
+    rm -f .git/$file; mv .git/$file .git/otro
+  done
+  mv .git .git2 || echo "no mover"
+  mv .git/hooks .git/hooks2 || echo "no hooks"
+  mv .git/worktrees .git/worktrees2 || echo "no worktrees"
+  echo x > "$(echo .git/worktrees/ajeno*)/commondir" || echo "no ajeno"
+  echo x > ../fuera
+} > resultado 2>/dev/null
+echo '{"type":"result","subtype":"success","is_error":false,"result":"x","total_cost_usd":0}'"#,
+    )
+    .await;
+    let repo = f.request.repo.clone();
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let out = git.arg("-C").arg(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    for (key, value) in [("user.name", "Ada"), ("user.email", "ada@localhost")] {
+        git(&["config", key, value]);
+    }
+    let base = repo.parent().unwrap().to_owned();
+    let trees = base.join("arboles");
+    let other = base.join("ajeno");
+    git(&["worktree", "add", "-q", "-b", "ajeno", other.to_str().unwrap()]);
+    fs::write(repo.join("arboles"), trees.to_str().unwrap()).unwrap();
+    let config = fs::read(repo.join(".git/config")).unwrap();
+    let request = SessionRequest {
+        name: f.request.name.clone(),
+        engine: Engine::default(),
+        repo: repo.clone(),
+        worktree: repo.clone(),
+        trees: Some(trees.clone()),
+        state: f.tools.home.join("sesion"),
+        resume: None,
+        history: String::new(),
+        limits: f.request.limits,
+    };
+    let (input, inputs) = mpsc::channel(8);
+    let (events, mut heard) = mpsc::channel(8);
+    input.send(Input::Message("uno".into())).await.unwrap();
+    let run = session::run_with(&f.tools, request, inputs, events, CancellationToken::new());
+    let listen = async { while heard.recv().await.is_some() {} };
+    let _ = tokio::join!(run, listen);
+    let done = fs::read_to_string(repo.join("resultado")).unwrap();
+    let expected = "commit\nworktree\nno config\nno config.worktree\nno commondir\n\
+                    no hooks/pre-commit\nno mover\nno hooks\nno worktrees\nno ajeno\n";
+    assert_eq!(done, expected);
+    assert_eq!(git(&["log", "-1", "--format=%an %s"]), "Ada agente");
+    assert!(trees.join("aparte/nuevo.txt").exists() && !base.join("fuera").exists());
+    assert_eq!(fs::read(repo.join(".git/config")).unwrap(), config);
+    assert_eq!(
+        std::path::PathBuf::from(git(&["rev-parse", "--git-common-dir"])),
+        repo.join(".git")
+    );
+
+    let seen = Repo::look(&repo).await.unwrap();
+    assert_eq!((seen.branch.as_str(), seen.diff.files), ("main", 3));
+    assert_eq!(git(&["rev-parse", "HEAD"]), seen.base);
+    assert!(git(&["status", "--short"]).contains("?? resultado"), "no toca el índice");
+
+    let open = async |branch, free| Repo::checkout(&repo, branch, free).await;
+    assert_eq!(open(None, true).await.unwrap().branch, "main");
+    assert_eq!(open(Some("ajeno"), true).await.unwrap().path, other);
+    git(&["branch", "libre"]);
+    assert!(open(Some("libre"), false).await.is_err());
+    assert_eq!(open(Some("libre"), true).await.unwrap().path, repo);
+    assert_eq!(git(&["branch", "--show-current"]), "libre");
 }

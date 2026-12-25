@@ -179,7 +179,7 @@ impl Work {
                     .gap_3()
                     .child(title(wf))
                     .child(muted().flex_none().child(target(wf)))
-                    .child(numbers().child(elapsed(wf)).child(cost(wf))),
+                    .child(numbers().child(elapsed(wf))),
             )
             .when(now.attempt > 0 || done > 0, |d| d.child(strip(wf)))
             .child(

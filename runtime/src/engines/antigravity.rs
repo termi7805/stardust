@@ -1,27 +1,21 @@
 use anyhow::Result;
-use serde_json::{Value, json};
-use stardust_core::Backend;
+use serde_json::Value;
+use stardust_core::{Backend, Engine};
 
-use super::{Launch, Parser, Progress, enter, sum};
-use crate::sandbox::Tools;
+use super::{Launch, Parser, Progress, enter};
+use crate::{
+    acp::{Client, Update},
+    sandbox::Tools,
+};
 
-const MAX_PENDING: usize = 16 * 1024;
-
-pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch> {
-    let mut args: Vec<String> = [
-        "--no-server",
-        "--output-format=stream-json",
-        "--input-format=stream-json",
-        "--dangerously-skip-permissions",
-    ]
-    .map(Into::into)
-    .into();
-    args.extend(model.map(|m| format!("--model={m}")));
-    let message = json!({ "role": "user", "content": super::with_place(prompt) });
+pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
+    let mut client = Client::for_engine(engine, None);
+    client.prompt(&super::with_place(place, prompt));
     let launch = Launch {
-        args,
-        input: format!("{}\n", json!({ "event": "user", "message": message })),
+        args: ["acp", "--dangerously-skip-permissions"].map(Into::into).into(),
+        input: client.output(),
         env: vec![("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true".into())],
+        acp: Some(client),
         ..Launch::default()
     };
     let mut launch = enter(tools, Backend::Antigravity, launch)?;
@@ -32,100 +26,121 @@ pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch
     Ok(launch)
 }
 
-#[derive(Default)]
-pub struct Events {
-    pending: String,
-    tokens: u64,
-}
-
-impl Parser for Events {
-    fn event(&mut self, event: &Value, progress: &mut Progress) {
-        match event["event"].as_str() {
-            Some("init") => progress.model(&event["init"]["model"]),
-            Some("step_update") => self.step(&event["step_update"], progress),
-            Some("result") => {
-                self.flush(progress);
-                let result = &event["result"];
-                let total = tokens(&result["usage"]);
-                progress.usage(if total > 0 { total } else { self.tokens }, 0.);
-                if result["status"] == "SUCCESS" {
-                    progress.succeed(result["response"].as_str().unwrap_or_default());
-                } else {
-                    progress.fail(result["error"].as_str().unwrap_or("?"));
-                }
-            }
-            _ => {}
-        }
+impl Client {
+    pub fn for_engine(engine: &Engine, resume: Option<&str>) -> Self {
+        let model = match (&engine.model, &engine.effort) {
+            (Some(model), Some(effort)) => Some(format!("{model}-{effort}")),
+            (model, _) => model.clone(),
+        };
+        Self::new(model.as_deref(), resume)
     }
 }
 
-fn tokens(usage: &Value) -> u64 {
-    sum(usage, &["input_tokens", "output_tokens", "thinking_tokens"])
+pub struct Events {
+    client: Client,
+    pending: String,
 }
 
 impl Events {
-    fn step(&mut self, step: &Value, progress: &mut Progress) {
-        let active = step["state"] == "ACTIVE";
-        if let Some(text) = step["text_delta"].as_str() {
-            self.pending.push_str(text);
-        }
-        if !active || self.pending.len() > MAX_PENDING {
-            self.flush(progress);
-        }
-        if step["step_type"] == "tool" {
-            let id = step["step_index"].to_string();
-            let info = &step["tool_info"];
-            if !progress.is_open(&id) {
-                progress.start(&id, step["tool_name"].as_str().unwrap_or("?"), &info["parameters"]);
-            }
-            if !active {
-                let output = info["output"].as_str().or(info["error"]["message"].as_str());
-                progress.end(&id, output.unwrap_or_default(), step["state"] == "ERROR");
-            }
-        }
-        let used = tokens(&step["usage"]);
-        if used > 0 {
-            self.tokens = self.tokens.saturating_add(used);
-            progress.usage(self.tokens, 0.);
-        }
+    pub fn new(client: Option<Client>) -> Self {
+        Self { client: client.unwrap_or_default(), pending: String::new() }
     }
 
     fn flush(&mut self, progress: &mut Progress) {
         let text = std::mem::take(&mut self.pending);
         if !text.trim().is_empty() {
-            progress.say(text.trim_end());
+            progress.say(text.trim());
         }
+    }
+}
+
+const MAX_PENDING: usize = 16 * 1024;
+
+impl Parser for Events {
+    fn event(&mut self, event: &Value, progress: &mut Progress) {
+        for update in self.client.receive(event) {
+            let same = matches!(update, Update::Text { new: false, .. } | Update::Usage(_));
+            if !same || self.pending.len() > MAX_PENDING {
+                self.flush(progress);
+            }
+            match update {
+                Update::Started(_) => {}
+                Update::Model(model) => progress.model(&model.into()),
+                Update::Text { text, .. } => self.pending.push_str(&text),
+                Update::Tool { id, name, input } => progress.start(&id, &name, &input),
+                Update::ToolEnded { id, output, failed } => progress.end(&id, &output, failed),
+                Update::Usage(tokens) => progress.usage(tokens, 0.),
+                Update::Ended(Ok(text)) => progress.succeed(&text),
+                Update::Ended(Err(error)) => progress.fail(&error),
+            }
+        }
+    }
+
+    fn reply(&mut self) -> String {
+        self.client.output()
+    }
+
+    fn listening(&self) -> bool {
+        self.client.busy()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
-        engines::tests::{replay, steps},
+        engines::{
+            Stream,
+            tests::{replay_in, steps},
+        },
         run::RunEvent,
     };
 
     macro_rules! recording {
         ($name:literal) => {
-            include_str!(concat!("../../tests/fixtures/perigee/antigravity-cli/", $name))
+            include_str!(concat!("../../tests/fixtures/acp/antigravity/", $name))
         };
+    }
+
+    fn replay(lines: &str) -> (Result<String>, String, Vec<RunEvent>) {
+        let mut client = Client::new(None, None);
+        client.prompt("haz algo");
+        replay_in(Stream::new(Backend::Antigravity, Some(client)), lines, Some(0))
+    }
+
+    #[test]
+    fn the_effort_completes_the_model_name() {
+        for (model, effort, sent) in [
+            (Some("gemini-4-neon"), Some("high"), Some("gemini-4-neon-high")),
+            (Some("gemini-4-neon-high"), None, Some("gemini-4-neon-high")),
+            (Some("gemini-4-neon"), None, Some("gemini-4-neon")),
+            (None, None, None),
+        ] {
+            let engine = Engine::new(Backend::Antigravity, model).with_effort(effort);
+            let mut client = Client::for_engine(&engine, None);
+            client.prompt("haz algo");
+            client.receive(&json!({ "id": 1, "result": { "protocolVersion": 1 } }));
+            client.output();
+            client.receive(&json!({ "id": 2, "result": { "sessionId": "s" } }));
+            let request: Value = serde_json::from_str(&client.output()).unwrap();
+            assert_eq!(request["params"]["value"].as_str(), sent);
+        }
     }
 
     #[test]
     fn recordings_are_understood() {
-        let (outcome, log, events) =
-            replay(Backend::Antigravity, recording!("tools.jsonl"), Some(0));
-        assert_eq!(outcome.unwrap(), "hecho");
-        assert!(log.starts_with("modelo: gemini-4-carbon\n▶ run_command: echo hello\n"), "{log}");
-        assert!(log.ends_with("hecho\n"), "{log}");
+        let (outcome, log, events) = replay(recording!("tools.jsonl"));
+        assert_eq!(outcome.unwrap(), "respuesta final");
+        assert!(log.starts_with("modelo: gemini-4-neon-high\n▶ run_command: echo hola\n"), "{log}");
+        assert!(log.ends_with("respuesta final\n"), "{log}");
         assert_eq!(steps(&events), ["+run_command", "ok"]);
-        assert_eq!(events.last(), Some(&RunEvent::Usage { tokens: 54693, cost_usd: 0. }));
+        assert_eq!(events.last(), Some(&RunEvent::Usage { tokens: 30, cost_usd: 0. }));
 
-        let fail =
-            |text| crate::problem::said(replay(Backend::Antigravity, text, Some(1)).0.unwrap_err());
-        assert!(fail(recording!("usage-limit.synthetic.jsonl")).contains("límite de uso"));
-        assert!(fail(recording!("unknown-model.jsonl")).contains("no reconoce el modelo"));
+        let fail = |text| crate::problem::said(replay(text).0.unwrap_err());
+        assert!(fail(recording!("usage-limit.jsonl")).contains("límite de uso"));
+        assert!(fail(recording!("invalid-key.jsonl")).contains("la sesión de"));
         assert!(fail(recording!("not-logged-in.jsonl")).contains("la sesión de"));
     }
 }

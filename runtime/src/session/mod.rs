@@ -16,7 +16,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    engines::Launch,
+    accounts,
+    engines::{self, Launch},
     problem::Because,
     run::Limits,
     sandbox::{Quota, Running, Sandbox, Tools},
@@ -39,6 +40,7 @@ pub struct SessionRequest {
     pub engine: Engine,
     pub repo: PathBuf,
     pub worktree: PathBuf,
+    pub trees: Option<PathBuf>,
     pub state: PathBuf,
     pub resume: Option<String>,
     pub history: String,
@@ -63,12 +65,24 @@ pub enum SessionEvent {
     TurnEnded { cost_usd: f64, error: Option<Failure> },
 }
 
+#[derive(Default)]
+struct Place {
+    path: PathBuf,
+    told: String,
+}
+
 trait Provider: Send {
     fn kept(&self) -> &'static [(&'static str, &'static str)];
 
     fn stays(&self) -> bool;
 
-    fn launch(&self, tools: &Tools, engine: &Engine, resume: Option<&str>) -> Result<Launch>;
+    fn launch(
+        &self,
+        tools: &Tools,
+        engine: &Engine,
+        place: &Place,
+        resume: Option<&str>,
+    ) -> Result<Launch>;
 
     fn message(&mut self, text: &str) -> String;
 
@@ -77,6 +91,18 @@ trait Provider: Send {
     }
 
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent>;
+
+    fn reply(&mut self) -> String {
+        String::new()
+    }
+
+    fn busy(&self) -> bool {
+        false
+    }
+
+    fn broken(&self) -> bool {
+        false
+    }
 
     fn lost(&self, error: &str) -> bool;
 
@@ -192,6 +218,9 @@ impl Talk<'_> {
             let mut running = self.spawn(process, resume.as_deref()).await?;
             let end = self.attend(&mut running, &prompt, &mut resume).await;
             running.finish().await?;
+            if let Ok(End::Exited { error: Some(error) }) = &end {
+                self.notice(error);
+            }
             let error = match end? {
                 End::Closed => return Ok(()),
                 End::Lost => {
@@ -215,6 +244,13 @@ impl Talk<'_> {
             }
         }
         Ok(())
+    }
+
+    fn notice(&self, error: &Failure) {
+        let backend = self.request.engine.backend;
+        if engines::rejects_session(backend, &error.raw()) {
+            accounts::reject(self.tools, backend);
+        }
     }
 
     fn asked(&mut self, text: &str) {
@@ -267,7 +303,12 @@ impl Talk<'_> {
         let quota = Quota { memory_mb, max_tasks, timeout_secs: MAX_LIFE.as_secs() };
         let mut sandbox = Sandbox::new(tools, &format!("{}-{process}", request.name), quota)?;
         sandbox.developer()?;
-        let launch = provider.launch(tools, &request.engine, resume)?;
+        let told = match &request.trees {
+            Some(trees) => engines::in_checkout(trees),
+            None => engines::ISOLATED.into(),
+        };
+        let place = Place { path: request.worktree.canonicalize()?, told };
+        let launch = provider.launch(tools, &request.engine, &place, resume)?;
         let path = tools.program(request.engine.backend).path.canonicalize()?;
         sandbox.agent(&path, &launch)?;
         for (folder, target) in provider.kept() {
@@ -279,7 +320,10 @@ impl Talk<'_> {
                 .because(Problem::CannotPrepareSession)?;
             sandbox.keep(&own, &tools.home.join(target));
         }
-        sandbox.worktree(&request.repo, &request.worktree, true).await?;
+        match &request.trees {
+            Some(trees) => sandbox.checkout(&request.worktree, Some(trees)).await?,
+            None => sandbox.worktree(&request.repo, &request.worktree, true).await?,
+        }
         let program: Vec<_> =
             [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect();
         sandbox.spawn(&program, Stdio::piped(), Stdio::piped(), Stdio::piped()).await
@@ -372,7 +416,7 @@ impl Talk<'_> {
                         },
                         None => {
                             listening = false;
-                            say = None;
+                            say = say.filter(|_| self.provider.busy());
                         }
                     }
                     continue;
@@ -413,10 +457,19 @@ impl Talk<'_> {
                         }
                         event => event,
                     };
+                    if let SessionEvent::TurnEnded { error: Some(error), .. } = &event {
+                        self.notice(error);
+                    }
                     self.answered(&event);
                     if self.events.send(event).await.is_err() {
                         return Ok(End::Closed);
                     }
+                }
+            }
+            if let Some(open) = &say {
+                let _ = open.send(self.provider.reply());
+                if self.provider.broken() || !(listening || self.provider.busy()) {
+                    say = None;
                 }
             }
             silent = silent && !self.provider.moving();

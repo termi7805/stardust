@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Access, Backend, Conversation, DeliveryKind, Engine, Event, Failure, Job, JobId, JobSpec,
-    NodeId, Place, Project, ProjectDefaults, ProjectId, Session, SessionId, Update, Worktree,
-    WorktreeId,
+    NodeId, Place, Project, ProjectDefaults, ProjectId, Session, SessionId, Update, UsageRead,
+    Worktree, WorktreeId,
 };
 
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 11;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -26,35 +26,121 @@ pub struct Request {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
     Subscribe,
-    Create { spec: JobSpec },
-    Approve { job: JobId, node: NodeId, commit: String },
-    Reject { job: JobId, node: NodeId, reason: String },
-    Retry { job: JobId, node: NodeId },
-    Cancel { job: JobId },
-    Discard { job: JobId },
-    Directive { job: JobId, node: NodeId, text: String },
-    Answer { job: JobId, node: NodeId, text: String },
+    Create {
+        spec: JobSpec,
+    },
+    Approve {
+        job: JobId,
+        node: NodeId,
+        commit: String,
+    },
+    Reject {
+        job: JobId,
+        node: NodeId,
+        reason: String,
+    },
+    Retry {
+        job: JobId,
+        node: NodeId,
+    },
+    Cancel {
+        job: JobId,
+    },
+    Discard {
+        job: JobId,
+    },
+    Directive {
+        job: JobId,
+        node: NodeId,
+        text: String,
+    },
+    Answer {
+        job: JobId,
+        node: NodeId,
+        text: String,
+    },
     Backends,
-    Models { backend: Backend },
-    ReadIssue { repo: PathBuf, number: u64 },
-    ReadLog { job: JobId, node: NodeId, start: u64, count: u32 },
-    ReadDiff { job: JobId, node: NodeId },
-    CreateProject { name: String, repo: PathBuf },
-    CloneProject { name: String, source: String, dest: PathBuf },
-    CancelClone { dest: PathBuf },
-    UpdateProject { project: ProjectId, name: String, defaults: ProjectDefaults },
-    RemoveProject { project: ProjectId },
-    Branches { place: Place },
-    OpenSession { place: Place, base: Option<String>, engine: Engine, text: String },
-    ReadConversation { session: SessionId },
-    Say { session: SessionId, text: String },
-    Interrupt { session: SessionId },
-    ArchiveSession { session: SessionId, archived: bool },
-    DeleteSession { session: SessionId },
-    ReadWorktreeDiff { worktree: WorktreeId },
-    Deliver { worktree: WorktreeId, commit: String, kind: DeliveryKind },
-    RetireWorktree { worktree: WorktreeId },
-    DiscardWorktree { worktree: WorktreeId },
+    Models {
+        backend: Backend,
+    },
+    Usage {
+        backend: Backend,
+    },
+    ReadIssue {
+        repo: PathBuf,
+        number: u64,
+    },
+    ReadLog {
+        job: JobId,
+        node: NodeId,
+        start: u64,
+        count: u32,
+    },
+    ReadDiff {
+        job: JobId,
+        node: NodeId,
+    },
+    CreateProject {
+        name: String,
+        repo: PathBuf,
+    },
+    CloneProject {
+        name: String,
+        source: String,
+        dest: PathBuf,
+    },
+    CancelClone {
+        dest: PathBuf,
+    },
+    UpdateProject {
+        project: ProjectId,
+        name: String,
+        defaults: ProjectDefaults,
+    },
+    RemoveProject {
+        project: ProjectId,
+    },
+    Branches {
+        place: Place,
+    },
+    OpenSession {
+        place: Place,
+        base: Option<String>,
+        new_worktree: bool,
+        engine: Engine,
+        text: String,
+    },
+    ReadConversation {
+        session: SessionId,
+    },
+    Say {
+        session: SessionId,
+        text: String,
+    },
+    Interrupt {
+        session: SessionId,
+    },
+    ArchiveSession {
+        session: SessionId,
+        archived: bool,
+    },
+    DeleteSession {
+        session: SessionId,
+    },
+    ReadWorktreeDiff {
+        worktree: WorktreeId,
+    },
+    Deliver {
+        worktree: WorktreeId,
+        commit: String,
+        kind: DeliveryKind,
+    },
+    RetireWorktree {
+        worktree: WorktreeId,
+    },
+    DiscardWorktree {
+        worktree: WorktreeId,
+    },
     Shutdown,
 }
 
@@ -87,6 +173,9 @@ pub enum Reply {
     },
     Models {
         models: Vec<ModelInfo>,
+    },
+    Usage {
+        read: UsageRead,
     },
     Branches {
         current: Option<String>,
@@ -124,6 +213,23 @@ pub struct ModelInfo {
     pub older: bool,
     #[serde(default)]
     pub access: Access,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+}
+
+impl ModelInfo {
+    pub fn new(name: impl Into<String>, label: impl Into<String>, older: bool) -> Self {
+        Self {
+            name: name.into(),
+            label: label.into(),
+            older,
+            access: Access::Unknown,
+            efforts: vec![],
+            default_effort: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

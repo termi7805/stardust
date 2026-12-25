@@ -29,7 +29,8 @@ Uso: stardust <orden>
 
   list                               lo que te necesita, y todos los jobs
   run --repo R --base B --name N (--task T | --issue N) [--check CMD]
-      [--setup CMD] [--engine claude|codex|opencode|agy] [--model M] [--pr]
+      [--setup CMD] [--engine claude|codex|opencode|agy] [--model M]
+      [--effort NIVEL] [--pr]
                                      lanza un job: contexto → implementar → gate →
                                      revisión → ajustes → gate final → aprobación
                                      (con --issue, --name es opcional; con --pr, al
@@ -263,6 +264,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     nav {
+        fold = "Plegar sus sesiones";
+        unfold = "Desplegar sus sesiones";
         new_project = "Nuevo proyecto";
         new_session = "Nueva sesión";
         projects = "Proyectos";
@@ -335,7 +338,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         stopped_note = "Lo que llevaba este intento no se conserva. Al continuar, la fase empieza de nuevo.";
         fix_note = "Para corregirlo, elige la fase que debe cambiar, dale una instrucción y repítela.";
         tokens = "Tokens";
-        cost = "Coste";
         commit = "Commit";
         directives = "Instrucciones para el siguiente intento";
         save_directive = "Guardar instrucción";
@@ -409,6 +411,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         failed_because(reason) = "No se ha iniciado la sesión\n{reason}";
         code_failed = "No se ha iniciado la sesión\nEl código no vale o ha caducado. Al reintentar tendrás uno nuevo.";
         not_saved = "No se ha iniciado la sesión\nEl programa ha terminado, pero la sesión no aparece guardada.";
+        timed_out = "No se ha iniciado la sesión\nHa pasado demasiado tiempo. Al reintentar se empieza de nuevo.";
         cannot_start(error) = "no se puede abrir el programa oficial: {error}";
         confirm_logout(tool) = "Los agentes de {tool} dejarán de funcionar hasta que vuelvas a iniciar sesión";
         leaving = "Cerrando…";
@@ -430,9 +433,36 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         connecting_short = "Conectando";
         needs_restart = "Falta reiniciar";
         offline = "Sin conexión";
-        working(n) = "Agentes trabajando: {n}";
         idle = "En marcha, sin agentes trabajando";
         busy(n) = match n { 1 => "En marcha, con {n} agente trabajando", _ => "En marcha, con {n} agentes trabajando" };
+    }
+
+    usage {
+        title = "Uso";
+        refresh = "Actualizar el uso";
+        reading = "Leyendo…";
+        nobody = "No hay ningún agente listo";
+        key = "clave de API";
+        signed_out = "Hay que iniciar sesión para ver el uso";
+        not_told = "No dice cuánto queda";
+        outdated = "Actualiza Antigravity para ver cuánto queda";
+        unread = "No se han podido consultar los límites";
+        blocked = "Se ha alcanzado un tope de tu espacio de trabajo";
+        credits = "Se ha agotado lo incluido en el plan: ahora se gastan créditos";
+        key_pays = "Cada uso se cobra a tu clave de API";
+        resets(left) = "se reinicia en {left}";
+        used(used) = "Uso: {used} %";
+        spoken(tool, used) = "Uso de {tool}: {used} %";
+        limit = "Límite";
+        week = "Semana";
+        month = "Mes";
+        day = "Día";
+        span_days(n) = "{n} días";
+        span_hours(n) = match n { 1 => "{n} hora", _ => "{n} horas" };
+        span_minutes(n) = "{n} minutos";
+        minutes(n) = "{n} min";
+        hours(h, m) = "{h} h {m} min";
+        days(d, h) = "{d} d {h} h";
     }
 
     monitor {
@@ -495,8 +525,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         setup_hint = "Por ejemplo, pnpm install";
         check_hint = "Por ejemplo, pnpm check";
         model_hint = "Modelo: vacío para el predeterminado";
+        effort_hint = "Esfuerzo, por ejemplo high: vacío para el predeterminado";
         needs_name = "El proyecto necesita un nombre";
-        bad_defaults = "El modelo o alguna de las órdenes no son válidos";
+        bad_defaults = "El modelo, el esfuerzo o alguna de las órdenes no son válidos";
         last_used = "El último usado";
         agent = "Agente por defecto";
         setup = "Preparación";
@@ -533,6 +564,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         placeholder = "Escribe un mensaje…";
         more = "Más opciones";
         same_worktree = "Nueva sesión en este worktree";
+        same_folder = "Nueva sesión aquí";
         unarchive = "Recuperar del archivo";
         archive = "Archivar la sesión";
         retire = "Retirar el worktree y conservar la rama";
@@ -554,7 +586,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         stopped = "Parada";
         shared(n) = match n { 1 => "Lo comparte otra sesión", _ => "Lo comparten otras {n} sesiones" };
         branch_copied = "Rama copiada";
-        path_copied = "Ruta del worktree copiada";
+        path_copied = "Ruta copiada";
         merged_into(branch) = "Cambios fusionados en {branch}.";
         opened_pull_request(url) = "Pull request abierto: {url}";
     }
@@ -575,6 +607,22 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         fetch = "Consulta";
     }
 
+    effort {
+        faster = "Más rápido";
+        smarter = "Más listo";
+        usual = "predeterminado";
+        title = "Esfuerzo";
+        none = "Sin razonar";
+        minimal = "Mínimo";
+        low = "Bajo";
+        medium = "Medio";
+        high = "Alto";
+        xhigh = "Muy alto";
+        max = "Máximo";
+        ultra = "Ultra";
+        persistent = "Persistente";
+    }
+
     start {
         other_folder = "Otra carpeta: ~/proyectos/mi-repo";
         placeholder = "¿Qué quieres hacer?";
@@ -582,9 +630,12 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         default_model = "Predeterminado";
         copy = "Copiar";
         no_project = "Sin proyecto, en una carpeta";
-        from_branch = "Partir de la rama";
+        from_branch = "Rama";
         in_worktree = "O seguir en un worktree";
-        branch_note = "El agente trabaja en su propio worktree. La rama y los tuyos no cambian hasta que fusionas.";
+        branch_note = "El agente trabaja en tu carpeta. Si eliges otra rama, tu carpeta cambia a ella.";
+        new_worktree = "En un worktree nuevo";
+        worktree_note = "El agente trabaja en una copia aparte que parte de la rama elegida.";
+        branch_apart(branch) = "{branch} · worktree nuevo";
         not_ready(tool) = "{tool} aún no está listo";
         check_again = "Comprobar de nuevo";
         reading_models = "Buscando sus modelos…";
@@ -620,7 +671,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         nothing = "Nada te necesita";
         nothing_note = "Aquí aparecerá lo que tengas que decidir, revisar o reparar.";
         first_title = "Empieza tu primera sesión";
-        first_note = "Una sesión es una conversación con un agente sobre un repositorio. Trabaja en una copia aislada: tu rama no cambia hasta que lo apruebas.";
+        first_note = "Una sesión es una conversación con un agente sobre un repositorio. Trabaja en tu carpeta y tu rama; si prefieres una copia aparte, elige un worktree nuevo.";
         say = "Di qué quieres";
         say_note = "Con tus palabras, y corrige sobre la marcha.";
         watch = "El agente trabaja a la vista";
@@ -850,6 +901,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         opencode_keys = "OpenCode usa las claves de API que le pongas con `opencode auth login`";
         session_expired(tool) = "la sesión de {tool} falta o ha caducado: vuelve a iniciarla desde Stardust, en el menú de agentes";
         cannot_prepare_account = "no se puede preparar la carpeta de la cuenta";
+        account_busy(tool) = "ya hay un inicio o cierre de sesión de {tool} en marcha en otra ventana: termínalo o ciérralo antes";
         account_altered(path) = "{path} no es lo que debería: puede haberlo cambiado un agente. Revísalo, borra esa carpeta de cuenta y vuelve a iniciar sesión";
         cannot_read_key = "no se puede leer la clave de API guardada";
         cannot_save_key = "no se puede guardar la clave";
@@ -867,8 +919,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         usage_limit(tool) = "{tool} ha llegado a su límite de uso";
         no_reply_in_time(tool) = "{tool} no ha contestado a tiempo";
         too_much_output = "ha escrito demasiado";
+        no_usage(tool) = "{tool} no ha dicho cuánto llevas usado";
         no_models(tool) = "{tool} no ofrece ningún modelo";
-        no_model_list = "Claude Code no da su lista de modelos";
         unreadable_models(tool) = "la lista de {tool} no se entiende";
         check_timed_out = "no se pudo comprobar a tiempo";
         not_an_issue(number) = "#{number} es un pull request, no una issue";
@@ -925,6 +977,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         sandbox_files = "no se pudieron preparar los ficheros privados del sandbox";
         cannot_open_worktree = "no se puede abrir el worktree";
         bad_git_file = "el archivo .git del worktree no es válido";
+        linked_git_file(path) = "{path} no es un archivo propio del repositorio, y así un agente podría hacer que git ejecutara algo fuera del sandbox. Usa un worktree nuevo";
         holds_home = "ni el repositorio ni el worktree pueden contener la carpeta personal";
         holds_runtime_dir = "ni el repositorio ni el worktree pueden contener XDG_RUNTIME_DIR";
         sandbox_failed = "no se pudo arrancar el sandbox";
@@ -956,6 +1009,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         cycle = "el grafo tiene un ciclo";
         empty_work(node) = "el nodo {node} no tiene prompt ni orden";
         too_many_fixes(node, max) = "{node}: como mucho {max} correcciones";
+        effort_needs_model(tool) = "{tool} necesita un modelo para poder elegir el esfuerzo";
+        bad_effort(effort) = "nivel de esfuerzo no válido: «{effort}»";
         bad_model(model) = "modelo no válido: «{model}»";
     }
 
@@ -980,12 +1035,15 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         no_changes = "no hay cambios que entregar";
         changed = "los cambios ya no son los que has visto: revísalos otra vez";
         unsaved = "hay cambios que no se llegaron a guardar: envía otro mensaje al agente para guardarlos";
+        in_place = "esta sesión trabaja en tu carpeta: no hay worktree que entregar ni retirar";
+        gone = "la carpeta del proyecto ya no existe";
         of_job(job) = "este worktree es de {job}";
     }
 
     action {
         open_repository = "abrir el repositorio";
         check_tools = "comprobar las herramientas";
+        read_usage = "leer el uso";
         read_models = "leer los modelos";
         read_issue = "leer la issue";
         read_base_branch = "leer la rama base";

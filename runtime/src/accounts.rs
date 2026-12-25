@@ -1,16 +1,25 @@
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs::{self, DirBuilder, OpenOptions},
     io::{ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    sync::{LazyLock, Mutex, PoisonError},
+    thread,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Result, bail, ensure};
-use stardust_core::{Backend, Problem};
+use stardust_core::{Backend, Engine, Problem};
 
-use crate::{Tools, problem::Because};
+use crate::{
+    Tools,
+    engines::{self, Launch},
+    problem::Because,
+    query::{self, Answer},
+};
 
 pub(crate) struct Mount {
     pub source: PathBuf,
@@ -30,6 +39,10 @@ struct Layout {
 }
 
 const KEY: &str = "clave";
+const LOCK_LIMIT: Duration = Duration::from_secs(5);
+const STATUS_LIMIT: Duration = Duration::from_secs(12);
+const STATUS_LASTS: Duration = Duration::from_secs(60);
+const REJECTION_LASTS: Duration = Duration::from_secs(10 * 60);
 
 const CLAUDE: Layout = Layout {
     folder: "claude",
@@ -95,7 +108,10 @@ const ANTIGRAVITY: Layout = Layout {
     folder: "antigravity",
     mounted: ".gemini",
     target: ".gemini",
-    sessions: &[".gemini/antigravity-cli/antigravity-oauth-token"],
+    sessions: &[
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+    ],
     own: &[
         "config",
         "antigravity-cli/annotations",
@@ -244,6 +260,7 @@ fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
         }
         Backend::Antigravity => {
             command.env("HOME", folder).env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true");
+            command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         }
         Backend::Opencode => {}
     }
@@ -252,15 +269,139 @@ fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
 
 pub fn login(tools: &Tools, backend: Backend, extra: &[&str]) -> Result<Command> {
     let (_, folder) = folder_of(tools, backend)?;
-    remove_key(&folder)?;
     let mut command = official(tools, backend, &folder);
     match backend {
         Backend::Claude => command.args(["auth", "login"]),
         Backend::Codex => command.arg("login"),
-        _ => command.args(["login", "--no-browser"]),
+        _ => command.args(["acp", "--login"]),
     };
     command.args(extra);
     Ok(command)
+}
+
+pub fn lock(tools: &Tools, backend: Backend) -> Result<fs::File> {
+    folder_of(tools, backend)?;
+    let path = tools.accounts.join(format!(".{}.lock", name(backend)));
+    let file =
+        OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    let started = Instant::now();
+    while file.try_lock().is_err() {
+        ensure!(started.elapsed() < LOCK_LIMIT, Problem::AccountBusy { tool: backend });
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(file)
+}
+
+pub fn confirm_login(tools: &Tools, backend: Backend) -> Result<bool> {
+    let (_, folder) = folder_of(tools, backend)?;
+    let mut command = official(tools, backend, &folder);
+    command.args(status_args(backend));
+    let signed_in = ask_status(command)?;
+    if signed_in == Some(false) {
+        return Ok(false);
+    }
+    remove_key(&folder)?;
+    Ok(true)
+}
+
+fn ask_status(mut command: Command) -> Result<Option<bool>> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let started = Instant::now();
+    while child.try_wait()?.is_none() {
+        if started.elapsed() > STATUS_LIMIT {
+            let _ = child.kill();
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output()?;
+    let text = [output.stdout, output.stderr].concat();
+    Ok(understand(output.status.code(), &String::from_utf8_lossy(&text)))
+}
+
+fn status_args(backend: Backend) -> &'static [&'static str] {
+    match backend {
+        Backend::Claude => &["auth", "status", "--json"],
+        Backend::Codex => &["login", "status"],
+        _ => &["login", "--status"],
+    }
+}
+
+fn understand(code: Option<i32>, text: &str) -> Option<bool> {
+    let text: String = text.to_lowercase().split_whitespace().collect();
+    let missing = ["\"loggedin\":false", "notloggedin", "notsignedin", "invalid_grant"];
+    if missing.iter().any(|reason| text.contains(reason)) {
+        Some(false)
+    } else {
+        (code == Some(0)).then_some(true)
+    }
+}
+
+type Stamp = (u64, u64, Option<SystemTime>);
+
+struct Known {
+    stamp: Stamp,
+    at: Instant,
+    lasts: Duration,
+    valid: bool,
+}
+
+static KNOWN: LazyLock<Mutex<HashMap<PathBuf, Known>>> = LazyLock::new(Mutex::default);
+
+fn know(folder: PathBuf, stamp: Stamp, valid: bool, lasts: Duration) {
+    let known = Known { stamp, at: Instant::now(), lasts, valid };
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner).insert(folder, known);
+}
+
+fn stamp(folder: &Path, layout: &Layout) -> Stamp {
+    let mut pending: Vec<_> = layout.sessions.iter().map(|path| folder.join(path)).collect();
+    let mut stamp = (0, 0, None);
+    while let Some(path) = pending.pop() {
+        let Ok(meta) = path.symlink_metadata() else { continue };
+        if meta.is_dir() {
+            let entries = fs::read_dir(&path).into_iter().flatten().flatten();
+            pending.extend(entries.map(|entry| entry.path()));
+        } else {
+            stamp = (stamp.0 + 1, stamp.1 + meta.len(), stamp.2.max(meta.modified().ok()));
+        }
+    }
+    stamp
+}
+
+pub(crate) fn reject(tools: &Tools, backend: Backend) {
+    if let Some(layout) = layout(backend) {
+        let folder = tools.accounts.join(layout.folder);
+        let stamp = stamp(&folder, layout);
+        know(folder, stamp, false, REJECTION_LASTS);
+    }
+}
+
+pub(crate) async fn expired(tools: &Tools, backend: Backend) -> Option<Problem> {
+    let layout = layout(backend)?;
+    let folder = tools.accounts.join(layout.folder);
+    if read_key(&folder).ok()?.is_some() {
+        return None;
+    }
+    let expired = Problem::SessionExpired { tool: backend };
+    let now = stamp(&folder, layout);
+    let known = {
+        let all = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = all.get(&folder).filter(|k| k.stamp == now && k.at.elapsed() < k.lasts);
+        known.map(|known| known.valid)
+    };
+    if let Some(valid) = known {
+        return (!valid).then_some(expired);
+    }
+    let engine = Engine::new(backend, None);
+    let args = status_args(backend).iter().map(|&arg| arg.into()).collect();
+    let launch = engines::launch(tools, &engine, "", "").ok()?;
+    let launch = Launch { args, input: String::new(), acp: None, ..launch };
+    let asked = query::run(tools, backend, launch, STATUS_LIMIT, |_| query::Next::Wait).await;
+    let Answer { output, errors, code } = asked.ok()?;
+    let valid = understand(code, &format!("{output}\n{errors}"))?;
+    know(folder.clone(), stamp(&folder, layout), valid, STATUS_LASTS);
+    (!valid).then_some(expired)
 }
 
 pub fn logout(tools: &Tools, backend: Backend) -> Result<Command> {
@@ -297,7 +438,7 @@ fn remove_key(folder: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
     use crate::problem::said;
@@ -346,6 +487,75 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         logout(&tools, Backend::Claude).unwrap();
         assert!(open(&tools, Backend::Claude).is_err());
+    }
+
+    fn script(tools: &mut Tools, dir: &Path, body: &str) {
+        tools.claude.path = dir.join("claude-falso");
+        fs::write(&tools.claude.path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&tools.claude.path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn the_key_survives_until_the_login_is_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = tools(dir.path());
+        save_key(&tools, Backend::Claude, "sk-12345678").unwrap();
+        let kept = |tools: &Tools| matches!(open(tools, Backend::Claude), Ok(Account::Key(..)));
+        login(&tools, Backend::Claude, &[]).unwrap();
+        assert!(kept(&tools));
+        script(&mut tools, dir.path(), "echo '{ \"loggedIn\": false }'; exit 1");
+        assert!(!confirm_login(&tools, Backend::Claude).unwrap() && kept(&tools));
+        script(&mut tools, dir.path(), "[ \"$*\" = 'auth status --json' ] || echo not logged in");
+        assert!(confirm_login(&tools, Backend::Claude).unwrap() && !kept(&tools));
+    }
+
+    #[test]
+    fn agy_signs_in_by_acp_and_keeps_its_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = tools(dir.path());
+        let command = login(&tools, Backend::Antigravity, &[]).unwrap();
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["acp", "--login"]);
+        assert!(command.get_envs().any(|(k, v)| k == "DISPLAY" && v.is_none()));
+        script(&mut tools, dir.path(), "[ \"$*\" = 'login --status' ] || echo not signed in");
+        tools.antigravity.path = tools.claude.path.clone();
+        assert!(confirm_login(&tools, Backend::Antigravity).unwrap());
+    }
+
+    #[test]
+    fn a_status_that_cannot_be_read_says_nothing() {
+        assert_eq!(understand(Some(0), "Logged in using ChatGPT"), Some(true));
+        assert_eq!(understand(Some(1), "Not logged in"), Some(false));
+        assert_eq!(understand(Some(1), "Error: not signed in; run 'agy login'"), Some(false));
+        let offline = "Error: could not verify saved credentials: connection refused";
+        assert_eq!(understand(Some(1), offline), None);
+        assert_eq!(understand(None, ""), None);
+    }
+
+    #[test]
+    fn agy_sessions_are_found_under_both_names() {
+        for name in ["antigravity-oauth-token", "antigravity-oauth-token-unified"] {
+            let dir = tempfile::tempdir().unwrap();
+            let tools = tools(dir.path());
+            login(&tools, Backend::Antigravity, &[]).unwrap();
+            assert!(open(&tools, Backend::Antigravity).is_err());
+            let folder = tools.accounts.join("antigravity/.gemini/antigravity-cli");
+            fs::write(folder.join(name), "x").unwrap();
+            assert!(
+                matches!(open(&tools, Backend::Antigravity), Ok(Account::Session(_))),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_one_login_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = tools(dir.path());
+        let first = lock(&tools, Backend::Claude).unwrap();
+        lock(&tools, Backend::Codex).unwrap();
+        assert!(said(lock(&tools, Backend::Claude).unwrap_err()).contains("otra ventana"));
+        drop(first);
+        lock(&tools, Backend::Claude).unwrap();
     }
 
     #[test]

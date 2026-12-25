@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use stardust_core::{Action, DiffStat, Problem, protocol::Branch};
+use stardust_core::{Action, DiffStat, Problem, Snapshot, WorktreeError, protocol::Branch};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -110,6 +110,13 @@ pub struct Worktree {
 pub struct Committed {
     pub commit: String,
     pub diff: DiffStat,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    pub path: PathBuf,
+    pub branch: String,
+    pub head: String,
 }
 
 pub(crate) struct Output {
@@ -238,7 +245,7 @@ pub(crate) async fn squash(common: &Path, commit: &str, base: &str) -> Result<St
     Ok(squashed)
 }
 
-async fn locate(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
+pub(crate) async fn locate(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
     let root = root.canonicalize().because(Problem::CannotOpenRepository)?;
     let rev_parse = async |args: &[&str]| {
         let mut cmd = command();
@@ -259,6 +266,21 @@ async fn locate(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
 
 pub(crate) async fn common_dir(root: &Path) -> Result<PathBuf> {
     Ok(locate(root).await?.0)
+}
+
+pub(crate) async fn identity(root: &Path) -> Vec<(&'static str, String)> {
+    let mut found = vec![];
+    for (key, names) in [
+        ("user.name", ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"]),
+        ("user.email", ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"]),
+    ] {
+        let mut cmd = command();
+        cmd.arg("-C").arg(root).args(["config", key]);
+        if let Ok(value) = output(&mut cmd).await.and_then(|out| out.ok(run("config"))) {
+            found.extend(names.map(|name| (name, value.clone())));
+        }
+    }
+    found
 }
 
 pub(crate) async fn safe_config(file: &Path) -> Result<String> {
@@ -340,10 +362,60 @@ impl Repo {
         Ok(repo)
     }
 
-    pub async fn branches(root: &Path) -> Result<Vec<Branch>> {
+    async fn at(root: &Path) -> Result<Self> {
         let (common, git_dir, root) = locate(root).await?;
         let (base_branch, empty_tree) = (String::new(), String::new());
-        let repo = Self { root, common, git_dir, base_branch, empty_tree };
+        Ok(Self { root, common, git_dir, base_branch, empty_tree })
+    }
+
+    async fn current(&self) -> Option<String> {
+        let mut cmd = self.command_in(&self.git_dir, None);
+        cmd.args(["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        output(&mut cmd).await.ok()?.ok(run("symbolic-ref")).ok()
+    }
+
+    pub async fn checkout(root: &Path, wanted: Option<&str>, free: bool) -> Result<Checkout> {
+        let mut repo = Self::at(root).await?;
+        let current = repo.current().await;
+        let branch = match wanted {
+            Some(wanted) => wanted.to_owned(),
+            None => current.clone().because(Problem::NoActiveBranch)?,
+        };
+        let head = repo.head_of(&branch).await?;
+        if current.as_ref() != Some(&branch) {
+            if let Some((_, path)) = repo.checkout_of(&branch).await? {
+                repo = Self::at(&path).await?;
+            } else {
+                ensure!(free, Problem::Worktree(WorktreeError::Busy));
+                let mut cmd = command();
+                cmd.arg("-C").arg(&repo.root).args(["switch", "--quiet", "--no-guess", &branch]);
+                output(&mut cmd).await?.ok(Action::UpdateCheckout { branch: branch.clone() })?;
+            }
+        }
+        Ok(Checkout { path: repo.root, branch, head })
+    }
+
+    pub async fn look(root: &Path) -> Result<Snapshot> {
+        let mut repo = Self::at(root).await?;
+        repo.empty_tree = repo.git(&["hash-object", "-t", "tree", "/dev/null"]).await?;
+        let head = repo.git_at(&repo.git_dir, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
+        let branch = repo.current().await.unwrap_or_else(|| head.chars().take(8).collect());
+        let tree = repo.import_tree(&repo.root, &repo.git_dir, &head).await?;
+        if tree == repo.git(&["rev-parse", "--verify", &format!("{head}^{{tree}}")]).await? {
+            return Ok(Snapshot {
+                branch,
+                base: head.clone(),
+                tip: head,
+                diff: Default::default(),
+            });
+        }
+        let tip = repo.commit_tree(&tree, &[&head], "Cambios sin confirmar").await?;
+        let diff = repo.diff_stat(&head, &tip).await?;
+        Ok(Snapshot { branch, base: head, tip, diff })
+    }
+
+    pub async fn branches(root: &Path) -> Result<Vec<Branch>> {
+        let repo = Self::at(root).await?;
         let list = repo.git(&["worktree", "list", "--porcelain", "-z"]).await?;
         let mut places = HashMap::new();
         for (i, entry) in list.split("\0\0").enumerate() {
@@ -385,7 +457,10 @@ impl Repo {
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("git-{}-{count}", std::process::id());
         let mut sandbox = Sandbox::new(&tools, &name, QUOTA)?;
-        sandbox.worktree(&self.root, path, writable).await?;
+        match path == self.root {
+            true => sandbox.checkout(path, None).await?,
+            false => sandbox.worktree(&self.root, path, writable).await?,
+        }
         sandbox.file(input, Path::new("/run/stardust/entrada"))?;
         let objects = self.common.join("objects");
         sandbox.args([OsStr::new("--ro-bind"), objects.as_os_str(), OsStr::new("/base-objects")]);

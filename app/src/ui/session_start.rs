@@ -8,13 +8,13 @@ use gpui::{
     SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 use stardust_core::{
-    Access, Backend, Engine, Failure, Place, Project, ProjectId, Worktree, WorktreeId,
-    protocol::ModelInfo,
+    Backend, Engine, Failure, Place, Project, ProjectId, Worktree, WorktreeId, protocol::ModelInfo,
 };
 use stardust_texts::t;
 
 use super::{
     Confirm, Dismiss, OpenSignIn, accounts, act,
+    effort::trail,
     folder_picker::{FolderPicker, Picked},
     input::TextInput,
     session::{Send, TEXT_W, composer},
@@ -22,9 +22,9 @@ use super::{
     widgets::*,
 };
 use crate::{
-    model::{Changes, Create, Model, Offer},
+    model::{Changes, Create, Model, Offer, View},
     settings::Settings,
-    text::{Live, explain, live},
+    text::{Live, effort_label, explain, live},
     theme::*,
 };
 
@@ -44,10 +44,12 @@ pub struct SessionStart {
     worktree: Option<WorktreeId>,
     repo: String,
     base: Option<String>,
+    new_worktree: bool,
     path: Entity<TextInput>,
     picker: Entity<FolderPicker>,
     backend: Backend,
     model_name: String,
+    effort: Option<String>,
     typed: Entity<TextInput>,
     typing: bool,
     menu_focus: FocusHandle,
@@ -60,10 +62,21 @@ pub struct SessionStart {
 
 impl SessionStart {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::STATUS | Changes::PROJECTS, cx);
+        watch(&model, Changes::STATUS | Changes::PROJECTS | Changes::SESSIONS, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
             if changes.intersects(Changes::STATUS) {
                 this.read_branches(cx);
+            }
+            let entered =
+                changes.intersects(Changes::VIEW) && model.read(cx).view == View::NewSession;
+            let connected = changes.intersects(Changes::STATUS) && this.backend == Backend::Claude;
+            let known = matches!(model.read(cx).models.get(&this.backend), Some(Offer::Ready(_)));
+            if (entered || connected) && !known && this.problem(this.backend, cx).is_none() {
+                let backend = this.backend;
+                act(&model, cx, |m| m.read_models(backend));
+            }
+            if changes.intersects(Changes::SESSIONS) {
+                this.split_old_name(cx);
             }
             if changes.intersects(Changes::STATUS) && model.read(cx).backends.is_none() {
                 act(&model, cx, Model::read_backends);
@@ -97,8 +110,8 @@ impl SessionStart {
         .detach();
         let input = cx.new(|cx| TextInput::new(|| t!(start.placeholder), 10, cx).bare());
         let typed = cx.new(|cx| TextInput::new(|| t!(start.model_name), 1, cx).bare());
-        let model_name = engine.model.unwrap_or_default();
-        let backend = engine.backend;
+        let Engine { backend, model: model_name, effort } = engine;
+        let model_name = model_name.unwrap_or_default();
         Self {
             model,
             input,
@@ -106,8 +119,10 @@ impl SessionStart {
             worktree: None,
             repo,
             base: None,
+            new_worktree: false,
             backend,
             model_name,
+            effort,
             typed,
             typing: false,
             menu_focus: cx.focus_handle(),
@@ -132,10 +147,11 @@ impl SessionStart {
         cx: &mut Context<Self>,
     ) {
         (self.project, self.base, self.error) = (Some(project), None, None);
-        self.worktree = None;
+        (self.worktree, self.new_worktree) = (None, false);
         let defaults = self.project(cx).and_then(|p| p.defaults.engine.clone());
         if let Some(engine) = defaults {
-            (self.backend, self.model_name) = (engine.backend, engine.model.unwrap_or_default());
+            (self.backend, self.effort) = (engine.backend, engine.effort);
+            self.model_name = engine.model.unwrap_or_default();
         }
         self.read_branches(cx);
         self.close(window, cx);
@@ -151,7 +167,14 @@ impl SessionStart {
         if let Some(found) = worktree.and_then(|id| model.worktree(id)) {
             self.project = model.project_of(&found.repo);
             self.repo = found.repo.display().to_string();
-            (self.worktree, self.base, self.error) = (worktree, None, None);
+            (self.base, self.error, self.new_worktree) = (None, None, false);
+            self.worktree = match found.in_place {
+                true => {
+                    self.base = Some(found.branch.clone());
+                    None
+                }
+                false => worktree,
+            };
         }
         self.read_branches(cx);
         self.close(window, cx);
@@ -216,7 +239,7 @@ impl SessionStart {
 
     fn choose_repo(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         (self.project, self.repo, self.base, self.error) = (None, path, None, None);
-        self.worktree = None;
+        (self.worktree, self.new_worktree) = (None, false);
         self.read_branches(cx);
         self.path.update(cx, |input, cx| input.set_text("", cx));
         self.close(window, cx);
@@ -224,9 +247,109 @@ impl SessionStart {
 
     fn choose_model(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.problem(self.shown, cx).is_none() {
+            let known = self.offered(self.shown, cx).into_iter().find(|m| m.name == name);
+            let kept = self.effort.take().filter(|_| self.backend == self.shown);
+            self.effort = known.as_ref().and_then(|model| fitting(model, kept));
             (self.backend, self.model_name, self.error) = (self.shown, name, None);
+            self.typing = false;
         }
-        self.close(window, cx);
+        match self.levels(cx) {
+            Some(_) => window.focus(&self.menu_focus, cx),
+            None => self.close(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn split_old_name(&mut self, cx: &mut Context<Self>) {
+        if let Some(Offer::Ready(models)) = self.model.read(cx).models.get(&self.backend)
+            && self.effort.is_none()
+            && let Some((name, effort)) = split_effort(models, &self.model_name)
+        {
+            (self.model_name, self.effort) = (name, Some(effort));
+        }
+    }
+
+    fn levels(&self, cx: &Context<Self>) -> Option<(Vec<String>, Option<usize>, Option<String>)> {
+        let all = self.offered(self.backend, cx);
+        let model = all.into_iter().find(|m| m.name == self.model_name)?;
+        let used = self.effort.as_ref().or(model.default_effort.as_ref());
+        let at = used.and_then(|used| model.efforts.iter().position(|effort| effort == used));
+        (!model.efforts.is_empty()).then_some((model.efforts, at, model.default_effort))
+    }
+
+    fn step_effort(&mut self, up: bool, cx: &mut Context<Self>) {
+        if let Some((levels, at, _)) = self.levels(cx) {
+            let next = match (at, up) {
+                (Some(at), true) => (at + 1).min(levels.len() - 1),
+                (Some(at), false) => at.saturating_sub(1),
+                (None, _) => 0,
+            };
+            self.effort = levels.into_iter().nth(next);
+            cx.notify();
+        }
+    }
+
+    fn efforts(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (levels, at, default) = self.levels(cx).filter(|_| self.shown == self.backend)?;
+        let chosen = at.map(|at| levels[at].clone());
+        let usual = chosen.is_some() && chosen == default;
+        let name = chosen.map_or_else(|| t!(effort.title).into(), |effort| effort_label(&effort));
+        let count = levels.len();
+        let stops: Vec<_> = levels
+            .into_iter()
+            .enumerate()
+            .map(|(ix, effort)| {
+                let pick = move |this: &mut Self, cx: &mut Context<Self>| {
+                    if this.effort.as_ref() != Some(&effort) {
+                        this.effort = Some(effort.clone());
+                        cx.notify();
+                    }
+                };
+                let drag = pick.clone();
+                div()
+                    .id(("effort", ix))
+                    .flex_1()
+                    .h_full()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| pick(this, cx)),
+                    )
+                    .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                        if ev.pressed_button == Some(gpui::MouseButton::Left) {
+                            drag(this, cx);
+                        }
+                    }))
+            })
+            .collect();
+        let ends = |text: &'static str| muted().text_size(SMALL).child(text);
+        let panel = div()
+            .mt_1()
+            .px_2p5()
+            .pt_2p5()
+            .pb_1p5()
+            .border_t_1()
+            .border_color(COLOR_BORDER_SUBTLE)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .when(usual, |d| d.child(ends(t!(effort.usual)))),
+            )
+            .child(trail(count, at, stops))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(ends(t!(effort.faster)))
+                    .child(ends(t!(effort.smarter))),
+            );
+        Some(panel)
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -268,7 +391,7 @@ impl SessionStart {
         }
         let repo = project.as_ref().map_or_else(|| PathBuf::from(&self.repo), |p| p.repo.clone());
         let name = Some(self.model_name.as_str()).filter(|n| !n.is_empty());
-        let engine = Engine::new(self.backend, name);
+        let engine = Engine::new(self.backend, name).with_effort(self.effort.as_deref());
         self.error = if let Some(problem) = self.problem(self.backend, cx) {
             Some(problem.into())
         } else if !engine.valid() {
@@ -296,11 +419,12 @@ impl SessionStart {
                 ..Settings::load()
             };
             let base = self.base.clone();
+            let new_worktree = std::mem::take(&mut self.new_worktree);
             act(&self.model, cx, |m| {
                 if let Err(e) = settings.save() {
                     m.fail(live!(start.not_remembered, error = e));
                 }
-                m.start_session(place, base, engine, text)
+                m.start_session(place, base, new_worktree, engine, text)
             });
         }
         cx.notify();
@@ -313,22 +437,22 @@ impl SessionStart {
     }
 
     fn offered(&self, backend: Backend, cx: &Context<Self>) -> Vec<ModelInfo> {
-        let model = |(label, name): &(&str, &str), older| ModelInfo {
-            name: (*name).into(),
-            label: (*label).into(),
-            older,
-            access: Access::Unknown,
-        };
-        let mut all = vec![model(&(t!(start.default_model), ""), false)];
-        if backend == Backend::Claude {
-            all.extend(CLAUDE.iter().map(|m| model(m, false)));
-            all.extend(OLDER_CLAUDE.iter().map(|m| model(m, true)));
-        } else if let Some(Offer::Ready(models)) = self.model.read(cx).models.get(&backend) {
+        let default =
+            |model: ModelInfo| ModelInfo { label: t!(start.default_model).into(), ..model };
+        let mut all = vec![];
+        if let Some(Offer::Ready(models)) = self.model.read(cx).models.get(&backend) {
             all.extend(models.iter().cloned());
+        }
+        match all.iter().position(|m| m.name.is_empty()) {
+            Some(at) => {
+                let model = all.remove(at);
+                all.insert(0, default(model));
+            }
+            None => all.insert(0, default(ModelInfo::new("", "", false))),
         }
         let known = all.iter().any(|m| m.name == self.model_name);
         if backend == self.backend && !known {
-            all.insert(1, model(&(&self.model_name, &self.model_name), false));
+            all.insert(1, ModelInfo::new(&self.model_name, &self.model_name, false));
         }
         all
     }
@@ -339,7 +463,7 @@ impl SessionStart {
 
     pub fn read_models(&self, cx: &mut Context<Self>) {
         let backend = self.shown;
-        if backend != Backend::Claude && self.problem(backend, cx).is_none() {
+        if self.problem(backend, cx).is_none() {
             act(&self.model, cx, |m| m.read_models(backend));
         }
     }
@@ -450,11 +574,12 @@ impl SessionStart {
         let small = || muted().px_2p5().text_size(SMALL);
         let menu = menu(420.).track_focus(&self.menu_focus).p_1p5().flex().flex_col().gap_0p5();
         let Some(found) = &self.model.read(cx).branches else { return menu };
+        let apart = self.new_worktree;
         let chosen = self.base.clone().or(found.current.clone());
         let chosen = chosen.filter(|_| self.worktree(cx).is_none());
         let model = self.model.read(cx);
         let repo = self.project(cx).map_or(Path::new(&self.repo), |p| &p.repo);
-        let free = |w: &&Worktree| w.can_enter().is_ok();
+        let free = |w: &&Worktree| !w.in_place && w.can_enter().is_ok();
         let worktrees = model.worktrees_of(repo).filter(free).map(|worktree| {
             let id = worktree.id;
             let chosen = self.worktree == Some(id);
@@ -499,7 +624,21 @@ impl SessionStart {
                 d.child(small().pt_1p5().pb_1().child(t!(start.in_worktree)))
                     .child(list.flex().flex_col().gap_0p5().children(worktrees))
             })
-            .child(small().pt_1p5().pb_1().child(t!(start.branch_note)))
+            .child(
+                option("new-worktree", apart, true)
+                    .mt_1()
+                    .child(glyph("folder", 15., COLOR_TEXT_MUTED))
+                    .child(div().flex_1().child(t!(start.new_worktree)))
+                    .when(apart, |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        (this.new_worktree, this.worktree) = (!this.new_worktree, None);
+                        cx.notify();
+                    })),
+            )
+            .child(small().pt_1p5().pb_1().child(match apart {
+                true => t!(start.worktree_note),
+                false => t!(start.branch_note),
+            }))
     }
 
     fn agents(&self, cx: &mut Context<Self>) -> Div {
@@ -638,11 +777,23 @@ impl SessionStart {
                     .child(list.flex().flex_col().gap_0p5().children(rows))
                     .children(note)
                     .child(foot)
+                    .children(self.efforts(cx))
             }
         };
         let side = |d: Div| d.p_1p5().flex().flex_col().gap_0p5();
         menu(540.)
             .track_focus(&self.menu_focus)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if this.typing || this.shown != this.backend {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "left" => this.step_effort(false, cx),
+                    "right" => this.step_effort(true, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .flex()
             .child(
                 side(div())
@@ -698,6 +849,10 @@ impl SessionStart {
         let current = self.worktree(cx).map(|w| w.branch.clone()).or(current);
         let branch = self.place(cx).map(|_| self.base.clone().or(current));
         let branch = branch.map(|b| b.unwrap_or_else(|| t!(start.branch).into()));
+        let branch = branch.map(|branch| match self.new_worktree {
+            true => t!(start.branch_apart, branch = branch),
+            false => branch,
+        });
         let known = self.offered(self.backend, cx);
         let model = known.iter().find(|m| m.name == self.model_name);
         let model = model.map_or(self.model_name.as_str(), |m| &m.label);
@@ -705,6 +860,8 @@ impl SessionStart {
             "" => self.backend.label().to_owned(),
             _ => format!("{} · {model}", self.backend.label()),
         };
+        let effort = self.levels(cx).and_then(|(levels, at, _)| Some(effort_label(&levels[at?])));
+        let agent = effort.map_or(agent.clone(), |effort| format!("{agent} · {effort}"));
         div()
             .flex_1()
             .min_w_0()
@@ -718,26 +875,18 @@ impl SessionStart {
     }
 }
 
-const CLAUDE: &[(&str, &str)] = &[
-    ("Fable 5.2", "claude-fable-5-2"),
-    ("Opus 5.6", "claude-opus-5-6"),
-    ("Sonnet 5.6", "claude-sonnet-5-6"),
-    ("Haiku 5.5", "claude-haiku-5-5"),
-];
+fn fitting(model: &ModelInfo, kept: Option<String>) -> Option<String> {
+    kept.filter(|effort| model.efforts.contains(effort)).or_else(|| model.default_effort.clone())
+}
 
-const OLDER_CLAUDE: &[(&str, &str)] = &[
-    ("Fable 5.1", "claude-fable-5-1"),
-    ("Fable 5", "claude-fable-5"),
-    ("Opus 5.5", "claude-opus-5-5"),
-    ("Opus 5", "claude-opus-5"),
-    ("Opus 4.8", "claude-opus-4-8"),
-    ("Opus 4.7", "claude-opus-4-7"),
-    ("Opus 4.6", "claude-opus-4-6"),
-    ("Sonnet 5.5", "claude-sonnet-5-5"),
-    ("Sonnet 5", "claude-sonnet-5"),
-    ("Sonnet 4.6", "claude-sonnet-4-6"),
-    ("Haiku 4.5", "claude-haiku-4-5"),
-];
+fn split_effort(models: &[ModelInfo], name: &str) -> Option<(String, String)> {
+    if models.iter().any(|model| model.name == name) {
+        return None;
+    }
+    let (base, effort) = name.rsplit_once('-')?;
+    let model = models.iter().find(|model| model.name == base)?;
+    model.efforts.iter().any(|e| e == effort).then(|| (base.into(), effort.into()))
+}
 
 fn menu(width: f32) -> Div {
     floating()
@@ -838,5 +987,35 @@ impl Render for SessionStart {
                             .child(card)
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn neon() -> ModelInfo {
+        ModelInfo {
+            efforts: ["low", "high"].map(Into::into).into(),
+            default_effort: Some("high".into()),
+            ..ModelInfo::new("gemini-4-neon", "Gemini 4 Neon", false)
+        }
+    }
+
+    #[test]
+    fn an_effort_is_kept_only_if_the_model_has_it() {
+        let fitting = |kept: Option<&str>| fitting(&neon(), kept.map(Into::into));
+        assert_eq!(fitting(Some("low")).as_deref(), Some("low"));
+        assert_eq!(fitting(Some("max")).as_deref(), Some("high"));
+        assert_eq!(fitting(None).as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn names_saved_with_their_effort_are_split() {
+        let split = |name| split_effort(&[neon()], name);
+        assert_eq!(split("gemini-4-neon-low"), Some(("gemini-4-neon".into(), "low".into())));
+        assert_eq!(split("gemini-4-neon"), None);
+        assert_eq!(split("gemini-4-neon-max"), None);
+        assert_eq!(split("otro-low"), None);
     }
 }

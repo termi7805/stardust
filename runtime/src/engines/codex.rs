@@ -1,11 +1,21 @@
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::Backend;
+use stardust_core::{Backend, Engine};
 
 use super::{Launch, Parser, Progress, enter, sum};
 use crate::sandbox::Tools;
 
-pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch> {
+pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
+    let launch = Launch {
+        args: args(engine),
+        input: super::with_place(place, prompt),
+        env: vec![("CODEX_SQLITE_HOME", "/tmp".into())],
+        ..Launch::default()
+    };
+    enter(tools, Backend::Codex, launch)
+}
+
+fn args(engine: &Engine) -> Vec<String> {
     let mut args: Vec<String> = [
         "exec",
         "--json",
@@ -18,15 +28,11 @@ pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch
     ]
     .map(Into::into)
     .into();
-    args.extend(model.map(|m| format!("--model={m}")));
+    args.extend(engine.model.as_ref().map(|model| format!("--model={model}")));
+    let effort = engine.effort.as_ref();
+    args.extend(effort.map(|effort| format!("--config=model_reasoning_effort=\"{effort}\"")));
     args.push("-".into());
-    let launch = Launch {
-        args,
-        input: super::with_place(prompt),
-        env: vec![("CODEX_SQLITE_HOME", "/tmp".into())],
-        ..Launch::default()
-    };
-    enter(tools, Backend::Codex, launch)
+    args
 }
 
 #[derive(Default)]
@@ -94,6 +100,18 @@ mod tests {
 
     use super::*;
     use crate::engines::tests::{replay, steps};
+
+    #[test]
+    fn effort_goes_before_the_prompt_only_when_chosen() {
+        let engine = Engine::new(Backend::Codex, Some("gpt-6-sol"));
+        let plain = args(&engine);
+        assert!(plain.ends_with(&["--model=gpt-6-sol".into(), "-".into()]), "{plain:?}");
+        assert!(!plain.iter().any(|arg| arg.contains("effort")), "{plain:?}");
+        let mut chosen = args(&engine.with_effort(Some("xhigh")));
+        let effort = chosen.remove(chosen.len() - 2);
+        assert_eq!(effort, r#"--config=model_reasoning_effort="xhigh""#);
+        assert_eq!(chosen, plain);
+    }
 
     #[test]
     fn events_become_progress() {

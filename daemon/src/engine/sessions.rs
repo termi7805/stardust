@@ -3,7 +3,7 @@ use stardust_core::{
     WorktreeEntry, WorktreeId, split_text,
 };
 use stardust_runtime::{
-    git::Worktree as Checkout,
+    git::{Checkout as Folder, OWN, Worktree as Checkout},
     session::{Input, SessionEvent, SessionRequest},
 };
 
@@ -16,26 +16,16 @@ const MAX_TRANSCRIPT_BYTES: usize = 48 * 1024;
 const FLUSH: Duration = Duration::from_millis(50);
 const MAX_BATCH_TEXT: usize = 128 * 1024;
 
+pub enum Opening {
+    Apart((PathBuf, String, String)),
+    InPlace(PathBuf, Folder),
+}
+
 pub enum SessionMsg {
-    Opened {
-        respond: Responder,
-        engine: Tool,
-        text: String,
-        result: Result<(PathBuf, String, String)>,
-    },
-    Events {
-        session: SessionId,
-        run: u32,
-        events: Vec<SessionEvent>,
-    },
-    Ended {
-        session: SessionId,
-        run: u32,
-        result: Result<()>,
-    },
-    Deleted {
-        session: SessionId,
-    },
+    Opened { respond: Responder, engine: Tool, text: String, result: Result<Opening> },
+    Events { session: SessionId, run: u32, events: Vec<SessionEvent> },
+    Ended { session: SessionId, run: u32, result: Result<()> },
+    Deleted { session: SessionId },
 }
 
 struct Live {
@@ -187,7 +177,7 @@ impl<B: Backend> Engine<B> {
     pub(super) fn open_session(
         &mut self,
         respond: Responder,
-        (place, base): (Place, Option<String>),
+        (place, base, new_worktree): (Place, Option<String>, bool),
         engine: Tool,
         text: String,
     ) {
@@ -208,9 +198,20 @@ impl<B: Backend> Engine<B> {
             }
             Err(e) => return respond.send(Err(failure(e))),
         };
+        let free = self.checkout_free(&repo);
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
-            let work = async move { open_repo(&*backend, &repo, base).await };
+            let work = async move {
+                if new_worktree {
+                    return Ok(Opening::Apart(open_repo(&*backend, &repo, base).await?));
+                }
+                if let Some(branch) = base.clone().filter(|base| base.starts_with(OWN)) {
+                    bail!(Problem::WorkBranch { branch });
+                }
+                let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
+                let folder = backend.checkout(&repo, base.as_deref(), free).await?;
+                Ok(Opening::InPlace(repo, folder))
+            };
             let result = guard(limited(READ_LIMIT, Action::OpenRepository, work)).await;
             let msg = SessionMsg::Opened { respond, engine, text, result };
             let _ = tx.send(Msg::Session(msg)).await;
@@ -221,9 +222,7 @@ impl<B: Backend> Engine<B> {
         check_message(text)?;
         self.room_for_agent()?;
         self.room_for_session()?;
-        if !engine.valid() {
-            bail!(Problem::Spec(SpecError::BadModel(engine.model.clone().unwrap_or_default())));
-        }
+        engine.check().map_err(Problem::Spec)?;
         if !stardust_runtime::session::supports(engine.backend) {
             bail!(Problem::NoSessions { tool: engine.backend });
         }
@@ -260,7 +259,10 @@ impl<B: Backend> Engine<B> {
             SessionMsg::Opened { respond, engine, text, result } => {
                 let opened = result.and_then(|from| {
                     self.can_open(&engine, &text)?;
-                    let worktree = self.add_worktree(from);
+                    let worktree = match from {
+                        Opening::Apart(from) => self.add_worktree(from),
+                        Opening::InPlace(repo, folder) => self.use_checkout(repo, folder),
+                    };
                     Ok(self.add_session(worktree, engine, text))
                 });
                 let reply = opened.map(|session| Reply::SessionOpened { session });
@@ -353,6 +355,7 @@ impl<B: Backend> Engine<B> {
         let state = self.session_state(id);
         let worktree = self.sessions.chats[&id].record.session.worktree;
         let worktree = self.worktrees.get(worktree).expect("acaba de entrar en él").clone();
+        let trees = self.trees_of(&worktree);
         let chat = self.sessions.chats.get_mut(&id).expect("quien llama la ha encontrado");
         let history = chat.record.conversation.transcript(MAX_TRANSCRIPT_BYTES);
         let (input, inputs) = mpsc::channel(8);
@@ -365,6 +368,7 @@ impl<B: Backend> Engine<B> {
             engine: chat.record.session.engine.clone(),
             repo: worktree.repo.clone(),
             worktree: worktree.path.clone(),
+            trees,
             state,
             resume: chat.record.resume.clone(),
             history,

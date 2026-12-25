@@ -1,11 +1,12 @@
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::Backend;
+use stardust_core::{Backend, Engine};
 
 use super::{Launch, Parser, Progress, enter, sum};
 use crate::{sandbox::Tools, text};
 
-pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch> {
+pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
+    let model = engine.model.as_deref();
     let mut args: Vec<String> = [
         "--print",
         "--output-format=stream-json",
@@ -17,8 +18,9 @@ pub fn launch(tools: &Tools, model: Option<&str>, prompt: &str) -> Result<Launch
     ]
     .map(Into::into)
     .into();
-    args.push(format!("--append-system-prompt={}", super::PLACE));
+    args.push(format!("--append-system-prompt={}", place));
     args.extend(model.map(|m| format!("--model={m}")));
+    args.extend(engine.effort.as_ref().map(|effort| format!("--effort={effort}")));
     let launch = Launch {
         args,
         input: prompt.into(),
@@ -127,8 +129,25 @@ mod tests {
     use crate::{engines::Stream, run::RunEvent};
 
     #[test]
+    fn only_a_chosen_effort_is_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = Tools::detect().unwrap();
+        tools.accounts = dir.path().join("cuentas");
+        crate::accounts::save_key(&tools, Backend::Claude, "sk-de-prueba").unwrap();
+        let args = |engine: Engine| launch(&tools, &engine, "", "").unwrap().args;
+        let engine = Engine::new(Backend::Claude, Some("claude-opus-5-6"));
+        let plain = args(engine.clone());
+        assert!(!plain.iter().any(|arg| arg.contains("effort")), "{plain:?}");
+        let chosen = args(engine.with_effort(Some("xhigh")));
+        assert_eq!(chosen, [plain, vec!["--effort=xhigh".into()]].concat());
+        let default_model = args(Engine::new(Backend::Claude, None).with_effort(Some("low")));
+        assert!(default_model.contains(&"--effort=low".into()));
+        assert!(!default_model.iter().any(|arg| arg.starts_with("--model")));
+    }
+
+    #[test]
     fn stream_becomes_events_and_readable_log() {
-        let mut stream = Stream::new(Backend::Claude);
+        let mut stream = Stream::new(Backend::Claude, None);
         let (mut log, mut events) = (String::new(), vec![]);
         let usage = json!({"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 999});
         for line in [
@@ -174,7 +193,7 @@ mod tests {
     #[test]
     fn failures_are_explained() {
         let run = |line: Value, code| {
-            let mut stream = Stream::new(Backend::Claude);
+            let mut stream = Stream::new(Backend::Claude, None);
             stream.line(line.to_string().as_bytes());
             crate::problem::said(stream.outcome(code, "cola").unwrap_err())
         };

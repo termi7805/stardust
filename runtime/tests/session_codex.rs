@@ -88,9 +88,10 @@ impl Fixture {
         let id = base.file_name().unwrap().to_str().unwrap().to_lowercase();
         let request = SessionRequest {
             name: format!("test-codex-{}", id.trim_start_matches('.')),
-            engine: Engine { backend: Backend::Codex, model: Some("un-modelo".into()) },
+            engine: Engine::new(Backend::Codex, Some("un-modelo")),
             repo,
             worktree,
+            trees: None,
             state: base.join("estado"),
             resume: None,
             history: String::new(),
@@ -194,8 +195,22 @@ async fn each_message_continues_the_conversation() {
     let args: Vec<_> = args.lines().collect();
     assert!(args[0].ends_with("--model=un-modelo -") && !args[0].contains("resume"), "{args:?}");
     assert!(args[1..].iter().all(|a| a.ends_with(&format!("resume {ID} -"))), "{args:?}");
+    assert!(!args.iter().any(|a| a.contains("effort")), "{args:?}");
     assert_eq!(f.read("entrada").matches("worktree aislado").count(), 1);
     f.check_kept();
+}
+
+#[tokio::test]
+async fn effort_reaches_new_and_resumed_turns() {
+    let mut f = Fixture::new("7304.41").await;
+    f.request.engine = f.request.engine.clone().with_effort(Some("xhigh"));
+    f.talk(None, "", &["uno", "dos"]).await;
+    let args = f.read("args");
+    let args: Vec<_> = args.lines().collect();
+    let effort = r#"--model=un-modelo --config=model_reasoning_effort="xhigh""#;
+    assert_eq!(args.len(), 2);
+    assert!(args[0].ends_with(&format!("{effort} -")), "{args:?}");
+    assert!(args[1].ends_with(&format!("{effort} resume {ID} -")), "{args:?}");
 }
 
 #[tokio::test]

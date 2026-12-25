@@ -19,6 +19,7 @@ use crate::{
 
 const WIDTH: f32 = 480.;
 const SLOW: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(15 * 60);
 
 pub enum Outcome {
     Ready,
@@ -108,7 +109,7 @@ impl SignIn {
                         let Ok(backend) = this.read_with(cx, |this, _| this.backend) else {
                             return;
                         };
-                        let limit = (10, Duration::from_millis(600));
+                        let limit = (25, Duration::from_millis(600));
                         let saved = accounts::settled(&model, backend, true, limit, cx).await;
                         let _ = this.update(cx, |this, cx| this.finish(saved, cx));
                     }
@@ -120,6 +121,14 @@ impl SignIn {
             let _ = this.update(cx, |this, cx| {
                 this.slow = true;
                 cx.notify();
+            });
+            cx.background_executor().timer(LIMIT - SLOW).await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(this.stage, Stage::Working) {
+                    this.stop(cx);
+                    this.stage = Stage::Failed(live!(sign_in.timed_out));
+                    cx.notify();
+                }
             });
         });
     }
@@ -144,9 +153,9 @@ impl SignIn {
             self.stage = Stage::Saving;
             return Some(self.model.clone());
         }
-        self.stage = Stage::Failed(match self.seen.said.clone() {
-            _ if self.sent => live!(sign_in.code_failed),
+        self.stage = Stage::Failed(match self.seen.trouble.clone().or(self.seen.said.clone()) {
             Some(said) => live!(sign_in.failed_because, reason = said),
+            None if self.sent => live!(sign_in.code_failed),
             None => live!(sign_in.failed),
         });
         None
@@ -174,10 +183,10 @@ impl SignIn {
         let Some(process) = self.process.as_mut().filter(|_| !self.sent) else { return };
         if process.answer(self.code.read(cx).text()) {
             self.sent = true;
-            self.seen.refused = false;
+            (self.seen.refused, self.seen.trouble) = (false, None);
             self.code.update(cx, |code, cx| code.set_text("", cx));
         } else {
-            self.seen.refused = true;
+            (self.seen.refused, self.seen.trouble) = (true, None);
         }
         cx.notify();
     }
@@ -270,12 +279,12 @@ impl SignIn {
                     ),
             )
             .when(self.seen.refused, |d| {
-                d.child(
-                    div()
-                        .text_size(SMALL)
-                        .text_color(COLOR_SEMANTIC_FAULT)
-                        .child(t!(sign_in.refused)),
-                )
+                d.child(div().text_size(SMALL).text_color(COLOR_SEMANTIC_FAULT).child(
+                    match &self.seen.trouble {
+                        Some(reason) => reason.clone(),
+                        None => t!(sign_in.refused).to_owned(),
+                    },
+                ))
             })
     }
 

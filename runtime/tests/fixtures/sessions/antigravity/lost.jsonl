@@ -1,1 +1,0 @@
-{"event":"result","result":{"conversation_id":"fb95f4b8-9353-4cc6-af98-23b77403a62f","status":"ERROR","response":"","error":"conversation \"fb95f4b8-9353-4cc6-af98-23b77403a62f\" not found","duration_seconds":0.002203317,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}}

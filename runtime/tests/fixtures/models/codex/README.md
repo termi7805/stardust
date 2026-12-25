@@ -1,0 +1,1 @@
+`debug-models.json`: extracto de `codex-rs/models-manager/models.json` de [openai/codex](https://github.com/openai/codex) (`rust-v0.180.0`, Apache-2.0), el catálogo que imprime `codex debug models --bundled`. Se conservan cuatro modelos y solo los campos descriptivos; no es una captura de una cuenta.

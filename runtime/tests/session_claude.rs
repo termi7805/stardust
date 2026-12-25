@@ -103,6 +103,7 @@ impl Fixture {
             engine: Engine::default(),
             repo,
             worktree,
+            trees: None,
             state: base.join("guardado"),
             resume: None,
             history: String::new(),

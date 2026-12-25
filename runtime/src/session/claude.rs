@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use stardust_core::{Engine, Failure};
 
-use super::{MAX_ERROR, Provider, SessionEvent};
+use super::{MAX_ERROR, Place, Provider, SessionEvent};
 use crate::{
     engines::{self, Launch},
     sandbox::Tools,
@@ -39,8 +39,14 @@ impl Provider for Claude {
         true
     }
 
-    fn launch(&self, tools: &Tools, engine: &Engine, resume: Option<&str>) -> Result<Launch> {
-        let mut launch = engines::launch(tools, engine, "")?;
+    fn launch(
+        &self,
+        tools: &Tools,
+        engine: &Engine,
+        place: &Place,
+        resume: Option<&str>,
+    ) -> Result<Launch> {
+        let mut launch = engines::launch(tools, engine, &place.told, "")?;
         let args = &mut launch.args;
         args.retain(|arg| arg != "--no-session-persistence");
         args.extend(
@@ -154,7 +160,31 @@ fn parse(event: &Value) -> Vec<SessionEvent> {
 
 #[cfg(test)]
 mod tests {
+    use stardust_core::Backend;
+
     use super::*;
+
+    #[test]
+    fn effort_is_passed_when_starting_and_when_resuming() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = Tools::detect().unwrap();
+        tools.accounts = dir.path().join("cuentas");
+        crate::accounts::save_key(&tools, Backend::Claude, "sk-de-prueba").unwrap();
+        let plain = Engine::new(Backend::Claude, None);
+        let chosen = plain.clone().with_effort(Some("max"));
+        for resume in [None, Some("90e21e43-2429-484e-9402-7b9008603bf7")] {
+            let efforts = |engine| {
+                let launch =
+                    Claude::default().launch(&tools, engine, &Place::default(), resume).unwrap();
+                let resumed = launch.args.iter().any(|arg| arg.starts_with("--resume="));
+                assert_eq!(resumed, resume.is_some());
+                let efforts = launch.args.into_iter().filter(|arg| arg.contains("effort"));
+                efforts.collect::<Vec<_>>()
+            };
+            assert!(efforts(&plain).is_empty());
+            assert_eq!(efforts(&chosen), ["--effort=max"]);
+        }
+    }
 
     #[test]
     fn translates_a_turn() {

@@ -27,17 +27,48 @@
 
 Al clonar, `git` usa la autenticación que ya tenga el usuario: su clave SSH, su gestor de credenciales o la sesión de `gh`. Stardust no pide, lee, guarda ni registra tokens, y rechaza las direcciones que lleven uno. Nada puede quedarse esperando una respuesta: sin terminal ni ventanas, y SSH con `BatchMode`.
 
+## Dónde trabaja una sesión
+
+Una sesión trabaja **en la carpeta y la rama de la persona**, salvo que elija un worktree nuevo en el selector de ramas. Los jobs siempre usan worktrees propios. Los riesgos 1, 2, 5, 6 y 7 se cumplen enteros en los worktrees; en la carpeta de la persona cambia esto:
+
+- El agente escribe directamente en ella. Puede modificar o borrar cambios sin confirmar, y no hay copia ni gate antes. Stardust no hace commits, no fusiona, no retira ni borra nada allí: al acabar el turno solo enseña las diferencias con `HEAD`.
+- Ve también lo que git ignora, como un `.env`, y sale a Internet. El resto de `$HOME` sigue oculto.
+- `.git` es escribible, para que pueda hacer commits y crear worktrees. Puede, por tanto, reescribir o borrar ramas e historia locales. No tiene credenciales de los remotos.
+- Quedan en solo lectura `config`, `config.worktree`, `hooks`, `modules` y los worktrees ajenos que ya existían. También `commondir`, que Stardust crea con `.` si no existe: sin él, un agente podría escribirlo y hacer que un simple `git status` de la persona usara otra configuración y ejecutara código. Si alguno es un enlace simbólico, la sesión no arranca.
+- El agente solo puede crear worktrees en `worktrees/agentes/<carpeta>`, dentro de los datos de Stardust. Stardust no los borra.
+- Lo que la persona ejecute después en esa carpeta puede haberlo escrito el agente: scripts, `Makefile`, hooks guardados en el repositorio (`core.hooksPath`), configuración incluida desde él, repositorios anidados, un rebase a medias o un worktree creado mientras el agente trabajaba. Para trabajo que no sea de confianza, un worktree nuevo.
+- Elegir otra rama cambia la carpeta con `git switch`, sin hooks y sin forzar: si pisara cambios, git se niega. No se cambia mientras haya otro agente trabajando en ella.
+
 Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
+
+## Cómo se usa cada herramienta
+
+Stardust ejecuta siempre el programa oficial sin modificar, por la interfaz que el proveedor documenta para otros programas. Nunca llama a la API de un proveedor con la sesión de la persona.
+
+| Herramienta | Interfaz | Condiciones consultadas el 2026-12-24 |
+| --- | --- | --- |
+| Claude Code | Headless: `claude --print` con `stream-json` | [Anthropic](https://code.claude.com/docs/en/legal-and-compliance) no permite que otro programa ofrezca el inicio de sesión de Claude.ai ni que recoja, guarde o intermedie credenciales. No impide que la persona inicie sesión con su suscripción en el programa sin modificar. Para productos de terceros pide clave de API |
+| Codex | Headless: `codex exec --json` | [OpenAI](https://learn.chatgpt.com/docs/non-interactive-mode) documenta que reutiliza la sesión guardada y recomienda clave de API para automatizar. No habla de aplicaciones de escritorio de terceros |
+| OpenCode | Headless: `opencode run --format=json` | Solo con claves de API |
+| Antigravity | [ACP](https://agentclientprotocol.com): `agy acp` | [Google](https://antigravity.google/terms) permite usar el programa sin modificar desde otra interfaz por ACP. Prohíbe usar sus tokens fuera de él y emplearlo como simple proxy del modelo |
+
+`agy` también inicia la sesión con su método de ACP para terminales (`agy acp --login`), y Stardust la confirma con `agy login --status`. Fuera del sandbox no se ejecuta `agy acp` sobre esa cuenta: convierte `plugins` y `skills` en enlaces, y Stardust los rechaza.
+
+En ACP, `agy` cuenta los fallos de la API como un mensaje que empieza por `⚠` y da el turno por bueno. Stardust trata como error un turno que acaba así.
+
+### Uso disponible
+
+El uso de cada cuenta se pregunta al programa oficial, en el sandbox y sin leer sus tokens. Claude Code y Codex se consultan al abrir una sesión y al acabar un turno, como mucho cada cinco minutos. Antigravity, por ACP, solo al abrir el panel de uso o al pulsar actualizar: nunca de forma periódica.
 
 ## Riesgos aceptados en el prototipo
 
 - Los agentes salen a Internet por IPv4, porque las herramientas la necesitan y las órdenes descargan dependencias. Pueden enviar fuera el contenido de su worktree y la sesión de la herramienta que los ejecuta.
 - Cada sesión guarda su conversación en `sesiones/<N>`, dentro de los datos de Stardust, para poder reanudarla. El agente puede leer y escribir esa carpeta, pero no las de otras sesiones. Se borra al borrar la conversación.
-- **Cuentas.** Varios proveedores prohíben que otro programa lea, copie o guarde sus tokens de sesión, así que Stardust no lo hace. `stardust login` ejecuta el programa oficial sin modificar, que inicia la sesión y la guarda y renueva él mismo en `cuentas/<herramienta>`, dentro de los datos de Stardust. Esa carpeta se monta en el sandbox. La ventana de inicio de sesión de la app ejecuta esa misma orden en un pseudoterminal: muestra la dirección y el código que da el programa, abre en el navegador solo páginas https del proveedor y, si la persona pega un código, lo pasa a la entrada del programa sin guardarlo ni registrarlo. A cambio:
+- **Cuentas.** Varios proveedores prohíben que otro programa lea, copie o guarde sus tokens de sesión, así que Stardust no lo hace. `stardust login` ejecuta el programa oficial sin modificar, que inicia la sesión y la guarda y renueva él mismo en `cuentas/<herramienta>`, dentro de los datos de Stardust. Esa carpeta se monta en el sandbox. La ventana de inicio de sesión de la app ejecuta esa misma orden en un pseudoterminal: muestra la dirección y el código que da el programa, abre en el navegador solo páginas https del proveedor y, si la persona pega un código, lo pasa a la entrada del programa sin guardarlo ni registrarlo. Al terminar, y al mostrar los agentes disponibles, Stardust pregunta al propio programa oficial si la sesión sigue abierta; no mira el contenido de sus archivos. A cambio:
   - El agente tiene a su alcance la sesión completa, también lo que sirve para renovarla. Si la filtrara, valdría hasta cerrarla con `stardust logout`. No afecta a la sesión que la persona usa fuera de Stardust.
   - Los agentes de una misma herramienta comparten esa carpeta para turnarse al renovar la sesión. Se tapa lo conocido que podría influir en otro agente: ajustes, instrucciones, hooks, plugins, órdenes y conversaciones. Otros ficheros de estado de la herramienta sí se comparten, y una versión nueva puede añadir más.
 - Con clave de API no se monta ninguna cuenta (salvo en Codex, que la guarda en la suya), pero el agente recibe la clave completa, que no caduca sola. El log de los jobs lo avisa. Conviene una clave propia para Stardust con límite de gasto.
-- OpenCode solo se usa con claves de API: las sesiones de otros servicios que tenga guardadas no se tocan.
+- OpenCode solo se usa con claves de API: de las sesiones de otros servicios que tenga guardadas solo se mira el tipo; sus tokens se descartan al leer y no se usan ni se copian.
 - La historia intermedia de un job queda en las ramas locales de sus nodos hasta que se eliminan.
 - Leen todo el historial de git: un secreto confirmado alguna vez, o guardado en un stash, es recuperable.
 - Varias sesiones pueden usar un mismo worktree a la vez si la persona lo pide. Sus agentes ven y pueden pisar los cambios de los demás: el aislamiento es entre worktrees, no entre los agentes de uno.

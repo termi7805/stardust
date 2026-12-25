@@ -110,15 +110,40 @@ pub struct Engine {
     pub backend: Backend,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+pub fn valid_effort(effort: &str) -> bool {
+    (1..=20).contains(&effort.len())
+        && effort.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 impl Engine {
     pub fn new(backend: Backend, model: Option<&str>) -> Self {
-        Self { backend, model: model.map(Into::into) }
+        Self { backend, model: model.map(Into::into), effort: None }
+    }
+
+    pub fn with_effort(self, effort: Option<&str>) -> Self {
+        Self { effort: effort.map(Into::into), ..self }
     }
 
     pub fn valid(&self) -> bool {
-        self.model.as_deref().is_none_or(valid_model)
+        self.check().is_ok()
+    }
+
+    pub fn check(&self) -> Result<(), SpecError> {
+        if let Some(model) = self.model.as_deref().filter(|model| !valid_model(model)) {
+            return Err(SpecError::BadModel(model.into()));
+        }
+        if let Some(effort) = self.effort.as_deref().filter(|effort| !valid_effort(effort)) {
+            return Err(SpecError::BadEffort(effort.into()));
+        }
+        let by_model = matches!(self.backend, Backend::Opencode | Backend::Antigravity);
+        if by_model && self.effort.is_some() && self.model.is_none() {
+            return Err(SpecError::EffortNeedsModel(self.backend));
+        }
+        Ok(())
     }
 }
 
@@ -165,6 +190,8 @@ pub enum SpecError {
     EmptyWork(NodeId),
     TooManyFixes(NodeId, u8),
     BadModel(String),
+    BadEffort(String),
+    EffortNeedsModel(Backend),
 }
 
 impl fmt::Display for SpecError {
@@ -231,10 +258,8 @@ impl Workflow {
                 NodeKind::Command { fix, .. } => fix.as_ref().map(|f| &f.engine),
                 NodeKind::Gate => None,
             };
-            if let Some(model) = engine.and_then(|e| e.model.as_ref())
-                && !valid_model(model)
-            {
-                return Err(SpecError::BadModel(model.clone()));
+            if let Some(engine) = engine {
+                engine.check()?;
             }
             let work = match &node.kind {
                 NodeKind::Agent { prompt, .. } => prompt,
@@ -333,5 +358,17 @@ mod tests {
             *engine = Engine::new(Backend::Opencode, Some(model));
             assert_eq!(spec.validate().is_ok(), ok, "{model}");
         }
+    }
+
+    #[test]
+    fn some_tools_only_take_an_effort_with_a_model() {
+        let engine = |backend, model| Engine::new(backend, model).with_effort(Some("high"));
+        assert!(engine(Backend::Claude, None).valid() && engine(Backend::Codex, None).valid());
+        for backend in [Backend::Opencode, Backend::Antigravity] {
+            assert_eq!(engine(backend, None).check(), Err(SpecError::EffortNeedsModel(backend)));
+            assert!(engine(backend, Some("a/modelo")).valid());
+        }
+        let bad = Engine::new(Backend::Claude, None).with_effort(Some("--alto"));
+        assert_eq!(bad.check(), Err(SpecError::BadEffort("--alto".into())));
     }
 }

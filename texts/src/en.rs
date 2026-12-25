@@ -29,7 +29,8 @@ Usage: stardust <command>
 
   list                               what needs you, and every job
   run --repo R --base B --name N (--task T | --issue N) [--check CMD]
-      [--setup CMD] [--engine claude|codex|opencode|agy] [--model M] [--pr]
+      [--setup CMD] [--engine claude|codex|opencode|agy] [--model M]
+      [--effort LEVEL] [--pr]
                                      starts a job: context → implement → gate →
                                      review → fixes → final gate → approval
                                      (with --issue, --name is optional; with --pr,
@@ -263,6 +264,8 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     nav {
+        fold = "Hide its sessions";
+        unfold = "Show its sessions";
         new_project = "New project";
         new_session = "New session";
         projects = "Projects";
@@ -335,7 +338,6 @@ The agents work with it: if you do not want them to have access to your account,
         stopped_note = "Nothing from this attempt is kept. When you continue, the phase starts again.";
         fix_note = "To fix it, choose the phase that has to change, give it an instruction and run it again.";
         tokens = "Tokens";
-        cost = "Cost";
         commit = "Commit";
         directives = "Instructions for the next attempt";
         save_directive = "Save instruction";
@@ -409,6 +411,7 @@ The agents work with it: if you do not want them to have access to your account,
         failed_because(reason) = "You are not signed in\n{reason}";
         code_failed = "You are not signed in\nThe code is not valid or has expired. Try again to get a new one.";
         not_saved = "You are not signed in\nThe program finished, but no saved session was found.";
+        timed_out = "You are not signed in\nIt took too long. Trying again starts over.";
         cannot_start(error) = "the official program cannot be opened: {error}";
         confirm_logout(tool) = "{tool} agents will stop working until you sign in again";
         leaving = "Signing out…";
@@ -430,9 +433,36 @@ The agents work with it: if you do not want them to have access to your account,
         connecting_short = "Connecting";
         needs_restart = "Restart needed";
         offline = "Offline";
-        working(n) = "Agents working: {n}";
         idle = "Running, with no agents working";
         busy(n) = match n { 1 => "Running, with {n} agent working", _ => "Running, with {n} agents working" };
+    }
+
+    usage {
+        title = "Usage";
+        refresh = "Refresh usage";
+        reading = "Reading…";
+        nobody = "No agent is ready";
+        key = "API key";
+        signed_out = "Sign in to see the usage";
+        not_told = "It does not say how much is left";
+        outdated = "Update Antigravity to see how much is left";
+        unread = "The limits could not be read";
+        blocked = "A cap set by your workspace has been reached";
+        credits = "What the plan includes is spent: credits are being used now";
+        key_pays = "Each use is charged to your API key";
+        resets(left) = "resets in {left}";
+        used(used) = "Usage: {used}%";
+        spoken(tool, used) = "{tool} usage: {used}%";
+        limit = "Limit";
+        week = "Week";
+        month = "Month";
+        day = "Day";
+        span_days(n) = "{n} days";
+        span_hours(n) = match n { 1 => "{n} hour", _ => "{n} hours" };
+        span_minutes(n) = "{n} minutes";
+        minutes(n) = "{n} min";
+        hours(h, m) = "{h} h {m} min";
+        days(d, h) = "{d} d {h} h";
     }
 
     monitor {
@@ -495,8 +525,9 @@ The agents work with it: if you do not want them to have access to your account,
         setup_hint = "For example, pnpm install";
         check_hint = "For example, pnpm check";
         model_hint = "Model: leave empty for the default";
+        effort_hint = "Effort, for example high: leave empty for the default";
         needs_name = "The project needs a name";
-        bad_defaults = "The model or one of the commands is not valid";
+        bad_defaults = "The model, the effort or one of the commands is not valid";
         last_used = "Last one used";
         agent = "Default agent";
         setup = "Setup";
@@ -533,6 +564,7 @@ The agents work with it: if you do not want them to have access to your account,
         placeholder = "Write a message…";
         more = "More options";
         same_worktree = "New session in this worktree";
+        same_folder = "New session here";
         unarchive = "Restore from the archive";
         archive = "Archive the session";
         retire = "Retire the worktree and keep the branch";
@@ -554,7 +586,7 @@ The agents work with it: if you do not want them to have access to your account,
         stopped = "Stopped";
         shared(n) = match n { 1 => "Shared with another session", _ => "Shared with {n} other sessions" };
         branch_copied = "Branch copied";
-        path_copied = "Worktree path copied";
+        path_copied = "Path copied";
         merged_into(branch) = "Changes merged into {branch}.";
         opened_pull_request(url) = "Pull request opened: {url}";
     }
@@ -575,6 +607,22 @@ The agents work with it: if you do not want them to have access to your account,
         fetch = "Look up";
     }
 
+    effort {
+        faster = "Faster";
+        smarter = "Smarter";
+        usual = "default";
+        title = "Effort";
+        none = "None";
+        minimal = "Minimal";
+        low = "Low";
+        medium = "Medium";
+        high = "High";
+        xhigh = "Extra high";
+        max = "Max";
+        ultra = "Ultra";
+        persistent = "Persistent";
+    }
+
     start {
         other_folder = "Another folder: ~/projects/my-repo";
         placeholder = "What do you want to do?";
@@ -582,9 +630,12 @@ The agents work with it: if you do not want them to have access to your account,
         default_model = "Default";
         copy = "Copy";
         no_project = "Without a project, in a folder";
-        from_branch = "Start from branch";
+        from_branch = "Branch";
         in_worktree = "Or continue in a worktree";
-        branch_note = "The agent works in its own worktree. The branch and yours do not change until you merge.";
+        branch_note = "The agent works in your folder. If you choose another branch, your folder switches to it.";
+        new_worktree = "In a new worktree";
+        worktree_note = "The agent works on a separate copy that starts from the chosen branch.";
+        branch_apart(branch) = "{branch} · new worktree";
         not_ready(tool) = "{tool} is not ready yet";
         check_again = "Check again";
         reading_models = "Looking for its models…";
@@ -620,7 +671,7 @@ The agents work with it: if you do not want them to have access to your account,
         nothing = "Nothing needs you";
         nothing_note = "Whatever you have to decide, review or repair will show up here.";
         first_title = "Start your first session";
-        first_note = "A session is a conversation with an agent about a repository. It works on an isolated copy: your branch does not change until you approve.";
+        first_note = "A session is a conversation with an agent about a repository. It works in your folder and on your branch; if you prefer a separate copy, choose a new worktree.";
         say = "Say what you want";
         say_note = "In your own words, correcting as you go.";
         watch = "The agent works in plain sight";
@@ -850,6 +901,7 @@ The agents work with it: if you do not want them to have access to your account,
         opencode_keys = "OpenCode uses the API keys you give it with `opencode auth login`";
         session_expired(tool) = "your {tool} sign-in is missing or has expired: sign in again from Stardust, in the agents menu";
         cannot_prepare_account = "the account folder cannot be prepared";
+        account_busy(tool) = "another window is already signing in to or out of {tool}: finish or close it first";
         account_altered(path) = "{path} is not what it should be: an agent may have changed it. Check it, delete that account folder and sign in again";
         cannot_read_key = "the saved API key cannot be read";
         cannot_save_key = "the key cannot be saved";
@@ -867,8 +919,8 @@ The agents work with it: if you do not want them to have access to your account,
         usage_limit(tool) = "{tool} has reached its usage limit";
         no_reply_in_time(tool) = "{tool} did not answer in time";
         too_much_output = "it wrote too much";
+        no_usage(tool) = "{tool} did not report its usage";
         no_models(tool) = "{tool} offers no models";
-        no_model_list = "Claude Code does not provide its list of models";
         unreadable_models(tool) = "the {tool} list cannot be understood";
         check_timed_out = "it could not be checked in time";
         not_an_issue(number) = "#{number} is a pull request, not an issue";
@@ -925,6 +977,7 @@ The agents work with it: if you do not want them to have access to your account,
         sandbox_files = "the private files of the sandbox could not be prepared";
         cannot_open_worktree = "the worktree cannot be opened";
         bad_git_file = "the .git file of the worktree is not valid";
+        linked_git_file(path) = "{path} is not a file of the repository itself, so an agent could make git run something outside the sandbox. Use a new worktree";
         holds_home = "neither the repository nor the worktree can contain the home folder";
         holds_runtime_dir = "neither the repository nor the worktree can contain XDG_RUNTIME_DIR";
         sandbox_failed = "the sandbox could not start";
@@ -956,6 +1009,8 @@ The agents work with it: if you do not want them to have access to your account,
         cycle = "the graph has a cycle";
         empty_work(node) = "the phase {node} has neither a prompt nor a command";
         too_many_fixes(node, max) = "{node}: at most {max} fixes";
+        effort_needs_model(tool) = "{tool} needs a model before an effort level can be chosen";
+        bad_effort(effort) = "invalid effort level: “{effort}”";
         bad_model(model) = "invalid model: “{model}”";
     }
 
@@ -980,12 +1035,15 @@ The agents work with it: if you do not want them to have access to your account,
         no_changes = "there are no changes to deliver";
         changed = "the changes are no longer the ones you saw: review them again";
         unsaved = "some changes were never saved: send the agent another message to save them";
+        in_place = "this session works in your folder: there is no worktree to deliver or retire";
+        gone = "the project folder no longer exists";
         of_job(job) = "this worktree belongs to {job}";
     }
 
     action {
         open_repository = "open the repository";
         check_tools = "check the tools";
+        read_usage = "read the usage";
         read_models = "read the models";
         read_issue = "read the issue";
         read_base_branch = "read the base branch";

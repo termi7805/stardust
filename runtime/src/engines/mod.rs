@@ -6,7 +6,7 @@ use stardust_core::{Backend, Engine, Failure, Problem, StepStatus};
 
 use crate::{
     accounts::{self, Account, Mount},
-    problem::Because,
+    acp,
     run::RunEvent,
     sandbox::Tools,
     text,
@@ -20,28 +20,29 @@ mod opencode;
 const MAX_STEPS: usize = 2000;
 const MAX_RESULT_LINES: usize = 40;
 
-const PLACE: &str = "Trabajas en un worktree aislado de Stardust. El directorio .git es de solo \
+pub(crate) const ISOLATED: &str = "Trabajas en un worktree aislado de Stardust. El directorio .git es de solo \
                      lectura: no hagas commits ni cambies de rama; Stardust guarda tus cambios al \
                      terminar.";
 
 #[derive(Default)]
 pub struct Launch {
+    pub script: Option<&'static str>,
     pub args: Vec<String>,
     pub input: String,
     pub account: Option<Mount>,
     pub files: Vec<(&'static str, Vec<u8>)>,
     pub env: Vec<(&'static str, OsString)>,
     pub long_lived_key: bool,
+    pub(crate) acp: Option<acp::Client>,
 }
 
-pub fn launch(tools: &Tools, engine: &Engine, prompt: &str) -> Result<Launch> {
+pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
     installed(tools, engine.backend)?;
-    let model = engine.model.as_deref();
     match engine.backend {
-        Backend::Claude => claude::launch(tools, model, prompt),
-        Backend::Codex => codex::launch(tools, model, prompt),
-        Backend::Opencode => opencode::launch(&tools.opencode_keys, model, prompt),
-        Backend::Antigravity => antigravity::launch(tools, model, prompt),
+        Backend::Claude => claude::launch(tools, engine, place, prompt),
+        Backend::Codex => codex::launch(tools, engine, place, prompt),
+        Backend::Opencode => opencode::launch(&tools.opencode_keys, engine, place, prompt),
+        Backend::Antigravity => antigravity::launch(tools, engine, place, prompt),
     }
 }
 
@@ -50,7 +51,7 @@ pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
         installed(tools, backend)?;
         opencode::providers(&tools.opencode_keys)?;
     } else {
-        launch(tools, &Engine { backend, model: None }, "")?;
+        launch(tools, &Engine::new(backend, None), "", "")?;
     }
     Ok(())
 }
@@ -86,13 +87,24 @@ fn installed(tools: &Tools, backend: Backend) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn with_place(prompt: &str) -> String {
-    format!("{PLACE}\n\n{prompt}")
+pub(crate) fn in_checkout(trees: &Path) -> String {
+    format!(
+        "Trabajas directamente en la carpeta y en la rama del usuario, donde puede haber cambios \
+         suyos sin confirmar: no los descartes ni los reescribas. Haz commits o cambia de rama \
+         solo si te lo pide. Trabaja aquí salvo que la tarea necesite un worktree aparte o te lo \
+         pida; en ese caso créalo tú con git worktree add en {}/<nombre>, el único sitio fuera de \
+         esta carpeta donde puedes escribir. La configuración y los hooks de git son de solo \
+         lectura.",
+        trees.display()
+    )
 }
 
-fn read_session(path: &Path, missing: Problem) -> Result<Value> {
-    let raw = std::fs::read(path).ok().because(missing)?;
-    serde_json::from_slice(&raw).ok().because(Problem::DamagedAccount { path: path.into() })
+pub(crate) fn with_place(place: &str, prompt: &str) -> String {
+    format!("{place}\n\n{prompt}")
+}
+
+pub(crate) fn rejects_session(tool: Backend, error: &str) -> bool {
+    matches!(explain(tool, error), Some(Problem::SessionExpired { .. }))
 }
 
 #[derive(Default)]
@@ -170,6 +182,14 @@ impl Progress {
 
 trait Parser: Send {
     fn event(&mut self, event: &Value, progress: &mut Progress);
+
+    fn reply(&mut self) -> String {
+        String::new()
+    }
+
+    fn listening(&self) -> bool {
+        false
+    }
 }
 
 pub struct Stream {
@@ -179,12 +199,12 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn new(backend: Backend) -> Self {
+    pub(crate) fn new(backend: Backend, acp: Option<acp::Client>) -> Self {
         let parser: Box<dyn Parser> = match backend {
             Backend::Claude => Box::new(claude::Events::default()),
             Backend::Codex => Box::new(codex::Events::default()),
             Backend::Opencode => Box::new(opencode::Events::default()),
-            Backend::Antigravity => Box::new(antigravity::Events::default()),
+            Backend::Antigravity => Box::new(antigravity::Events::new(acp)),
         };
         Self { backend, parser, progress: Progress::default() }
     }
@@ -198,6 +218,14 @@ impl Stream {
             Err(_) => {}
         }
         (std::mem::take(&mut self.progress.log), std::mem::take(&mut self.progress.events))
+    }
+
+    pub fn reply(&mut self) -> String {
+        self.parser.reply()
+    }
+
+    pub fn listening(&self) -> bool {
+        self.parser.listening()
     }
 
     pub fn outcome(self, code: Option<i32>, tail: &str) -> Result<String> {
@@ -286,7 +314,14 @@ mod tests {
         lines: &str,
         code: Option<i32>,
     ) -> (Result<String>, String, Vec<RunEvent>) {
-        let mut stream = Stream::new(backend);
+        replay_in(Stream::new(backend, None), lines, code)
+    }
+
+    pub fn replay_in(
+        mut stream: Stream,
+        lines: &str,
+        code: Option<i32>,
+    ) -> (Result<String>, String, Vec<RunEvent>) {
         let (mut log, mut events) = (String::new(), vec![]);
         for line in lines.lines() {
             let (text, new) = stream.line(line.as_bytes());

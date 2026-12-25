@@ -1,9 +1,9 @@
 use stardust_core::{
-    Delivery, DeliveryState, DiffStat, Entry, Origin, SessionId, Update, Worktree, WorktreeError,
-    WorktreeId,
+    Delivery, DeliveryState, DiffStat, Entry, Origin, SessionId, Snapshot, Update, Worktree,
+    WorktreeError, WorktreeId,
 };
 use stardust_runtime::{
-    git::{OWN, Worktree as Checkout},
+    git::{Checkout as Folder, OWN, Worktree as Checkout},
     problem::describe,
 };
 
@@ -21,6 +21,10 @@ pub enum WorktreeMsg {
     Saved {
         worktree: WorktreeId,
         result: Result<(String, DiffStat)>,
+    },
+    Looked {
+        worktree: WorktreeId,
+        result: Result<Snapshot>,
     },
     Delivered {
         worktree: WorktreeId,
@@ -140,6 +144,40 @@ impl<B: Backend> Engine<B> {
         self.insert_worktree(WorktreeId(n), origin, None)
     }
 
+    pub(super) fn checkout_free(&self, repo: &Path) -> bool {
+        let here = self.worktrees.all.values().filter(|w| w.in_place && w.path == repo);
+        here.into_iter().all(Worktree::at_rest)
+    }
+
+    pub(super) fn use_checkout(&mut self, repo: PathBuf, folder: Folder) -> WorktreeId {
+        let Folder { path, branch, head } = folder;
+        let known = self.worktrees.all.values_mut().find(|w| w.in_place && w.path == path);
+        if let Some(known) = known {
+            if known.at_rest() && known.branch != branch {
+                let diff = DiffStat::default();
+                known.looked(Some(Snapshot { branch, base: head.clone(), tip: head, diff }));
+            }
+            let id = known.id;
+            self.worktree_changed(id);
+            return id;
+        }
+        let id = WorktreeId(self.worktrees.next);
+        self.worktrees.next += 1;
+        let base_branch = branch.clone();
+        let origin = Origin { repo, path, branch, base_branch, base: head };
+        self.worktrees.all.insert(id, Worktree::of_checkout(id, origin, now_ms()));
+        self.worktree_changed(id);
+        id
+    }
+
+    pub(super) fn trees_of(&self, worktree: &Worktree) -> Option<PathBuf> {
+        let name = worktree.path.to_string_lossy().replace('/', "-");
+        let from = name.len().saturating_sub(200);
+        let name = &name[name.ceil_char_boundary(from)..];
+        let trees = self.config.data_dir.join("worktrees/agentes");
+        worktree.in_place.then(|| trees.join(name.trim_start_matches('-')))
+    }
+
     fn insert_worktree(
         &mut self,
         id: WorktreeId,
@@ -163,6 +201,17 @@ impl<B: Backend> Engine<B> {
                 }
             }
             WorktreeMsg::Saved { worktree, result } => self.worktree_saved(worktree, result),
+            WorktreeMsg::Looked { worktree, result } => {
+                if let Err(e) = &result {
+                    eprintln!("stardustd: {worktree}: {}", explain(e));
+                }
+                if let Ok(found) = self.worktree(worktree) {
+                    found.looked(result.ok());
+                    self.worktree_changed(worktree);
+                    self.finish_turns_in(worktree, None);
+                    self.tidy(worktree);
+                }
+            }
             WorktreeMsg::Delivered { worktree, respond, kind, commit, result } => {
                 self.worktree_delivered(worktree, respond, (kind, commit), result);
             }
@@ -175,7 +224,10 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn find_folder(&mut self, id: WorktreeId) {
         let Ok(worktree) = self.worktree(id) else { return };
-        if worktree.ready && worktree.at_rest() && !worktree.path.exists() {
+        if worktree.in_place && !worktree.ready && worktree.at_rest() && worktree.path.exists() {
+            worktree.found();
+            self.worktree_changed(id);
+        } else if worktree.ready && worktree.at_rest() && !worktree.path.exists() {
             worktree.lost();
             self.cancel_agents_in(id);
             self.worktree_changed(id);
@@ -190,9 +242,15 @@ impl<B: Backend> Engine<B> {
             let (backend, tx) = (self.backend.clone(), self.tx.clone());
             let limit = self.config.git_limit;
             spawn_local(async move {
-                let work = async move { save(&*backend, &worktree).await };
-                let result = guard(limited(limit, Action::SaveChanges, work)).await;
-                let msg = WorktreeMsg::Saved { worktree: id, result };
+                let msg = if worktree.in_place {
+                    let work = async move { backend.look(&worktree.path).await };
+                    let result = guard(limited(limit, Action::CheckCheckout, work)).await;
+                    WorktreeMsg::Looked { worktree: id, result }
+                } else {
+                    let work = async move { save(&*backend, &worktree).await };
+                    let result = guard(limited(limit, Action::SaveChanges, work)).await;
+                    WorktreeMsg::Saved { worktree: id, result }
+                };
                 let _ = tx.send(Msg::Worktree(msg)).await;
             });
         }
@@ -416,7 +474,9 @@ impl<B: Backend> Engine<B> {
             && worktree.at_rest()
             && !worktree.keeps_work()
             && !self.sessions.any_in(id);
-        if useless && self.start_retiring(id, false).is_ok() {
+        if useless && worktree.in_place {
+            self.forget_worktree(id);
+        } else if useless && self.start_retiring(id, false).is_ok() {
             self.retire_now(id);
         }
     }

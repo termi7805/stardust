@@ -29,12 +29,13 @@ pub use session::{
 };
 pub use spec::{
     Backend, EdgeSpec, Engine, FixLoop, JobSpec, NodeId, NodeKind, NodeSpec, Role, SpecError,
+    valid_effort,
 };
 pub use text::is_deceptive;
-pub use usage::{Access, Billing, Usage, UsageWindow};
+pub use usage::{Access, Billing, Usage, UsageNote, UsageRead, UsageWindow};
 pub use workflow::{Engines, Workflow, WorkflowOrigin};
 pub use worktree::{
-    Entry as WorktreeEntry, Origin, Worktree, WorktreeError, WorktreeId, WorktreeStatus,
+    Entry as WorktreeEntry, Origin, Snapshot, Worktree, WorktreeError, WorktreeId, WorktreeStatus,
 };
 
 #[cfg(test)]

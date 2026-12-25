@@ -45,6 +45,8 @@ pub struct Worktree {
     #[serde(default)]
     pub unsaved: bool,
     #[serde(default)]
+    pub in_place: bool,
+    #[serde(default)]
     pub deliveries: Vec<Delivery>,
     pub created_at: u64,
 }
@@ -56,6 +58,14 @@ pub struct Origin {
     pub branch: String,
     pub base_branch: String,
     pub base: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub branch: String,
+    pub base: String,
+    pub tip: String,
+    pub diff: DiffStat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +86,8 @@ pub enum WorktreeError {
     NoChanges,
     Changed,
     Unsaved,
+    InPlace,
+    Gone,
     OfJob(JobId),
 }
 
@@ -106,9 +118,23 @@ impl Worktree {
             job: None,
             ready: false,
             unsaved: false,
+            in_place: false,
             deliveries: vec![],
             created_at: now,
         }
+    }
+
+    pub fn of_checkout(id: WorktreeId, origin: Origin, now: u64) -> Self {
+        let status = WorktreeStatus::Free;
+        Self { in_place: true, ready: true, status, ..Self::new(id, origin, now) }
+    }
+
+    pub fn looked(&mut self, seen: Option<Snapshot>) {
+        if let Some(Snapshot { branch, base, tip, diff }) = seen {
+            self.base_branch.clone_from(&branch);
+            (self.branch, self.base, self.tip, self.diff) = (branch, base, tip, diff);
+        }
+        self.rest();
     }
 
     pub fn commit(&self) -> Option<&str> {
@@ -123,7 +149,7 @@ impl Worktree {
 
     pub fn keeps_work(&self) -> bool {
         let merged = self.delivery().is_some_and(|d| d.state == DeliveryState::Merged);
-        self.unsaved || (self.diff.files > 0 && !merged)
+        !self.in_place && (self.unsaved || (self.diff.files > 0 && !merged))
     }
 
     pub fn at_rest(&self) -> bool {
@@ -153,6 +179,9 @@ impl Worktree {
     }
 
     pub fn can_enter(&self) -> Result {
+        if self.in_place && !self.ready {
+            return Err(WorktreeError::Gone);
+        }
         match self.free() {
             Err(WorktreeError::Busy) if self.ready => Ok(()),
             Err(WorktreeError::Busy) => Err(WorktreeError::Creating),
@@ -191,6 +220,11 @@ impl Worktree {
         self.rest();
     }
 
+    pub fn found(&mut self) {
+        self.ready = true;
+        self.rest();
+    }
+
     pub fn lost(&mut self) {
         (self.ready, self.unsaved) = (false, false);
         if self.at_rest() {
@@ -203,7 +237,7 @@ impl Worktree {
             return false;
         }
         let writing = matches!(self.status, WorktreeStatus::Busy | WorktreeStatus::Saving);
-        self.unsaved |= writing && self.ready && self.job.is_none();
+        self.unsaved |= writing && self.ready && self.job.is_none() && !self.in_place;
         self.working.clear();
         self.rest();
         true
@@ -211,6 +245,9 @@ impl Worktree {
 
     pub fn deliver(&mut self, seen: &str) -> Result {
         self.free()?;
+        if self.in_place {
+            return Err(WorktreeError::InPlace);
+        }
         if !self.ready {
             return Err(WorktreeError::NoFolder);
         }
@@ -240,6 +277,9 @@ impl Worktree {
 
     pub fn retire(&mut self) -> Result {
         self.free()?;
+        if self.in_place {
+            return Err(WorktreeError::InPlace);
+        }
         self.status = WorktreeStatus::Retiring;
         Ok(())
     }

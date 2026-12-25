@@ -5,7 +5,7 @@ use stardust_texts::t;
 use super::widgets::*;
 use crate::{
     model::stopped,
-    text::{self, explain, first_line},
+    text::{self, effort_label, explain, first_line, model_label, split_model},
     theme::*,
 };
 
@@ -87,32 +87,35 @@ pub fn phase_name(node: &Node) -> String {
 }
 
 pub fn engine_label(engine: &Engine) -> String {
-    match &engine.model {
-        Some(model) => format!("{} · {model}", engine.backend.label()),
-        None => engine.backend.label().to_owned(),
-    }
+    let split = engine.model.as_deref().map(|model| split_model(engine.backend, model));
+    let effort = split.and_then(|(_, effort)| effort).or(engine.effort.as_deref());
+    let parts = [split.map(|(name, _)| model_label(name)), effort.map(effort_label)];
+    let parts = parts.into_iter().flatten();
+    std::iter::once(engine.backend.label().to_owned()).chain(parts).collect::<Vec<_>>().join(" · ")
 }
 
 pub fn engines(wf: &Job) -> String {
-    let mut found: Vec<(&str, Vec<&str>)> = vec![];
+    let mut found: Vec<(&str, Vec<String>)> = vec![];
     for node in &wf.nodes {
         let engine = match &node.spec.kind {
             NodeKind::Agent { engine, .. } => engine,
             NodeKind::Command { fix: Some(fix), .. } => &fix.engine,
             _ => continue,
         };
-        let label = engine.backend.label();
+        let backend = engine.backend;
+        let label = backend.label();
         let ix = found.iter().position(|(l, _)| *l == label).unwrap_or_else(|| {
             found.push((label, vec![]));
             found.len() - 1
         });
-        if let Some(model) = engine.model.as_deref()
+        let model = engine.model.as_deref().map(|model| model_label(split_model(backend, model).0));
+        if let Some(model) = model
             && !found[ix].1.contains(&model)
         {
             found[ix].1.push(model);
         }
     }
-    let label = |(name, models): &(&str, Vec<&str>)| match models[..] {
+    let label = |(name, models): &(&str, Vec<String>)| match models[..] {
         [] => (*name).to_owned(),
         _ => format!("{name} ({})", models.join(", ")),
     };
@@ -130,10 +133,6 @@ pub fn delivery(wf: &Job) -> String {
         DeliveryKind::Merge => t!(job_view.will_merge, branch = branch),
         DeliveryKind::PullRequest => t!(job_view.will_open_pull_request, branch = branch),
     }
-}
-
-pub fn cost(wf: &Job) -> String {
-    format!("${:.2}", wf.cost_usd())
 }
 
 pub fn elapsed(wf: &Job) -> String {

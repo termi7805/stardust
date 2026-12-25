@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 use stardust_core::{Engine, Failure};
 
-use super::{MAX_ERROR, Provider, SessionEvent};
+use super::{MAX_ERROR, Place, Provider, SessionEvent};
 use crate::{
     engines::{self, Launch},
     sandbox::Tools,
@@ -32,8 +32,14 @@ impl Provider for Opencode {
         false
     }
 
-    fn launch(&self, tools: &Tools, engine: &Engine, resume: Option<&str>) -> Result<Launch> {
-        let mut launch = engines::launch(tools, engine, "")?;
+    fn launch(
+        &self,
+        tools: &Tools,
+        engine: &Engine,
+        place: &Place,
+        resume: Option<&str>,
+    ) -> Result<Launch> {
+        let mut launch = engines::launch(tools, engine, &place.told, "")?;
         launch.args.retain(|arg| arg != "--archived");
         launch.args.extend(["--print-logs", "--log-level=error"].map(Into::into));
         if resume.is_some() {
@@ -123,6 +129,8 @@ fn config(auth: &[u8]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use stardust_core::Backend;
+
     use super::*;
 
     macro_rules! recording {
@@ -190,6 +198,28 @@ mod tests {
         assert!(opencode.lost("[cause]: SQLiteError: file is not a database"));
         for other in ["429 rate limit", "fetch failed", "Model unavailable: a/b"] {
             assert!(!opencode.lost(other));
+        }
+    }
+
+    #[test]
+    fn new_and_resumed_conversations_carry_the_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = Tools::detect().unwrap();
+        tools.opencode.path = "/bin/true".into();
+        tools.opencode_keys = dir.path().join("auth.json");
+        std::fs::write(&tools.opencode_keys, r#"{"uno":{"type":"api","key":"CLAVE"}}"#).unwrap();
+        let args = |effort, resume| {
+            let engine = Engine::new(Backend::Opencode, Some("uno/m")).with_effort(effort);
+            Opencode::default().launch(&tools, &engine, &Place::default(), resume).unwrap().args
+        };
+        for (effort, model) in [(Some("high"), "--model=uno/m#high"), (None, "--model=uno/m")] {
+            for resume in [None, Some("ses_1")] {
+                let args = args(effort, resume);
+                let models: Vec<_> = args.iter().filter(|arg| arg.starts_with("--model")).collect();
+                assert_eq!(models, [model]);
+                assert_eq!(args.contains(&"--continue".to_owned()), resume.is_some());
+                assert!(!args.iter().any(|arg| arg.starts_with("--variant")));
+            }
         }
     }
 

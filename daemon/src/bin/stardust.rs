@@ -68,7 +68,9 @@ async fn run(args: &[&str]) -> Result<()> {
         [link] if link.starts_with("https://") => return offer(link),
         ["login", tool, extra @ ..] => return login(account(tool)?, extra),
         ["logout", tool] => {
-            let status = accounts::logout(&Tools::detect()?, account(tool)?)?.status()?;
+            let (tools, backend) = (Tools::detect()?, account(tool)?);
+            let _lock = accounts::lock(&tools, backend)?;
+            let status = accounts::logout(&tools, backend)?.status()?;
             return if status.success() { Ok(()) } else { bail!(t!(cli_login.logout_failed)) };
         }
         ["answer", wf, node, text] => {
@@ -106,23 +108,28 @@ fn login(backend: Backend, extra: &[&str]) -> Result<()> {
     if extra == ["--api-key"] {
         let key = secret(t!(cli_login.key_prompt))?;
         if backend != Backend::Codex {
+            let _lock = accounts::lock(&tools, backend)?;
             accounts::save_key(&tools, backend, &key)?;
             return print_line(t!(cli_login.key_saved));
         }
+        let _lock = accounts::lock(&tools, backend)?;
         let mut login = accounts::login(&tools, backend, &["--with-api-key"])?;
         let mut child = login.stdin(Stdio::piped()).spawn()?;
         child.stdin.take().context(t!(cli_login.no_input))?.write_all(key.trim().as_bytes())?;
         ensure!(child.wait()?.success(), t!(cli_login.key_rejected));
         return Ok(());
     }
+    let _lock = accounts::lock(&tools, backend)?;
     let mut official = accounts::login(&tools, backend, extra)?;
     if std::env::var_os(SIGN_IN).is_some() {
         accounts::adopt_orphans();
-        std::process::exit(if official.status()?.success() { 0 } else { 1 });
+        let signed_in = official.status()?.success() && accounts::confirm_login(&tools, backend)?;
+        std::process::exit(if signed_in { 0 } else { 1 });
     }
     print(&format!("{}\n\n", t!(cli_login.notice, tool = backend.label())))?;
     let status = official.status()?;
-    ensure!(status.success(), t!(cli_login.failed));
+    let signed_in = status.success() && accounts::confirm_login(&tools, backend)?;
+    ensure!(signed_in, t!(cli_login.failed));
     print(&format!("\n{}\n", t!(cli_login.done)))
 }
 
@@ -167,9 +174,9 @@ struct Flags<'a> {
 
 impl<'a> Flags<'a> {
     fn parse(args: &[&'a str]) -> Result<Self> {
-        const NAMES: [&str; 9] = [
+        const NAMES: [&str; 10] = [
             "--repo", "--base", "--name", "--task", "--issue", "--check", "--setup", "--engine",
-            "--model",
+            "--model", "--effort",
         ];
         let mut values = [None; NAMES.len()];
         let mut delivery = DeliveryKind::Merge;
@@ -183,14 +190,17 @@ impl<'a> Flags<'a> {
             let i = i.with_context(|| t!(cli_run.unknown_flag, flag = arg))?;
             values[i] = Some(*args.next().with_context(|| t!(cli_run.no_value, flag = arg))?);
         }
-        let [repo, base, name, task, issue, check, setup, engine, model] = values;
+        let [repo, base, name, task, issue, check, setup, engine, model, effort] = values;
         let issue = issue.map(|n| n.trim_start_matches('#').parse()).transpose();
         let issue = issue.context(t!(cli_run.bad_issue))?;
         ensure!(task.is_some() != issue.is_some(), t!(cli_run.task_or_issue));
         ensure!(name.is_some() || issue.is_some(), t!(cli_run.missing, flag = "--name"));
-        let engine = match (engine, model) {
-            (None, None) => None,
-            (tool, model) => Some(Engine::new(tool.map_or(Ok(Backend::Claude), backend)?, model)),
+        let engine = match (engine, model, effort) {
+            (None, None, None) => None,
+            (tool, model, effort) => {
+                let tool = tool.map_or(Ok(Backend::Claude), backend)?;
+                Some(Engine::new(tool, model).with_effort(effort))
+            }
         };
         let repo = PathBuf::from(repo.with_context(|| t!(cli_run.missing, flag = "--repo"))?);
         Ok(Self {
@@ -738,6 +748,8 @@ mod tests {
         let job = parse(&["--issue", "#7", "--pr", "--engine", "agy", "--model", "m"]).unwrap();
         assert_eq!((job.issue, job.delivery), (Some(7), DeliveryKind::PullRequest));
         assert_eq!(job.engine, Some(Engine::new(Backend::Antigravity, Some("m"))));
+        let job = parse(&["--issue", "7", "--effort", "high"]).unwrap();
+        assert_eq!(job.engine, Some(Engine::new(Backend::Claude, None).with_effort(Some("high"))));
         for bad in [
             &["--name", "N"][..],
             &["--task", "T"],

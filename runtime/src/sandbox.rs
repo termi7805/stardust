@@ -198,6 +198,40 @@ const GIT_PARTS: &[&str] =
 
 pub const SCRIPT: &str = "/run/stardust/orden";
 
+fn tree_of(git_dir: &Path) -> PathBuf {
+    std::fs::read_to_string(git_dir.join("gitdir")).unwrap_or_default().trim_end().into()
+}
+
+fn protect_git(common: &Path, git_dir: &Path) -> Result<Vec<PathBuf>> {
+    let commondir = common.join("commondir");
+    if commondir.symlink_metadata().is_err() {
+        std::fs::write(&commondir, ".\n")
+            .because(Problem::CannotCreate { path: (&commondir).into() })?;
+    }
+    let hooks = common.join("hooks");
+    std::fs::create_dir_all(&hooks).because(Problem::CannotCreate { path: (&hooks).into() })?;
+    let mut found = vec![];
+    if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
+        found = entries.map(|entry| Ok(entry?.path())).collect::<Result<_>>()?;
+    }
+    for dir in [common, git_dir] {
+        let config = dir.join("config.worktree");
+        if config.symlink_metadata().is_err() {
+            std::fs::write(&config, "")
+                .because(Problem::CannotCreate { path: (&config).into() })?;
+        }
+    }
+    for name in ["commondir", "hooks", "modules", "config", "config.worktree", "worktrees"] {
+        let path = common.join(name);
+        let linked = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+        ensure!(!linked, Problem::LinkedGitFile { path: path.into() });
+    }
+    let own = std::fs::read_to_string(&commondir)
+        .because(Problem::CannotRead { path: (&commondir).into() })?;
+    ensure!(own.trim_end() == ".", Problem::LinkedGitFile { path: commondir.into() });
+    Ok(found)
+}
+
 fn private_dir(tools: &Tools) -> Result<PathBuf> {
     let dir = tools.runtime_dir.join("stardust-sandbox");
     match DirBuilder::new().mode(0o700).create(&dir) {
@@ -418,6 +452,60 @@ impl Sandbox {
             self.args([OsStr::new("--remount-ro"), path.as_os_str()]);
         }
         self.args([OsStr::new("--chdir"), worktree.as_os_str()]);
+        Ok(())
+    }
+
+    pub async fn checkout(&mut self, root: &Path, trees: Option<&Path>) -> Result<()> {
+        let (common, git_dir, root) = crate::git::locate(root).await?;
+        for path in [&root, &common] {
+            ensure!(!self.tools.home.starts_with(path), Problem::HoldsHome);
+            ensure!(!self.tools.runtime_dir.starts_with(path), Problem::HoldsRuntimeDir);
+        }
+        let kind = if trees.is_some() { "--bind" } else { "--ro-bind" };
+        for path in [&root, &common, &git_dir] {
+            self.bind(kind, path);
+        }
+        let link = root.join(".git");
+        let mut linked = vec![];
+        if trees.is_some() {
+            let moved = link.symlink_metadata().is_ok_and(|m| m.is_symlink());
+            ensure!(!moved, Problem::LinkedGitFile { path: link.into() });
+            linked = protect_git(&common, &git_dir)?;
+        }
+        let worktrees = common.join("worktrees");
+        if !linked.is_empty() {
+            self.bind(kind, &worktrees);
+        }
+        for dir in linked {
+            if dir == git_dir {
+                self.bind(kind, &dir);
+                self.bind("--ro-bind", &dir.join("commondir"));
+                self.bind("--ro-bind", &dir.join("gitdir"));
+            } else if !trees.is_some_and(|trees| tree_of(&dir).starts_with(trees)) {
+                self.bind("--ro-bind", &dir);
+            }
+        }
+        for name in ["commondir", "hooks", "modules"] {
+            self.bind("--ro-bind-try", &common.join(name));
+        }
+        let configs = [common.join("config"), common.join("config.worktree")];
+        let own = (git_dir != common).then(|| git_dir.join("config.worktree"));
+        for path in configs.into_iter().chain(own) {
+            if path.exists() {
+                self.file(crate::git::safe_config(&path).await?.as_bytes(), &path)?;
+            }
+        }
+        if link.is_file() {
+            self.bind("--ro-bind", &link);
+        }
+        if let Some(trees) = trees {
+            std::fs::create_dir_all(trees).because(Problem::CannotCreate { path: trees.into() })?;
+            self.bind("--bind", trees);
+            for (key, value) in crate::git::identity(&root).await {
+                self.env(key, value);
+            }
+        }
+        self.args([OsStr::new("--chdir"), root.as_os_str()]);
         Ok(())
     }
 

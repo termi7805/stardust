@@ -6,7 +6,7 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -39,6 +39,7 @@ pub struct Seen {
     pub asks: bool,
     pub refused: bool,
     pub said: Option<String>,
+    pub trouble: Option<String>,
 }
 
 pub enum Output {
@@ -73,18 +74,29 @@ struct Reader {
     backend: Backend,
     line: Vec<u8>,
     answered: bool,
+    secrets: Vec<String>,
     seen: Seen,
 }
 
 impl Reader {
     fn new(backend: Backend) -> Self {
-        Self { backend, line: vec![], answered: false, seen: Seen::default() }
+        Self { backend, line: vec![], answered: false, secrets: vec![], seen: Seen::default() }
     }
 
-    fn answered(&mut self) {
+    fn answered(&mut self, code: &str) {
         self.line.clear();
         self.answered = true;
-        (self.seen.asks, self.seen.refused, self.seen.said) = (false, false, None);
+        self.secrets.extend(pieces(code));
+        (self.seen.asks, self.seen.refused) = (false, false);
+        (self.seen.said, self.seen.trouble) = (None, None);
+    }
+
+    fn without_secrets(&self, text: &str) -> Option<String> {
+        let mut text = text.to_owned();
+        for secret in &self.secrets {
+            text = text.replace(secret.as_str(), "•••");
+        }
+        text.chars().any(char::is_alphabetic).then(|| clean(&text, 300))
     }
 
     fn feed(&mut self, bytes: &[u8]) {
@@ -118,8 +130,12 @@ impl Reader {
         } else if prompts(text) {
             self.ask();
         } else if self.answered {
-            if ["invalid", "error", "failed"].iter().any(|word| lower.contains(word)) {
+            let Some(said) = self.without_secrets(text) else { return };
+            if ["invalid", "error", "failed", "expired"].iter().any(|word| lower.contains(word)) {
+                self.seen.trouble = Some(said);
                 self.ask();
+            } else {
+                self.seen.said = Some(said);
             }
         } else if self.backend == Backend::Codex && is_code(text) {
             self.seen.code = Some(text.to_owned());
@@ -137,6 +153,22 @@ impl Reader {
             self.seen.link = Some(link.to_owned());
         }
     }
+}
+
+fn pieces(code: &str) -> Vec<String> {
+    let plain = [("%2F", "/"), ("%2f", "/"), ("%23", "#"), ("%3D", "="), ("%3d", "=")]
+        .iter()
+        .fold(code.to_owned(), |code, (from, to)| code.replace(from, to));
+    let own = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let mut all: Vec<_> = [code, &plain]
+        .iter()
+        .flat_map(|text| text.split(|c| !own(c)))
+        .filter(|piece| piece.len() >= 6 && !["https", "callback"].contains(piece))
+        .map(str::to_owned)
+        .collect();
+    all.push(code.to_owned());
+    all.sort_by_key(|piece| std::cmp::Reverse(piece.len()));
+    all
 }
 
 fn readable(line: &[u8]) -> String {
@@ -159,7 +191,7 @@ fn is_code(text: &str) -> bool {
 pub struct Process {
     input: File,
     stop: Arc<AtomicBool>,
-    answered: Arc<AtomicBool>,
+    answered: Arc<Mutex<Option<String>>>,
 }
 
 impl Process {
@@ -208,7 +240,7 @@ impl Process {
         if !valid || !code.bytes().all(|b| b.is_ascii_graphic()) {
             return false;
         }
-        self.answered.store(true, Ordering::SeqCst);
+        *self.answered.lock().unwrap_or_else(PoisonError::into_inner) = Some(code.to_owned());
         self.input.write_all(format!("{code}\r").as_bytes()).is_ok()
     }
 }
@@ -224,7 +256,7 @@ fn follow(
     mut main: File,
     mut reader: Reader,
     stop: &AtomicBool,
-    answered: &AtomicBool,
+    answered: &Mutex<Option<String>>,
     tx: &Sender<Output>,
 ) {
     let mut buffer = [0; 4096];
@@ -236,8 +268,8 @@ fn follow(
         }
         let ready = open
             && poll(&mut [PollFd::new(&main, PollFlags::IN)], Some(&step)).is_ok_and(|n| n > 0);
-        if answered.swap(false, Ordering::SeqCst) {
-            reader.answered();
+        if let Some(code) = answered.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            reader.answered(&code);
         }
         if ready {
             match main.read(&mut buffer) {
@@ -342,9 +374,9 @@ mod tests {
             assert_eq!(link, Some("https://claude.ai/oauth/authorize?z-abc"), "de {size}");
             assert!(reader.seen.asks && !reader.seen.refused);
         }
-        let agy = "Open this URL in a browser to sign in with Google:\r\n\r\n  \
+        let agy = "Open this link in a browser to log in with Google:\r\n\r\n  \
             https://accounts.google.com/o/oauth2/auth?a=1&state=x\r\n\r\n\
-            Paste the authorization code (or full callback URL) and press Enter:\r\n";
+            Then paste the authorization code, or the full URL of the page you land on, and press Enter:\r\n";
         let seen = read(Backend::Antigravity, agy);
         assert_eq!(
             seen.link.as_deref(),
@@ -407,7 +439,7 @@ mod tests {
     fn a_refused_code_is_asked_again_without_repeating_it() {
         let mut reader = Reader::new(Backend::Claude);
         reader.feed(CLAUDE.as_bytes());
-        reader.answered();
+        reader.answered("secreto-123");
         assert!(!reader.seen.asks);
         reader.feed(b"secreto-123\r\n");
         assert!(!reader.seen.asks && reader.seen.said.is_none());
@@ -415,6 +447,23 @@ mod tests {
         assert!(reader.seen.untrusted.is_none());
         reader.feed(b"Invalid code: secreto-123\r\n");
         assert!(reader.seen.asks && reader.seen.refused && reader.seen.said.is_none());
+        assert_eq!(reader.seen.trouble.as_deref(), Some("Invalid code: •••"));
+    }
+
+    #[test]
+    fn a_failure_after_the_code_keeps_its_reason() {
+        let mut reader = Reader::new(Backend::Antigravity);
+        reader.answered("https://antigravity.google/x?code=4%2F0AbCdEf_gh&state=estado99");
+        reader.feed(b"Checking 4/0AbCdEf_gh\r\n");
+        assert_eq!(reader.seen.said.as_deref(), Some("Checking 4/•••"));
+        assert!(!reader.seen.asks && reader.seen.trouble.is_none());
+        reader.feed(b"Error: estado99: connection refused by proxy\r\n");
+        let reason = reader.seen.trouble.as_deref();
+        assert_eq!(reason, Some("Error: •••: connection refused by proxy"));
+        reader.answered("otro-codigo");
+        assert!(reader.seen.trouble.is_none() && !reader.seen.refused);
+        reader.feed(b"Paste the authorization code:");
+        assert!(reader.seen.refused && reader.seen.trouble.is_none());
     }
 
     struct Fake {
@@ -448,7 +497,7 @@ mod tests {
         assert!(process.answer(" secreto-123\n"));
         until(&rx, |output| match output {
             Output::Seen(seen) => {
-                let all = [&seen.link, &seen.untrusted, &seen.code, &seen.said];
+                let all = [&seen.link, &seen.untrusted, &seen.code, &seen.said, &seen.trouble];
                 assert!(!all.into_iter().flatten().any(|text| text.contains("secreto")));
                 false
             }

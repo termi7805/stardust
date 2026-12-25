@@ -40,11 +40,24 @@ fn body(reason: Reason) -> &'static str {
 
 pub fn watch(model: &Entity<Model>, cx: &mut App) {
     cx.set_app_identity("dev.stardust.app", "Stardust");
-    act(model, cx, |m| m.attended = Settings::load().attended);
+    act(model, cx, |m| {
+        let Settings { attended, usage, .. } = Settings::load();
+        m.attended = attended;
+        m.remember_usage(usage);
+    });
     cx.subscribe(model, |model, changes, cx| {
         if changes.intersects(Changes::ATTENDED) {
             let attended = model.read(cx).attended.clone();
             if let Err(e) = (Settings { attended, ..Settings::load() }).save() {
+                act(&model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
+            }
+        }
+        if changes.intersects(Changes::USAGE) {
+            let usage = model.read(cx).usage_reads();
+            let settings = Settings::load();
+            if usage != settings.usage
+                && let Err(e) = (Settings { usage, ..settings }).save()
+            {
                 act(&model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
             }
         }

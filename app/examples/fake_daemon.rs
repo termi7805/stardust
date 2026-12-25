@@ -14,11 +14,13 @@ use std::{
 };
 
 use stardust_core::{
-    Backend, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines, Event, EventKind, Failure, Job,
-    JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus, Notice, Problem, Role, StepStatus,
-    ToolStep, Workflow, WorkflowOrigin,
+    Backend, Billing, Conversation, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines, Event,
+    EventKind, Failure, Job, JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus, Notice,
+    Problem, Project, ProjectId, Role, Session, SessionId, SessionStatus, StepStatus, ToolStep,
+    Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin, Worktree, WorktreeId,
+    WorktreeStatus,
     protocol::{
-        BackendInfo, Command, ModelInfo, Reply, Request, ServerMessage, System, VERSION,
+        BackendInfo, Branch, Command, ModelInfo, Reply, Request, ServerMessage, System, VERSION,
         socket_path,
     },
 };
@@ -35,6 +37,65 @@ struct State {
     system: System,
     clients: Vec<UnixStream>,
     truncated: bool,
+}
+
+fn sessions_wanted() -> bool {
+    env::args().any(|a| a == "--sesiones")
+}
+
+fn talks() -> Vec<Session> {
+    let session = |(id, tree, title, engine, model): (u32, u32, &str, Engine, &str)| Session {
+        id: SessionId(id),
+        title: title.into(),
+        worktree: WorktreeId(tree),
+        engine,
+        status: SessionStatus::Done,
+        archived: false,
+        model: Some(model.into()),
+        cost_usd: 0.42,
+        created_at: 1_798_000_000_000,
+    };
+    let claude = Engine::new(Backend::Claude, Some("claude-opus-5-6")).with_effort(Some("high"));
+    let codex = Engine::new(Backend::Codex, Some("gpt-6.3-astra"));
+    let all = [
+        (1, 1, "El token caduca antes de tiempo", claude.clone(), "claude-opus-5-6"),
+        (2, 1, "Ordenar los pagos por fecha", codex, "gpt-6.3-astra"),
+        (3, 2, "Cambiar el color del botón", claude, "claude-opus-5-6"),
+    ];
+    if sessions_wanted() { all.map(session).into() } else { vec![] }
+}
+
+fn projects() -> Vec<Project> {
+    let project = |(id, name): (u32, &str)| Project {
+        id: ProjectId(id),
+        name: name.into(),
+        repo: format!("/repos/{name}").into(),
+        created_at: 0,
+        defaults: Default::default(),
+    };
+    if sessions_wanted() { [(1, "payments-api"), (2, "web")].map(project).into() } else { vec![] }
+}
+
+fn worktrees() -> Vec<Worktree> {
+    let tree = |project: Project| Worktree {
+        id: WorktreeId(project.id.0),
+        in_place: project.id.0 == 1,
+        path: if project.id.0 == 1 { project.repo.clone() } else { project.repo.join("copia") },
+        branch: if project.id.0 == 1 { "main" } else { "stardust/token" }.into(),
+        repo: project.repo,
+        base_branch: "main".into(),
+        base: "a".repeat(40),
+        tip: "a".repeat(40),
+        diff: DiffStat::default(),
+        status: WorktreeStatus::Free,
+        working: Default::default(),
+        job: None,
+        ready: true,
+        unsaved: false,
+        deliveries: vec![],
+        created_at: 0,
+    };
+    projects().into_iter().map(tree).collect()
 }
 
 fn main() -> io::Result<()> {
@@ -144,9 +205,9 @@ impl State {
                     jobs: self.jobs.clone(),
                     events: self.events.clone(),
                     system: self.system,
-                    sessions: vec![],
-                    projects: vec![],
-                    worktrees: vec![],
+                    sessions: talks(),
+                    projects: projects(),
+                    worktrees: worktrees(),
                 });
             }
             Command::Create { spec } => {
@@ -230,10 +291,9 @@ impl State {
             }
             Command::Models { backend: Backend::Codex } => {
                 let model = |(name, label, older): (&str, &str, _)| ModelInfo {
-                    name: name.into(),
-                    label: label.into(),
-                    older,
-                    access: stardust_core::Access::Unknown,
+                    efforts: ["low", "medium", "high", "xhigh"].map(Into::into).into(),
+                    default_effort: Some("medium".into()),
+                    ..ModelInfo::new(name, label, older)
                 };
                 let models = [
                     ("gpt-6.3-astra", "GPT-6.3-Astra", false),
@@ -242,7 +302,72 @@ impl State {
                 ];
                 return Ok(Reply::Models { models: models.map(model).into() });
             }
+            Command::ReadConversation { session } => {
+                let Some(talk) = talks().into_iter().find(|s| s.id == session) else {
+                    return Err("no existe la sesión".into());
+                };
+                let mut conversation = Conversation::default();
+                for update in [
+                    Update::TurnStarted { text: talk.title, at: talk.created_at },
+                    Update::Text { text: "Hecho: el token dura ahora 10 minutos.".into() },
+                    Update::TurnEnded {
+                        status: SessionStatus::Done,
+                        cost_usd: 0.42,
+                        at: talk.created_at + 95_000,
+                    },
+                ] {
+                    conversation.apply(update);
+                }
+                return Ok(Reply::Conversation { conversation });
+            }
+            Command::Models { backend: Backend::Claude } => {
+                let model = |(name, label): (&str, &str)| ModelInfo {
+                    efforts: ["low", "medium", "high", "xhigh", "max"].map(Into::into).into(),
+                    default_effort: Some("medium".into()),
+                    ..ModelInfo::new(name, label, false)
+                };
+                let models = [
+                    ("", ""),
+                    ("claude-fable-5-2", "Fable 5.2"),
+                    ("claude-opus-5-6", "Opus 5.6"),
+                    ("claude-sonnet-5-6", "Sonnet 5.6"),
+                    ("claude-haiku-5-5", "Haiku 5.5"),
+                ];
+                return Ok(Reply::Models { models: models.map(model).into() });
+            }
             Command::Models { .. } => return Err("no está instalado".into()),
+            Command::Usage { backend } => {
+                let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+                let window = |minutes, scope: Option<&str>, used, left| UsageWindow {
+                    minutes: Some(minutes),
+                    scope: scope.map(Into::into),
+                    used: Some(used),
+                    resets_at: Some(now + left),
+                };
+                let usage = match backend {
+                    Backend::Claude => Usage {
+                        plan: Some("Max".into()),
+                        billing: Billing::Subscription,
+                        windows: vec![
+                            window(300, None, 62, 12_000),
+                            window(10_080, None, 24, 300_000),
+                            window(10_080, Some("Fable"), 100, 300_000),
+                        ],
+                        note: None,
+                    },
+                    Backend::Codex => Usage {
+                        plan: Some("Plus".into()),
+                        billing: Billing::Subscription,
+                        windows: vec![
+                            window(300, None, 91, 2_400),
+                            window(10_080, None, 78, 90_000),
+                        ],
+                        note: None,
+                    },
+                    _ => return Err("no está instalado".into()),
+                };
+                return Ok(Reply::Usage { read: UsageRead { at: now * 1000, usage } });
+            }
             Command::ReadIssue { number: 404, .. } => return Err("no existe la issue 404".into()),
             Command::ReadIssue { number, .. } => {
                 return Ok(Reply::Issue {
@@ -270,14 +395,17 @@ impl State {
                 let text = if node.as_str() == "firma" { big_diff() } else { DIFF.into() };
                 return Ok(Reply::Diff { commit, text, truncated: self.truncated });
             }
-            Command::Branches { .. }
-            | Command::CreateProject { .. }
+            Command::Branches { .. } => {
+                let branch = |name: &str| Branch { name: name.into(), worktree: None };
+                let branches = ["main", "pagos-v2", "arreglar-token"].map(branch).into();
+                return Ok(Reply::Branches { current: Some("main".into()), branches });
+            }
+            Command::CreateProject { .. }
             | Command::CloneProject { .. }
             | Command::CancelClone { .. }
             | Command::UpdateProject { .. }
             | Command::RemoveProject { .. }
             | Command::OpenSession { .. }
-            | Command::ReadConversation { .. }
             | Command::Say { .. }
             | Command::Interrupt { .. }
             | Command::ReadWorktreeDiff { .. }

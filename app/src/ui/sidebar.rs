@@ -1,10 +1,14 @@
+use std::collections::BTreeSet;
+
 use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
-use stardust_core::{Job, Project, Session};
+use stardust_core::{Job, Project, ProjectId, Session};
 use stardust_texts::t;
 
 use super::{NewProject, NewSession, ShowHome, ShowSettings, ShowWork, act, watch, widgets::*};
 use crate::{
     model::{Changes, Model, View},
+    settings::Settings,
+    text::live,
     theme::*,
 };
 
@@ -13,6 +17,7 @@ const MAX_DONE: usize = 12;
 pub struct Sidebar {
     model: Entity<Model>,
     archived: bool,
+    folded: BTreeSet<ProjectId>,
 }
 
 fn section(name: &'static str) -> Div {
@@ -46,7 +51,22 @@ fn place(
 impl Sidebar {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::JOBS | Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW, cx);
-        Self { model, archived: false }
+        Self { model, archived: false, folded: Settings::load().folded }
+    }
+
+    fn fold(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        if !self.folded.remove(&project) {
+            self.folded.insert(project);
+        }
+        let model = self.model.read(cx);
+        if model.online() {
+            self.folded.retain(|id| model.project(*id).is_some());
+        }
+        let settings = Settings { folded: self.folded.clone(), ..Settings::load() };
+        if let Err(e) = settings.save() {
+            act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
+        }
+        cx.notify();
     }
 
     fn session(&self, session: &Session, active: bool) -> Stateful<Div> {
@@ -65,9 +85,12 @@ impl Sidebar {
             .child(logo(session.engine.backend, 13.))
     }
 
-    fn project(&self, project: &Project, model: &Model) -> Div {
+    fn project(&self, project: &Project, model: &Model, cx: &Context<Self>) -> Div {
         let (target, id) = (self.model.clone(), project.id);
-        let active = model.view == View::Project(id);
+        let folded = self.folded.contains(&id);
+        let count = model.sessions_of(Some(id)).count();
+        let inside = model.sessions_of(Some(id)).any(|s| model.view == View::Session(s.id));
+        let active = model.view == View::Project(id) || (folded && inside);
         let color = if active { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
         let sessions =
             model.sessions_of(Some(id)).map(|s| self.session(s, model.view == View::Session(s.id)));
@@ -79,9 +102,26 @@ impl Sidebar {
                 row(("project", id.0), active)
                     .on_click(move |_, _, cx| act(&target, cx, |m| m.show(View::Project(id))))
                     .child(glyph("folder", 16., color))
-                    .child(div().min_w_0().truncate().child(project.name.clone())),
+                    .child(div().flex_1().min_w_0().truncate().child(project.name.clone()))
+                    .when(folded && count > 0, |d| {
+                        d.child(muted().text_size(SMALL).child(count.to_string()))
+                    })
+                    .when(count > 0, |d| {
+                        let (icon, label) = match folded {
+                            true => ("chevron", t!(nav.unfold)),
+                            false => ("chevron-up", t!(nav.fold)),
+                        };
+                        d.child(
+                            icon_button(("fold", id.0), icon, label, Look::Ghost, true)
+                                .size(px(22.))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.fold(id, cx);
+                                })),
+                        )
+                    }),
             )
-            .children(sessions.map(|s| s.ml(px(18.))))
+            .children(sessions.filter(|_| !folded).map(|s| s.ml(px(18.))))
     }
 
     fn job(&self, wf: &Job, color: Rgba, active: bool) -> Stateful<Div> {
@@ -111,7 +151,7 @@ impl Render for Sidebar {
             .map(|s| self.session(s, model.view == View::Session(s.id)))
             .collect();
         let pending = model.pending();
-        let projects: Vec<_> = model.projects.iter().map(|p| self.project(p, model)).collect();
+        let projects: Vec<_> = model.projects.iter().map(|p| self.project(p, model, cx)).collect();
         let add = icon_button("new-project", "plus", t!(nav.new_project), Look::Ghost, true)
             .size(px(24.))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewProject), cx));

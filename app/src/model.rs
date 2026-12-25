@@ -10,16 +10,17 @@ use std::{
 use stardust_core::{
     Attention, AttentionKind, Backend, Conversation, DeliveryKind, Engine, Entry, Event, Failure,
     FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project,
-    ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update, Worktree,
-    WorktreeId,
+    ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update, UsageRead,
+    Worktree, WorktreeId,
     protocol::{BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, ServerMessage, System},
+    valid_effort,
 };
 
 use crate::{
     client::{Incoming, Link, SUBSCRIBE_ID, Status},
     diff::DiffText,
     log::LogStore,
-    text::{BLOCK_CHARS, LINE_CHARS, Live, clean, clean_block, live, reveal},
+    text::{BLOCK_CHARS, LINE_CHARS, Live, clean, clean_block, live, now_ms, reveal},
 };
 
 mod clone;
@@ -27,6 +28,8 @@ mod clone;
 pub use clone::Cloning;
 
 pub const MAX_EVENTS: usize = 1000;
+const USAGE_GLANCE_MS: u64 = 5 * 60 * 1000;
+const USAGE_LOOK_MS: u64 = 60 * 1000;
 const NAME_CHARS: usize = 200;
 
 pub type NodeKey = (JobId, NodeId);
@@ -45,6 +48,7 @@ impl Changes {
     pub const NOTICE: Self = Self(1 << 7);
     pub const CLOCK: Self = Self(1 << 9);
 
+    pub const USAGE: Self = Self(1 << 10);
     pub const SESSIONS: Self = Self(1 << 11);
     pub const PROJECTS: Self = Self(1 << 13);
     pub const TALK: Self = Self(1 << 12);
@@ -187,10 +191,19 @@ enum Pending {
     OpenSession,
     Backends,
     Models { backend: Backend },
+    Usage { backend: Backend },
     Conversation { session: SessionId },
     Say { session: SessionId, text: String, after: u64 },
     SessionDiff { session: SessionId, commit: String },
     Action(Live),
+}
+
+#[derive(Default)]
+pub struct Meter {
+    pub read: Option<UsageRead>,
+    pub reading: bool,
+    pub error: Option<Live>,
+    tried_at: u64,
 }
 
 pub enum Offer {
@@ -227,6 +240,7 @@ pub struct Model {
     pub place: Option<WorktreeId>,
     pub backends: Option<Vec<BackendInfo>>,
     pub models: HashMap<Backend, Offer>,
+    pub usage: HashMap<Backend, Meter>,
     pub branches: Option<Branches>,
     pub open: Option<Open>,
     pub starting: Create,
@@ -271,6 +285,7 @@ impl Model {
             cloning: None,
             backends: None,
             models: HashMap::new(),
+            usage: HashMap::new(),
             branches: None,
             unsent: vec![],
             unsure: vec![],
@@ -502,6 +517,10 @@ impl Model {
                         self.fail(live!(toast.dropped_while_sending));
                     }
                     Pending::CloneProject => self.clone_lost(),
+                    Pending::Usage { backend } => {
+                        self.usage.entry(backend).or_default().reading = false;
+                        self.changes |= Changes::USAGE;
+                    }
                     _ => continue,
                 }
                 self.changes |= Changes::SESSIONS;
@@ -584,6 +603,10 @@ impl Model {
             ServerMessage::Session { session } => {
                 let session = clean_session(session);
                 self.session_alert(&session);
+                let worked = |s: &Session| s.status == SessionStatus::Working;
+                if !worked(&session) && self.session(session.id).is_some_and(worked) {
+                    self.glance_at_usage(session.engine.backend);
+                }
                 if !session.status.waiting() {
                     self.unattend(|_, id| id == session.id);
                 }
@@ -838,6 +861,7 @@ impl Model {
                     Ok(Reply::Models { mut models }) => {
                         for model in &mut models {
                             model.label = clean(&model.label, LINE_CHARS);
+                            model.efforts.retain(|effort| valid_effort(effort));
                         }
                         Offer::Ready(models)
                     }
@@ -846,6 +870,22 @@ impl Model {
                 };
                 self.models.insert(backend, offer);
                 self.changes |= Changes::SESSIONS;
+            }
+            Pending::Usage { backend } => {
+                let meter = self.usage.entry(backend).or_default();
+                meter.reading = false;
+                meter.error = None;
+                match result {
+                    Ok(Reply::Usage { mut read }) => {
+                        let line = |text: &mut String| *text = clean(text, LINE_CHARS);
+                        read.usage.plan.iter_mut().for_each(line);
+                        read.usage.windows.iter_mut().flat_map(|w| &mut w.scope).for_each(line);
+                        meter.read = Some(read);
+                    }
+                    Ok(_) => meter.error = Some(live!(link.unexpected_reply)),
+                    Err(e) => meter.error = Some(e),
+                }
+                self.changes |= Changes::USAGE;
             }
             Pending::Conversation { session } => {
                 let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
@@ -959,6 +999,9 @@ impl Model {
         self.show(View::Session(id));
         self.open = Some(Open { id, conversation: None, diff: None, reading: None });
         self.changes |= Changes::TALK;
+        if let Some(session) = self.session(id) {
+            self.glance_at_usage(session.engine.backend);
+        }
         let read = Command::ReadConversation { session: id };
         if self.online()
             && let Err(e) = self.request(read, Pending::Conversation { session: id })
@@ -1018,6 +1061,64 @@ impl Model {
         self.changes |= Changes::SESSIONS;
     }
 
+    fn read_usage(&mut self, backend: Backend, fresh_ms: u64) {
+        let meter = self.usage.entry(backend).or_default();
+        let age = meter.read.as_ref().map(|read| now_ms().saturating_sub(read.at));
+        if meter.reading || age.is_some_and(|age| age < fresh_ms) || !self.online() {
+            return;
+        }
+        let sent = self.request(Command::Usage { backend }, Pending::Usage { backend });
+        let meter = self.usage.entry(backend).or_default();
+        meter.tried_at = now_ms();
+        meter.reading = sent.is_ok();
+        meter.error = sent.err();
+        self.changes |= Changes::USAGE;
+    }
+
+    fn glance_at_usage(&mut self, backend: Backend) {
+        let tried = self.usage.get(&backend).map_or(0, |meter| meter.tried_at);
+        if matches!(backend, Backend::Claude | Backend::Codex)
+            && self.problem(backend).is_none()
+            && now_ms().saturating_sub(tried) >= USAGE_GLANCE_MS
+        {
+            self.read_usage(backend, USAGE_GLANCE_MS);
+        }
+    }
+
+    pub fn look_at_usage(&mut self) {
+        self.read_backends();
+        for backend in self.ready_backends() {
+            let slow = backend == Backend::Antigravity;
+            self.read_usage(backend, if slow { USAGE_GLANCE_MS } else { USAGE_LOOK_MS });
+        }
+    }
+
+    pub fn refresh_usage(&mut self) {
+        self.read_backends();
+        self.ready_backends().into_iter().for_each(|backend| self.read_usage(backend, 0));
+    }
+
+    pub fn forget_usage(&mut self, backend: Backend) {
+        self.usage.remove(&backend);
+        self.changes |= Changes::USAGE;
+    }
+
+    pub fn remember_usage(&mut self, reads: HashMap<Backend, UsageRead>) {
+        for (backend, read) in reads {
+            self.usage.entry(backend).or_default().read.get_or_insert(read);
+        }
+    }
+
+    pub fn usage_reads(&self) -> HashMap<Backend, UsageRead> {
+        let read = |(backend, meter): (&Backend, &Meter)| Some((*backend, meter.read.clone()?));
+        self.usage.iter().filter_map(read).collect()
+    }
+
+    fn ready_backends(&self) -> Vec<Backend> {
+        let known = self.backends.iter().flatten();
+        known.filter(|b| b.session_problem.is_none()).map(|b| b.backend).collect()
+    }
+
     pub fn read_branches(&mut self, place: Place) {
         if !self.online() {
             return;
@@ -1062,13 +1163,14 @@ impl Model {
         &mut self,
         place: Place,
         base: Option<String>,
+        new_worktree: bool,
         engine: Engine,
         text: String,
     ) {
         if self.starting == Create::Sending {
             return;
         }
-        let command = Command::OpenSession { place, base, engine, text };
+        let command = Command::OpenSession { place, base, new_worktree, engine, text };
         self.starting = match self.request(command, Pending::OpenSession) {
             Ok(()) => Create::Sending,
             Err(e) => Create::Failed(e),

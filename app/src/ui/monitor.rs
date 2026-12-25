@@ -54,7 +54,7 @@ fn percent(share: Option<f32>) -> String {
     share.map_or_else(|| "—".into(), |s| format!("{:.0} %", s * 100.))
 }
 
-fn tone(share: f32) -> Rgba {
+pub fn tone(share: f32) -> Rgba {
     match share {
         s if s >= 0.9 => COLOR_SEMANTIC_FAULT,
         s if s >= 0.75 => COLOR_SEMANTIC_CHECKPOINT,
@@ -62,7 +62,7 @@ fn tone(share: f32) -> Rgba {
     }
 }
 
-fn line(name: &'static str, value: String) -> Div {
+fn line(name: impl IntoElement, value: String) -> Div {
     div()
         .flex()
         .justify_between()
@@ -71,7 +71,7 @@ fn line(name: &'static str, value: String) -> Div {
         .child(div().font_weight(FontWeight::MEDIUM).child(value))
 }
 
-fn gauge(name: &'static str, value: String, share: f32) -> Div {
+pub fn gauge(name: impl IntoElement, value: String, share: f32) -> Div {
     let fill = div().h_full().w(relative(share)).rounded_full().bg(tone(share));
     div()
         .flex()

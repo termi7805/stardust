@@ -13,6 +13,7 @@ use super::{
     dock::Dock,
     home::Home,
     job::JobView,
+    limits::Limits,
     monitor::Monitor,
     palette::{Palette, Picked},
     project::ProjectView,
@@ -127,9 +128,13 @@ impl Root {
 
     fn open_sign_in(&mut self, ask: &OpenSignIn, window: &mut Window, cx: &mut Context<Self>) {
         let sign_in = cx.new(|cx| SignIn::new(self.model.clone(), ask.0, cx));
+        let backend = ask.0;
         let outcome =
-            cx.subscribe_in(&sign_in, window, |this, _, outcome, window, cx| match outcome {
-                Outcome::Ready => this.start.update(cx, |start, cx| start.read_models(cx)),
+            cx.subscribe_in(&sign_in, window, move |this, _, outcome, window, cx| match outcome {
+                Outcome::Ready => {
+                    act(&this.model, cx, |m| m.forget_usage(backend));
+                    this.start.update(cx, |start, cx| start.read_models(cx));
+                }
                 Outcome::Closed => this.close_sign_in(window, cx),
             });
         self.sign_in = Some((sign_in, outcome));
@@ -441,22 +446,19 @@ impl Render for TopBar {
 }
 
 struct StatusBar {
-    model: Entity<Model>,
+    limits: Entity<Limits>,
     monitor: Entity<Monitor>,
 }
 
 impl StatusBar {
     fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::SYSTEM | Changes::SESSIONS, cx);
-        Self { model, monitor: cx.new(|_| Monitor::default()) }
+        let limits = cx.new(|cx| Limits::new(model, cx));
+        Self { limits, monitor: cx.new(|_| Monitor::default()) }
     }
 }
 
 impl Render for StatusBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.model.read(cx);
-        let working = model.agents_working();
-        let agents = model.system.map(|_| t!(service.working, n = working));
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .pl_2()
@@ -478,7 +480,7 @@ impl Render for StatusBar {
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleEvents), cx)),
             )
             .child(div().flex_1())
-            .children(agents)
+            .child(self.limits.clone())
             .child(self.monitor.clone())
     }
 }

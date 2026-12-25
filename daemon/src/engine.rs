@@ -14,7 +14,7 @@ use anyhow::{Result, anyhow, bail};
 use stardust_core::{
     Action, Backend as Tool, Capacity, DeliveryKind, Event, EventKind, Failure, Job, JobId,
     JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project, ProjectId,
-    SpecError, StepStatus, Subject, ToolStep, is_deceptive,
+    SpecError, StepStatus, Subject, ToolStep, Usage, UsageRead, is_deceptive,
     protocol::{
         BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply, ServerMessage,
         System,
@@ -96,6 +96,7 @@ pub enum Msg {
     Delivered { key: Key, respond: Responder, result: Result<String> },
     Backends { result: Result<Vec<BackendInfo>> },
     Models { backend: Tool, result: Result<Vec<ModelInfo>> },
+    Usage { backend: Tool, result: Result<Usage> },
     ProjectChecked { respond: Responder, name: String, result: Result<PathBuf> },
     Clone(CloneMsg),
     Session(SessionMsg),
@@ -144,6 +145,7 @@ pub struct Engine<B> {
     backends_waiting: Vec<Responder>,
     models: HashMap<Tool, (Instant, Vec<ModelInfo>)>,
     models_waiting: HashMap<Tool, Vec<Responder>>,
+    usage_waiting: HashMap<Tool, Vec<Responder>>,
 
     subscribers: Vec<Outbox>,
     changed: HashSet<JobId>,
@@ -210,6 +212,7 @@ impl<B: Backend> Engine<B> {
             backends_waiting: vec![],
             models: HashMap::new(),
             models_waiting: HashMap::new(),
+            usage_waiting: HashMap::new(),
             subscribers: vec![],
             changed: HashSet::new(),
             unsaved: HashSet::new(),
@@ -349,6 +352,12 @@ impl<B: Backend> Engine<B> {
                     self.models.insert(backend, (Instant::now(), models));
                 }
             }
+            Msg::Usage { backend, result } => {
+                let read = result.map(|usage| UsageRead { at: now_ms(), usage }).map_err(failure);
+                for respond in self.usage_waiting.remove(&backend).unwrap_or_default() {
+                    respond.send(read.clone().map(|read| Reply::Usage { read }));
+                }
+            }
             Msg::ProjectChecked { respond, name, result } => {
                 self.project_checked(respond, name, result);
             }
@@ -385,6 +394,7 @@ impl<B: Backend> Engine<B> {
             Command::Discard { job } => return self.discard(respond, job),
             Command::Backends => return self.list_backends(respond),
             Command::Models { backend } => return self.list_models(respond, backend),
+            Command::Usage { backend } => return self.read_usage(respond, backend),
             Command::ReadIssue { repo, number } => return self.read_issue(respond, repo, number),
             Command::CreateProject { name, repo } => {
                 return self.create_project(respond, name, repo);
@@ -393,8 +403,9 @@ impl<B: Backend> Engine<B> {
                 return self.clone_project(respond, name, &source, dest);
             }
             Command::Branches { place } => return self.read_branches(respond, place),
-            Command::OpenSession { place, base, engine, text } => {
-                return self.open_session(respond, (place, base), engine, text);
+            Command::OpenSession { place, base, new_worktree, engine, text } => {
+                let start = (place, base, new_worktree);
+                return self.open_session(respond, start, engine, text);
             }
             Command::ReadWorktreeDiff { worktree } => return self.worktree_diff(respond, worktree),
             Command::Deliver { worktree, commit, kind } => {
@@ -485,6 +496,20 @@ impl<B: Backend> Engine<B> {
             let work = async move { backend.models(tool).await };
             let result = guard(limited(MODELS_LIMIT, Action::ReadModels, work)).await;
             let _ = tx.send(Msg::Models { backend: tool, result }).await;
+        });
+    }
+
+    fn read_usage(&mut self, respond: Responder, tool: Tool) {
+        let waiting = self.usage_waiting.entry(tool).or_default();
+        waiting.push(respond);
+        if waiting.len() > 1 {
+            return;
+        }
+        let (backend, tx) = (self.backend.clone(), self.tx.clone());
+        spawn_local(async move {
+            let work = async move { backend.usage(tool).await };
+            let result = guard(limited(MODELS_LIMIT, Action::ReadUsage, work)).await;
+            let _ = tx.send(Msg::Usage { backend: tool, result }).await;
         });
     }
 

@@ -20,8 +20,8 @@ use super::{
 };
 use crate::{
     diff::{DiffText, LineKind},
-    model::{Changes, Model, Shown, github_url},
-    text::{self, LINE_CHARS, Live, clean, told},
+    model::{Changes, Model, Offer, Shown, github_url},
+    text::{self, LINE_CHARS, Live, clean, effort_label, model_label, split_model, told},
     theme::*,
 };
 
@@ -134,8 +134,21 @@ impl SessionView {
         let model = self.model.read(cx);
         let worktree = model.worktree(session.worktree);
         let mut agent = session.engine.backend.label().to_owned();
-        if let Some(model) = session.model.as_ref().or(session.engine.model.as_ref()) {
-            agent = format!("{agent} · {model}");
+        let used = session.model.as_ref().or(session.engine.model.as_ref());
+        let (name, effort) = used.map_or((None, None), |used| {
+            let (name, effort) = split_model(session.engine.backend, used);
+            let offer = model.models.get(&session.engine.backend);
+            let known = match offer {
+                Some(Offer::Ready(all)) => all.iter().find(|m| m.name == name),
+                _ => None,
+            };
+            (Some(known.map_or_else(|| model_label(name), |m| m.label.clone())), effort)
+        });
+        if let Some(name) = name {
+            agent = format!("{agent} · {name}");
+        }
+        if let Some(effort) = effort.or(session.engine.effort.as_deref()) {
+            agent = format!("{agent} · {}", effort_label(effort));
         }
         let (label, color) = session_look(session);
         let others = model
@@ -159,7 +172,10 @@ impl SessionView {
                 .child(text(name.into_owned()))
                 .child(self.copy(
                     ("branch", "branch"),
-                    format!("{} → {}", worktree.branch, worktree.base_branch),
+                    match worktree.in_place {
+                        true => worktree.branch.clone(),
+                        false => format!("{} → {}", worktree.branch, worktree.base_branch),
+                    },
                     worktree.branch.clone(),
                     || t!(session.branch_copied),
                 ))
@@ -208,9 +224,6 @@ impl SessionView {
             )
             .child(logo(session.engine.backend, 16.))
             .child(muted().ml(px(-6.)).min_w_0().truncate().child(agent))
-            .when(session.cost_usd > 0., |d| {
-                d.child(muted().flex_none().child(format!("${:.2}", session.cost_usd)))
-            })
             .child(badge(label, color).text_size(SMALL))
             .child(div().relative().flex_none().child(more).children(menu))
     }
@@ -251,6 +264,7 @@ impl SessionView {
         let free = worktree.is_some_and(|w| w.clone().retire().is_ok());
         let enter = worktree.is_some_and(|w| w.can_enter().is_ok());
         let ready = worktree.is_some_and(|w| w.ready);
+        let in_place = worktree.is_some_and(|w| w.in_place);
         let discards = worktree.is_some_and(|w| w.ready || w.keeps_work());
         type Run =
             fn(&mut SessionView, SessionId, WorktreeId, &mut Window, &mut Context<SessionView>);
@@ -281,7 +295,10 @@ impl SessionView {
             .child(option(
                 "same-worktree",
                 "plus",
-                t!(session.same_worktree),
+                match in_place {
+                    true => t!(session.same_folder),
+                    false => t!(session.same_worktree),
+                },
                 online && enter,
                 |this, _, place, window, cx| {
                     act(&this.model, cx, |m| m.place = Some(place));
@@ -305,21 +322,25 @@ impl SessionView {
                     |this, id, _, _, cx| act(&this.model, cx, |m| m.archive_session(id, true)),
                 ),
             })
-            .child(option(
-                "retire",
-                "folder",
-                t!(session.retire),
-                online && free && ready,
-                |this, _, place, _, cx| act(&this.model, cx, |m| m.retire_worktree(place)),
-            ))
+            .when(!in_place, |d| {
+                d.child(option(
+                    "retire",
+                    "folder",
+                    t!(session.retire),
+                    online && free && ready,
+                    |this, _, place, _, cx| act(&this.model, cx, |m| m.retire_worktree(place)),
+                ))
+            })
             .child(line())
-            .child(option(
-                "discard",
-                "alert",
-                t!(session.discard),
-                online && free && discards,
-                |this, _, _, _, _| this.asking = Some(Ask::Discard),
-            ))
+            .when(!in_place, |d| {
+                d.child(option(
+                    "discard",
+                    "alert",
+                    t!(session.discard),
+                    online && free && discards,
+                    |this, _, _, _, _| this.asking = Some(Ask::Discard),
+                ))
+            })
             .child(option(
                 "delete",
                 "trash",
@@ -515,7 +536,6 @@ fn turn_end(turn: &Turn) -> Option<Div> {
         }
     };
     let took = text::duration(end.at.saturating_sub(turn.started_at));
-    let cost = (end.cost_usd >= 0.005).then(|| format!(" · ${:.2}", end.cost_usd));
     let line = muted()
         .w_full()
         .max_w(px(TEXT_W))
@@ -524,7 +544,7 @@ fn turn_end(turn: &Turn) -> Option<Div> {
         .gap_1p5()
         .text_size(SMALL)
         .child(glyph(icon, 13., color))
-        .child(format!("{label} · {took}{}", cost.unwrap_or_default()));
+        .child(format!("{label} · {took}"));
     Some(div().w_full().flex().justify_center().px_6().pt_1().pb_4().child(line))
 }
 

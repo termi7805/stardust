@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::Value;
 use stardust_core::{Engine, Failure};
 
-use super::{MAX_ERROR, Provider, SessionEvent};
+use super::{MAX_ERROR, Place, Provider, SessionEvent};
 use crate::{
     engines::{self, Launch},
     sandbox::Tools,
@@ -28,8 +28,14 @@ impl Provider for Codex {
         false
     }
 
-    fn launch(&self, tools: &Tools, engine: &Engine, resume: Option<&str>) -> Result<Launch> {
-        let mut launch = engines::launch(tools, engine, "")?;
+    fn launch(
+        &self,
+        tools: &Tools,
+        engine: &Engine,
+        place: &Place,
+        resume: Option<&str>,
+    ) -> Result<Launch> {
+        let mut launch = engines::launch(tools, engine, &place.told, "")?;
         launch.args.retain(|arg| arg != "--ephemeral");
         self.place.set(match resume {
             Some(id) => {

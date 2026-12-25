@@ -11,17 +11,17 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
-    Access, AttentionKind, Backend as Tool, Conversation, DeliveryKind, DeliveryState, DiffStat,
-    EdgeSpec, Engine, Engines, Entry, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId,
-    JobSpec, JobStatus, Node, NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project,
-    ProjectDefaults, Role, Session, SessionId, SessionStatus, Workflow, WorkflowOrigin,
-    Worktree as Tree, WorktreeId, WorktreeStatus,
+    AttentionKind, Backend as Tool, Conversation, DeliveryKind, DeliveryState, DiffStat, EdgeSpec,
+    Engine, Engines, Entry, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId, JobSpec,
+    JobStatus, Node, NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project,
+    ProjectDefaults, Role, Session, SessionId, SessionStatus, Snapshot, Usage, Workflow,
+    WorkflowOrigin, Worktree as Tree, WorktreeId, WorktreeStatus,
     protocol::{
         self, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, Request, ServerMessage,
     },
 };
 use stardust_runtime::{
-    git::{Committed, Worktree},
+    git::{Checkout as Folder, Committed, Worktree},
     github::{Issue, PullRequest},
     run::{self, Outcome, RunEvent, RunRequest},
     session::{Input, SessionEvent, SessionRequest},
@@ -59,6 +59,8 @@ fn told(event: &Event) -> String {
 
 #[derive(Default)]
 struct Fake {
+    looks: Cell<u32>,
+    placed: RefCell<Vec<Option<PathBuf>>>,
     commits: Cell<u32>,
     hold: RefCell<HashSet<String>>,
     stubborn: Cell<bool>,
@@ -87,6 +89,7 @@ struct Fake {
     cleanups: Cell<u32>,
     backend_checks: Cell<u32>,
     model_reads: Cell<u32>,
+    usage_reads: Cell<u32>,
     github_hangs: Cell<bool>,
     cloned: RefCell<Vec<String>>,
     said: RefCell<Vec<(String, String)>>,
@@ -251,6 +254,7 @@ impl Backend for Fake {
         cancel: CancellationToken,
     ) -> Result<()> {
         self.talking.set(self.talking.get() + 1);
+        self.placed.borrow_mut().push(request.trees.clone());
         self.resumed.borrow_mut().push((request.resume.clone(), request.history.clone()));
         std::fs::create_dir_all(&request.state)?;
         let talk = async {
@@ -290,6 +294,21 @@ impl Backend for Fake {
         };
         self.talking.set(self.talking.get() - 1);
         result
+    }
+
+    async fn checkout(&self, repo: &Path, branch: Option<&str>, free: bool) -> Result<Folder> {
+        let branch = branch.unwrap_or("main");
+        if branch != "main" && !free {
+            bail!(Problem::Worktree(stardust_core::WorktreeError::Busy));
+        }
+        Ok(Folder { path: repo.into(), branch: branch.into(), head: "base".into() })
+    }
+
+    async fn look(&self, _: &Path) -> Result<Snapshot> {
+        self.looks.set(self.looks.get() + 1);
+        let diff = DiffStat { files: 1, added: 2, removed: 0 };
+        let tip = format!("visto{}", self.looks.get());
+        Ok(Snapshot { branch: "main".into(), base: "base".into(), tip, diff })
     }
 
     async fn commit(&self, _: &Target, wt: &Worktree, _: &str) -> Result<Committed> {
@@ -367,12 +386,14 @@ impl Backend for Fake {
         self.model_reads.set(self.model_reads.get() + 1);
         sleep(Duration::from_millis(50)).await;
         ensure!(backend == Tool::Codex, "sin sesión");
-        Ok(vec![ModelInfo {
-            name: "gpt".into(),
-            label: "GPT".into(),
-            older: false,
-            access: Access::Unknown,
-        }])
+        Ok(vec![ModelInfo::new("gpt", "GPT", false)])
+    }
+
+    async fn usage(&self, backend: Tool) -> Result<Usage> {
+        self.usage_reads.set(self.usage_reads.get() + 1);
+        sleep(Duration::from_millis(50)).await;
+        ensure!(backend == Tool::Codex, "sin sesión");
+        Ok(Usage { plan: Some("Plus".into()), ..Usage::default() })
     }
 
     async fn branches(&self, _: &Path) -> Result<Vec<Branch>> {
@@ -574,7 +595,15 @@ impl Client {
 
     async fn open_in(&mut self, place: Place, text: &str) -> SessionId {
         let engine = Engine::default();
-        match self.call(Command::OpenSession { place, base: None, engine, text: text.into() }).await
+        match self
+            .call(Command::OpenSession {
+                place,
+                base: None,
+                new_worktree: true,
+                engine,
+                text: text.into(),
+            })
+            .await
         {
             Ok(Reply::SessionOpened { session }) => session,
             other => panic!("{other:?}"),
@@ -1363,6 +1392,25 @@ fn event_flood_is_bounded() {
 }
 
 #[test]
+fn usage_asked_twice_at_once_is_read_once() {
+    local(async {
+        let d = Daemon::new(Fake::default()).await;
+        let mut c = d.client().await;
+        c.send(1, Command::Usage { backend: Tool::Codex }).await;
+        c.send(2, Command::Usage { backend: Tool::Codex }).await;
+        for _ in 0..2 {
+            let Ok(Reply::Usage { read }) = c.reply().await.1 else { panic!() };
+            assert!(read.at > 0 && read.usage.plan.as_deref() == Some("Plus"));
+        }
+        assert_eq!(d.fake.usage_reads.get(), 1);
+        c.call(Command::Usage { backend: Tool::Codex }).await.unwrap();
+        assert_eq!(d.fake.usage_reads.get(), 2);
+        let result = c.call(Command::Usage { backend: Tool::Claude }).await;
+        assert_eq!(result.unwrap_err(), "sin sesión");
+    });
+}
+
+#[test]
 fn models_are_read_once_unless_they_fail() {
     local(async {
         let d = Daemon::new(Fake::default()).await;
@@ -1818,6 +1866,7 @@ async fn sessions_need_a_repository_memory_and_a_valid_model() {
             let open = |repo: PathBuf, model| Command::OpenSession {
                 place: Place::Folder { repo },
                 base: None,
+                new_worktree: true,
                 engine: Engine::new(Tool::Codex, model),
                 text: "hola".into(),
             };
@@ -1987,6 +2036,7 @@ async fn a_session_can_start_from_another_branch() {
             let open = |base: &str| Command::OpenSession {
                 place: place.clone(),
                 base: Some(base.into()),
+                new_worktree: true,
                 engine: Engine::default(),
                 text: "hola".into(),
             };
@@ -2015,6 +2065,7 @@ async fn sessions_share_memory() {
             let open = || Command::OpenSession {
                 place: Place::Folder { repo: daemon.dir.path().join("repo") },
                 base: None,
+                new_worktree: true,
                 engine: Engine::default(),
                 text: "hola".into(),
             };
@@ -2054,6 +2105,61 @@ async fn a_huge_answer_disconnects_nobody() {
             let (_, entries) = client.turn(id).await;
             assert!(seen.forgotten > 0 && entries.len() > 3);
             assert_eq!(Vec::from(seen.entries), entries);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn sessions_work_in_the_users_folder_unless_asked() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let repo = daemon.dir.path().join("repo");
+            let open = |base: Option<&str>, text: &str| Command::OpenSession {
+                place: Place::Folder { repo: repo.clone() },
+                base: base.map(Into::into),
+                new_worktree: false,
+                engine: Engine::default(),
+                text: text.into(),
+            };
+            let Ok(Reply::SessionOpened { session }) = client.call(open(None, "hola")).await else {
+                panic!()
+            };
+            client.turn(session).await;
+            let tree = client.worktree(session).await;
+            assert!(tree.in_place && tree.path.ends_with("repo"));
+            assert_eq!((tree.branch.as_str(), tree.commit()), ("main", Some("visto1")));
+            assert_eq!((daemon.fake.commits.get(), daemon.fake.worktrees.borrow().len()), (0, 0));
+            let trees = daemon.fake.placed.borrow()[0].clone().unwrap();
+            assert!(trees.starts_with(daemon.dir.path().join("data/worktrees/agentes")));
+
+            let (worktree, commit) = (tree.id, "visto1".into());
+            for command in [
+                Command::Deliver { worktree, commit, kind: DeliveryKind::Merge },
+                Command::RetireWorktree { worktree },
+                Command::DiscardWorktree { worktree },
+            ] {
+                let error = client.call(command).await.unwrap_err();
+                assert!(error.contains("tu carpeta"), "{error}");
+            }
+
+            let Ok(Reply::SessionOpened { session: other }) =
+                client.call(open(None, "cuelga")).await
+            else {
+                panic!()
+            };
+            assert_eq!(client.worktree(other).await.id, worktree, "misma carpeta");
+            let error = client.call(open(Some("otra"), "hola")).await.unwrap_err();
+            assert!(error.contains("agentes"), "{error}");
+            client.call(Command::Interrupt { session: other }).await.unwrap();
+            client.turn(other).await;
+
+            for session in [session, other] {
+                client.call(Command::DeleteSession { session }).await.unwrap();
+            }
+            client.until_worktrees("la olvida", |all| all.is_empty()).await;
+            assert!(repo.exists(), "la carpeta del usuario no se toca");
         })
         .await;
 }

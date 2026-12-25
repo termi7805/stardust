@@ -8,17 +8,18 @@ use std::{
 
 use anyhow::Result;
 use stardust_core::{
-    DeliveryState, DiffStat, GithubRepo, Problem,
+    DeliveryState, DiffStat, GithubRepo, Problem, Snapshot, Usage,
     protocol::{BackendInfo, Branch, CloneStage, ModelInfo},
 };
 use stardust_runtime::{
     Tools, backends, clone,
-    git::{Committed, Repo, Worktree},
+    git::{Checkout, Committed, Repo, Worktree},
     github::{self, Issue, PullRequest},
     models,
     problem::Because,
     run::{self, Outcome, RunEvent, RunRequest},
     session::{self, Input, SessionEvent, SessionRequest},
+    usage,
 };
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -87,9 +88,12 @@ pub trait Backend: 'static {
     async fn person(&self, target: &Target) -> Option<String>;
     async fn remove(&self, target: &Target, path: &Path, branch: &str) -> Result<()>;
     async fn retire(&self, target: &Target, path: &Path, branch: &str) -> Result<()>;
+    async fn checkout(&self, repo: &Path, branch: Option<&str>, free: bool) -> Result<Checkout>;
+    async fn look(&self, repo: &Path) -> Result<Snapshot>;
     async fn read_log(&self, path: &Path, start: u64, count: u32) -> Result<Vec<String>>;
     async fn backends(&self) -> Vec<BackendInfo>;
     async fn models(&self, backend: stardust_core::Backend) -> Result<Vec<ModelInfo>>;
+    async fn usage(&self, backend: stardust_core::Backend) -> Result<Usage>;
     async fn branches(&self, repo: &Path) -> Result<Vec<Branch>>;
     async fn read_issue(&self, repo: &Path, number: u64) -> Result<Issue>;
     async fn clone_repo(
@@ -255,6 +259,18 @@ impl Backend for RealBackend {
         open(target).await?.remove(path, branch).await
     }
 
+    async fn checkout(&self, repo: &Path, branch: Option<&str>, free: bool) -> Result<Checkout> {
+        let lock = self.lock(&Target { repo: repo.into(), base: String::new() });
+        let _guard = lock.lock().await;
+        Repo::checkout(repo, branch, free).await
+    }
+
+    async fn look(&self, repo: &Path) -> Result<Snapshot> {
+        let lock = self.lock(&Target { repo: repo.into(), base: String::new() });
+        let _guard = lock.lock().await;
+        Repo::look(repo).await
+    }
+
     async fn read_log(&self, path: &Path, start: u64, count: u32) -> Result<Vec<String>> {
         run::read_log(path, start, count).await
     }
@@ -265,6 +281,10 @@ impl Backend for RealBackend {
 
     async fn models(&self, backend: stardust_core::Backend) -> Result<Vec<ModelInfo>> {
         models::list(backend).await
+    }
+
+    async fn usage(&self, backend: stardust_core::Backend) -> Result<Usage> {
+        usage::read(backend).await
     }
 
     async fn branches(&self, repo: &Path) -> Result<Vec<Branch>> {

@@ -39,6 +39,7 @@ struct Editing {
     setup: Entity<TextInput>,
     check: Entity<TextInput>,
     model: Entity<TextInput>,
+    effort: Entity<TextInput>,
     backend: Option<Backend>,
     error: Option<Hint>,
 }
@@ -155,12 +156,14 @@ impl ProjectView {
         };
         let ProjectDefaults { setup, check, engine } = &project.defaults;
         let model = engine.as_ref().and_then(|e| e.model.as_deref()).unwrap_or_default();
+        let effort = engine.as_ref().and_then(|e| e.effort.as_deref()).unwrap_or_default();
         let editing = Editing {
             project: project.id,
             name: input(|| t!(project.name), &project.name),
             setup: input(|| t!(project.setup_hint), setup),
             check: input(|| t!(project.check_hint), check),
             model: input(|| t!(project.model_hint), model),
+            effort: input(|| t!(project.effort_hint), effort),
             backend: engine.as_ref().map(|e| e.backend),
             error: None,
         };
@@ -175,10 +178,12 @@ impl ProjectView {
         let (id, name) = (editing.project, text(&editing.name));
         let model = text(&editing.model);
         let model = Some(model.as_str()).filter(|m| !m.is_empty());
+        let effort = text(&editing.effort).to_lowercase();
+        let effort = Some(effort.as_str()).filter(|e| !e.is_empty());
         let defaults = ProjectDefaults {
             setup: text(&editing.setup),
             check: text(&editing.check),
-            engine: editing.backend.map(|b| Engine::new(b, model)),
+            engine: editing.backend.map(|b| Engine::new(b, model).with_effort(effort)),
         };
         if name.is_empty() {
             editing.error = Some(|| t!(project.needs_name));
@@ -226,7 +231,9 @@ impl ProjectView {
                     .gap_1p5()
                     .child(heading(t!(project.agent)))
                     .child(div().flex().flex_wrap().gap_1().children(agents))
-                    .when(editing.backend.is_some(), |d| d.child(editing.model.clone())),
+                    .when(editing.backend.is_some(), |d| {
+                        d.child(editing.model.clone()).child(editing.effort.clone())
+                    }),
             )
             .child(field(t!(project.setup), &editing.setup).child(note(t!(project.setup_note))))
             .child(field(t!(project.check), &editing.check).child(note(t!(project.check_note))))
@@ -396,7 +403,8 @@ impl ProjectView {
         let listed = |s| session_row(&self.model, model, s);
         let sessions: Vec<_> = model.sessions_of(Some(project.id)).map(listed).collect();
         let archived: Vec<_> = model.archived_of(Some(project.id)).map(listed).collect();
-        let worktrees: Vec<_> = model.worktrees_of(&project.repo).cloned().collect();
+        let worktrees: Vec<_> =
+            model.worktrees_of(&project.repo).filter(|w| !w.in_place).cloned().collect();
         let worktrees: Vec<_> = worktrees.iter().map(|w| self.worktree(w, cx)).collect();
         let editing = self.editing.as_ref().filter(|e| e.project == project.id);
         let preferences = editing.map(|editing| self.preferences(editing, cx));

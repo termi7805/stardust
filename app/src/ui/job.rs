@@ -238,8 +238,7 @@ impl JobView {
                     .overflow_hidden()
                     .child(target(wf))
                     .when(!engines.is_empty(), |d| d.child(engines))
-                    .child(elapsed(wf))
-                    .child(cost(wf)),
+                    .child(elapsed(wf)),
             )
     }
 
@@ -429,10 +428,6 @@ impl JobView {
             .gap_6()
             .when(node.tokens > 0, |d| {
                 d.child(fact(t!(job_view.tokens), text::count(node.tokens).into_any_element()))
-                    .child(fact(
-                        t!(job_view.cost),
-                        format!("${:.2}", node.cost_usd).into_any_element(),
-                    ))
             })
             .when(node.diff.files > 0, |d| {
                 d.child(fact(t!(changes.title), diff_stat(node).into_any_element()))

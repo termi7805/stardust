@@ -142,9 +142,10 @@ async fn each_message_continues_the_saved_conversation() {
     let saved = state.join(".local/share/opencode/stardust/opencode.db");
     let mut request = SessionRequest {
         name: format!("test-{}", name.trim_start_matches('.')),
-        engine: Engine { backend: Backend::Opencode, model: Some("a/modelo".into()) },
+        engine: Engine::new(Backend::Opencode, Some("a/modelo")).with_effort(Some("high")),
         repo,
         worktree: worktree.clone(),
+        trees: None,
         state: state.clone(),
         resume: None,
         history: String::new(),
@@ -202,8 +203,13 @@ async fn each_message_continues_the_saved_conversation() {
     assert!(keys.starts_with(r#"{"providers":{"a":{"settings":{"apiKey":"CLAVE-1"}}}}"#));
     assert_eq!((keys.matches("CLAVE-1").count(), keys.contains("escribible")), (1, false));
     assert!(!read("carpeta").contains("auth.json"));
-    assert!(!read("args").contains("--archived"));
+    let args = read("args");
+    assert!(!args.contains("--archived"));
+    assert!(args.lines().all(|line| line.contains("--model=a/modelo#high")), "{args}");
+    assert!(args.lines().any(|line| line.contains("--continue")), "{args}");
 
+    fs::remove_file(worktree.join("args")).unwrap();
+    request.engine.effort = None;
     request.resume = Some(id.clone());
     request.history = "Persona: uno\n".into();
     let (run, mut talk) = open(&request);
@@ -228,4 +234,6 @@ async fn each_message_continues_the_saved_conversation() {
     result.unwrap();
     assert_eq!(alive(&mark), 0);
     assert!(!contains(&state, "CLAVE"));
+    let args = read("args");
+    assert!(args.lines().all(|line| line.contains("--model=a/modelo ")), "{args}");
 }
