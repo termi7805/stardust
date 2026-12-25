@@ -29,7 +29,7 @@ impl From<Problem> for Refusal {
 
 pub struct Listener {
     door: shared::Door,
-    place: Place,
+    _place: Place,
 }
 
 struct Place(PathBuf);
@@ -52,7 +52,7 @@ impl Listener {
             fs::remove_file(socket).map_err(cannot)?;
         }
         let door = shared::Door::open(socket).map_err(cannot)?;
-        Ok(Self { door, place: Place(socket.into()) })
+        Ok(Self { door, _place: Place(socket.into()) })
     }
 
     pub fn accept(&self) -> io::Result<Stream> {
@@ -73,10 +73,10 @@ pub mod waiting {
 
     impl Listener {
         pub fn bind(socket: &Path) -> Result<Self, Failure> {
-            let super::Listener { door, place } = super::Listener::bind(socket)?;
+            let super::Listener { door, _place } = super::Listener::bind(socket)?;
             let door = shared::waiting::Door::new(door)
                 .map_err(|e| failed(e, Problem::CannotCreate { path: socket.into() }))?;
-            Ok(Self { door, _place: place })
+            Ok(Self { door, _place })
         }
 
         pub async fn accept(&mut self) -> io::Result<Stream> {

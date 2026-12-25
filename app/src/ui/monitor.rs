@@ -18,7 +18,7 @@ const EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Monitor {
-    open: Option<(Usage, Task<()>)>,
+    open: Option<(Option<Usage>, Task<()>)>,
 }
 
 impl Monitor {
@@ -81,11 +81,8 @@ pub fn gauge(name: impl IntoElement, value: String, share: f32) -> Div {
         .child(div().h(px(6.)).rounded_full().overflow_hidden().bg(veil(0.12)).child(fill))
 }
 
-fn panel(usage: Usage) -> Div {
-    let Usage { cpu, used_mb, total_mb, agents_cpu, agents_mb } = usage;
-    let ram = t!(monitor.of, used = gigabytes(used_mb), total = gigabytes(total_mb));
-    let agents = format!("{} · {}", percent(agents_cpu), gigabytes(agents_mb));
-    floating()
+fn panel(usage: Option<Usage>) -> Div {
+    let panel = floating()
         .occlude()
         .w(px(280.))
         .p_4()
@@ -94,7 +91,12 @@ fn panel(usage: Usage) -> Div {
         .gap_3p5()
         .text_size(TEXT)
         .line_height(LINE)
-        .text_color(COLOR_TEXT_PRIMARY)
+        .text_color(COLOR_TEXT_PRIMARY);
+    let Some(usage) = usage else { return panel.child(t!(app.not_here)) };
+    let Usage { cpu, used_mb, total_mb, agents_cpu, agents_mb } = usage;
+    let ram = t!(monitor.of, used = gigabytes(used_mb), total = gigabytes(total_mb));
+    let agents = format!("{} · {}", percent(agents_cpu), gigabytes(agents_mb));
+    panel
         .child(gauge(t!(monitor.cpu), percent(cpu), cpu.unwrap_or(0.)))
         .child(gauge(t!(monitor.ram), ram, used_mb as f32 / total_mb.max(1) as f32))
         .child(

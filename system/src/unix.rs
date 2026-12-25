@@ -1,7 +1,7 @@
 use std::{
     fs, io,
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::Path,
@@ -114,4 +114,13 @@ fn own(meta: &fs::Metadata) -> bool {
 
 fn is_own(stream: &impl std::os::fd::AsFd) -> bool {
     peer(stream).is_ok_and(|uid| uid == geteuid().as_raw())
+}
+
+pub fn private_file(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
+    options.mode(0o600)
+}
+
+pub fn stamp(meta: &fs::Metadata) -> [i64; 7] {
+    let (id, len) = ([meta.dev() as i64, meta.ino() as i64], meta.len() as i64);
+    [id[0], id[1], len, meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()]
 }

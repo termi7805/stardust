@@ -1,12 +1,12 @@
 use std::{
     collections::{BTreeSet, HashMap},
     fs, io,
-    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
 };
 
 use serde::{Deserialize, Serialize};
 use stardust_core::{Backend, Engine, ProjectId, SessionId, UsageRead};
+use stardust_system::files::private_file;
 use stardust_texts::{Lang, set_lang};
 
 use crate::frame::Frame;
@@ -61,7 +61,7 @@ impl Settings {
         let path = path().ok_or(io::ErrorKind::NotFound)?;
         fs::create_dir_all(path.parent().expect("la ruta tiene directorio"))?;
         let mut options = fs::OpenOptions::new();
-        let file = options.write(true).create(true).truncate(true).mode(0o600).open(path)?;
+        let file = private_file(options.write(true).create(true).truncate(true)).open(path)?;
         Ok(serde_json::to_writer(file, self)?)
     }
 }

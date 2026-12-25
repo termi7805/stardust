@@ -8,7 +8,11 @@ use os as shared;
 #[path = "unix.rs"]
 mod shared;
 
+pub mod files;
 pub mod link;
+pub mod meter;
+pub mod process;
+pub mod terminal;
 
 use std::{
     env,

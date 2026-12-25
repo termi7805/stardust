@@ -1,10 +1,10 @@
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsStr,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+use crate::text::raw_path;
 
 const CONFIG: [&str; 3] =
     ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null"];
@@ -26,7 +26,7 @@ pub struct State {
 
 impl State {
     pub fn read(repo: &Path, base: Option<&str>) -> Result<Self, String> {
-        let empty = git(repo, None, &["hash-object", "-t", "tree", "/dev/null"])?;
+        let empty = git(repo, None, &["hash-object", "-t", "tree", "--stdin"])?;
         let empty = String::from_utf8_lossy(&empty).trim().to_owned();
         let changes = ["-z", "--no-renames", "--ignore-submodules=all"];
         let status = ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"];
@@ -84,7 +84,7 @@ impl State {
     fn add(&mut self, path: &[u8], change: Change) {
         let path = path.strip_suffix(b"/").unwrap_or(path);
         if !path.is_empty() {
-            self.files.insert(OsStr::from_bytes(path).into(), change);
+            self.files.insert(raw_path(path.to_vec()), change);
         }
     }
 
@@ -115,7 +115,9 @@ fn change(codes: &[u8]) -> Change {
 
 fn git(repo: &Path, attributes: Option<&str>, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
-    for (key, _) in std::env::vars_os().filter(|(key, _)| key.as_bytes().starts_with(b"GIT_")) {
+    for (key, _) in
+        std::env::vars_os().filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_"))
+    {
         command.env_remove(key);
     }
     command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");

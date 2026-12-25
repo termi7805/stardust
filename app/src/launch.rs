@@ -1,23 +1,16 @@
 use std::{
-    env,
+    env::{self, consts::EXE_EXTENSION},
     ffi::OsStr,
     fs::{self, File},
-    io,
-    os::unix::{
-        fs::{FileExt, PermissionsExt, symlink},
-        process::CommandExt,
-    },
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
 
-use rustix::fs::{MemfdFlags, memfd_create};
+use stardust_system::process::{detach, inherits, is_program, link};
 use stardust_texts::{lang, t};
 
 use crate::text::{Live, live};
-
-const ENVIRONMENT: [&str; 6] =
-    ["HOME", "PATH", "USER", "LANG", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"];
 
 #[derive(Default)]
 pub struct Launcher {
@@ -43,9 +36,7 @@ impl Launcher {
             let path = path.clone();
             live!(launch.cannot_start, path = path.display(), error = e)
         };
-        let errors = File::from(
-            memfd_create("stardustd-stderr", MemfdFlags::CLOEXEC).map_err(|e| cannot(e.into()))?,
-        );
+        let errors = tempfile::tempfile().map_err(cannot)?;
         let child = detached(&path)
             .env("STARDUST_LANG", lang().code())
             .stdout(Stdio::null())
@@ -57,26 +48,18 @@ impl Launcher {
     }
 }
 
-fn first_line(errors: &File) -> String {
+fn first_line(errors: &mut File) -> String {
     let mut buffer = [0; 1024];
-    let read = errors.read_at(&mut buffer, 0).unwrap_or(0);
+    let read = errors.rewind().and_then(|()| errors.read(&mut buffer)).unwrap_or(0);
     let text = String::from_utf8_lossy(&buffer[..read]);
     text.lines().next().unwrap_or(t!(launch.no_details)).to_owned()
 }
 
 fn detached(path: &Path) -> Command {
-    close_fds::set_fds_cloexec_threadsafe(3, &[]);
-    let kept = env::vars_os().filter(|(name, _)| {
-        name.to_str().is_some_and(|n| ENVIRONMENT.contains(&n) || n.starts_with("XDG_"))
-    });
+    let kept = env::vars_os().filter(|(name, _)| name.to_str().is_some_and(inherits));
     let mut command = Command::new(path);
-    command
-        .env_clear()
-        .envs(kept)
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
+    command.env_clear().envs(kept).current_dir("/").stdin(Stdio::null()).stderr(Stdio::null());
+    detach(&mut command);
     command
 }
 
@@ -96,7 +79,8 @@ pub fn login_in_terminal(tool: &str) -> Result<(), Live> {
         let mut command = Command::new(terminal);
         command.args([run, "/bin/sh", "-c", SCRIPT]).arg(&stardust);
         command.args([tool, lang().code(), t!(launch.press_enter)]);
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        detach(&mut command);
         if let Ok(mut child) = command.spawn() {
             std::thread::spawn(move || child.wait());
             return Ok(());
@@ -111,8 +95,8 @@ pub fn on_path() -> bool {
 
 fn found(name: &str, dirs: &OsStr) -> bool {
     env::split_paths(dirs).any(|dir| {
-        let file = dir.join(name).metadata();
-        file.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        let file = dir.join(name).with_extension(EXE_EXTENSION).metadata();
+        file.is_ok_and(|meta| is_program(&meta))
     })
 }
 
@@ -122,7 +106,7 @@ pub fn add_to_path() -> Result<(), Live> {
     let bin = env::home_dir().ok_or_else(|| cannot(io::ErrorKind::NotFound.into()))?;
     let bin = bin.join(".local/bin");
     fs::create_dir_all(&bin).map_err(cannot)?;
-    symlink(stardust, bin.join("stardust")).map_err(cannot)?;
+    link(&stardust, &bin.join("stardust")).map_err(cannot)?;
     if on_path() { Ok(()) } else { Err(live!(launch.linked_outside)) }
 }
 
@@ -132,13 +116,16 @@ fn daemon_path() -> Result<PathBuf, Live> {
 
 pub fn beside(name: &str) -> Result<PathBuf, Live> {
     let exe = env::current_exe().map_err(|e| live!(launch.no_executable, error = e))?;
-    let path = exe.with_file_name(name);
+    let path = exe.with_file_name(name).with_extension(EXE_EXTENSION);
     if path.is_file() { Ok(path) } else { Err(live!(launch.missing, path = path.display())) }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::os::fd::AsRawFd;
+    use std::os::{
+        fd::AsRawFd,
+        unix::fs::{PermissionsExt, symlink},
+    };
 
     use super::*;
 
@@ -159,7 +146,7 @@ mod tests {
 
     #[test]
     fn the_daemon_inherits_neither_files_nor_secrets() {
-        let (reader, _writer) = rustix::pipe::pipe().unwrap();
+        let (reader, _writer) = io::pipe().unwrap();
         let pipe = format!("/proc/self/fd/{}", reader.as_raw_fd());
         let pipe = std::fs::read_link(pipe).unwrap().display().to_string();
         let script = "readlink /proc/$$/fd/*; echo ---; env";
@@ -170,7 +157,7 @@ mod tests {
         assert!(env::vars().any(|(name, _)| name.starts_with("CARGO")));
         for name in vars.lines().filter_map(|l| Some(l.split_once('=')?.0)) {
             let own = ["PWD", "OLDPWD", "SHLVL", "_"].contains(&name);
-            assert!(own || ENVIRONMENT.contains(&name) || name.starts_with("XDG_"), "{name}");
+            assert!(own || inherits(name), "{name}");
         }
     }
 }

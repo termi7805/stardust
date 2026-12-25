@@ -1,23 +1,15 @@
 use std::{
     collections::HashSet,
     ffi::OsStr,
-    fmt,
-    fs::{self, File, OpenOptions},
+    fmt, fs,
     io::{self, ErrorKind, Read},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
-    },
     path::{Component, Path, PathBuf},
     time::Duration,
 };
 
 use gpui::{App, Task};
 use ignore::WalkBuilder;
-use rustix::fs::OFlags;
+use stardust_system::files::{self, Found};
 use stardust_texts::t;
 
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -165,33 +157,27 @@ impl Root {
     }
 
     pub fn stamp(&self, file: &Path, reach: Reach) -> Option<Stamp> {
-        let meta = self.open(file, reach).ok()?.0.metadata().ok()?;
-        let (id, len) = ([meta.dev() as i64, meta.ino() as i64], meta.len() as i64);
-        let times = [meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()];
-        Some(Stamp([id[0], id[1], len, times[0], times[1], times[2], times[3]]))
+        let meta = self.open(file, reach).ok()?.metadata().ok()?;
+        Some(Stamp(files::stamp(&meta)))
     }
 
-    fn open(&self, path: &Path, reach: Reach) -> Result<(File, PathBuf), Trouble> {
-        let root = self.0.canonicalize()?;
-        let found = OpenOptions::new()
-            .read(true)
-            .custom_flags(OFlags::PATH.bits() as i32)
-            .open(root.join(path))?;
-        let real = fs::read_link(handle(&found))?;
-        if reach == Reach::Project && !real.starts_with(&root) {
-            return Err(Trouble::Outside { path: real });
+    fn open(&self, path: &Path, reach: Reach) -> Result<Found, Trouble> {
+        let root = files::real(&self.0)?;
+        let found = files::open(&root.join(path))?;
+        if reach == Reach::Project && !found.real.starts_with(&root) {
+            return Err(Trouble::Outside { path: found.real });
         }
-        Ok((found, real))
+        Ok(found)
     }
 
     pub fn list_now(&self, folder: &Path, reach: Reach) -> Result<Listing, Trouble> {
-        let (found, real) = self.open(folder, reach)?;
+        let found = self.open(folder, reach)?;
         if !found.metadata()?.is_dir() {
             return Err(Trouble::NotAFolder);
         }
         let shown = self.0.join(folder);
         let mut listing = Listing::default();
-        for entry in fs::read_dir(handle(&found))? {
+        for entry in found.entries()? {
             let entry = entry?;
             let name = entry.file_name();
             if name == ".git" {
@@ -211,10 +197,10 @@ impl Root {
             let (path, name) = (shown.join(&name), name.to_string_lossy().into_owned());
             listing.items.push(Item { name, path, kind, link, ignored: false });
         }
-        let kept = (!self.ignores(&real)).then(|| kept(&real));
+        let kept = (!self.ignores(&found.real)).then(|| kept(&found.real));
         for item in &mut listing.items {
             let name = item.path.file_name().unwrap_or_default();
-            item.ignored = kept.as_ref().is_none_or(|kept| !kept.contains(name.as_bytes()));
+            item.ignored = kept.as_ref().is_none_or(|kept| !kept.contains(name.as_encoded_bytes()));
         }
         listing.items.sort_by_cached_key(|item| {
             (item.kind != Kind::Folder, item.name.to_lowercase(), item.name.clone())
@@ -245,7 +231,7 @@ impl Root {
     }
 
     fn ignores(&self, folder: &Path) -> bool {
-        let Ok(root) = self.0.canonicalize() else { return false };
+        let Ok(root) = files::real(&self.0) else { return false };
         let Ok(inside) = folder.strip_prefix(&root) else { return false };
         let mut at = root;
         inside.iter().any(|name| {
@@ -256,7 +242,7 @@ impl Root {
     }
 
     pub fn read_now(&self, file: &Path, reach: Reach) -> Result<Text, Trouble> {
-        let (found, path) = self.open(file, reach)?;
+        let found = self.open(file, reach)?;
         let meta = found.metadata()?;
         if meta.is_dir() {
             return Err(Trouble::IsAFolder);
@@ -268,7 +254,7 @@ impl Root {
             return Err(Trouble::TooBig);
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
-        File::open(handle(&found))?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        found.file()?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Trouble::TooBig);
         }
@@ -279,12 +265,8 @@ impl Root {
             Ok(content) => (content, false),
             Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
         };
-        Ok(Text { path, content, lossy })
+        Ok(Text { path: found.real, content, lossy })
     }
-}
-
-fn handle(file: &File) -> PathBuf {
-    format!("/proc/self/fd/{}", file.as_raw_fd()).into()
 }
 
 fn walk(folder: &Path) -> WalkBuilder {
@@ -295,7 +277,7 @@ fn walk(folder: &Path) -> WalkBuilder {
 
 fn kept(folder: &Path) -> HashSet<Vec<u8>> {
     let entries = walk(folder).build().flatten().filter(|entry| entry.depth() == 1);
-    entries.map(|entry| entry.file_name().as_bytes().to_vec()).collect()
+    entries.map(|entry| entry.file_name().as_encoded_bytes().to_vec()).collect()
 }
 
 fn keeps(folder: &Path, name: &OsStr) -> bool {
@@ -307,6 +289,8 @@ fn keeps(folder: &Path, name: &OsStr) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+    #[cfg(unix)]
     use std::os::unix::{fs::PermissionsExt, fs::symlink, net::UnixListener};
 
     use tempfile::TempDir;
@@ -368,6 +352,7 @@ mod tests {
         assert_eq!((old.content.as_str(), old.lossy), ("a\u{fffd}o", true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn leaving_the_project_needs_permission() {
         let (dir, root) = project();
@@ -391,6 +376,7 @@ mod tests {
         assert!(matches!(read(&root, "../repo2"), Err(Trouble::Outside { .. })));
     }
 
+    #[cfg(unix)]
     #[test]
     fn what_cannot_be_shown_says_why() {
         let (_dir, root) = project();
@@ -401,7 +387,7 @@ mod tests {
         fs::write(at("cerrado"), "x").unwrap();
         fs::set_permissions(at("cerrado"), fs::Permissions::from_mode(0o000)).unwrap();
         let _socket = UnixListener::bind(at("socket")).unwrap();
-        rustix::fs::mkfifoat(rustix::fs::CWD, at("tubo"), rustix::fs::Mode::RUSR).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(at("tubo")).status().unwrap().success());
         symlink("nada", at("roto")).unwrap();
         for (name, trouble) in [
             ("foto", Trouble::Binary),
@@ -442,6 +428,7 @@ mod tests {
         assert_eq!((stamp("README.md"), stamp("../secreto")), (None, None));
     }
 
+    #[cfg(unix)]
     #[test]
     fn names_leave_out_what_git_ignores() {
         let (dir, root) = project();

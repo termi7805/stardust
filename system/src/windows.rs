@@ -129,3 +129,12 @@ fn socket() -> io::Result<Socket> {
 fn stream(socket: Socket) -> Stream {
     OwnedSocket::from(socket).into()
 }
+
+pub fn private_file(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
+    options
+}
+
+pub fn stamp(meta: &fs::Metadata) -> [i64; 7] {
+    let times = [meta.last_write_time() as i64, meta.creation_time() as i64];
+    [meta.len() as i64, times[0], times[1], 0, 0, 0, 0]
+}
