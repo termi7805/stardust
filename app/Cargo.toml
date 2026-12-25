@@ -23,10 +23,8 @@ serde.workspace = true
 serde_json.workspace = true
 stardust-core.workspace = true
 stardust-texts.workspace = true
-unicode-segmentation = "1"
-
-[dev-dependencies]
 tempfile.workspace = true
+unicode-segmentation = "1"
 
 [build-dependencies]
 serde_json.workspace = true

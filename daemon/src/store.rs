@@ -647,7 +647,7 @@ mod tests {
             let rejected = Problem::Rejected { reason: "falta un test".into() };
             assert_eq!(nodes[1].error, Some(rejected.into()));
             let expected = [
-                Entry::Person { text: "aprobado".into() },
+                Entry::Person { text: "aprobado".into(), files: vec![] },
                 Entry::Note { notice: Notice::TurnStopped },
                 Entry::Note {
                     notice: Notice::Merged { base: "main".into(), commit: String::new() },

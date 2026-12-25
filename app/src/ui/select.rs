@@ -199,6 +199,10 @@ impl Pieces {
         Self { selection, entry, blocks: 0 }
     }
 
+    pub fn entry(&self) -> u64 {
+        self.entry
+    }
+
     pub fn add(
         &mut self,
         text: impl Into<SharedString>,

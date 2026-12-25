@@ -304,6 +304,16 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         unreadable(reason) = "No se ha podido leer: {reason}";
     }
 
+    attach {
+        choose = "Elegir";
+        add = "Adjuntar archivos";
+        remove = "Quitar";
+        capture = "captura";
+        to_message = "Añadir al mensaje";
+        added(name) = "{name} añadido al mensaje.";
+        added_to_new(name) = "{name} añadido al mensaje de la nueva sesión.";
+        picker_failed = "No se ha podido abrir el selector de archivos. Arrástralos a la conversación o pégalos.";
+    }
     explorer {
         checkout = "Checkout del proyecto";
         worktree = "Worktree";
@@ -888,6 +898,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         not_delivered = "no se pudo entregar";
         text_length(max) = "el texto debe tener entre 1 y {max} bytes";
         message_length(max) = "el mensaje debe tener entre 1 y {max} bytes";
+        too_many_attachments(max) = "se pueden adjuntar {max} archivos como máximo";
+        attachment_too_big(name, max) = "{name} supera el máximo de {max} MB";
+        not_a_file(name) = "{name} no es un archivo que se pueda adjuntar";
+        cannot_attach(name) = "no se puede leer {name}";
+        cannot_keep_attachments = "no se pueden guardar los adjuntos";
         hidden_characters(node) = "la orden de {node} contiene caracteres invisibles";
         long_text(node, max) = "el texto de {node} supera {max} bytes";
         long_job(max) = "el job supera {max} bytes";

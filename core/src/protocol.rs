@@ -8,7 +8,7 @@ use crate::{
     Worktree, WorktreeId,
 };
 
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -109,6 +109,8 @@ pub enum Command {
         new_worktree: bool,
         engine: Engine,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<PathBuf>,
     },
     ReadConversation {
         session: SessionId,
@@ -116,6 +118,8 @@ pub enum Command {
     Say {
         session: SessionId,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<PathBuf>,
     },
     Interrupt {
         session: SessionId,

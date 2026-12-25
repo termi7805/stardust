@@ -275,7 +275,8 @@ impl Backend for Fake {
                 if let Input::Engine(engine) = &input {
                     using = engine.clone();
                 }
-                let Input::Message(text) = input else { continue };
+                let Input::Message(message) = input else { continue };
+                let text = message.whole();
                 self.chosen.borrow_mut().push(using.model.clone());
                 if using.model.as_deref() == Some("malo") {
                     let kept = request.engine.clone();
@@ -629,6 +630,7 @@ impl Client {
                 new_worktree: true,
                 engine,
                 text: text.into(),
+                files: vec![],
             })
             .await
         {
@@ -1640,7 +1642,7 @@ fn interrupted_discard_is_resumed() {
 }
 
 fn say(session: SessionId, text: &str) -> Command {
-    Command::Say { session, text: text.into() }
+    Command::Say { session, text: text.into(), files: vec![] }
 }
 
 fn problem(entries: &[Entry]) -> String {
@@ -1943,6 +1945,7 @@ async fn sessions_need_a_repository_memory_and_a_valid_model() {
                 new_worktree: true,
                 engine: Engine::new(Tool::Codex, model),
                 text: "hola".into(),
+                files: vec![],
             };
             let (dir, repo) = (daemon.dir.path().to_owned(), daemon.dir.path().join("repo"));
             let error = client.call(open(dir, None)).await.unwrap_err();
@@ -1976,6 +1979,54 @@ async fn a_session_lists_its_subagents_while_they_work() {
             client.call(Command::Interrupt { session: id }).await.unwrap();
             let (session, _) = client.turn(id).await;
             assert_eq!((session.status, session.subagents), (SessionStatus::Stopped, vec![]));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn attachments_reach_the_agent_and_go_with_the_session() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let at = |name: &str| daemon.dir.path().join(name);
+            std::fs::write(at("nota.txt"), "uno").unwrap();
+            let engine = Engine::default();
+            let place = Place::Folder { repo: at("repo") };
+            let open = Command::OpenSession {
+                place,
+                base: None,
+                new_worktree: true,
+                engine,
+                text: String::new(),
+                files: vec![at("nota.txt")],
+            };
+            let Ok(Reply::SessionOpened { session: id }) = client.call(open).await else {
+                panic!()
+            };
+            let (session, entries) = client.turn(id).await;
+            assert_eq!(session.title, "nota.txt");
+            let kept = at("data/adjuntos").join(id.0.to_string());
+            let attached = |entry: &Entry| match entry {
+                Entry::Person { files, .. } => files[0].path.clone(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(attached(&entries[0]), kept.join("1/nota.txt"));
+            let say = |file: &str| Command::Say {
+                session: id,
+                text: "mira".into(),
+                files: vec![at(file)],
+            };
+            assert!(client.call(say("nada")).await.unwrap_err().contains("nada"));
+            client.call(say("nota.txt")).await.unwrap();
+            client.turn(id).await;
+            let said: Vec<_> =
+                daemon.fake.said.borrow().iter().map(|(_, text)| text.clone()).collect();
+            let path = |n: u32| kept.join(format!("{n}/nota.txt"));
+            assert!(said[0].ends_with(&format!("- {}\n", path(1).display())), "{said:?}");
+            assert!(said[1].starts_with("mira\n\n") && path(2).exists(), "{said:?}");
+            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            assert!(!kept.exists());
         })
         .await;
 }
@@ -2182,6 +2233,7 @@ async fn a_session_can_start_from_another_branch() {
                 new_worktree: true,
                 engine: Engine::default(),
                 text: "hola".into(),
+                files: vec![],
             };
             let error = client.call(open("stardust/wt-1")).await.unwrap_err();
             assert!(error.contains("rama de trabajo"), "{error}");
@@ -2211,6 +2263,7 @@ async fn sessions_share_memory() {
                 new_worktree: true,
                 engine: Engine::default(),
                 text: "hola".into(),
+                files: vec![],
             };
             let error = client.call(open()).await.unwrap_err();
             assert!(error.contains("no hay memoria"), "{error}");
@@ -2265,6 +2318,7 @@ async fn sessions_work_in_the_users_folder_unless_asked() {
                 new_worktree: false,
                 engine: Engine::default(),
                 text: text.into(),
+                files: vec![],
             };
             let Ok(Reply::SessionOpened { session }) = client.call(open(None, "hola")).await else {
                 panic!()

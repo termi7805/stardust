@@ -407,9 +407,9 @@ impl<B: Backend> Engine<B> {
                 return self.clone_project(respond, name, &source, dest);
             }
             Command::Branches { place } => return self.read_branches(respond, place),
-            Command::OpenSession { place, base, new_worktree, engine, text } => {
+            Command::OpenSession { place, base, new_worktree, engine, text, files } => {
                 let start = (place, base, new_worktree);
-                return self.open_session(respond, start, engine, text);
+                return self.open_session(respond, start, engine, (text, files));
             }
             Command::ReadWorktreeDiff { worktree } => return self.worktree_diff(respond, worktree),
             Command::Deliver { worktree, commit, kind } => {
@@ -436,7 +436,10 @@ impl<B: Backend> Engine<B> {
             Command::RemoveProject { project } => self.remove_project(project),
             Command::SetEngine { session, engine } => self.set_engine(session, engine),
             Command::RenameSession { session, title } => self.rename_session(session, &title),
-            Command::Say { session, text } => self.say(session, text),
+            Command::Say { session, text, files } if !files.is_empty() => {
+                return self.attach_and_say(respond, session, (text, files));
+            }
+            Command::Say { session, text, .. } => self.say(session, text, Default::default()),
             Command::Interrupt { session } => self.interrupt(session),
             Command::Answer { job, node, text } => self.answer(job, node, text),
             Command::Reject { job, node, reason } => self.reject(job, node, reason),

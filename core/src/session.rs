@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, fmt, ops::Range};
+use std::{collections::VecDeque, fmt, ops::Range, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -69,6 +69,16 @@ pub struct Subagent {
     pub detail: String,
 }
 
+pub const MAX_ATTACHMENTS: usize = 20;
+pub const MAX_ATTACHED_MB: u32 = 30;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub name: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
 pub fn is_subagent(tool: &str) -> bool {
     matches!(tool, "Agent" | "Task" | "task" | "subagent" | "invoke_subagent")
 }
@@ -116,18 +126,37 @@ impl Session {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Entry {
-    Person { text: String },
-    Agent { text: String },
-    Step { id: String, tool: String, detail: String, failed: Option<bool> },
-    Problem { failure: Failure },
-    Note { notice: Notice },
+    Person {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<Attachment>,
+    },
+    Agent {
+        text: String,
+    },
+    Step {
+        id: String,
+        tool: String,
+        detail: String,
+        failed: Option<bool>,
+    },
+    Problem {
+        failure: Failure,
+    },
+    Note {
+        notice: Notice,
+    },
 }
 
 impl Entry {
     fn len(&self) -> usize {
         ENTRY_OVERHEAD
             + match self {
-                Self::Person { text } | Self::Agent { text } => text.len(),
+                Self::Person { text, files } => {
+                    let file = |f: &Attachment| f.name.len() + f.path.as_os_str().len();
+                    text.len() + files.iter().map(|f| ENTRY_OVERHEAD + file(f)).sum::<usize>()
+                }
+                Self::Agent { text } => text.len(),
                 Self::Problem { failure } => failure.to_string().len(),
                 Self::Note { .. } => 0,
                 Self::Step { id, tool, detail, .. } => id.len() + tool.len() + detail.len(),
@@ -138,11 +167,27 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
-    TurnStarted { text: String, at: u64 },
-    TurnEnded { status: SessionStatus, cost_usd: f64, at: u64 },
-    Add { entry: Entry },
-    Text { text: String },
-    StepEnded { id: String, failed: bool },
+    TurnStarted {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<Attachment>,
+        at: u64,
+    },
+    TurnEnded {
+        status: SessionStatus,
+        cost_usd: f64,
+        at: u64,
+    },
+    Add {
+        entry: Entry,
+    },
+    Text {
+        text: String,
+    },
+    StepEnded {
+        id: String,
+        failed: bool,
+    },
     StepsStopped,
 }
 
@@ -186,10 +231,10 @@ impl Conversation {
 
     pub fn apply(&mut self, update: Update) {
         match update {
-            Update::TurnStarted { text, at } => {
+            Update::TurnStarted { text, files, at } => {
                 let first = self.forgotten + self.entries.len() as u64;
                 self.turns.push_back(Turn { first, started_at: at, ended: None });
-                self.entries.push_back(Entry::Person { text });
+                self.entries.push_back(Entry::Person { text, files });
             }
             Update::TurnEnded { status, cost_usd, at } => {
                 if let Some(turn) = self.turns.back_mut().filter(|t| t.ended.is_none()) {
@@ -319,7 +364,10 @@ impl Conversation {
         let (mut parts, mut bytes) = (vec![], 0);
         for entry in self.entries.iter().rev() {
             let part = match entry {
-                Entry::Person { text } => format!("Persona: {text}\n\n"),
+                Entry::Person { text, files } => {
+                    let files = files.iter().map(|f| format!("[Adjunto: {}]\n", f.path.display()));
+                    format!("Persona: {text}\n{}\n", files.collect::<String>())
+                }
                 Entry::Agent { text } => format!("Agente: {}\n\n", text.trim_end()),
                 Entry::Step { tool, detail, .. } => format!("[{tool}: {detail}]\n"),
                 Entry::Note { notice: Notice::Merged { base, .. } } => {
@@ -424,7 +472,7 @@ mod tests {
     #[test]
     fn only_the_subagents_at_work_in_this_turn_are_listed() {
         let mut c = Conversation::default();
-        let start = |text: &str| Update::TurnStarted { text: text.into(), at: 0 };
+        let start = |text: &str| Update::TurnStarted { text: text.into(), files: vec![], at: 0 };
         let agent = |id: &str, tool: &str| {
             let (id, tool, detail) = (id.into(), tool.into(), format!("mira {id}"));
             Update::Add { entry: Entry::Step { id, tool, detail, failed: None } }
@@ -449,7 +497,7 @@ mod tests {
         let mut c = Conversation::default();
         c.apply(text("de antes"));
         for (n, at) in [("uno", 10), ("dos", 20)] {
-            c.apply(Update::TurnStarted { text: n.into(), at });
+            c.apply(Update::TurnStarted { text: n.into(), files: vec![], at });
             c.apply(text("vale"));
             let status = SessionStatus::Done;
             c.apply(Update::TurnEnded { status, cost_usd: 0.5, at: at + 5 });
@@ -468,7 +516,7 @@ mod tests {
     #[test]
     fn a_reply_is_everything_the_agent_said_in_its_turn() {
         let mut c = Conversation::default();
-        let start = |text: &str| Update::TurnStarted { text: text.into(), at: 0 };
+        let start = |text: &str| Update::TurnStarted { text: text.into(), files: vec![], at: 0 };
         c.apply(start("uno"));
         for update in [text("**Miro**\n"), step("a"), text("- hecho\n"), step("b")] {
             c.apply(update);

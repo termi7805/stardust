@@ -1,3 +1,4 @@
+mod attachments;
 mod backend;
 mod config;
 mod delivery;
@@ -32,6 +33,7 @@ async fn serve<B: backend::Backend>(
 ) -> Result<()> {
     let socket = server::Socket::bind(&config.runtime_dir)?;
     let (store, saved) = store::Store::open(&config.data_dir, engine::RECENT_EVENTS)?;
+    attachments::forget_new(&config.data_dir.join("adjuntos"));
     if let Err(e) = backend.cleanup_stale() {
         eprintln!("stardustd: {}", t!(daemon.stale_credentials, error = explain(&e)));
     }

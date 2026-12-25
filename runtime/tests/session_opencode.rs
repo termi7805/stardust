@@ -168,6 +168,7 @@ async fn prepare(base: &Path, program: &str, provider: &str) -> (Tools, SessionR
         worktree,
         trees: None,
         state: base.join("estado"),
+        attachments: base.join("adjuntos"),
         resume: None,
         history: String::new(),
         commands: None,

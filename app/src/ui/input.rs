@@ -10,7 +10,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::select::line_quads;
-use crate::theme::*;
+use crate::{attach::has_files, theme::*};
 
 actions!(
     text_input,
@@ -29,6 +29,7 @@ actions!(
         End,
         Newline,
         Paste,
+        PasteText,
         Cut,
         Copy,
     ]
@@ -49,6 +50,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("home", Home, input),
         KeyBinding::new("end", End, input),
         KeyBinding::new("ctrl-v", Paste, input),
+        KeyBinding::new("ctrl-shift-v", PasteText, input),
         KeyBinding::new("ctrl-c", Copy, input),
         KeyBinding::new("ctrl-x", Cut, input),
         KeyBinding::new("up", Up, area),
@@ -66,6 +68,8 @@ pub struct Changed;
 
 pub struct Typed;
 
+pub struct PastedFiles(pub ClipboardItem);
+
 pub struct TextInput {
     focus: FocusHandle,
     content: SharedString,
@@ -78,10 +82,12 @@ pub struct TextInput {
     scroll: Point<Pixels>,
     selecting: bool,
     bare: bool,
+    takes_files: bool,
 }
 
 impl EventEmitter<Changed> for TextInput {}
 impl EventEmitter<Typed> for TextInput {}
+impl EventEmitter<PastedFiles> for TextInput {}
 
 impl TextInput {
     pub fn new(placeholder: Hint, rows: usize, cx: &mut Context<Self>) -> Self {
@@ -97,11 +103,17 @@ impl TextInput {
             scroll: Point::default(),
             selecting: false,
             bare: false,
+            takes_files: false,
         }
     }
 
     pub fn bare(mut self) -> Self {
         self.bare = true;
+        self
+    }
+
+    pub fn with_files(mut self) -> Self {
+        self.takes_files = true;
         self
     }
 
@@ -226,6 +238,13 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        match cx.read_from_clipboard().filter(|item| self.takes_files && has_files(item)) {
+            Some(item) => cx.emit(PastedFiles(item)),
+            None => self.paste_text(&PasteText, window, cx),
+        }
+    }
+
+    fn paste_text(&mut self, _: &PasteText, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.replace_text_in_range(None, &text, window, cx);
         }
@@ -636,6 +655,7 @@ impl Render for TextInput {
                 this.replace_text_in_range(None, "\n", window, cx)
             }))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_text))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

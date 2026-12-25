@@ -32,6 +32,7 @@ mod shell;
 mod sidebar;
 mod sign_in;
 mod titlebar;
+mod tray;
 mod welcome;
 mod widgets;
 mod work;

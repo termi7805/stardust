@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Result, bail};
 use serde_json::Value;
 use stardust_core::{
-    Backend, Engine, Failure, Problem, Usage, is_deceptive, protocol::AgentCommand,
+    Attachment, Backend, Engine, Failure, Problem, Usage, is_deceptive, protocol::AgentCommand,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -51,6 +51,7 @@ pub struct SessionRequest {
     pub worktree: PathBuf,
     pub trees: Option<PathBuf>,
     pub state: PathBuf,
+    pub attachments: PathBuf,
     pub resume: Option<String>,
     pub history: String,
     pub commands: Option<Vec<AgentCommand>>,
@@ -60,8 +61,26 @@ pub struct SessionRequest {
 #[derive(Clone, Debug)]
 pub enum Input {
     Engine(Engine),
-    Message(String),
+    Message(Message),
     Interrupt,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Message {
+    pub text: String,
+    pub files: Vec<Attachment>,
+}
+
+impl Message {
+    pub fn whole(&self) -> String {
+        with_paths(&self.text, self.files.iter())
+    }
+}
+
+impl From<&str> for Message {
+    fn from(text: &str) -> Self {
+        Self { text: text.into(), files: vec![] }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +102,8 @@ struct Place {
     path: PathBuf,
     told: String,
     said: String,
+    #[expect(dead_code)]
+    files: Vec<Attachment>,
 }
 
 trait Provider: Send {
@@ -98,7 +119,11 @@ trait Provider: Send {
         resume: Option<&str>,
     ) -> Result<Launch>;
 
-    fn message(&mut self, text: &str) -> String;
+    fn takes(&self, _file: &Attachment) -> bool {
+        false
+    }
+
+    fn message(&mut self, text: &str, files: &[Attachment]) -> String;
 
     fn knows_place(&self) -> bool {
         false
@@ -207,6 +232,15 @@ fn valid_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+fn with_paths<'a>(text: &str, files: impl Iterator<Item = &'a Attachment>) -> String {
+    let list: String = files.map(|file| format!("- {}\n", file.path.display())).collect();
+    if list.is_empty() {
+        return text.into();
+    }
+    let list = format!("Archivos adjuntos, que puedes leer:\n{list}");
+    if text.is_empty() { list } else { format!("{text}\n\n{list}") }
+}
+
 pub async fn run(
     request: SessionRequest,
     input: mpsc::Receiver<Input>,
@@ -247,7 +281,7 @@ enum End {
     Interrupted,
     Lost,
     Refused,
-    Changed { text: String },
+    Changed { message: Message },
     Closed,
 }
 
@@ -278,13 +312,14 @@ impl Talk<'_> {
         }
         let mut again = None;
         for process in 1.. {
-            let text = match again.take() {
-                Some(text) => text,
+            let message = match again.take() {
+                Some(message) => message,
                 None => match self.next_message().await {
-                    Some(text) => text,
+                    Some(message) => message,
                     None => return Ok(()),
                 },
             };
+            let (text, files) = self.split(&message);
             if let Some(answer) = self.provider.answer(&text, resume.is_some()) {
                 let ended = SessionEvent::TurnEnded { cost_usd: self.cost_usd, error: None };
                 for event in [SessionEvent::Text(answer), ended] {
@@ -299,17 +334,17 @@ impl Talk<'_> {
             }
             let before = (self.request.history.clone(), self.owed.clone());
             let prompt = self.compose(&text)?;
-            self.asked(&text);
-            let mut running = match self.spawn(process, resume.as_deref(), &text).await {
+            self.asked(&message);
+            let mut running = match self.spawn(process, resume.as_deref(), &text, &files).await {
                 Err(e) if self.refuses(&describe(&e)) => {
                     (self.request.history, self.owed) = before;
                     self.go_back().await;
-                    again = Some(text);
+                    again = Some(message);
                     continue;
                 }
                 running => running?,
             };
-            let end = self.attend(&mut running, &prompt, &mut resume).await;
+            let end = self.attend(&mut running, (&prompt, &files), &mut resume).await;
             running.finish().await?;
             if let Ok(End::Exited { error: Some(error) }) = &end {
                 self.notice(error);
@@ -321,17 +356,17 @@ impl Talk<'_> {
                     self.request.history = before.0;
                     self.forget()?;
                     let _ = self.events.send(SessionEvent::Relayed).await;
-                    again = Some(text);
+                    again = Some(message);
                     continue;
                 }
                 End::Refused => {
                     (self.request.history, self.owed) = before;
                     self.go_back().await;
-                    again = Some(text);
+                    again = Some(message);
                     continue;
                 }
-                End::Changed { text } => {
-                    again = Some(text);
+                End::Changed { message } => {
+                    again = Some(message);
                     continue;
                 }
                 End::Exited { error } if stays => match error {
@@ -417,8 +452,15 @@ impl Talk<'_> {
         }
     }
 
-    fn asked(&mut self, text: &str) {
-        self.note(&format!("Persona: {text}\n\n"));
+    fn split(&self, message: &Message) -> (String, Vec<Attachment>) {
+        let native = |file: &&Attachment| self.provider.takes(file);
+        let paths = message.files.iter().filter(|file| !native(file));
+        let text = with_paths(&message.text, paths);
+        (text, message.files.iter().filter(native).cloned().collect())
+    }
+
+    fn asked(&mut self, message: &Message) {
+        self.note(&format!("Persona: {}\n\n", message.whole()));
     }
 
     fn answered(&mut self, event: &SessionEvent) {
@@ -448,7 +490,7 @@ impl Talk<'_> {
         }
     }
 
-    async fn next_message(&mut self) -> Option<String> {
+    async fn next_message(&mut self) -> Option<Message> {
         loop {
             let input = tokio::select! {
                 biased;
@@ -456,24 +498,32 @@ impl Talk<'_> {
                 input = self.input.recv() => input,
             };
             match input? {
-                Input::Message(text) => return Some(text),
+                Input::Message(message) => return Some(message),
                 Input::Engine(engine) => self.choose(engine),
                 Input::Interrupt => {}
             }
         }
     }
 
-    async fn spawn(&self, process: u32, resume: Option<&str>, said: &str) -> Result<Running> {
+    async fn spawn(
+        &self,
+        process: u32,
+        resume: Option<&str>,
+        said: &str,
+        files: &[Attachment],
+    ) -> Result<Running> {
         let Self { tools, request, provider, .. } = self;
         let Limits { memory_mb, max_tasks, .. } = request.limits;
         let quota = Quota { memory_mb, max_tasks, timeout_secs: MAX_LIFE.as_secs() };
         let mut sandbox = Sandbox::new(tools, &format!("{}-{process}", request.name), quota)?;
         sandbox.developer()?;
         let path = request.worktree.canonicalize()?;
-        let place = Place { path, told: self.told(), said: said.into() };
+        let place = Place { path, told: self.told(), said: said.into(), files: files.into() };
         let launch = provider.launch(tools, &request.engine, &place, resume)?;
         let path = tools.program(request.engine.backend).path.canonicalize()?;
         sandbox.agent(&path, &launch)?;
+        private_folder(&request.attachments)?;
+        sandbox.bind("--ro-bind", &request.attachments);
         for (folder, target) in provider.kept() {
             let own = request.state.join(folder);
             private_folder(&own)?;
@@ -506,7 +556,7 @@ impl Talk<'_> {
     async fn attend(
         &mut self,
         running: &mut Running,
-        prompt: &str,
+        (prompt, files): (&str, &[Attachment]),
         resume: &mut Option<String>,
     ) -> Result<End> {
         let stays = self.provider.stays();
@@ -517,7 +567,7 @@ impl Talk<'_> {
         let mut stderr = running.child.stderr.take().expect("stderr es una tubería");
 
         let (say, mut said) = mpsc::unbounded_channel::<String>();
-        let _ = say.send(self.provider.message(prompt));
+        let _ = say.send(self.provider.message(prompt, files));
         let mut say = (stays || self.provider.busy()).then_some(say);
         let write = async move {
             while let Some(text) = said.recv().await {
@@ -562,15 +612,16 @@ impl Talk<'_> {
                 input = self.input.recv(), if listening => {
                     match input {
                         Some(Input::Engine(engine)) => self.choose(engine),
-                        Some(Input::Message(text)) if stays && self.request.engine != launched => {
-                            (say, listening, changed) = (None, false, Some(text));
+                        Some(Input::Message(message)) if stays && self.request.engine != launched => {
+                            (say, listening, changed) = (None, false, Some(message));
                             deadline.as_mut().reset(Instant::now() + CLOSE_LIMIT);
                         }
-                        Some(Input::Message(text)) => {
+                        Some(Input::Message(message)) => {
                             if let Some(say) = say.as_ref().filter(|_| stays) {
+                                let (text, files) = self.split(&message);
                                 let prompt = self.compose(&text)?;
-                                let _ = say.send(self.provider.message(&prompt));
-                                self.asked(&text);
+                                let _ = say.send(self.provider.message(&prompt, &files));
+                                self.asked(&message);
                             }
                         }
                         Some(Input::Interrupt) => match (self.provider.interrupt(), &say) {
@@ -590,7 +641,7 @@ impl Talk<'_> {
                     continue;
                 }
                 () = &mut deadline, if silent || changed.is_some() => match changed {
-                    Some(text) => return Ok(End::Changed { text }),
+                    Some(message) => return Ok(End::Changed { message }),
                     None => return Ok(End::Lost),
                 },
                 n = stdout.read(&mut buffer) => n?,
@@ -662,8 +713,8 @@ impl Talk<'_> {
             }
             silent = silent && !self.provider.moving();
         }
-        if let Some(text) = changed {
-            return Ok(End::Changed { text });
+        if let Some(message) = changed {
+            return Ok(End::Changed { message });
         }
         let tail = match tail {
             Some(tail) => tail,

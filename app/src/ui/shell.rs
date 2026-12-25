@@ -24,14 +24,18 @@ use super::{
     settings::SettingsView,
     sidebar::Sidebar,
     sign_in::{Outcome, SignIn},
-    titlebar, watch,
+    titlebar,
+    tray::AttachFile,
+    watch,
     welcome::Welcome,
     widgets::*,
     work::Work,
 };
 use crate::{
+    attach::shown_name,
     client::Status,
     model::{Changes, Model, Notice, View},
+    text::live,
     theme::*,
 };
 
@@ -162,6 +166,23 @@ impl Root {
 
     fn open_file(&mut self, ask: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
         self.files.update(cx, |files, cx| files.open(ask, window, cx));
+    }
+
+    fn attach_file(&mut self, ask: &AttachFile, _: &mut Window, cx: &mut Context<Self>) {
+        let name = shown_name(&ask.0);
+        let (added, text) = match self.model.read(cx).view {
+            View::Session(_) => (
+                self.session.update(cx, |session, cx| session.attach(ask.0.clone(), cx)),
+                live!(attach.added, name = name),
+            ),
+            _ => (
+                self.start.update(cx, |start, cx| start.attach(ask.0.clone(), cx)),
+                live!(attach.added_to_new, name = name),
+            ),
+        };
+        if added {
+            act(&self.model, cx, |m| m.inform(text));
+        }
     }
 
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
@@ -336,6 +357,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_sign_in))
             .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::attach_file))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))

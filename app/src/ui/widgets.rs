@@ -2,7 +2,7 @@ use std::path::Path;
 
 use gpui::{
     AnyElement, Bounds, Div, ElementId, FontWeight, PathBuilder, Pixels, Point, Rgba, SharedString,
-    Stateful, Window, div, img, point, prelude::*, px, svg,
+    Stateful, TextRun, Window, div, font, img, point, prelude::*, px, svg,
 };
 use stardust_core::{Backend, DiffStat, Role, Session, SessionStatus, Worktree, WorktreeStatus};
 use stardust_texts::t;
@@ -340,6 +340,18 @@ pub fn menu(width: f32) -> Div {
 
 pub fn option(id: impl Into<ElementId>, active: bool, ready: bool) -> Stateful<Div> {
     row(id, active).text_color(if ready { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED })
+}
+
+pub fn text_width(text: &str, window: &Window) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: font(sans()),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(text.to_owned().into(), TITLE, &[run], None).width.into()
 }
 
 pub fn chip(
