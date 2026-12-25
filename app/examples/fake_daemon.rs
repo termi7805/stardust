@@ -12,8 +12,8 @@ use stardust_core::{
     Attachment, Backend, Billing, Conversation, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
     Entry, Event, EventKind, Failure, Job, JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus,
     Notice, Problem, Project, ProjectId, Role, Session, SessionId, SessionStatus, StepStatus,
-    Subagent, ToolStep, Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin, Worktree,
-    WorktreeId, WorktreeStatus,
+    Subagent, ToolKind, ToolStep, Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin,
+    Worktree, WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
@@ -362,14 +362,16 @@ impl State {
                     });
                     for subagent in talk.subagents {
                         conversation.apply(Update::Text { text: ANSWER.repeat(4) });
-                        let (id, tool) = (subagent.id, "Agent".into());
-                        let entry = Entry::Step { id, tool, detail: subagent.detail, failed: None };
+                        let (id, kind, tool) = (subagent.id, ToolKind::Subagent, "Agent".into());
+                        let entry =
+                            Entry::Step { id, kind, tool, detail: subagent.detail, failed: None };
                         conversation.apply(Update::Add { entry });
                     }
                     for (id, failed) in [("bien", false), ("mal", true)] {
-                        let (id, tool) = (id.to_owned(), "Agent".into());
+                        let (id, kind, tool) = (id.to_owned(), ToolKind::Subagent, "Agent".into());
                         let step = id.clone();
-                        let entry = Entry::Step { id, tool, detail: "ls".into(), failed: None };
+                        let entry =
+                            Entry::Step { id, kind, tool, detail: "ls".into(), failed: None };
                         conversation.apply(Update::Add { entry });
                         conversation.apply(Update::StepEnded { id: step, failed });
                     }
@@ -780,6 +782,7 @@ fn pass(
 fn step(tool: &str, detail: &str, started_at: u64, ms: Option<u64>) -> ToolStep {
     ToolStep {
         id: format!("{tool}-{started_at}"),
+        kind: ToolKind::Other,
         tool: tool.into(),
         detail: detail.into(),
         status: if ms.is_some() { StepStatus::Ok } else { StepStatus::Running },

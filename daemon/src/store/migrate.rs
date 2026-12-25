@@ -5,6 +5,8 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use stardust_core::{Backend, Engine, Failure, Notice, Problem};
 
+use stardust_runtime::tool_kind;
+
 use super::rows;
 
 pub fn tables(db: &Connection) -> Result<()> {
@@ -72,6 +74,23 @@ pub fn notices(db: &Connection) -> Result<()> {
         db.execute("UPDATE sessions SET data = ? WHERE id = ?", params![record.to_string(), id])?;
     }
     Ok(())
+}
+
+pub fn steps(db: &Connection) -> Result<()> {
+    for (id, data) in rows(db, "SELECT id, data FROM sessions")? {
+        let Ok(mut record) = serde_json::from_slice::<Value>(&data) else { continue };
+        let entries = record.pointer_mut("/conversation/entries").and_then(Value::as_array_mut);
+        entries.into_iter().flatten().filter(|e| e["type"] == "step").for_each(step_kind);
+        db.execute("UPDATE sessions SET data = ? WHERE id = ?", params![record.to_string(), id])?;
+    }
+    Ok(())
+}
+
+pub fn step_kind(step: &mut Value) {
+    let kind = step["tool"].as_str().map(tool_kind);
+    if let (Some(kind), Some(step)) = (kind, step.as_object_mut()) {
+        step.insert("kind".into(), json!(kind));
+    }
 }
 
 pub fn node_error(node: &mut Value) {

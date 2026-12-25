@@ -598,7 +598,8 @@ impl<B: Backend> Engine<B> {
                     _ => Update::Text { text },
                 },
                 SessionEvent::Step { id, tool, detail } => {
-                    Update::Add { entry: Entry::Step { id, tool, detail, failed: None } }
+                    let kind = tool_kind(&tool);
+                    Update::Add { entry: Entry::Step { id, kind, tool, detail, failed: None } }
                 }
                 SessionEvent::StepEnded { id, failed } => Update::StepEnded { id, failed },
                 SessionEvent::TurnEnded { cost_usd, error } => {

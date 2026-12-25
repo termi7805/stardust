@@ -11,7 +11,7 @@ use gpui::{
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
-    SessionStatus, Turn, Worktree, WorktreeError, WorktreeId, is_subagent,
+    SessionStatus, ToolKind, Turn, Worktree, WorktreeError, WorktreeId,
 };
 use stardust_texts::t;
 
@@ -937,12 +937,13 @@ fn entry(
                 )
             }),
         Entry::Agent { text } => body.children(markdown(text, pieces, root)),
-        Entry::Step { tool, detail, failed, .. } => {
+        Entry::Step { kind, tool, detail, failed, .. } => {
+            let subagent = *kind == ToolKind::Subagent;
             let (name, color) = match failed {
-                None if is_subagent(tool) => ("running", COLOR_ACCENT_CERENKOV),
-                Some(false) if is_subagent(tool) => ("check", COLOR_SEMANTIC_VERIFIED),
-                None => (tool_icon(tool), COLOR_ACCENT_CERENKOV),
-                Some(false) => (tool_icon(tool), COLOR_SYNTAX_COMMENT),
+                None if subagent => ("running", COLOR_ACCENT_CERENKOV),
+                Some(false) if subagent => ("check", COLOR_SEMANTIC_VERIFIED),
+                None => (tool_icon(*kind), COLOR_ACCENT_CERENKOV),
+                Some(false) => (tool_icon(*kind), COLOR_SYNTAX_COMMENT),
                 Some(true) => ("alert", COLOR_SEMANTIC_FAULT),
             };
             let round = px(RADIUS_NODE_CARD);
@@ -958,7 +959,7 @@ fn entry(
                     .gap_2p5()
                     .text_size(TEXT)
                     .child(glyph(name, 15., color))
-                    .child(div().flex_none().child(verb(tool).to_owned()))
+                    .child(div().flex_none().child(verb(*kind, tool).to_owned()))
                     .child(
                         muted()
                             .min_w_0()
@@ -967,7 +968,7 @@ fn entry(
                             .text_size(SMALL)
                             .child(detail.clone()),
                     )
-                    .when(failed.is_none() && is_subagent(tool), |d| {
+                    .when(failed.is_none() && subagent, |d| {
                         d.child(
                             div()
                                 .flex_none()
@@ -1007,27 +1008,27 @@ fn entry(
         .into_any_element()
 }
 
-fn verb(tool: &str) -> &str {
-    match tool {
-        tool if is_subagent(tool) => t!(tool.subagent),
-        "Read" => t!(tool.read),
-        "Edit" | "MultiEdit" => t!(tool.edit),
-        "Write" => t!(tool.write),
-        "Bash" => t!(tool.run),
-        "Grep" | "Glob" => t!(tool.search),
-        "WebFetch" | "WebSearch" => t!(tool.fetch),
-        other => other,
+fn verb(kind: ToolKind, tool: &str) -> &str {
+    match kind {
+        ToolKind::Read => t!(tool.read),
+        ToolKind::Edit => t!(tool.edit),
+        ToolKind::Write => t!(tool.write),
+        ToolKind::Run => t!(tool.run),
+        ToolKind::Search => t!(tool.search),
+        ToolKind::Fetch => t!(tool.fetch),
+        ToolKind::Subagent => t!(tool.subagent),
+        ToolKind::Other => tool,
     }
 }
 
-fn tool_icon(tool: &str) -> &'static str {
-    match tool {
-        "Read" => "file",
-        "Edit" | "MultiEdit" | "Write" => "edit",
-        "Bash" => "terminal",
-        "Grep" | "Glob" => "search",
-        "WebFetch" | "WebSearch" => "globe",
-        _ => "tool",
+fn tool_icon(kind: ToolKind) -> &'static str {
+    match kind {
+        ToolKind::Read => "file",
+        ToolKind::Edit | ToolKind::Write => "edit",
+        ToolKind::Run => "terminal",
+        ToolKind::Search => "search",
+        ToolKind::Fetch => "globe",
+        ToolKind::Subagent | ToolKind::Other => "tool",
     }
 }
 

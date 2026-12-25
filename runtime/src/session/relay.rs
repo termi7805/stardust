@@ -115,7 +115,7 @@ impl Relay {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::{Attachment, Update};
+    use stardust_core::{Attachment, ToolKind, Update};
 
     use super::*;
 
@@ -126,7 +126,8 @@ mod tests {
     }
 
     fn step(detail: &str) -> Entry {
-        Entry::Step { id: "a".into(), tool: "Bash".into(), detail: detail.into(), failed: None }
+        let (id, kind) = ("a".into(), ToolKind::Run);
+        Entry::Step { id, kind, tool: "Bash".into(), detail: detail.into(), failed: None }
     }
 
     fn asked(text: &str, files: Vec<Attachment>) -> Update {

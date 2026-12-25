@@ -19,7 +19,7 @@ use crate::config;
 mod migrate;
 
 const MAX_EVENTS: u64 = 5000;
-const SCHEMA: u32 = 4;
+const SCHEMA: u32 = 5;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
@@ -249,6 +249,9 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
     if (1..4).contains(&version) {
         migrate::notices(&tx)?;
     }
+    if (1..5).contains(&version) {
+        migrate::steps(&tx)?;
+    }
     let (mut records, mut warnings) = (vec![], vec![]);
     for (id, data) in rows(&tx, "SELECT id, data FROM jobs ORDER BY id")? {
         match parse_record(id, &data, version) {
@@ -404,6 +407,13 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
     {
         nodes.iter_mut().for_each(migrate::node_error);
     }
+    if version < 5
+        && let Some(nodes) = value.pointer_mut("/job/nodes").and_then(Value::as_array_mut)
+    {
+        for node in nodes {
+            node["steps"].as_array_mut().into_iter().flatten().for_each(migrate::step_kind);
+        }
+    }
     let record: Record = serde_json::from_value(value)?;
     ensure!(i64::from(record.job.id.0) == id, Problem::WrongId);
     Ok(record)
@@ -412,7 +422,7 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stardust_core::{Backend, Engine, Entry, Notice};
+    use stardust_core::{Backend, Engine, Entry, Notice, ToolKind};
 
     fn open(dir: &Path) -> (Store, Saved) {
         Store::open(dir, usize::MAX >> 1).unwrap()
@@ -568,6 +578,12 @@ mod tests {
         job["nodes"][0]["error"] = json!("tiempo máximo agotado");
         job["nodes"][1]["status"] = json!("failed");
         job["nodes"][1]["error"] = json!("falta un test");
+        let done = json!({ "status": "ok", "started_at": 1, "ended_at": 2 });
+        job["nodes"][0]["steps"] = json!([{ "id": "a", "tool": "Read", "detail": "a.rs" }]);
+        job["nodes"][0]["steps"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(done.as_object().unwrap().clone());
         let record = json!({ "job": job, "base": "b", "node_bases": {} });
         let record = record.to_string();
         let worktree = json!({
@@ -585,6 +601,8 @@ mod tests {
             ("problem", "sin red"),
         ]
         .map(|(kind, text)| json!({ "type": kind, "text": text }));
+        let said = json!({ "type": "step", "id": "a", "tool": "run_command", "detail": "ls", "failed": false });
+        let entries: Vec<_> = entries.into_iter().chain([said]).collect();
         let chat = json!({
             "session": session, "conversation": { "entries": entries, "forgotten": 0 },
         });
@@ -656,7 +674,15 @@ mod tests {
                 Entry::Note { notice: Notice::Text { text: "otra nota".into() } },
                 Entry::Problem { failure: Problem::AgentClosed.into() },
                 Entry::Problem { failure: Failure::other("sin red") },
+                Entry::Step {
+                    id: "a".into(),
+                    kind: ToolKind::Run,
+                    tool: "run_command".into(),
+                    detail: "ls".into(),
+                    failed: Some(false),
+                },
             ];
+            assert_eq!(saved.records[0].job.nodes[0].steps[0].kind, ToolKind::Read);
             let entries: Vec<_> = saved.sessions[0].conversation.entries.iter().cloned().collect();
             assert_eq!(entries, expected);
             let notices: Vec<_> = saved.events.into_iter().map(|e| e.notice).collect();
