@@ -11,7 +11,7 @@ use std::{
             fs::{MetadataExt, OpenOptionsExt},
         },
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -22,6 +22,7 @@ use stardust_texts::t;
 
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ITEMS: usize = 10_000;
+const MAX_NAMES: usize = 100_000;
 const PROBE: usize = 8 * 1024;
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -93,6 +94,12 @@ pub struct Listing {
     pub cut: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Text {
     pub path: PathBuf,
@@ -119,6 +126,22 @@ impl Root {
 
     pub fn join(&self, path: &Path) -> PathBuf {
         self.0.join(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn inside(&self, path: &Path) -> Option<PathBuf> {
+        let mut inside = PathBuf::new();
+        for part in self.0.join(path).components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => drop(inside.pop()),
+                part => inside.push(part),
+            }
+        }
+        inside.strip_prefix(&self.0).ok().map(Path::to_owned)
     }
 
     pub fn list(&self, folder: &Path, reach: Reach, cx: &App) -> Task<Result<Listing, Trouble>> {
@@ -161,7 +184,7 @@ impl Root {
         Ok((found, real))
     }
 
-    fn list_now(&self, folder: &Path, reach: Reach) -> Result<Listing, Trouble> {
+    pub fn list_now(&self, folder: &Path, reach: Reach) -> Result<Listing, Trouble> {
         let (found, real) = self.open(folder, reach)?;
         if !found.metadata()?.is_dir() {
             return Err(Trouble::NotAFolder);
@@ -197,6 +220,28 @@ impl Root {
             (item.kind != Kind::Folder, item.name.to_lowercase(), item.name.clone())
         });
         Ok(listing)
+    }
+
+    pub fn names(&self) -> Names {
+        let mut walk = walk(&self.0);
+        walk.max_depth(None).filter_entry(|entry| entry.file_name() != ".git");
+        let mut names = Names::default();
+        for entry in walk.build().flatten() {
+            let folder = match entry.file_type() {
+                Some(kind) if kind.is_symlink() => entry.path().is_dir(),
+                kind => kind.is_none_or(|kind| kind.is_dir()),
+            };
+            let Ok(path) = entry.path().strip_prefix(&self.0) else { continue };
+            if folder {
+                continue;
+            }
+            if names.paths.len() == MAX_NAMES {
+                names.cut = true;
+                break;
+            }
+            names.paths.push(path.to_owned());
+        }
+        names
     }
 
     fn ignores(&self, folder: &Path) -> bool {
@@ -395,6 +440,28 @@ mod tests {
         assert_ne!(stamp("README.md"), old);
         fs::remove_file(root.0.join("README.md")).unwrap();
         assert_eq!((stamp("README.md"), stamp("../secreto")), (None, None));
+    }
+
+    #[test]
+    fn names_leave_out_what_git_ignores() {
+        let (dir, root) = project();
+        symlink("README.md", root.0.join("propio")).unwrap();
+        symlink(dir.path(), root.0.join("fuera")).unwrap();
+        fs::write(root.0.join(".git/config"), "x").unwrap();
+        let mut names = root.names();
+        names.paths.sort();
+        let expected = [".gitignore", "README.md", "propio", "src/lib.rs"].map(PathBuf::from);
+        assert_eq!((names.paths.as_slice(), names.cut), (&expected[..], false));
+    }
+
+    #[test]
+    fn a_path_is_told_from_the_root() {
+        let root = Root::new("/r/repo");
+        let inside = |path: &str| root.inside(Path::new(path));
+        assert_eq!(inside("src/../src/./a"), Some("src/a".into()));
+        assert_eq!(inside("/r/repo/src/"), Some("src".into()));
+        assert_eq!(inside("/r/repo"), Some(PathBuf::new()));
+        assert_eq!((inside("../otro"), inside("/r/repo2")), (None, None));
     }
 
     #[test]

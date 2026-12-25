@@ -214,15 +214,13 @@ impl Render for Sidebar {
                             )
                         }),
                     )
-                    .when(model.files > 0, |d| {
-                        d.child(place(
-                            ("files", "file"),
-                            t!(nav.files),
-                            "Ctrl E",
-                            model.viewing,
-                            ShowFiles,
-                        ))
-                    }),
+                    .child(place(
+                        ("files", "file"),
+                        t!(nav.files),
+                        "Ctrl E",
+                        model.viewing,
+                        ShowFiles,
+                    )),
             )
             .child(
                 div()

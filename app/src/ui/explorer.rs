@@ -1,0 +1,748 @@
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use gpui::{
+    Action, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
+    ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, actions, div, prelude::*, px,
+    uniform_list,
+};
+use stardust_core::{Worktree, WorktreeStatus};
+use stardust_texts::t;
+
+use super::{
+    Confirm, Dismiss, FindFile, SelectDown, SelectUp, act,
+    file_view::{FileView, OpenFile, Shown, folder},
+    input::{Changed, SelectAll, TextInput},
+    widgets::*,
+};
+use crate::{
+    files::{Kind, Names, Reach, Root, Trouble},
+    git::{Change, State},
+    model::{Changes, Model},
+    text::{clean, live},
+    theme::*,
+    tree::{Tree, What, search},
+};
+
+pub const WIDTH: f32 = 284.;
+const ROW_H: f32 = 26.;
+const INDENT: f32 = 14.;
+const PAGE: isize = 20;
+const NAME_CHARS: usize = 200;
+const LOOK_EVERY: Duration = Duration::from_secs(3);
+const REST: u32 = 10;
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = stardust, no_json)]
+pub struct OpenFolder {
+    pub root: Root,
+    pub path: PathBuf,
+}
+
+actions!(explorer, [Enter, Leave, PageUp, PageDown, First, Last, Refresh]);
+
+pub fn init(cx: &mut App) {
+    let (explorer, tree) = (Some("Explorer"), Some("Tree"));
+    cx.bind_keys([
+        KeyBinding::new("up", SelectUp, explorer),
+        KeyBinding::new("down", SelectDown, explorer),
+        KeyBinding::new("pageup", PageUp, explorer),
+        KeyBinding::new("pagedown", PageDown, explorer),
+        KeyBinding::new("enter", Confirm, explorer),
+        KeyBinding::new("ctrl-f", FindFile, explorer),
+        KeyBinding::new("f5", Refresh, explorer),
+        KeyBinding::new("right", Enter, tree),
+        KeyBinding::new("left", Leave, tree),
+        KeyBinding::new("home", First, tree),
+        KeyBinding::new("end", Last, tree),
+    ]);
+}
+
+#[derive(Default)]
+struct Search {
+    names: Option<Arc<Names>>,
+    hits: Vec<PathBuf>,
+    picked: usize,
+    running: Option<Task<()>>,
+    again: bool,
+    open: bool,
+}
+
+type Seen = Option<(WorktreeStatus, String, String)>;
+
+pub struct Explorer {
+    model: Entity<Model>,
+    files: Entity<FileView>,
+    focus: FocusHandle,
+    query: Entity<TextInput>,
+    root: Option<Root>,
+    tree: Tree,
+    branch: Option<String>,
+    no_git: Option<String>,
+    aim: Option<PathBuf>,
+    missed: Option<(PathBuf, Trouble)>,
+    search: Search,
+    scroll: UniformListScrollHandle,
+    shown: bool,
+    awake: bool,
+    seen: Seen,
+    reading: Option<Task<()>>,
+    again: bool,
+    listing: Option<Task<()>>,
+    waiting: Option<Task<()>>,
+}
+
+struct Place {
+    name: String,
+    what: String,
+    branch: Option<String>,
+    apart: bool,
+}
+
+fn worktree<'a>(model: &'a Model, root: &Root) -> Option<&'a Worktree> {
+    let here = |w: &&Worktree| w.path == root.path();
+    let live = |w: &&Worktree| w.status != WorktreeStatus::Retired;
+    let mut all = model.worktrees.iter().rev().filter(here);
+    all.clone().find(live).or_else(|| all.next())
+}
+
+fn place(model: &Model, root: &Root) -> Place {
+    let worktree = worktree(model, root);
+    let apart = worktree.filter(|w| !w.in_place);
+    let repo = apart.map_or(root.path(), |w| &w.repo);
+    let project = model.project_of(repo).and_then(|id| model.project(id));
+    let folder = || repo.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let session = apart.and_then(|w| {
+        let mut sessions = model.sessions.iter().rev().filter(|s| s.worktree == w.id);
+        sessions.clone().find(|s| !s.archived).or_else(|| sessions.next())
+    });
+    let what = match (apart, session) {
+        (None, _) => t!(explorer.checkout).to_owned(),
+        (_, Some(session)) => t!(explorer.worktree_of, title = session.title),
+        (_, None) => t!(explorer.worktree).to_owned(),
+    };
+    Place {
+        name: project.map_or_else(folder, |project| project.name.clone()),
+        what,
+        branch: worktree.map(|w| w.branch.clone()),
+        apart: apart.is_some(),
+    }
+}
+
+impl Explorer {
+    pub fn new(
+        model: Entity<Model>,
+        files: Entity<FileView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.subscribe(&model, |this, _, changes, cx| {
+            if changes.intersects(Changes::VIEW | Changes::SESSIONS | Changes::PROJECTS) {
+                this.look(cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&files, window, |this, _, Shown(shown), window, cx| match shown {
+            Some((root, path)) => this.reveal(root, path, false, window, cx),
+            None => window.focus(&this.focus, cx),
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.awake = window.is_window_active();
+            this.waiting = None;
+            if this.awake {
+                this.refresh(cx);
+            }
+        })
+        .detach();
+        let query = cx.new(|cx| TextInput::new(|| t!(explorer.search), 1, cx).bare());
+        cx.subscribe_in(&query, window, |this, _, _: &Changed, window, cx| {
+            this.search.picked = 0;
+            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            this.find(window, cx);
+        })
+        .detach();
+        Self {
+            model,
+            files,
+            focus: cx.focus_handle().tab_stop(true),
+            query,
+            root: None,
+            tree: Tree::default(),
+            branch: None,
+            no_git: None,
+            aim: None,
+            missed: None,
+            search: Search::default(),
+            scroll: UniformListScrollHandle::new(),
+            shown: false,
+            awake: window.is_window_active(),
+            seen: None,
+            reading: None,
+            again: false,
+            listing: None,
+            waiting: None,
+        }
+    }
+
+    pub fn root(&self) -> Option<Root> {
+        self.root.clone()
+    }
+
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        if model.viewing {
+            let to_tree =
+                self.files.read(cx).is_empty() || !self.focus.contains_focused(window, cx);
+            return match to_tree {
+                true => window.focus(&self.focus, cx),
+                false => self.files.update(cx, |files, cx| files.focus(window, cx)),
+            };
+        }
+        let first = || model.projects.first().map(|project| Root::new(&project.repo));
+        let Some(root) = folder(model).or(self.root.clone()).or_else(first) else {
+            return act(&self.model, cx, |m| m.inform(live!(explorer.no_projects)));
+        };
+        self.go(&root, cx);
+        self.show(window, cx);
+    }
+
+    pub fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.model.read(cx).viewing {
+            self.enter(window, cx);
+        }
+        if self.root.is_some() {
+            window.focus(&self.query.focus_handle(cx), cx);
+            self.query.update(cx, |query, cx| query.select_all(&SelectAll, window, cx));
+        }
+    }
+
+    pub fn open_folder(&mut self, ask: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal(&ask.root, &ask.path, true, window, cx);
+        self.show(window, cx);
+    }
+
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        act(&self.model, cx, Model::view_files);
+        window.focus(&self.focus, cx);
+    }
+
+    fn go(&mut self, root: &Root, cx: &mut Context<Self>) {
+        if self.root.as_ref() != Some(root) {
+            self.root = Some(root.clone());
+            (self.tree, self.aim, self.missed) = (Tree::default(), None, None);
+            (self.branch, self.no_git) = (None, None);
+            (self.reading, self.listing, self.again) = (None, None, false);
+            self.query.update(cx, |query, cx| query.set_text("", cx));
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.files.update(cx, |files, cx| files.stay_in(root, cx));
+            self.refresh(cx);
+        }
+    }
+
+    fn reveal(
+        &mut self,
+        root: &Root,
+        path: &Path,
+        folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go(root, cx);
+        self.clear(window, cx);
+        self.missed = None;
+        match root.inside(path) {
+            Some(inside) => {
+                let open = if folder { Some(inside.as_path()) } else { inside.parent() };
+                self.tree.open(open.unwrap_or(Path::new("")));
+                self.aim = Some(inside);
+                self.settle();
+                self.fetch(cx);
+            }
+            None if folder => {
+                let path = root.join(path);
+                self.missed = Some((path.clone(), Trouble::Outside { path }));
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let shown = model.viewing;
+        let here = self.root.as_ref().and_then(|root| worktree(model, root));
+        let seen = here.map(|w| (w.status, w.base.clone(), w.tip.clone()));
+        let news = shown && (!self.shown || self.seen != seen);
+        (self.shown, self.seen) = (shown, seen);
+        if news {
+            self.refresh(cx);
+        }
+        if !shown {
+            (self.reading, self.listing, self.waiting) = (None, None, None);
+            if !self.query.read(cx).text().is_empty() {
+                self.query.update(cx, |query, cx| query.set_text("", cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone().filter(|_| self.shown) else { return };
+        self.again = self.reading.is_some();
+        if self.again {
+            return;
+        }
+        self.waiting = None;
+        let started = Instant::now();
+        let list = self.list(self.tree.open_folders(), cx);
+        let here = worktree(self.model.read(cx), &root).filter(|w| !w.in_place);
+        let base = here.map(|w| w.base.clone());
+        let state = cx.background_spawn(async move { State::read(root.path(), base.as_deref()) });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let listed = list.await;
+            let _ = this.update(cx, |this, cx| this.listed(listed, cx));
+            let state = state.await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading = None;
+                this.mark(state, cx);
+                if this.again {
+                    this.refresh(cx);
+                } else {
+                    this.wait(started.elapsed(), cx);
+                }
+            });
+        }));
+    }
+
+    fn wait(&mut self, took: Duration, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let here = self.root.as_ref().and_then(|root| worktree(model, root));
+        if !self.shown || !self.awake || here.is_none_or(|w| w.status != WorktreeStatus::Busy) {
+            return;
+        }
+        let rest = LOOK_EVERY.max(took * REST);
+        self.waiting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(rest).await;
+            let _ = this.update(cx, |this, cx| this.refresh(cx));
+        }));
+    }
+
+    fn list(&self, folders: Vec<PathBuf>, cx: &App) -> Task<Listed> {
+        let root = self.root.clone();
+        cx.background_spawn(async move {
+            let list = |folder: PathBuf| {
+                let listing = root.as_ref()?.list_now(&folder, Reach::Project);
+                Some((folder, listing))
+            };
+            folders.into_iter().filter_map(list).collect()
+        })
+    }
+
+    fn fetch(&mut self, cx: &mut Context<Self>) {
+        let unread = self.tree.unread();
+        if unread.is_empty() || !self.shown {
+            return;
+        }
+        let list = self.list(unread, cx);
+        self.listing = Some(cx.spawn(async move |this, cx| {
+            let listed = list.await;
+            let _ = this.update(cx, |this, cx| this.listed(listed, cx));
+        }));
+    }
+
+    fn listed(&mut self, listed: Listed, cx: &mut Context<Self>) {
+        let changed = self.tree.list(listed);
+        self.settle();
+        self.tree.forget_missing();
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn settle(&mut self) {
+        let Some(aim) = self.aim.take_if(|_| self.tree.unread().is_empty()) else { return };
+        if let Some(ix) = self.tree.select(&aim) {
+            let strategy = match self.tree.rows[ix].is_folder() {
+                true => ScrollStrategy::Top,
+                false => ScrollStrategy::Center,
+            };
+            self.scroll.scroll_to_item(ix, strategy);
+        } else if let Some(trouble) = self.tree.trouble(&aim).cloned() {
+            self.missed = Some((aim, trouble));
+        }
+    }
+
+    fn mark(&mut self, state: Result<State, String>, cx: &mut Context<Self>) {
+        let (state, no_git) = match state {
+            Ok(state) => (state, None),
+            Err(reason) => (State::default(), Some(reason)),
+        };
+        let news = (&self.branch, &self.no_git) != (&state.branch, &no_git);
+        (self.branch, self.no_git) = (state.branch.clone(), no_git);
+        if self.tree.mark(state) || news {
+            cx.notify();
+        }
+    }
+
+    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text().trim().to_owned();
+        let Some(root) = self.root.clone().filter(|_| !query.is_empty()) else {
+            self.search = Search::default();
+            return cx.notify();
+        };
+        self.search.again = self.search.running.is_some();
+        if self.search.again {
+            return;
+        }
+        let names = self.search.names.clone();
+        let found = cx.background_spawn(async move {
+            let names = names.unwrap_or_else(|| Arc::new(root.names()));
+            let hits = search(&names.paths, &query);
+            (names, hits)
+        });
+        self.search.running = Some(cx.spawn_in(window, async move |this, cx| {
+            let (names, hits) = found.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.search.running = None;
+                (this.search.names, this.search.hits) = (Some(names), hits);
+                if this.search.again {
+                    this.find(window, cx);
+                } else if this.search.open {
+                    this.confirm(window, cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn searching(&self, cx: &App) -> bool {
+        !self.query.read(cx).text().trim().is_empty()
+    }
+
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query.read(cx).text().is_empty() {
+            self.query.update(cx, |query, cx| query.set_text("", cx));
+            self.search = Search::default();
+        }
+        if self.query.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        self.missed = None;
+        let to = if self.searching(cx) {
+            let last = self.search.hits.len().saturating_sub(1);
+            self.search.picked = self.search.picked.saturating_add_signed(by).min(last);
+            Some(self.search.picked)
+        } else {
+            self.tree.step(by)
+        };
+        self.follow(to, cx);
+    }
+
+    fn follow(&mut self, to: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(ix) = to {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.searching(cx) {
+            self.search.open = self.search.running.is_some();
+            if !self.search.open
+                && let Some(path) = self.search.hits.get(self.search.picked)
+            {
+                self.open(path.clone(), window, cx);
+            }
+        } else if let Some(ix) = self.tree.selected() {
+            self.press(ix, window, cx);
+        }
+    }
+
+    fn press(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.tree.rows.get(ix).cloned() else { return };
+        let What::Entry { open, .. } = row.what else { return };
+        self.missed = None;
+        self.tree.select(&row.path);
+        match row.is_folder() {
+            true if open => self.tree.close(&row.path),
+            true => self.tree.open(&row.path),
+            false => self.open(row.path, window, cx),
+        }
+        self.fetch(cx);
+        cx.notify();
+    }
+
+    fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(root) = self.root.clone() {
+            window.dispatch_action(Box::new(OpenFile { root, path, lines: None }), cx);
+        }
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let place = place(self.model.read(cx), self.root.as_ref()?);
+        let color = if place.apart { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
+        let back = icon_button("back", "back", t!(viewer.back), Look::Ghost, true)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(Dismiss), cx));
+        let refresh = icon_button("refresh", "refresh", t!(explorer.refresh), Look::Ghost, true)
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        let line = |icon, text: String| {
+            let text = div().min_w_0().truncate().child(clean(&text, NAME_CHARS));
+            div().flex().items_center().gap_1p5().child(glyph(icon, 13., color)).child(text)
+        };
+        let branch = self.branch.clone().or(place.branch);
+        let title = div()
+            .h(px(46.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(back)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(place.name),
+            )
+            .child(refresh);
+        let about = muted()
+            .px_4()
+            .pb_2()
+            .text_size(SMALL)
+            .child(line("folder", place.what))
+            .children(branch.map(|branch| line("branch", branch)));
+        Some(div().flex_none().child(title).child(about))
+    }
+
+    fn finder(&self) -> Div {
+        div()
+            .flex_none()
+            .mx_3()
+            .mb_2()
+            .h(px(34.))
+            .px_2p5()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(RADIUS_PANEL_CONTROL))
+            .bg(COLOR_SURFACE_VOID)
+            .child(glyph("search", 14., COLOR_TEXT_MUTED))
+            .child(div().flex_1().min_w_0().child(self.query.clone()))
+            .child(keys("Ctrl P"))
+    }
+
+    fn row(&self, ix: usize, focused: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let row = &self.tree.rows[ix];
+        let line =
+            line(ix, self.tree.is_selected(row), focused).pl(px(8. + INDENT * row.depth as f32));
+        let What::Entry { kind, ignored, open, change, touched } = &row.what else {
+            let (text, color) = match &row.what {
+                What::Reading => (t!(explorer.reading).to_owned(), COLOR_SYNTAX_COMMENT),
+                What::Empty => (t!(explorer.empty).to_owned(), COLOR_SYNTAX_COMMENT),
+                What::Cut => (t!(explorer.cut).to_owned(), COLOR_SEMANTIC_CHECKPOINT),
+                What::Trouble(trouble) => (trouble.to_string(), COLOR_SEMANTIC_FAULT),
+                What::Entry { .. } => unreachable!(),
+            };
+            let text = div().min_w_0().truncate().child(text);
+            return line.pl(px(26. + INDENT * row.depth as f32)).text_color(color).child(text);
+        };
+        let quiet = *ignored || matches!(kind, Kind::Special | Kind::Broken);
+        let color = match change.map(change_look) {
+            Some((_, _, color)) => color,
+            None if quiet => COLOR_SYNTAX_COMMENT,
+            None => COLOR_TEXT_PRIMARY,
+        };
+        let chevron = match kind {
+            Kind::Folder if *open => Some("chevron"),
+            Kind::Folder => Some("chevron-right"),
+            _ => None,
+        };
+        let icon = if *kind == Kind::Folder { "folder" } else { "file" };
+        let gone = *change == Some(Change::Deleted);
+        line.cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.press(ix, window, cx);
+            }))
+            .child(
+                div()
+                    .size(px(12.))
+                    .flex_none()
+                    .children(chevron.map(|name| glyph(name, 12., COLOR_TEXT_MUTED))),
+            )
+            .child(glyph(icon, 14., COLOR_TEXT_MUTED))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color)
+                    .when(gone, |d| d.line_through())
+                    .child(name(&row.path)),
+            )
+            .children(change.map(mark))
+            .when(change.is_none() && *touched, |d| {
+                d.child(dot(COLOR_SEMANTIC_CHECKPOINT).size(px(6.)).mr_1())
+            })
+    }
+
+    fn hit(&self, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let path = &self.search.hits[ix];
+        let folder = path.parent().unwrap_or(Path::new("")).to_string_lossy();
+        let change = self.tree.change(path);
+        let color = change.map_or(COLOR_TEXT_PRIMARY, |change| change_look(change).2);
+        line(ix, ix == self.search.picked, true)
+            .pl_2()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.search.picked = ix;
+                this.confirm(window, cx);
+            }))
+            .child(glyph("file", 14., COLOR_TEXT_MUTED))
+            .child(div().flex_none().max_w(px(190.)).truncate().text_color(color).child(name(path)))
+            .child(
+                muted()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(SMALL)
+                    .child(clean(&folder, NAME_CHARS)),
+            )
+            .children(change.map(mark))
+    }
+
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let searching = self.searching(cx);
+        let whole = div().flex_1().min_h_0().px_2().pb_2();
+        if searching && self.search.hits.is_empty() {
+            let text = match self.search.running {
+                Some(_) => t!(explorer.searching),
+                None => t!(explorer.none),
+            };
+            return whole.child(placeholder(text));
+        }
+        let focused = self.focus.is_focused(window);
+        let len = if searching { self.search.hits.len() } else { self.tree.rows.len() };
+        let rows = cx.processor(move |this, range: Range<usize>, _, cx| {
+            let row = |ix| if searching { this.hit(ix, cx) } else { this.row(ix, focused, cx) };
+            range.map(row).collect()
+        });
+        whole.child(uniform_list("rows", len, rows).track_scroll(&self.scroll).size_full())
+    }
+}
+
+type Listed = Vec<(PathBuf, Result<crate::files::Listing, Trouble>)>;
+
+fn name(path: &Path) -> String {
+    clean(&path.file_name().unwrap_or_default().to_string_lossy(), NAME_CHARS)
+}
+
+fn line(ix: usize, selected: bool, focused: bool) -> Stateful<Div> {
+    div()
+        .id(ix)
+        .h(px(ROW_H))
+        .w_full()
+        .pr_2()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(RADIUS_BADGE))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .when(selected, |d| d.bg(veil(0.11)))
+        .when(selected && focused, |d| d.border_color(fade(COLOR_ACCENT_CERENKOV, 0.6)))
+        .when(!selected, |d| d.hover(|s| s.bg(veil(0.05))))
+}
+
+fn change_look(change: Change) -> (&'static str, &'static str, gpui::Rgba) {
+    match change {
+        Change::New => ("A", t!(explorer.new), COLOR_SEMANTIC_VERIFIED),
+        Change::Edited => ("M", t!(explorer.edited), COLOR_SEMANTIC_CHECKPOINT),
+        Change::Deleted => ("D", t!(explorer.deleted), COLOR_SEMANTIC_FAULT),
+    }
+}
+
+fn mark(change: Change) -> Stateful<Div> {
+    let (letter, label, color) = change_look(change);
+    div()
+        .id("change")
+        .flex_none()
+        .aria_label(label)
+        .text_size(SMALL)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .child(letter)
+}
+
+impl Render for Explorer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let missed = self.missed.as_ref().map(|(path, why)| {
+            let path = clean(&path.to_string_lossy(), NAME_CHARS);
+            warning(t!(explorer.missed, path = path, why = why)).mx_3().mb_2().text_size(SMALL)
+        });
+        let small = |text: String, color| {
+            div().flex_none().px_4().pb_2().text_size(SMALL).text_color(color).child(text)
+        };
+        let no_git = self.no_git.as_ref().map(|reason| {
+            small(t!(explorer.no_git, reason = clean(reason, NAME_CHARS)), COLOR_SYNTAX_COMMENT)
+        });
+        let cut = self.search.names.as_ref().is_some_and(|names| names.cut).then(|| {
+            let n = self.search.names.as_ref().map_or(0, |names| names.paths.len());
+            small(t!(explorer.search_cut, n = n), COLOR_SEMANTIC_CHECKPOINT)
+        });
+        div()
+            .key_context("Explorer")
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step(-PAGE, cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.step(PAGE, cx)))
+            .on_action(cx.listener(|this, _: &First, _, cx| this.step(isize::MIN, cx)))
+            .on_action(cx.listener(|this, _: &Last, _, cx| this.step(isize::MAX, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
+            .on_action(cx.listener(|this, _: &Enter, _, cx| {
+                let to = this.tree.enter();
+                this.fetch(cx);
+                this.follow(to, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Leave, _, cx| {
+                let to = this.tree.shut();
+                this.follow(to, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                match this.query.focus_handle(cx).is_focused(window) || this.searching(cx) {
+                    true => this.clear(window, cx),
+                    false => cx.propagate(),
+                }
+            }))
+            .size_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(COLOR_BORDER_SUBTLE)
+            .children(self.header(cx))
+            .child(self.finder())
+            .children(missed)
+            .children(no_git)
+            .children(cut)
+            .child(
+                div()
+                    .key_context("Tree")
+                    .track_focus(&self.focus)
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.body(window, cx)),
+            )
+    }
+}

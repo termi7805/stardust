@@ -8,8 +8,9 @@ use stardust_core::{JobId, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
-    Confirm, NewProject, NewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome,
-    ShowSettings, ShowWork, ToggleChanges, ToggleEvents, act,
+    Confirm, FindFile, NewProject, NewSession, SelectDown, SelectUp, ShowFiles, ShowGraph,
+    ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, act,
+    explorer::OpenFolder,
     file_view::OpenFile,
     input::{Changed, TextInput},
     phases::phase_name,
@@ -79,14 +80,21 @@ impl Palette {
         self.items.truncate(self.known);
         self.matches = fuzzy::filter(&query, self.items.iter().map(|i| i.label.as_str()));
         if let Some(root) = self.root.clone().filter(|_| !query.is_empty()) {
-            let (path, lines) = split_lines(&query);
-            let open = OpenFile { root, path: path.into(), lines };
+            let shown = clean(&query, 200);
+            let (label, icon, open): (_, _, Box<dyn Action>) = if query.ends_with('/') {
+                let open = OpenFolder { root, path: query.as_str().into() };
+                (t!(palette.open_folder, path = shown), "folder", Box::new(open))
+            } else {
+                let (path, lines) = split_lines(&query);
+                let open = OpenFile { root, path: path.into(), lines };
+                (t!(palette.open_file, path = shown), "file", Box::new(open))
+            };
             self.items.push(Item {
-                label: t!(palette.open_file, path = clean(&query, 200)),
+                label,
                 hint: "",
-                icon: Some("file"),
+                icon: Some(icon),
                 color: COLOR_TEXT_MUTED,
-                target: Target::Action(Box::new(open)),
+                target: Target::Action(open),
             });
             let at = if query.contains(['/', '.']) { 0 } else { self.matches.len() };
             self.matches.insert(at, self.known);
@@ -134,6 +142,8 @@ fn items(model: &Model) -> Vec<Item> {
         action("folder", t!(nav.new_project), "", Box::new(NewProject)),
         action("home", t!(palette.home), "Ctrl H", Box::new(ShowHome)),
         action("work", t!(palette.work), "Ctrl T", Box::new(ShowWork)),
+        action("file", t!(palette.files), "Ctrl E", Box::new(ShowFiles)),
+        action("search", t!(palette.find_file), "Ctrl P", Box::new(FindFile)),
         action("settings", t!(nav.settings), "Ctrl ,", Box::new(ShowSettings)),
         action("activity", t!(palette.events), "Ctrl J", Box::new(ToggleEvents)),
     ];
@@ -142,9 +152,6 @@ fn items(model: &Model) -> Vec<Item> {
     }
     if !model.viewing && model.open_one().is_some_and(|(_, open)| open.diff.is_some()) {
         items.push(action("panel", t!(palette.changes), "Ctrl D", Box::new(ToggleChanges)));
-    }
-    if model.files > 0 {
-        items.push(action("file", t!(palette.files), "Ctrl E", Box::new(ShowFiles)));
     }
     items.extend(model.projects.iter().map(|p| Item {
         label: p.name.clone(),

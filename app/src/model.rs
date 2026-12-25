@@ -256,7 +256,6 @@ pub struct Model {
     pub arrived: Vec<(SessionId, String)>,
     pub view: View,
     pub viewing: bool,
-    pub files: usize,
     pub active: Option<JobId>,
     pub selected: Option<NodeKey>,
     follow: bool,
@@ -300,7 +299,6 @@ impl Model {
             arrived: vec![],
             view: View::Welcome,
             viewing: false,
-            files: 0,
             active: None,
             selected: None,
             follow: true,
@@ -1050,8 +1048,8 @@ impl Model {
         !self.viewing && self.view == view
     }
 
-    pub fn view_files(&mut self, files: usize) {
-        (self.files, self.viewing) = (files, files > 0);
+    pub fn view_files(&mut self) {
+        self.viewing = true;
         self.changes |= Changes::VIEW;
     }
 
@@ -2171,17 +2169,15 @@ mod tests {
         let talking = |model: &Model| model.open.as_ref().is_some_and(|o| o.conversation.is_some());
 
         for back in [Model::back, |m: &mut Model| m.open_session(SessionId(3))] {
-            model.view_files(1);
+            model.view_files();
             assert!(!model.on(View::Session(SessionId(3))) && talking(&model));
             back(&mut model);
             assert!(model.on(View::Session(SessionId(3))) && talking(&model));
         }
         assert!(sent(&rx).is_empty(), "no se vuelve a pedir");
-        model.view_files(1);
+        model.view_files();
         model.show(View::Home);
         assert!(model.on(View::Home));
-        model.view_files(0);
-        assert!(model.on(View::Home), "sin ficheros no hay nada que ver");
     }
 
     #[test]

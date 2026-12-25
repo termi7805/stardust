@@ -7,14 +7,14 @@ use std::{
 
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div, Entity,
-    FocusHandle, Focusable, HitboxBehavior, KeyBinding, MouseButton, MouseDownEvent,
+    EventEmitter, FocusHandle, Focusable, HitboxBehavior, KeyBinding, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollEvent, ShapedLine, SharedString, Task,
     TextAlign, TextRun, Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
 };
 use stardust_texts::t;
 
 use super::{
-    Dismiss, act,
+    Dismiss, act, explorer,
     input::{Changed, Copy, SelectAll, TextInput},
     shell::center_width,
     widgets::*,
@@ -159,6 +159,10 @@ pub struct FileView {
     mouse: Point<Pixels>,
     pull: Option<Task<()>>,
 }
+
+pub struct Shown(pub Option<(Root, PathBuf)>);
+
+impl EventEmitter<Shown> for FileView {}
 
 pub fn folder(model: &Model) -> Option<Root> {
     let path = match model.view {
@@ -330,12 +334,24 @@ impl FileView {
         self.switch(ix, window, cx);
     }
 
-    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.switch(self.active, window, cx);
+    pub fn is_empty(&self) -> bool {
+        self.sheet().is_none()
     }
 
-    pub fn root(&self) -> Option<Root> {
-        self.sheet().map(|sheet| sheet.root.clone())
+    pub fn stay_in(&mut self, root: &Root, cx: &mut Context<Self>) {
+        if self.sheet().is_none_or(|sheet| sheet.root != *root) {
+            let known = self.sheets.iter().rposition(|sheet| sheet.root == *root);
+            self.active = known.unwrap_or(self.sheets.len());
+            (self.dragging, self.pull) = (false, None);
+            self.matches.clear();
+            self.find(false, cx);
+            self.watch(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
     }
 
     fn sheet(&self) -> Option<&Sheet> {
@@ -346,8 +362,8 @@ impl FileView {
         self.active = ix.min(self.sheets.len().saturating_sub(1));
         (self.dragging, self.pull) = (false, None);
         self.bar = self.bar.filter(|bar| *bar == Bar::Find);
-        let files = self.sheets.len();
-        act(&self.model, cx, |m| m.view_files(files));
+        act(&self.model, cx, Model::view_files);
+        cx.emit(Shown(self.sheet().map(|sheet| (sheet.root.clone(), sheet.path.clone()))));
         if let Some(sheet) = self.sheet() {
             window.focus(&self.focus, cx);
             if sheet.page.is_none() && sheet.trouble.is_none() && sheet.loading.is_none() {
@@ -369,7 +385,12 @@ impl FileView {
 
     fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.sheets.len() {
+            let none = self.is_empty();
             self.sheets.remove(ix);
+            if none {
+                self.active = self.sheets.len();
+                return cx.notify();
+            }
             self.switch(self.active - (ix < self.active) as usize, window, cx);
         }
     }
@@ -785,8 +806,6 @@ impl FileView {
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
-        let back = icon_button("back", "back", t!(viewer.back), Look::Ghost, true)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(Dismiss), cx));
         let last = |sheet: &Sheet| sheet.path.file_name().map(|name| name.to_owned());
         let tabs = self.sheets.iter().enumerate().map(|(ix, sheet)| {
             let twin = self.sheets.iter().any(|s| s.id != sheet.id && last(s) == last(sheet));
@@ -812,7 +831,6 @@ impl FileView {
             .flex()
             .items_center()
             .gap_2()
-            .child(back)
             .child(
                 div()
                     .id("tabs")
@@ -959,11 +977,12 @@ impl Render for FileView {
                 Some(_) => this.hide_bar(window, cx),
                 None => cx.propagate(),
             }));
-        let Some(sheet) = self.sheet() else { return view };
-        view.child(self.tabs(cx))
-            .child(self.place(sheet, cx))
-            .children(self.bar(cx))
-            .child(self.content(sheet, cx))
+        let view = view.when(!self.sheets.is_empty(), |view| view.child(self.tabs(cx)));
+        let Some(sheet) = self.sheet() else {
+            let choose = placeholder(t!(viewer.choose));
+            return view.child(div().flex_1().min_h_0().child(choose));
+        };
+        view.child(self.place(sheet, cx)).children(self.bar(cx)).child(self.content(sheet, cx))
     }
 }
 
@@ -973,7 +992,7 @@ fn char_width(window: &Window) -> Pixels {
 }
 
 fn columns(window: &Window) -> usize {
-    let room = center_width(window) - 2. * f32::from(PAD);
+    let room = center_width(window) - explorer::WIDTH - 2. * f32::from(PAD);
     ((room / f32::from(char_width(window))) as usize).saturating_sub(GAP)
 }
 
