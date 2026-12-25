@@ -7,23 +7,28 @@ use std::{
 };
 
 use gpui::{
-    Action, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div, Entity,
-    EventEmitter, FocusHandle, Focusable, HitboxBehavior, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollEvent, ShapedLine, SharedString, Task,
-    TextAlign, TextRun, Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
+    Action, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    HitboxBehavior, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Rgba, ScrollEvent, ShapedLine, SharedString, Task, TextAlign, TextRun, UTF16Selection,
+    Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;
 
 use super::{
     Dismiss, ToggleChanges, act, explorer,
-    input::{Changed, Copy, SelectAll, TextInput},
+    input::{
+        Backspace, Changed, Copy, Cut, Delete, DeleteWord, Newline, Paste, PasteText, SelectAll,
+        TextInput,
+    },
     shell::center_width,
     widgets::*,
 };
 use crate::{
-    files::{Reach, Root, Stamp, Trouble},
-    ink::{Code, Colors, Ink, clip},
+    edits::{Caret, Change, Edit, History},
+    files::{self, Known, Reach, Refusal, Root, Stamp, Trouble},
+    ink::{Code, Colors, Ink, Splice, clip},
     model::{Changes, Model, View},
     page::{Lines, Page, Rows},
     syntax::{Spans, State},
@@ -65,7 +70,23 @@ enum Motion {
 #[action(namespace = file_view, no_json)]
 struct Move(Motion, bool);
 
-actions!(file_view, [Find, GoToLine, Next, Previous, NextFile, PreviousFile, CloseFile]);
+actions!(
+    file_view,
+    [
+        Find,
+        GoToLine,
+        Next,
+        Previous,
+        NextFile,
+        PreviousFile,
+        CloseFile,
+        Save,
+        Undo,
+        Redo,
+        Indent,
+        DeleteNextWord,
+    ]
+);
 
 pub fn init(cx: &mut App) {
     let (view, text, bar) = (Some("FileView"), Some("FileText"), Some("FileBar > TextInput"));
@@ -77,10 +98,25 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextFile, view),
         KeyBinding::new("ctrl-shift-tab", PreviousFile, view),
         KeyBinding::new("ctrl-w", CloseFile, view),
+        KeyBinding::new("ctrl-s", Save, view),
         KeyBinding::new("enter", Next, bar),
         KeyBinding::new("shift-enter", Previous, bar),
         KeyBinding::new("ctrl-c", Copy, text),
         KeyBinding::new("ctrl-a", SelectAll, text),
+        KeyBinding::new("ctrl-x", Cut, text),
+        KeyBinding::new("ctrl-v", Paste, text),
+        KeyBinding::new("ctrl-shift-v", PasteText, text),
+        KeyBinding::new("ctrl-z", Undo, text),
+        KeyBinding::new("ctrl-shift-z", Redo, text),
+        KeyBinding::new("ctrl-y", Redo, text),
+        KeyBinding::new("backspace", Backspace, text),
+        KeyBinding::new("shift-backspace", Backspace, text),
+        KeyBinding::new("delete", Delete, text),
+        KeyBinding::new("ctrl-backspace", DeleteWord, text),
+        KeyBinding::new("ctrl-delete", DeleteNextWord, text),
+        KeyBinding::new("enter", Newline, text),
+        KeyBinding::new("shift-enter", Newline, text),
+        KeyBinding::new("tab", Indent, text),
     ]);
     for (key, extending, motion) in [
         ("left", "shift-left", Motion::Left),
@@ -115,6 +151,12 @@ enum Show {
     Center,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Conflict {
+    Changed,
+    Gone,
+}
+
 struct Sheet {
     id: usize,
     root: Root,
@@ -134,6 +176,13 @@ struct Sheet {
     loading: Option<Task<()>>,
     wrapping: Option<Task<()>>,
     ink: Option<Ink<Code>>,
+    history: History,
+    digest: u64,
+    conflict: Option<Conflict>,
+    adopting: bool,
+    saving: Option<Task<()>>,
+    unsaved: Option<Trouble>,
+    closing: bool,
 }
 
 type Fresh = (Arc<Page>, Rows, bool, Vec<usize>, Option<(Arc<Code>, Colors<State>)>);
@@ -166,11 +215,17 @@ pub struct FileView {
     dragging: bool,
     mouse: Point<Pixels>,
     pull: Option<Task<()>>,
+    marked: Option<Range<usize>>,
+    asking: Option<usize>,
 }
 
 pub struct Shown(pub Option<(Root, PathBuf)>);
 
 impl EventEmitter<Shown> for FileView {}
+
+pub struct Touched;
+
+impl EventEmitter<Touched> for FileView {}
 
 pub fn folder(model: &Model) -> Option<Root> {
     let path = match model.view {
@@ -226,6 +281,17 @@ impl Sheet {
             let at = (now[i] + moved[i]).saturating_sub(before[i]).min(page.text.len());
             page.text.floor_char_boundary(at)
         };
+        match self.page.as_ref().filter(|_| self.adopting) {
+            Some((old, _)) => self.history.record(Edit {
+                at: 0,
+                removed: old.text.clone(),
+                inserted: page.text.clone(),
+                before: Caret { anchor: self.anchor, head: self.head },
+                composing: false,
+            }),
+            None => self.history = History::default(),
+        }
+        self.settle();
         if !first {
             self.top = rows.row_of(spot(0)) as f64 + self.top.fract();
             (self.anchor, self.head) = (spot(1), spot(2));
@@ -271,6 +337,59 @@ impl Sheet {
             Motion::Bottom => page.text.len(),
         };
         (to, None)
+    }
+
+    fn settle(&mut self) {
+        let at = self.history.at();
+        self.history.save(at);
+        (self.conflict, self.adopting, self.unsaved) = (None, false, None);
+    }
+
+    fn dirty(&self) -> bool {
+        self.history.dirty() || self.conflict.is_some()
+    }
+
+    fn editable(&self) -> Option<&Arc<Page>> {
+        self.page.as_ref().map(|(page, _)| page).filter(|_| !self.lossy)
+    }
+
+    fn put(&mut self, range: &Range<usize>, text: &str) -> Option<String> {
+        let (page, rows) = self.page.as_ref()?;
+        if (page.text.len() - range.len() + text.len()) as u64 > files::MAX_BYTES {
+            self.unsaved = Some(Trouble::TooBig);
+            return None;
+        }
+        let new = Arc::new(page.edited(range.clone(), text));
+        let rows = new.rewrap(rows, page, range, text.len());
+        if let Some(ink) = &self.ink {
+            ink.edit(new.clone(), &Splice::new(page, &new, range, text.len()));
+        }
+        let removed = page.text[range.clone()].to_owned();
+        self.page = Some((new, rows));
+        (self.wrapping, self.mark, self.aim) = (None, None, None);
+        (self.adopting, self.unsaved) = (false, None);
+        self.top = self.top.max(0.);
+        Some(removed)
+    }
+
+    fn write(&mut self, range: Range<usize>, text: &str, composing: bool) -> bool {
+        let before = Caret { anchor: self.anchor, head: self.head };
+        if range.is_empty() && text.is_empty() {
+            return false;
+        }
+        let Some(removed) = self.put(&range, text) else { return false };
+        let (at, inserted) = (range.start, text.to_owned());
+        self.history.record(Edit { at, removed, inserted, before, composing });
+        let end = at + text.len();
+        self.select(end..end, Show::Near);
+        true
+    }
+
+    fn turn(&mut self, change: Option<Change>) -> Option<(Range<usize>, usize)> {
+        let Change { range, text, caret } = change?;
+        self.put(&range, &text)?;
+        self.select(caret.anchor..caret.head, Show::Near);
+        Some((range, text.len()))
     }
 
     fn name(&self, path: &Path) -> String {
@@ -327,6 +446,8 @@ impl FileView {
             dragging: false,
             mouse: Point::default(),
             pull: None,
+            marked: None,
+            asking: None,
         }
     }
 
@@ -360,6 +481,13 @@ impl FileView {
                 loading: None,
                 wrapping: None,
                 ink: None,
+                history: History::default(),
+                digest: 0,
+                conflict: None,
+                adopting: false,
+                saving: None,
+                unsaved: None,
+                closing: false,
             });
             self.sheets.len() - 1
         });
@@ -398,7 +526,9 @@ impl FileView {
     fn seat(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.rest();
         self.active = ix;
-        (self.dragging, self.pull) = (false, None);
+        let id = self.sheet().map(|sheet| sheet.id);
+        self.asking = self.asking.filter(|asked| Some(*asked) == id);
+        (self.dragging, self.pull, self.marked) = (false, None, None);
         self.matches.clear();
         self.find(false, cx);
         self.watch(cx);
@@ -459,7 +589,7 @@ impl FileView {
         Shown(self.sheet().map(|sheet| (sheet.root.clone(), sheet.path.clone())))
     }
 
-    fn turn(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+    fn next(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let tabs = self.tabbed(cx);
         let at = tabs.iter().position(|ix| *ix == self.active).unwrap_or(tabs.len());
         if !tabs.is_empty() {
@@ -469,9 +599,21 @@ impl FileView {
     }
 
     fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.sheets.get(ix) {
+            Some(sheet) if sheet.dirty() => {
+                self.asking = Some(sheet.id);
+                self.switch(ix, window, cx);
+            }
+            _ => self.remove(ix, window, cx),
+        }
+    }
+
+    fn remove(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.sheets.len() {
             let none = self.is_empty();
             let gone = self.sheets.remove(ix);
+            self.marked = None;
+            cx.emit(Touched);
             if self.open_in(&gone.root) == 0 && folder(self.model.read(cx)) == Some(gone.root) {
                 let beside = self.model.read(cx).file_beside().is_some();
                 act(&self.model, cx, Model::close_beside);
@@ -503,8 +645,9 @@ impl FileView {
         let read = cx.background_spawn(async move {
             let stamp = root.stamp(&path, reach);
             let fresh = root.read_now(&path, reach).map(|text| {
+                let digest = files::digest(&text.content);
                 if old.as_ref().is_some_and(|old| old.text == text.content) {
-                    return None;
+                    return (digest, None);
                 }
                 let page = Page::new(text.content);
                 let moved = old.map_or(vec![], |old| old.follow(&page, &spots));
@@ -519,7 +662,7 @@ impl FileView {
                     };
                     (code, colors)
                 });
-                Some((page, rows, text.lossy, moved, ink))
+                (digest, Some((page, rows, text.lossy, moved, ink)))
             });
             (stamp, fresh)
         });
@@ -529,10 +672,26 @@ impl FileView {
                 let ix = this.sheets.iter().position(|sheet| sheet.id == id);
                 let Some(sheet) = ix.map(|ix| &mut this.sheets[ix]) else { return };
                 (sheet.stamp, sheet.loading) = (stamp, None);
+                let kept = sheet.dirty() && !sheet.adopting;
+                let conflict = sheet.conflict;
                 let trouble = match fresh {
-                    Ok(None) => None,
-                    Ok(Some(fresh)) => {
+                    Ok((digest, None)) => {
+                        sheet.digest = digest;
+                        sheet.settle();
+                        None
+                    }
+                    Ok((digest, Some(_))) if kept => {
+                        let same = digest == sheet.digest;
+                        sheet.conflict = (!same).then_some(Conflict::Changed);
+                        None
+                    }
+                    Err(Trouble::Missing) if kept => {
+                        sheet.conflict = Some(Conflict::Gone);
+                        None
+                    }
+                    Ok((digest, Some(fresh))) => {
                         sheet.replace(fresh, &before);
+                        sheet.digest = digest;
                         if ix == Some(this.active) {
                             this.matches.clear();
                             this.find(false, cx);
@@ -543,13 +702,208 @@ impl FileView {
                     Err(trouble) => Some(trouble),
                 };
                 let sheet = &mut this.sheets[ix.unwrap_or_default()];
+                sheet.adopting = false;
                 if sheet.trouble != trouble {
                     sheet.trouble = trouble;
                     cx.notify();
                 }
+                if sheet.conflict != conflict || kept != sheet.dirty() {
+                    this.touched(cx);
+                }
                 this.watch(cx);
             });
         }));
+    }
+
+    fn touched(&self, cx: &mut Context<Self>) {
+        cx.emit(Touched);
+        cx.notify();
+    }
+
+    fn edit(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Sheet) -> Option<(Range<usize>, usize)>,
+    ) {
+        let Some(sheet) = self.sheets.get_mut(self.active) else { return };
+        if sheet.editable().is_none() {
+            return;
+        }
+        let was = sheet.dirty();
+        let Some((range, added)) = change(sheet) else { return cx.notify() };
+        let reading = sheet.loading.take().is_some();
+        let turned = was != sheet.dirty();
+        self.matches.retain_mut(|found| {
+            if found.start as usize >= range.end {
+                let moved = |at: u32| (at as usize - range.end + range.start + added) as u32;
+                *found = moved(found.start)..moved(found.end);
+                return true;
+            }
+            found.end as usize <= range.start
+        });
+        if self.bar == Some(Bar::Find) {
+            self.find(false, cx);
+        }
+        if reading {
+            self.watch(cx);
+        }
+        if turned { self.touched(cx) } else { cx.notify() }
+    }
+
+    fn write(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.edit(cx, |sheet| {
+            sheet.write(range.clone(), text, false).then_some((range, text.len()))
+        });
+    }
+
+    fn write_here(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(range) = self.sheet().map(Sheet::selected) {
+            self.write(range, text, cx);
+        }
+    }
+
+    fn erase(&mut self, to: impl FnOnce(&Page, usize) -> usize, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet() else { return };
+        let Some(page) = sheet.editable() else { return };
+        let range = match sheet.selected() {
+            selected if selected.is_empty() => {
+                let to = to(page, sheet.head);
+                sheet.head.min(to)..sheet.head.max(to)
+            }
+            selected => selected,
+        };
+        self.write(range, "", cx);
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        self.copy(cx);
+        if self.sheet().is_some_and(|sheet| sheet.anchor != sheet.head) {
+            self.write_here("", cx);
+        }
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        let page = self.sheet().and_then(Sheet::editable);
+        if let (Some(text), Some(page)) = (text, page) {
+            let text = text.replace("\r\n", "\n").replace('\n', page.line_break());
+            self.seal();
+            self.write_here(&text, cx);
+            self.seal();
+        }
+    }
+
+    fn newline(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet() else { return };
+        let Some(page) = sheet.editable() else { return };
+        let text = format!("{}{}", page.line_break(), page.margin(sheet.selected().start));
+        self.write_here(&text, cx);
+    }
+
+    fn indent(&mut self, cx: &mut Context<Self>) {
+        match self.sheet().and_then(Sheet::editable).map(|page| page.indent()) {
+            Some(indent) => self.write_here(indent, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    fn seal(&mut self) {
+        if let Some(sheet) = self.sheets.get_mut(self.active) {
+            sheet.history.seal();
+        }
+    }
+
+    fn turn(&mut self, back: bool, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.edit(cx, |sheet| {
+            let change = if back { sheet.history.undo() } else { sheet.history.redo() };
+            sheet.turn(change)
+        });
+    }
+
+    pub fn unsaved(&self) -> Vec<String> {
+        let name = |sheet: &Sheet| sheet.name(sheet.path.file_name().unwrap_or_default().as_ref());
+        self.sheets.iter().filter(|sheet| sheet.dirty()).map(name).collect()
+    }
+
+    pub fn is_unsaved(&self, path: &Path) -> bool {
+        self.sheets.iter().any(|s| s.dirty() && s.root.join(&s.path) == path)
+    }
+
+    pub fn unsaved_in(&self, root: &Root) -> bool {
+        self.sheets.iter().any(|sheet| sheet.dirty() && sheet.root == *root)
+    }
+
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for ix in 0..self.sheets.len() {
+            self.save(ix, false, window, cx);
+        }
+    }
+
+    pub fn show_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let failed = |s: &Sheet| s.dirty() && (s.conflict.is_some() || s.unsaved.is_some());
+        let ix = self.sheets.iter().position(failed);
+        if let Some(ix) = ix.or(self.sheets.iter().position(Sheet::dirty)) {
+            act(&self.model, cx, Model::view_files);
+            self.switch(ix, window, cx);
+        }
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.sheets.iter().any(|sheet| sheet.saving.is_some())
+    }
+
+    fn save(&mut self, ix: usize, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheets.get_mut(ix) else { return };
+        let Some(page) = sheet.editable().cloned() else { return };
+        if !sheet.dirty() || sheet.saving.is_some() || (sheet.conflict.is_some() && !force) {
+            return;
+        }
+        sheet.history.seal();
+        (sheet.loading, sheet.adopting) = (None, false);
+        let (id, at) = (sheet.id, sheet.history.at());
+        let known = Known { stamp: sheet.stamp, digest: sheet.digest };
+        let known = (!force).then_some(known);
+        let (root, path, reach) = (sheet.root.clone(), sheet.path.clone(), sheet.reach);
+        let write = cx.background_spawn(async move {
+            let saved = root.save_now(&path, reach, &page.text, known);
+            (saved, files::digest(&page.text))
+        });
+        sheet.saving = Some(cx.spawn_in(window, async move |this, cx| {
+            let (saved, digest) = write.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let ix = this.sheets.iter().position(|sheet| sheet.id == id);
+                let Some((ix, sheet)) = ix.map(|ix| (ix, &mut this.sheets[ix])) else { return };
+                sheet.saving = None;
+                let closing = std::mem::take(&mut sheet.closing);
+                match saved {
+                    Ok(stamp) => {
+                        sheet.history.save(at);
+                        (sheet.stamp, sheet.digest) = (Some(stamp), digest);
+                        (sheet.conflict, sheet.unsaved, sheet.trouble) = (None, None, None);
+                        if closing && !sheet.dirty() {
+                            this.remove(ix, window, cx);
+                        }
+                    }
+                    Err(Refusal::Changed) => sheet.conflict = Some(Conflict::Changed),
+                    Err(Refusal::Gone) => sheet.conflict = Some(Conflict::Gone),
+                    Err(Refusal::Trouble(trouble)) => sheet.unsaved = Some(trouble),
+                }
+                this.watch(cx);
+                this.touched(cx);
+            });
+        }));
+        self.watch(cx);
+        cx.notify();
+    }
+
+    fn adopt(&mut self, cx: &mut Context<Self>) {
+        if let Some(sheet) = self.sheets.get_mut(self.active) {
+            sheet.adopting = true;
+            let id = sheet.id;
+            self.load(id, cx);
+        }
     }
 
     fn watch(&mut self, cx: &mut Context<Self>) {
@@ -562,7 +916,8 @@ impl FileView {
         if !self.awake || !viewing {
             return;
         }
-        let Some(sheet) = self.sheet().filter(|sheet| sheet.loading.is_none()) else { return };
+        let resting = |sheet: &&Sheet| sheet.loading.is_none() && sheet.saving.is_none();
+        let Some(sheet) = self.sheet().filter(resting) else { return };
         let (id, stamp) = (sheet.id, sheet.stamp);
         let changed = sheet.root.changed(&sheet.path, sheet.reach, stamp, cx);
         self.watching = Some(cx.spawn(async move |this, cx| {
@@ -684,6 +1039,7 @@ impl FileView {
             _ => {}
         }
         let anchor = if *extend { sheet.anchor } else { to };
+        sheet.history.seal();
         sheet.select(anchor..to, Show::Near);
         sheet.column = column;
         cx.notify();
@@ -741,6 +1097,8 @@ impl FileView {
         };
         (sheet.anchor, sheet.head) = (range.start, range.end);
         (sheet.mark, sheet.column) = (None, None);
+        sheet.history.seal();
+        self.marked = None;
         (self.dragging, self.mouse) = (ev.click_count == 1, ev.position);
         cx.notify();
     }
@@ -859,6 +1217,9 @@ impl FileView {
                 }
             }
             cover(selected.clone(), fade(COLOR_ACCENT_CERENKOV, 0.35));
+            if let Some(marked) = &self.marked {
+                cover(marked.clone(), fade(COLOR_ACCENT_CERENKOV, 0.18));
+            }
             if focused && rows.row_of(sheet.head) == row {
                 let spot = point(left + x(sheet.head), top);
                 quads.push((Bounds::new(spot, size(px(1.5), ROW)), COLOR_ACCENT_CERENKOV));
@@ -877,6 +1238,8 @@ impl FileView {
             },
             move |bounds, (hitbox, lines), window, cx| {
                 window.set_cursor_style(CursorStyle::IBeam, &hitbox);
+                let focus = view.read(cx).focus.clone();
+                window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
                 let digits = view.read(cx).sheet().and_then(|s| Some(s.page.as_ref()?.0.digits()));
                 let text = digits.map_or(px(0.), |digits| gutter_width(digits, window));
                 for line in lines {
@@ -917,6 +1280,19 @@ impl FileView {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, go: &Move, _, cx| this.travel(go, cx)))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &Cut, _, cx| this.cut(cx)))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &PasteText, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.turn(true, cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.turn(false, cx)))
+            .on_action(cx.listener(|this, _: &Newline, _, cx| this.newline(cx)))
+            .on_action(cx.listener(|this, _: &Indent, _, cx| this.indent(cx)))
+            .on_action(cx.listener(|this, _: &Backspace, _, cx| this.erase(Page::before, cx)))
+            .on_action(cx.listener(|this, _: &Delete, _, cx| this.erase(Page::after, cx)))
+            .on_action(cx.listener(|this, _: &DeleteWord, _, cx| this.erase(Page::word_before, cx)))
+            .on_action(
+                cx.listener(|this, _: &DeleteNextWord, _, cx| this.erase(Page::word_after, cx)),
+            )
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 if let Some(sheet) = this.sheets.get_mut(this.active)
                     && let Some((page, _)) = &sheet.page
@@ -959,6 +1335,7 @@ impl FileView {
                     }));
             tab(("tab", sheet.id), sheet.name(&name), ix == self.active)
                 .pr_1()
+                .when(sheet.dirty(), |d| d.child(dot(COLOR_SEMANTIC_CHECKPOINT).ml_1p5()))
                 .child(close)
                 .on_click(cx.listener(move |this, _, window, cx| this.switch(ix, window, cx)))
         });
@@ -1007,6 +1384,81 @@ impl FileView {
             })
     }
 
+    fn saver(&self, sheet: &Sheet, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let enabled = sheet.saving.is_none() && sheet.conflict.is_none();
+        sheet.dirty().then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(badge(t!(viewer.unsaved), COLOR_SEMANTIC_CHECKPOINT))
+                .child(
+                    button("save", t!(viewer.save), Look::Soft, enabled)
+                        .h(px(24.))
+                        .px_2()
+                        .text_size(SMALL)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.save(this.active, false, window, cx);
+                        })),
+                )
+        })
+    }
+
+    fn doubts(&self, sheet: &Sheet, cx: &mut Context<Self>) -> Vec<Div> {
+        let choice = |id: &'static str, label: &'static str| button(id, label, Look::Soft, true);
+        let mut doubts = vec![];
+        if let Some(conflict) = sheet.conflict {
+            let gone = conflict == Conflict::Gone;
+            let text = if gone { t!(viewer.gone) } else { t!(viewer.changed) };
+            let theirs = choice("theirs", t!(viewer.take_theirs)).on_click(cx.listener(
+                |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.adopt(cx);
+                },
+            ));
+            let mine = choice("mine", t!(viewer.keep_mine)).on_click(cx.listener(
+                |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.save(this.active, true, window, cx);
+                },
+            ));
+            doubts.push(warning(text).children((!gone).then_some(theirs)).child(mine));
+        }
+        if let Some(why) = &sheet.unsaved {
+            doubts.push(warning(t!(viewer.not_saved, why = why)));
+        }
+        if self.asking == Some(sheet.id) {
+            let cancel = button("stay", t!(common.cancel), Look::Ghost, true).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.asking = None;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }),
+            );
+            let anyway = choice("lose", t!(viewer.close_anyway)).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.asking = None;
+                    this.remove(this.active, window, cx);
+                },
+            ));
+            let save = choice("save-close", t!(viewer.save_and_close)).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.asking = None;
+                    window.focus(&this.focus, cx);
+                    if let Some(sheet) = this.sheets.get_mut(this.active) {
+                        sheet.closing = true;
+                    }
+                    this.save(this.active, false, window, cx);
+                },
+            ));
+            let save = sheet.conflict.is_none().then_some(save);
+            doubts.push(warning(t!(viewer.closing)).child(cancel).child(anyway).children(save));
+        }
+        doubts.into_iter().map(|doubt| doubt.mx_3().mb_2()).collect()
+    }
+
     fn place(&self, sheet: &Sheet, cx: &mut Context<Self>) -> Div {
         let path = clean(&short_path(&sheet.root.join(&sheet.path)), 400);
         let line = sheet.page.as_ref().map(|(page, _)| {
@@ -1030,6 +1482,7 @@ impl FileView {
             .text_size(SMALL)
             .child(div().flex_1().min_w_0().truncate().child(path))
             .children(lossy)
+            .children(self.saver(sheet, cx))
             .children(line)
     }
 
@@ -1096,7 +1549,10 @@ impl FileView {
                 let trouble = trouble.as_ref().map(|trouble| {
                     warning(t!(viewer.stale, why = trouble)).mx_3().mb_2().children(anyway)
                 });
-                whole.children(trouble).child(div().flex_1().min_h_0().pb_2().child(self.body(cx)))
+                whole
+                    .children(trouble)
+                    .children(self.doubts(sheet, cx))
+                    .child(div().flex_1().min_h_0().pb_2().child(self.body(cx)))
             }
             (None, Some(trouble)) => whole
                 .track_focus(&self.focus)
@@ -1127,14 +1583,22 @@ impl Render for FileView {
             )
             .on_action(cx.listener(|this, _: &Next, window, cx| this.step(1, window, cx)))
             .on_action(cx.listener(|this, _: &Previous, window, cx| this.step(-1, window, cx)))
-            .on_action(cx.listener(|this, _: &NextFile, window, cx| this.turn(1, window, cx)))
-            .on_action(cx.listener(|this, _: &PreviousFile, window, cx| this.turn(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &NextFile, window, cx| this.next(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousFile, window, cx| this.next(-1, window, cx)))
             .on_action(
                 cx.listener(|this, _: &CloseFile, window, cx| this.close(this.active, window, cx)),
             )
-            .on_action(cx.listener(|this, _: &Dismiss, window, cx| match this.bar {
-                Some(_) => this.hide_bar(window, cx),
-                None => cx.propagate(),
+            .on_action(cx.listener(|this, _: &Save, window, cx| {
+                this.save(this.active, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.asking.take().is_some() {
+                    return cx.notify();
+                }
+                match this.bar {
+                    Some(_) => this.hide_bar(window, cx),
+                    None => cx.propagate(),
+                }
             }));
         let beside = self.model.read(cx).file_beside().is_some();
         let some = beside || !self.sheets.is_empty();
@@ -1144,6 +1608,168 @@ impl Render for FileView {
             return view.child(div().flex_1().min_h_0().child(choose));
         };
         view.child(self.place(sheet, cx)).children(self.bar(cx)).child(self.content(sheet, cx))
+    }
+}
+
+impl FileView {
+    fn passage(&self) -> Option<(&Page, Range<usize>)> {
+        let sheet = self.sheet()?;
+        let page = sheet.editable()?;
+        let selected = sheet.selected();
+        let end = page.line(page.line_of(selected.end)).end.max(selected.end);
+        Some((page, page.start_of(page.line_of(selected.start))..end))
+    }
+
+    fn utf8(&self, range: &Range<usize>) -> Range<usize> {
+        let Some((page, passage)) = self.passage() else { return 0..0 };
+        let text = &page.text[passage.clone()];
+        let offset = |target: usize| {
+            let mut units = 0;
+            let found = text.char_indices().find(|(_, c)| {
+                let here = units >= target;
+                units += c.len_utf16();
+                here
+            });
+            passage.start + found.map_or(text.len(), |(at, _)| at)
+        };
+        offset(range.start)..offset(range.end)
+    }
+
+    fn utf16(&self, range: &Range<usize>) -> Range<usize> {
+        let Some((page, passage)) = self.passage() else { return 0..0 };
+        let offset = |at: usize| {
+            let at = at.clamp(passage.start, passage.end);
+            page.text[passage.start..at].encode_utf16().count()
+        };
+        offset(range.start)..offset(range.end)
+    }
+
+    fn target(&self, range: Option<Range<usize>>) -> Option<Range<usize>> {
+        let selected = self.sheet()?.selected();
+        Some(range.map(|range| self.utf8(&range)).or(self.marked.clone()).unwrap_or(selected))
+    }
+}
+
+impl EntityInputHandler for FileView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.utf8(&range);
+        actual.replace(self.utf16(&range));
+        Some(self.passage()?.0.text[range].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let sheet = self.sheet().filter(|sheet| sheet.editable().is_some())?;
+        let reversed = sheet.head < sheet.anchor;
+        Some(UTF16Selection { range: self.utf16(&sheet.selected()), reversed })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.utf8(&range);
+        if let Some(sheet) = self.sheets.get_mut(self.active) {
+            sheet.select(range, Show::Near);
+            cx.notify();
+        }
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        let (page, passage) = self.passage()?;
+        Some(page.text[passage].encode_utf16().count())
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|range| self.utf16(range))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(range) = self.target(range) {
+            self.write(range, text, cx);
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(range) = self.target(range) else { return };
+        let start = range.start;
+        self.edit(cx, |sheet| {
+            sheet.write(range.clone(), text, true).then_some((range, text.len()))
+        });
+        let whole = start..start + text.len();
+        let fits = self.sheet().is_some_and(|sheet| sheet.head == whole.end);
+        self.marked = (fits && !text.is_empty()).then_some(whole);
+        if let Some(selected) = selected.filter(|_| self.marked.is_some())
+            && let Some(sheet) = self.sheets.get_mut(self.active)
+        {
+            let at = |units: usize| {
+                let mut seen = 0;
+                let past = |c: &char| {
+                    seen += c.len_utf16();
+                    seen <= units
+                };
+                start + text.chars().take_while(past).map(char::len_utf8).sum::<usize>()
+            };
+            sheet.select(at(selected.start)..at(selected.end), Show::Near);
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let at = self.utf8(&range).start;
+        let sheet = self.sheet()?;
+        let (page, rows) = sheet.page.as_ref()?;
+        let row = rows.row_of(at);
+        let range = page.row(rows, row);
+        let line = shape(reveal(&page.text[range.clone()]), COLOR_TEXT_PRIMARY, window);
+        let x = gutter(page, window) + line.x_for_index(page.shown_at(&range, at));
+        let y = px(((row as f64 - sheet.top) * ROW.to_f64()) as f32);
+        Some(Bounds::new(self.bounds.origin + point(x, y), size(px(1.), ROW)))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        let at = self.hit(point, window)?;
+        Some(self.utf16(&(at..at)).start)
     }
 }
 

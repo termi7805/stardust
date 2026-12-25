@@ -297,6 +297,8 @@ The agents work with it: if you do not want them to have access to your account,
         not_a_folder = "It is not a folder.";
         is_a_folder = "It is a folder.";
         unreadable(reason) = "It could not be read: {reason}";
+        locked = "You do not have permission to change it.";
+        unwritable(reason) = "It could not be written: {reason}";
     }
 
     attach {
@@ -346,6 +348,19 @@ The agents work with it: if you do not want them to have access to your account,
         match_of(ix, n) = "{ix} of {n}";
         matches(n) = match n { 1 => "{n} result", _ => "{n} results" };
         whole = "Expand to the whole area";
+        save = "Save";
+        unsaved = "Unsaved";
+        not_saved(why) = "It was not saved. {why}";
+        changed = "Another program changed this file while you were editing it.";
+        gone = "Another program deleted this file while you were editing it.";
+        keep_mine = "Save mine";
+        take_theirs = "Load the new one";
+        closing = "It has unsaved changes.";
+        save_and_close = "Save and close";
+        close_anyway = "Close without saving";
+        leaving(names, n) = match n { 1 => "There is a file with unsaved changes: {names}", _ => "There are {n} files with unsaved changes: {names}" };
+        save_and_leave = "Save and quit";
+        leave_anyway = "Quit without saving";
     }
 
     home {

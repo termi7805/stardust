@@ -1,8 +1,10 @@
 use std::{
     collections::HashSet,
     ffi::OsStr,
-    fmt, fs,
-    io::{self, ErrorKind, Read},
+    fmt,
+    fs::{self, OpenOptions},
+    hash::{DefaultHasher, Hasher},
+    io::{self, ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
     time::Duration,
 };
@@ -12,7 +14,7 @@ use ignore::WalkBuilder;
 use stardust_system::files::{self, Found};
 use stardust_texts::t;
 
-const MAX_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ITEMS: usize = 10_000;
 const MAX_NAMES: usize = 100_000;
 const PROBE: usize = 8 * 1024;
@@ -29,6 +31,8 @@ pub enum Trouble {
     NotAFolder,
     IsAFolder,
     Unreadable { reason: String },
+    Locked,
+    Unwritable { reason: String },
 }
 
 impl fmt::Display for Trouble {
@@ -45,6 +49,8 @@ impl fmt::Display for Trouble {
             Self::NotAFolder => t!(files.not_a_folder).into(),
             Self::IsAFolder => t!(files.is_a_folder).into(),
             Self::Unreadable { reason } => t!(files.unreadable, reason = reason),
+            Self::Locked => t!(files.locked).into(),
+            Self::Unwritable { reason } => t!(files.unwritable, reason = reason),
         })
     }
 }
@@ -101,6 +107,35 @@ pub struct Text {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp([i64; 7]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Known {
+    pub stamp: Option<Stamp>,
+    pub digest: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Changed,
+    Gone,
+    Trouble(Trouble),
+}
+
+impl From<Trouble> for Refusal {
+    fn from(trouble: Trouble) -> Self {
+        Self::Trouble(trouble)
+    }
+}
+
+impl From<io::Error> for Refusal {
+    fn from(error: io::Error) -> Self {
+        Self::Trouble(match error.kind() {
+            ErrorKind::NotFound => Trouble::Missing,
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => Trouble::Locked,
+            _ => Trouble::Unwritable { reason: error.to_string() },
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
@@ -241,6 +276,52 @@ impl Root {
         })
     }
 
+    pub fn save_now(
+        &self,
+        file: &Path,
+        reach: Reach,
+        text: &str,
+        known: Option<Known>,
+    ) -> Result<Stamp, Refusal> {
+        let found = match self.open(file, reach) {
+            Err(Trouble::Missing) if known.is_some() => return Err(Refusal::Gone),
+            Err(Trouble::Missing) => return self.create(file, reach, text),
+            found => found?,
+        };
+        let meta = found.metadata()?;
+        if !meta.is_file() {
+            return Err(Trouble::Special.into());
+        }
+        OpenOptions::new().write(true).open(&found.real)?;
+        let same = |known: Known| {
+            self.stamp(file, reach) == known.stamp
+                || self.read_now(file, reach).is_ok_and(|now| digest(&now.content) == known.digest)
+        };
+        let folder = found.real.parent().unwrap_or(&self.0);
+        let mut new = tempfile::Builder::new().prefix(".stardust-").tempfile_in(folder)?;
+        new.write_all(text.as_bytes())?;
+        files::keep(new.as_file(), &meta)?;
+        new.as_file().sync_all()?;
+        if !known.is_none_or(same) {
+            return Err(Refusal::Changed);
+        }
+        let saved = new.persist(&found.real).map_err(|e| e.error)?;
+        Ok(Stamp(files::stamp(&saved.metadata()?)))
+    }
+
+    fn create(&self, file: &Path, reach: Reach, text: &str) -> Result<Stamp, Refusal> {
+        let whole = self.0.join(file);
+        let folder = self.open(whole.parent().unwrap_or(&self.0), reach)?;
+        let path = folder.real.join(whole.file_name().unwrap_or_default());
+        let mut new = OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let written = new.write_all(text.as_bytes()).and_then(|()| new.sync_all());
+        if let Err(error) = written {
+            let _ = fs::remove_file(&path);
+            return Err(error.into());
+        }
+        Ok(Stamp(files::stamp(&new.metadata()?)))
+    }
+
     pub fn read_now(&self, file: &Path, reach: Reach) -> Result<Text, Trouble> {
         let found = self.open(file, reach)?;
         let meta = found.metadata()?;
@@ -267,6 +348,12 @@ impl Root {
         };
         Ok(Text { path: found.real, content, lossy })
     }
+}
+
+pub fn digest(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(text.as_bytes());
+    hasher.finish()
 }
 
 fn walk(folder: &Path) -> WalkBuilder {
@@ -323,6 +410,75 @@ mod tests {
     fn names(root: &Root, folder: &str) -> Vec<(String, bool)> {
         let listing = root.list_now(Path::new(folder), Reach::Project).unwrap();
         listing.items.into_iter().map(|item| (item.name, item.ignored)).collect()
+    }
+
+    fn save(root: &Root, text: &str, known: Option<Known>) -> Result<Stamp, Refusal> {
+        root.save_now(Path::new("src/lib.rs"), Reach::Project, text, known)
+    }
+
+    fn known(root: &Root) -> Known {
+        let text = read(root, "src/lib.rs").unwrap();
+        let stamp = root.stamp(Path::new("src/lib.rs"), Reach::Project);
+        Known { stamp, digest: digest(&text) }
+    }
+
+    #[test]
+    fn saving_replaces_the_file_only_if_nobody_else_changed_it() {
+        let (_dir, root) = project();
+        let path = root.0.join("src/lib.rs");
+        let first = known(&root);
+        let stamp = save(&root, "uno\r\ndos", Some(first)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"uno\r\ndos");
+        assert_eq!(root.stamp(Path::new("src/lib.rs"), Reach::Project), Some(stamp));
+
+        assert_eq!(save(&root, "tres", Some(first)), Err(Refusal::Changed));
+        assert_eq!(read(&root, "src/lib.rs").unwrap(), "uno\r\ndos");
+        let second = known(&root);
+        fs::write(&path, "uno\r\ndos").unwrap();
+        save(&root, "tres", Some(second)).unwrap();
+        save(&root, "cuatro", None).unwrap();
+        assert_eq!(read(&root, "src/lib.rs").unwrap(), "cuatro");
+
+        let last = known(&root);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(save(&root, "cinco", Some(last)), Err(Refusal::Gone));
+        assert!(!path.exists());
+        save(&root, "cinco", None).unwrap();
+        assert_eq!(read(&root, "src/lib.rs").unwrap(), "cinco");
+        fs::remove_dir_all(root.0.join("src")).unwrap();
+        assert_eq!(save(&root, "seis", None), Err(Refusal::Trouble(Trouble::Missing)));
+        let left = fs::read_dir(&root.0).unwrap().flatten();
+        assert!(left.into_iter().all(|e| !e.file_name().to_string_lossy().contains("stardust")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_permissions_and_links_and_never_leaves_the_project() {
+        let (dir, root) = project();
+        let path = root.0.join("src/lib.rs");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o754)).unwrap();
+        symlink("src/lib.rs", root.0.join("enlace")).unwrap();
+        let through =
+            |file: &str| root.save_now(Path::new(file), Reach::Project, "nuevo", None).map(|_| ());
+        through("enlace").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "nuevo");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o754);
+        assert!(root.0.join("enlace").is_symlink());
+
+        assert!(matches!(through("../secreto"), Err(Refusal::Trouble(Trouble::Outside { .. }))));
+        assert!(matches!(through("../otro"), Err(Refusal::Trouble(Trouble::Outside { .. }))));
+        assert_eq!(fs::read_to_string(dir.path().join("secreto")).unwrap(), "clave");
+        assert_eq!(through("src"), Err(Refusal::Trouble(Trouble::Special)));
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        if OpenOptions::new().write(true).open(&path).is_err() {
+            assert_eq!(through("src/lib.rs"), Err(Refusal::Trouble(Trouble::Locked)));
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            let src = root.0.join("src");
+            fs::set_permissions(&src, fs::Permissions::from_mode(0o555)).unwrap();
+            assert_eq!(through("src/lib.rs"), Err(Refusal::Trouble(Trouble::Locked)));
+            fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     #[test]

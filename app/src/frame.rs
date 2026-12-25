@@ -86,7 +86,11 @@ pub fn close(window: &mut Window) {
     window.remove_window();
 }
 
-pub fn remember<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
+pub fn remember<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+    stays: impl Fn(&mut T, &mut Window, &mut Context<T>) -> bool + 'static,
+) {
     let mut pending: Option<Task<()>> = None;
     let mut opened = Some(window.window_bounds().get_bounds().size);
     cx.observe_window_bounds(window, move |_, window, cx| {
@@ -104,9 +108,10 @@ pub fn remember<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
         drop(pending.replace(task));
     })
     .detach();
-    window.on_window_should_close(cx, |window, _| {
+    let view = cx.weak_entity();
+    window.on_window_should_close(cx, move |window, cx| {
         save(window);
-        true
+        !view.update(cx, |view, cx| stays(view, window, cx)).unwrap_or(false)
     });
 }
 

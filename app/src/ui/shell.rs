@@ -7,12 +7,13 @@ use gpui::{
 use stardust_texts::t;
 
 use super::{
-    Dismiss, FindFile, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, OpenSignIn,
-    ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, act,
+    CloseWindow, Dismiss, FindFile, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette,
+    OpenSignIn, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges,
+    ToggleEvents, act,
     answer::Answers,
     dock::Dock,
     explorer::{self, Explorer, OpenFolder},
-    file_view::{FileView, OpenFile, folder},
+    file_view::{FileView, OpenFile, Touched, folder},
     home::Home,
     job::JobView,
     limits::Limits,
@@ -41,6 +42,14 @@ use crate::{
 
 const FRAME: f32 = 8.;
 
+const SHOWN_NAMES: usize = 5;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Leaving {
+    Asking,
+    Saving,
+}
+
 pub struct Root {
     model: Entity<Model>,
     focus: FocusHandle,
@@ -62,6 +71,7 @@ pub struct Root {
     sign_in: Option<(Entity<SignIn>, Subscription)>,
     notice_timer: Task<()>,
     came_from: Option<FocusHandle>,
+    leaving: Option<Leaving>,
     _focus_lost: Subscription,
 }
 
@@ -74,7 +84,7 @@ impl Root {
             }
         })
         .detach();
-        crate::frame::remember(window, cx);
+        crate::frame::remember(window, cx, Self::stays);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
@@ -86,6 +96,8 @@ impl Root {
         let start = cx.new(|cx| SessionStart::new(model.clone(), window, cx));
         let files = cx.new(|cx| FileView::new(model.clone(), window, cx));
         let explorer = cx.new(|cx| Explorer::new(model.clone(), files.clone(), window, cx));
+        cx.subscribe_in(&files, window, |this, _, _: &Touched, window, cx| this.saved(window, cx))
+            .detach();
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
@@ -107,6 +119,7 @@ impl Root {
             sign_in: None,
             notice_timer: Task::ready(()),
             came_from: None,
+            leaving: None,
             _focus_lost: focus_lost,
         }
     }
@@ -177,6 +190,80 @@ impl Root {
         self.files.update(cx, |files, cx| files.open(ask, beside, window, cx));
     }
 
+    fn stays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let stays = !self.files.read(cx).unsaved().is_empty();
+        if stays {
+            self.close_palette(window, cx);
+            self.leaving = Some(Leaving::Asking);
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+        stays
+    }
+
+    fn save_and_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leaving = Some(Leaving::Saving);
+        self.files.update(cx, |files, cx| files.save_all(window, cx));
+        self.saved(window, cx);
+        cx.notify();
+    }
+
+    fn saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leaving != Some(Leaving::Saving) || self.files.read(cx).is_saving() {
+            return;
+        }
+        self.leaving = None;
+        if self.files.read(cx).unsaved().is_empty() {
+            return crate::frame::close(window);
+        }
+        self.files.update(cx, |files, cx| files.show_unsaved(window, cx));
+        cx.notify();
+    }
+
+    fn farewell(&self, cx: &mut Context<Self>) -> Div {
+        let names = self.files.read(cx).unsaved();
+        let n = names.len();
+        let mut shown = names.into_iter().take(SHOWN_NAMES).collect::<Vec<_>>().join(", ");
+        if n > SHOWN_NAMES {
+            shown.push('…');
+        }
+        let idle = self.leaving == Some(Leaving::Asking);
+        floating()
+            .w(px(520.))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().child(t!(viewer.leaving, names = shown, n = n)))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(button("stay", t!(common.cancel), Look::Ghost, idle).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.leaving = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        button("leave", t!(viewer.leave_anyway), Look::Soft, idle)
+                            .on_click(|_, window, _| crate::frame::close(window)),
+                    )
+                    .child(
+                        button(
+                            "save-leave",
+                            t!(viewer.save_and_leave),
+                            Look::Solid(COLOR_ACCENT_CERENKOV),
+                            idle,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.save_and_leave(window, cx)),
+                        ),
+                    ),
+            )
+    }
+
     fn attach_file(&mut self, ask: &AttachFile, _: &mut Window, cx: &mut Context<Self>) {
         let name = shown_name(&ask.0);
         let (added, text) = match self.model.read(cx).view {
@@ -216,6 +303,9 @@ impl Root {
     }
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leaving.take().is_some() {
+            return cx.notify();
+        }
         if self.palette.is_some() {
             return self.close_palette(window, cx);
         }
@@ -371,7 +461,8 @@ impl Render for Root {
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone().into_any_element());
         let sign_in = self.sign_in.as_ref().map(|(s, _)| s.clone().into_any_element());
-        let modal = palette.or(sign_in).map(|p| self.overlay(p, window, cx));
+        let farewell = self.leaving.is_some().then(|| self.farewell(cx).into_any_element());
+        let modal = farewell.or(palette).or(sign_in).map(|p| self.overlay(p, window, cx));
         let row = |height: f32| div().h(px(height)).flex_none();
         let column = |width: f32| div().w(px(width)).flex_none().h_full();
         let content = div()
@@ -383,6 +474,11 @@ impl Render for Root {
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                if !this.stays(window, cx) {
+                    crate::frame::close(window);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
             .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.show(View::Work, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {

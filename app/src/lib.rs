@@ -2,6 +2,7 @@ mod assets;
 mod attach;
 mod client;
 mod diff;
+mod edits;
 pub mod files;
 mod frame;
 mod fuzzy;
