@@ -39,7 +39,12 @@ pub struct JobView {
 }
 
 impl JobView {
-    pub fn new(model: Entity<Model>, answers: Answers, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        answers: Answers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mask = Changes::JOBS | Changes::VIEW | Changes::STATUS | Changes::CLOCK;
         watch(&model, mask, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
@@ -62,7 +67,7 @@ impl JobView {
             answers,
             diff: cx.new(|cx| DiffView::new(model.clone(), cx)),
             log: cx.new(|cx| LogView::new(model.clone(), cx)),
-            dag: cx.new(|cx| Dag::new(model.clone(), cx)),
+            dag: cx.new(|cx| Dag::new(model.clone(), window, cx)),
             scroll: ScrollHandle::new(),
             shown: model.read(cx).selected.clone(),
             directive,

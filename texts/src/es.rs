@@ -821,8 +821,14 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     graph {
-        not_started = "sin iniciar";
         attempt(n) = "intento {n}";
+        rounds(n) = "{n} intentos";
+        fix(n) = "Corrección {n}";
+        subagents(n) = "{n} subagentes";
+        subagents_working(n, working) = "{n} subagentes, {working} en marcha";
+        more(n) = "{n} más";
+        less = "Ver menos";
+        you = "tú";
         choose_job = "Elige un job para ver su grafo.";
         reset = "Restablecer";
         help = "Doble clic en una fase para abrirla";

@@ -821,8 +821,14 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     graph {
-        not_started = "not started";
         attempt(n) = "attempt {n}";
+        rounds(n) = "{n} attempts";
+        fix(n) = "Fix {n}";
+        subagents(n) = "{n} subagents";
+        subagents_working(n, working) = "{n} subagents, {working} running";
+        more(n) = "{n} more";
+        less = "Show less";
+        you = "you";
         choose_job = "Choose a job to see its graph.";
         reset = "Reset";
         help = "Double-click a phase to open it";

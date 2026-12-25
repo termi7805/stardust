@@ -1,10 +1,10 @@
 use std::path::Path;
 
 use gpui::{
-    AnyElement, Bounds, Div, ElementId, FontWeight, PathBuilder, Pixels, Point, Rgba, SharedString,
-    Stateful, TextRun, Window, div, font, img, point, prelude::*, px, svg,
+    AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, TextRun, Window, div,
+    font, img, prelude::*, px, svg,
 };
-use stardust_core::{Backend, DiffStat, Role, Session, SessionStatus, Worktree, WorktreeStatus};
+use stardust_core::{Backend, DiffStat, Session, SessionStatus, Worktree, WorktreeStatus};
 use stardust_texts::t;
 
 use crate::theme::*;
@@ -182,10 +182,6 @@ pub fn keys(keys: &'static str) -> Div {
         .child(keys)
 }
 
-pub fn icon(role: Role, color: Rgba, size: f32) -> impl IntoElement {
-    svg().path(role_icon(role)).size(px(size)).flex_none().text_color(color)
-}
-
 pub fn heading(label: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::MEDIUM).text_color(COLOR_TEXT_MUTED).child(label.into())
 }
@@ -237,23 +233,6 @@ pub fn row(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         .when(active, |d| d.bg(veil(0.11)))
         .when(!active, |d| d.hover(|s| s.bg(veil(0.05))))
         .cursor_pointer()
-}
-
-pub fn cable(
-    bounds: Bounds<Pixels>,
-    from: Point<Pixels>,
-    to: Point<Pixels>,
-    (width, color): (f32, Rgba),
-    window: &mut Window,
-) {
-    let (from, to) = (bounds.origin + from, bounds.origin + to);
-    let bend = ((to.x - from.x).abs() * 0.48).max(px(12.));
-    let mut path = PathBuilder::stroke(px(width));
-    path.move_to(from);
-    path.cubic_bezier_to(to, point(from.x + bend, from.y), point(to.x - bend, to.y));
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
 }
 
 pub fn session_look(session: &Session) -> (&'static str, Rgba) {

@@ -1,320 +1,382 @@
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use gpui::{
-    Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Rgba, ScrollHandle, Stateful, Window, canvas, div, point, prelude::*, px,
+    Context, Entity, MouseButton, MouseMoveEvent, Pixels, Point, Rgba, ScrollHandle, SharedString,
+    StyleRefinement, Subscription, Window, div, point, prelude::*, px,
 };
-use stardust_core::{EdgeSpec, Job, Node, NodeId, NodeStatus};
 use stardust_texts::t;
 
-use super::{act, phases::*, shell::center_width, watch, widgets::*};
+use self::{
+    board::Board,
+    sparks::{Sparks, Stream},
+    timeline::Timeline,
+};
+use super::{
+    act,
+    shell::center_width,
+    widgets::{Look as Tone, button, floating, muted, placeholder},
+};
 use crate::{
-    layout::{GAP_X, Kept, Layout, NODE_H, NODE_W},
-    model::{Changes, Model, NodeKey, Tab},
+    graph::{Graph, State, Step},
+    layout::{CARD_H, Chips, MARGIN, Places, SLOT_H, Side, chips, columns, levels, slot},
+    model::{Changes, Model},
+    route::{Ends, Rect, Routes, Spot},
+    text::now_ms,
     theme::*,
 };
 
+mod board;
+mod source;
+mod sparks;
+mod timeline;
+
 const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=1.5;
+const CHROME: f32 = 260.;
+const FOOT: f32 = 72.;
+const HELPFUL: f32 = 620.;
+const SPARE: f32 = 120.;
+const STILL: f32 = 4.;
+
+struct Scene {
+    graph: Rc<Graph>,
+    selected: Option<usize>,
+    now: u64,
+    zoom: f32,
+    size: Spot,
+    cards: Vec<(usize, Rect)>,
+    groups: Vec<Group>,
+    cables: Vec<Cable>,
+}
+
+struct Group {
+    agent: usize,
+    rows: Vec<(usize, usize)>,
+    chips: Chips,
+    shown: Vec<(usize, Rect)>,
+    toggle: Option<Rect>,
+}
+
+struct Cable {
+    path: Vec<Spot>,
+    label: SharedString,
+    look: Look,
+    back: bool,
+    live: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    color: Rgba,
+    width: f32,
+    dashed: bool,
+}
+
+struct Drag {
+    step: SharedString,
+    grab: Point<Pixels>,
+    from: Point<Pixels>,
+    lift: f32,
+    moving: bool,
+}
 
 pub struct Dag {
     model: Entity<Model>,
-    layout: Kept,
-    moved: HashMap<NodeKey, Point<Pixels>>,
-    drag: Option<(NodeKey, Point<Pixels>)>,
-    zoom: Option<f32>,
+    places: HashMap<SharedString, Places>,
+    routes: Routes,
+    open: HashSet<(SharedString, SharedString)>,
+    drag: Option<Drag>,
+    zoom: f32,
     scroll: ScrollHandle,
+    scene: Rc<Scene>,
+    board: Entity<Board>,
+    sparks: Entity<Sparks>,
+    timeline: Entity<Timeline>,
+    _bounds: Subscription,
 }
 
-fn cable_look(from: &Node, to: &Node) -> (f32, Rgba) {
-    match (from.status, to.status) {
-        (NodeStatus::Failed, _) => (1.8, fade(node_color(from), 0.8)),
-        (_, NodeStatus::Running) => (2., COLOR_SEMANTIC_RUNNING),
-        (_, NodeStatus::Checkpoint) => (2., COLOR_SEMANTIC_CHECKPOINT),
-        (NodeStatus::Verified, _) => (1.6, fade(COLOR_SEMANTIC_VERIFIED, 0.6)),
-        _ => (1.4, COLOR_BORDER_STRONG),
+fn state_color(state: State) -> Rgba {
+    match state {
+        State::Pending => COLOR_SEMANTIC_QUEUED,
+        State::Working => COLOR_SEMANTIC_RUNNING,
+        State::Waiting => COLOR_SEMANTIC_CHECKPOINT,
+        State::Done => COLOR_SEMANTIC_VERIFIED,
+        State::Stopped => COLOR_TEXT_MUTED,
+        State::Failed => COLOR_SEMANTIC_FAULT,
     }
+}
+
+fn look(from: &Step, to: &Step, back: bool) -> Look {
+    let color = |state, alpha| fade(state_color(state), alpha);
+    let plain = |color, width| Look { color, width, dashed: false };
+    match (from.state, to.state) {
+        _ if back => Look { color: fade(COLOR_SYNTAX_KEYWORD, 0.6), width: 1.4, dashed: true },
+        (_, State::Pending) => Look { color: COLOR_BORDER_STRONG, width: 1.4, dashed: true },
+        (_, State::Working) => plain(color(State::Working, 0.5), 1.6),
+        (_, State::Waiting) => plain(color(State::Waiting, 0.6), 1.6),
+        (_, State::Failed) => plain(color(State::Failed, 0.6), 1.6),
+        (_, state) => plain(color(state, 0.45), 1.6),
+    }
+}
+
+impl Scene {
+    fn build(
+        graph: Rc<Graph>,
+        selected: Option<usize>,
+        places: &Places,
+        routes: &mut Routes,
+        open: impl Fn(&SharedString) -> bool,
+        (width, zoom): (f32, f32),
+    ) -> Self {
+        let steps = &graph.steps;
+        let mut rects: Vec<Rect> = vec![];
+        let mut node = HashMap::new();
+        let (mut cards, mut slots) = (vec![], vec![]);
+        for ix in graph.main() {
+            let place = slot(places.spot(&steps[ix].id).unwrap_or((MARGIN, MARGIN)));
+            let lift = lift(steps[ix].state);
+            let card = Rect { y: place.y + lift, h: SLOT_H - 2. * lift, ..place };
+            node.insert(ix, rects.len());
+            rects.push(card);
+            cards.push((ix, card));
+            slots.push(place);
+        }
+        let mut groups = vec![];
+        let mut branches = vec![];
+        for (row, &(agent, card)) in cards.iter().enumerate() {
+            let rows = graph.branch(agent);
+            if rows.is_empty() {
+                continue;
+            }
+            let near: Vec<Rect> =
+                slots.iter().enumerate().filter(|(ix, _)| *ix != row).map(|(_, r)| *r).collect();
+            let depths: Vec<usize> = rows.iter().map(|r| r.1).collect();
+            let chips = chips(card, &depths, &near, width, open(&steps[agent].id));
+            let skip = usize::from(chips.side == Side::Over);
+            let shown: Vec<_> = rows[..chips.shown]
+                .iter()
+                .enumerate()
+                .map(|(line, &(ix, depth))| (ix, chips.row(line + skip, depth)))
+                .collect();
+            let toggle = match chips.side {
+                Side::Beside => (rows.len() > crate::layout::CHIPS).then_some(chips.shown),
+                _ => Some(0),
+            };
+            let toggle = toggle.map(|line| chips.row(line, 0));
+            if chips.side == Side::Beside {
+                for (&(ix, rect), &(_, depth)) in shown.iter().zip(&rows) {
+                    if depth == 0 {
+                        branches.push((agent, ix));
+                    }
+                    node.insert(ix, rects.len());
+                    rects.push(rect);
+                }
+                rects.extend(toggle);
+            }
+            groups.push(Group { agent, rows, chips, shown, toggle });
+        }
+        let links = graph.links.iter().filter_map(|l| {
+            let (from, to) = (graph.index(&l.from)?, graph.index(&l.to)?);
+            let joined = node.contains_key(&from) && node.contains_key(&to) && from != to;
+            joined.then(|| (from, to, l.label.clone()))
+        });
+        let mut links: Vec<_> = links.collect();
+        let pairs: Vec<(usize, usize)> = links.iter().map(|l| (l.0, l.1)).collect();
+        let (_, mut back) = levels(steps.len(), &pairs);
+        links.extend(branches.into_iter().map(|(from, to)| (from, to, "".into())));
+        back.resize(links.len(), false);
+        let ends: Vec<Ends> = links
+            .iter()
+            .zip(&back)
+            .map(|(l, &back)| Ends { from: node[&l.0], to: node[&l.1], back })
+            .collect();
+        let paths = routes.of(&ends, &rects);
+        let cables: Vec<Cable> = links
+            .into_iter()
+            .zip(paths)
+            .zip(back)
+            .map(|(((from, to, label), path), back)| {
+                let (from, to) = (&steps[from], &steps[to]);
+                let live = to.state == State::Working && !back;
+                Cable { path, label, look: look(from, to, back), back, live }
+            })
+            .collect();
+        let lists = groups.iter().map(|g| g.chips.rect);
+        let spots = rects.iter().chain(&slots).copied().chain(lists);
+        let corners = spots.map(|r| (r.right(), r.bottom()));
+        let bends = cables.iter().flat_map(|c| c.path.iter().copied());
+        let size =
+            corners.chain(bends).fold((0f32, 0f32), |far, p| (far.0.max(p.0), far.1.max(p.1)));
+        let size = (size.0 + MARGIN, size.1 + FOOT);
+        Self { graph, selected, now: now_ms(), zoom, size, cards, groups, cables }
+    }
+
+    fn streams(&self) -> Vec<Stream> {
+        let live = self.cables.iter().filter(|c| c.live);
+        live.map(|c| Stream::new(c.path.clone())).collect()
+    }
+}
+
+fn seen(scroll: &ScrollHandle, zoom: f32) -> Option<Rect> {
+    let (bounds, offset) = (scroll.bounds(), scroll.offset());
+    let [x, y, w, h] = [-offset.x, -offset.y, bounds.size.width, bounds.size.height]
+        .map(|side| f32::from(side) / zoom);
+    (w > 0. && h > 0.).then(|| Rect { x, y, w, h }.grown(SPARE))
+}
+
+fn lift(state: State) -> f32 {
+    if state.open() { 0. } else { (SLOT_H - CARD_H) / 2. }
 }
 
 impl Dag {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::JOBS | Changes::VIEW | Changes::STATUS | Changes::CLOCK, cx);
-        Self {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.subscribe_in(&model, window, |this, model, changes, window, cx| {
+            let ticks = changes.intersects(Changes::CLOCK) && {
+                let moves = |s: &Step| matches!(s.state, State::Working | State::Waiting);
+                this.scene.graph.steps.iter().any(moves)
+            };
+            let mask = Changes::JOBS | Changes::VIEW | Changes::STATUS;
+            if source::shown(model.read(cx)) && (ticks || changes.intersects(mask)) {
+                this.refresh(window, cx);
+            } else if changes.intersects(Changes::VIEW) {
+                this.sparks.update(cx, |sparks, cx| sparks.show(vec![], 1., cx));
+            }
+        })
+        .detach();
+        let _bounds = cx.observe_window_bounds(window, |this, window, cx| {
+            if source::shown(this.model.read(cx)) {
+                this.refresh(window, cx);
+            }
+        });
+        let graph = Rc::new(Graph { id: "".into(), steps: vec![], links: vec![] });
+        let scene = Scene::build(
+            graph.clone(),
+            None,
+            &Places::default(),
+            &mut Routes::default(),
+            |_| false,
+            (0., 1.),
+        );
+        let (scene, dag, scroll) = (Rc::new(scene), cx.weak_entity(), ScrollHandle::new());
+        let mut this = Self {
             model,
-            layout: Kept::default(),
-            moved: HashMap::new(),
+            places: HashMap::new(),
+            routes: Routes::default(),
+            open: HashSet::new(),
             drag: None,
-            zoom: None,
-            scroll: ScrollHandle::new(),
+            zoom: 1.,
+            board: cx.new(|_| Board::new(dag.clone(), scene.clone(), scroll.clone())),
+            sparks: cx.new(|cx| Sparks::new(scroll.clone(), window, cx)),
+            scroll,
+            timeline: cx.new(|_| Timeline::new(dag, graph)),
+            scene,
+            _bounds,
+        };
+        this.refresh(window, cx);
+        this
+    }
+
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let Some(graph) = source::graph(model) else { return };
+        let selected = source::selected(model).and_then(|id| graph.index(&id));
+        let seen = f32::from(self.scroll.bounds().size.height);
+        let guess = f32::from(window.viewport_size().height) - CHROME;
+        let height = if seen > 0. { seen } else { guess };
+        let width = center_width(window);
+        let fresh = graph.id != self.scene.graph.id;
+        self.places.entry(graph.id.clone()).or_default().arrange(&graph, columns(width), height);
+        self.rebuild(Rc::new(graph), selected, width, cx);
+        if fresh {
+            self.look_at_work(height);
         }
     }
 
-    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        self.zoom = Some(zoom.clamp(*ZOOM.start(), *ZOOM.end()));
+    fn rebuild(
+        &mut self,
+        graph: Rc<Graph>,
+        selected: Option<usize>,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(places) = self.places.get(&graph.id) else { return };
+        let (id, open) = (graph.id.clone(), &self.open);
+        let open = |step: &SharedString| open.contains(&(id.clone(), step.clone()));
+        let room = (width, self.zoom);
+        let scene = Scene::build(graph.clone(), selected, places, &mut self.routes, open, room);
+        let streams = scene.streams();
+        self.scene = Rc::new(scene);
+        let scene = self.scene.clone();
+        self.board.update(cx, |board, cx| board.show(scene, cx));
+        self.sparks.update(cx, |sparks, cx| sparks.show(streams, self.zoom, cx));
+        self.timeline.update(cx, |line, cx| line.show(graph, selected, width - 40., cx));
         cx.notify();
     }
 
-    fn on_move(&mut self, ev: &MouseMoveEvent, z: f32, cx: &mut Context<Self>) {
-        let Some((key, grab)) = &self.drag else { return };
-        if ev.pressed_button != Some(MouseButton::Left) {
+    fn again(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (graph, selected) = (self.scene.graph.clone(), self.scene.selected);
+        self.rebuild(graph, selected, center_width(window), cx);
+    }
+
+    fn look_at_work(&mut self, height: f32) {
+        let steps = &self.scene.graph.steps;
+        let open = self.scene.cards.iter().find(|(ix, _)| steps[*ix].state.open());
+        let y = open.map_or(0., |(_, card)| (card.bottom() * self.zoom - height * 0.7).max(0.));
+        self.scroll.set_offset(point(px(0.), px(-y)));
+    }
+
+    fn select(&mut self, step: &str, open: bool, cx: &mut Context<Self>) {
+        act(&self.model, cx, |m| source::select(m, step, open));
+    }
+
+    fn unfold(&mut self, step: &SharedString, window: &Window, cx: &mut Context<Self>) {
+        let key = (self.scene.graph.id.clone(), step.clone());
+        if !self.open.remove(&key) {
+            self.open.insert(key);
+        }
+        self.again(window, cx);
+    }
+
+    fn grab(&mut self, step: &SharedString, at: Point<Pixels>, card: Rect) {
+        let state = self.scene.graph.index(step).map(|ix| self.scene.graph.steps[ix].state);
+        let origin = point(px(card.x), px(card.y)) * self.zoom;
+        let lift = state.map_or(0., lift);
+        self.drag =
+            Some(Drag { step: step.clone(), grab: at - origin, from: at, lift, moving: false });
+    }
+
+    fn on_move(&mut self, ev: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else { return };
+        if !ev.dragging() {
             self.drag = None;
             return;
         }
-        let at = (ev.position - *grab) / z;
-        self.moved.insert(key.clone(), point(at.x.max(px(8.)), at.y.max(px(8.))));
-        cx.notify();
-    }
-
-    fn positions(&self, wf: &Job, layout: &Layout) -> Vec<Point<Pixels>> {
-        wf.nodes
-            .iter()
-            .zip(&layout.nodes)
-            .map(|(node, &(x, y))| {
-                let key = (wf.id, node.spec.id.clone());
-                self.moved.get(&key).copied().unwrap_or(point(px(x), px(y)))
-            })
-            .collect()
-    }
-
-    fn node(
-        &self,
-        wf: &Job,
-        node: &Node,
-        (at, z): (Point<Pixels>, f32),
-        selected: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let s = |n: f32| px(n * z);
-        let color = node_color(node);
-        let key = (wf.id, node.spec.id.clone());
-        let origin = at * z;
-        let port = |x: f32| {
-            div()
-                .absolute()
-                .left(s(x))
-                .top(s(NODE_H / 2. - 5.))
-                .size(s(10.))
-                .rounded_full()
-                .border_2()
-                .border_color(color)
-                .bg(COLOR_SURFACE_CHROME)
-        };
-        let has = |f: fn(&EdgeSpec) -> &NodeId| wf.spec.edges.iter().any(|e| *f(e) == node.spec.id);
-        div()
-            .id(node.spec.id.as_str().to_owned())
-            .absolute()
-            .left(origin.x)
-            .top(origin.y)
-            .w(s(NODE_W))
-            .h(s(NODE_H))
-            .rounded(s(RADIUS_NODE_CARD))
-            .border_1()
-            .border_color(if selected { fade(color, 0.8) } else { COLOR_BORDER_STRONG })
-            .bg(if selected { COLOR_SURFACE_ELEVATED } else { COLOR_SURFACE_PANEL })
-            .shadow_md()
-            .hover(|s| s.bg(COLOR_SURFACE_ELEVATED))
-            .cursor_grab()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.drag = Some((key.clone(), ev.position - origin));
-                    let open = ev.click_count == 2;
-                    act(&this.model, cx, |m| match open {
-                        true => m.open_node(key.clone(), Tab::Summary),
-                        false => m.select(key.clone()),
-                    });
-                }),
-            )
-            .when(has(|e| &e.to), |d| d.child(port(-6.)))
-            .when(has(|e| &e.from), |d| d.child(port(NODE_W - 6.)))
-            .child(
-                div()
-                    .size_full()
-                    .p(s(13.))
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(s(8.))
-                            .child(
-                                div()
-                                    .size(s(32.))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(s(RADIUS_BADGE))
-                                    .bg(fade(color, 0.14))
-                                    .child(icon(node.spec.role, color, 16. * z)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(phase_name(node)),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_family(mono())
-                                            .text_size(SMALL * z)
-                                            .text_color(COLOR_TEXT_MUTED)
-                                            .child(node.spec.id.to_string()),
-                                    ),
-                            )
-                            .child(badge(node_label(node), color).text_size(SMALL * z)),
-                    )
-                    .child(
-                        div()
-                            .px(s(8.))
-                            .py(s(3.))
-                            .rounded(s(RADIUS_BADGE))
-                            .bg(veil(0.04))
-                            .truncate()
-                            .font_family(mono())
-                            .text_size(SMALL * z)
-                            .text_color(COLOR_TEXT_MUTED)
-                            .child(activity(node)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .font_family(mono())
-                            .text_size(SMALL * z)
-                            .text_color(COLOR_TEXT_MUTED)
-                            .child(match node.attempt {
-                                0 => t!(graph.not_started).into(),
-                                n => t!(graph.attempt, n = n),
-                            })
-                            .child(diff_stat(node))
-                            .child(node_elapsed(node)),
-                    ),
-            )
-    }
-}
-
-impl Render for Dag {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.model.clone();
-        let model = model.read(cx);
-        let Some(wf) = model.active_job().cloned() else {
-            return placeholder(t!(graph.choose_job)).into_any_element();
-        };
-        let selected = model.selected.clone();
-        let layout = self.layout.of(wf.id, wf.nodes.iter().map(|n| &n.spec.id), &wf.spec.edges);
-        let z = self.zoom.unwrap_or_else(|| (center_width(window) / layout.width).clamp(0.85, 1.));
-        let positions = self.positions(&wf, &layout);
-        let index = |id: &NodeId| wf.nodes.iter().position(|n| n.spec.id == *id);
-
-        let mut cables = vec![];
-        let mut labels = vec![];
-        for edge in &wf.spec.edges {
-            let (Some(a), Some(b)) = (index(&edge.from), index(&edge.to)) else { continue };
-            let from = (positions[a] + point(px(NODE_W), px(NODE_H / 2.))) * z;
-            let to = (positions[b] + point(px(0.), px(NODE_H / 2.))) * z;
-            let look = cable_look(&wf.nodes[a], &wf.nodes[b]);
-            cables.push((from, to, look));
-            if !edge.label.is_empty() {
-                let (w, h) = ((GAP_X - 8.) * z, 20. * z);
-                labels.push(
-                    div()
-                        .absolute()
-                        .left((from.x + to.x) / 2. - px(w / 2.))
-                        .top((from.y + to.y) / 2. - px(h / 2.))
-                        .w(px(w))
-                        .h(px(h))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .max_w_full()
-                                .px(px(6. * z))
-                                .truncate()
-                                .rounded_full()
-                                .bg(COLOR_SURFACE_ELEVATED)
-                                .text_size(SMALL * z)
-                                .text_color(COLOR_TEXT_MUTED)
-                                .child(edge.label.clone()),
-                        ),
-                );
-            }
+        let gone = ev.position - drag.from;
+        drag.moving |= f32::from(gone.x).hypot(f32::from(gone.y)) > STILL;
+        if !drag.moving {
+            return;
         }
-        let extent = |get: fn(&Point<Pixels>) -> Pixels, size: f32, least: f32| {
-            let far = positions.iter().map(|p| f32::from(get(p)) + size + 16.);
-            px(far.fold(least, f32::max) * z)
-        };
-        let (width, height) =
-            (extent(|p| p.x, NODE_W, layout.width), extent(|p| p.y, NODE_H, layout.height));
-        let nodes: Vec<_> = wf
-            .nodes
-            .iter()
-            .zip(&positions)
-            .map(|(node, &at)| {
-                let selected =
-                    selected.as_ref().is_some_and(|(w, n)| *w == wf.id && *n == node.spec.id);
-                self.node(&wf, node, (at, z), selected, cx)
-            })
-            .collect();
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .on_mouse_move(cx.listener(move |this, ev, _, cx| this.on_move(ev, z, cx)))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
-                    .child(
-                        div()
-                            .id("stage")
-                            .size_full()
-                            .overflow_scroll()
-                            .track_scroll(&self.scroll)
-                            .text_size(TEXT * z)
-                            .line_height(LINE * z)
-                            .child(
-                                div()
-                                    .relative()
-                                    .w(width)
-                                    .h(height)
-                                    .child(
-                                        canvas(
-                                            |_, _, _| {},
-                                            move |bounds, _, window, _| {
-                                                for (from, to, (w, color)) in cables {
-                                                    cable(bounds, from, to, (w * z, color), window);
-                                                }
-                                            },
-                                        )
-                                        .absolute()
-                                        .size_full(),
-                                    )
-                                    .children(labels)
-                                    .children(nodes),
-                            ),
-                    )
-                    .child(self.zoom_controls(z, cx)),
-            )
-            .into_any_element()
+        let at = (ev.position - drag.grab) / self.zoom;
+        let (x, y) = (f32::from(at.x).max(8.), (f32::from(at.y) - drag.lift).max(8. - drag.lift));
+        let step = drag.step.clone();
+        if let Some(places) = self.places.get_mut(&self.scene.graph.id) {
+            places.put(step, (x, y));
+        }
+        self.again(window, cx);
     }
-}
 
-impl Dag {
-    fn zoom_controls(&self, z: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn set_zoom(&mut self, zoom: f32, window: &Window, cx: &mut Context<Self>) {
+        self.zoom = ((zoom * 10.).round() / 10.).clamp(*ZOOM.start(), *ZOOM.end());
+        self.again(window, cx);
+    }
+
+    fn zoom_controls(&self, help: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let z = self.zoom;
         floating()
             .absolute()
-            .left_4()
+            .right_4()
             .bottom_4()
             .occlude()
             .p_1()
@@ -322,10 +384,9 @@ impl Dag {
             .items_center()
             .gap_1()
             .rounded(px(RADIUS_NODE_CARD))
-            .child(
-                button("zoom-out", "−", Look::Ghost, z > *ZOOM.start())
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(z - 0.1, cx))),
-            )
+            .child(button("zoom-out", "−", Tone::Ghost, z > *ZOOM.start()).on_click(
+                cx.listener(move |this, _, window, cx| this.set_zoom(z - 0.1, window, cx)),
+            ))
             .child(
                 div()
                     .w(px(42.))
@@ -335,19 +396,57 @@ impl Dag {
                     .text_color(COLOR_TEXT_MUTED)
                     .child(format!("{:.0}%", z * 100.)),
             )
-            .child(
-                button("zoom-in", "+", Look::Ghost, z < *ZOOM.end())
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(z + 0.1, cx))),
-            )
-            .child(button("reset", t!(graph.reset), Look::Ghost, true).on_click(cx.listener(
-                |this, _, _, cx| {
-                    let active = this.model.read(cx).active;
-                    this.moved.retain(|(wf, _), _| Some(*wf) != active);
-                    this.zoom = None;
+            .child(button("zoom-in", "+", Tone::Ghost, z < *ZOOM.end()).on_click(
+                cx.listener(move |this, _, window, cx| this.set_zoom(z + 0.1, window, cx)),
+            ))
+            .child(button("reset", t!(graph.reset), Tone::Ghost, true).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.places.remove(&this.scene.graph.id);
+                    this.zoom = 1.;
                     this.scroll.set_offset(Point::default());
-                    cx.notify();
+                    this.refresh(window, cx);
                 },
             )))
-            .child(muted().px_2().child(t!(graph.help)))
+            .when(help, |d| d.child(muted().px_2().child(t!(graph.help))))
+    }
+}
+
+impl Render for Dag {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.scene.graph.steps.is_empty() {
+            return placeholder(t!(graph.choose_job)).into_any_element();
+        }
+        let fill = || StyleRefinement::default().size_full();
+        let (size, z) = (self.scene.size, self.zoom);
+        let stage = div()
+            .relative()
+            .w(px(size.0 * z))
+            .h(px(size.1 * z))
+            .child(self.board.clone().cached(fill()))
+            .child(self.sparks.clone());
+        let line = self.timeline.read(cx).height();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .on_mouse_move(cx.listener(|this, ev, window, cx| this.on_move(ev, window, cx)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
+                    .child(
+                        div()
+                            .id("stage")
+                            .size_full()
+                            .overflow_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(stage),
+                    )
+                    .child(self.zoom_controls(center_width(window) >= HELPFUL, cx)),
+            )
+            .child(div().flex_none().h(line).child(self.timeline.clone().cached(fill())))
+            .into_any_element()
     }
 }
