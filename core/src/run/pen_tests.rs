@@ -143,6 +143,9 @@ fn a_reply_is_everything_the_agent_said_in_its_turn() {
     assert!(c.said_in(&c.turns[2]).count() > 1);
     assert_eq!(reply(2).unwrap(), long.trim_end());
     assert_eq!(c.reply(99), None);
+    let whole = c.conversation().unwrap();
+    assert!(whole.ends_with(&format!("tres\n\n{}", long.trim_end())));
+    assert!(whole.contains("\n\nOtro.\n\ndos\n\ntres\n\n") && !whole.contains("ls"));
 }
 
 #[test]

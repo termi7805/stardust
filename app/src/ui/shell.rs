@@ -17,6 +17,7 @@ use super::{
     home::Home,
     job::JobView,
     limits::Limits,
+    manager::Manager,
     monitor::Monitor,
     palette::{Palette, Picked},
     project::ProjectView,
@@ -66,6 +67,7 @@ pub struct Root {
     settings: Entity<SettingsView>,
     files: Entity<FileView>,
     explorer: Entity<Explorer>,
+    manager: Entity<Manager>,
     start: Entity<SessionStart>,
     palette: Option<(Entity<Palette>, Subscription)>,
     sign_in: Option<(Entity<SignIn>, Subscription)>,
@@ -99,21 +101,26 @@ impl Root {
         cx.subscribe_in(&files, window, |this, _, _: &Touched, window, cx| this.saved(window, cx))
             .detach();
         cx.subscribe(&explorer, |_, _, _: &Restaged, cx| cx.notify()).detach();
+        let manager = cx.new(|cx| Manager::new(model.clone(), window, cx));
+        cx.observe(&manager, |_, _, cx| cx.notify()).detach();
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
             status: cx.new(|cx| StatusBar::new(model.clone(), cx)),
-            sidebar: cx.new(|cx| Sidebar::new(model.clone(), cx)),
+            sidebar: cx.new(|cx| Sidebar::new(model.clone(), manager.clone(), window, cx)),
             welcome: cx.new(|cx| Welcome::new(window, cx)),
             home: cx.new(|cx| Home::new(model.clone(), window, cx)),
             work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
             job: cx.new(|cx| JobView::new(model.clone(), answers, window, cx)),
             dock: cx.new(|cx| Dock::new(model.clone(), cx)),
-            session: cx.new(|cx| SessionView::new(model.clone(), files.clone(), window, cx)),
+            session: cx.new(|cx| {
+                SessionView::new(model.clone(), files.clone(), manager.clone(), window, cx)
+            }),
             project: cx.new(|cx| ProjectView::new(model.clone(), cx)),
             settings: cx.new(|cx| SettingsView::new(model.clone(), cx)),
             files,
             explorer,
+            manager,
             start,
             model,
             palette: None,
@@ -313,7 +320,9 @@ impl Root {
         if self.sign_in.is_some() {
             return self.close_sign_in(window, cx);
         }
-        if self.explorer.update(cx, |explorer, cx| explorer.withdraw(window, cx)) {
+        if self.explorer.update(cx, |explorer, cx| explorer.withdraw(window, cx))
+            || self.manager.update(cx, |manager, cx| manager.withdraw(window, cx))
+        {
             return;
         }
         let model = self.model.read(cx);
@@ -432,6 +441,7 @@ impl Root {
                     true => this.close_palette(window, cx),
                     false => {
                         this.explorer.update(cx, |explorer, cx| explorer.withdraw(window, cx));
+                        this.manager.update(cx, |manager, cx| manager.withdraw(window, cx));
                     }
                 }),
             )
@@ -477,6 +487,7 @@ impl Render for Root {
         let sign_in = self.sign_in.as_ref().map(|(s, _)| s.clone().into_any_element());
         let farewell = self.leaving.is_some().then(|| self.farewell(cx).into_any_element());
         let question = self.explorer.update(cx, |explorer, cx| explorer.asked(cx));
+        let question = question.or(self.manager.update(cx, |manager, cx| manager.asked(cx)));
         let question = question.map(IntoElement::into_any_element);
         let modal =
             farewell.or(palette).or(sign_in).or(question).map(|p| self.overlay(p, window, cx));

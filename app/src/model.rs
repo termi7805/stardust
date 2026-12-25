@@ -29,8 +29,10 @@ use crate::{
 };
 
 mod clone;
+mod manage;
 
 pub use clone::Cloning;
+pub use manage::Deed;
 
 pub const MAX_EVENTS: usize = 1000;
 const USAGE_GLANCE_MS: u64 = 5 * 60 * 1000;
@@ -50,6 +52,7 @@ impl Changes {
     pub const DIFF: Self = Self(1 << 5);
     pub const LOG: Self = Self(1 << 6);
     pub const NOTICE: Self = Self(1 << 7);
+    pub const COPIED: Self = Self(1 << 8);
     pub const CLOCK: Self = Self(1 << 9);
 
     pub const USAGE: Self = Self(1 << 10);
@@ -240,6 +243,7 @@ enum Pending {
     Log { source: (NodeKey, u32), start: u64 },
     Answer { node: NodeKey },
     Discard { job: JobId },
+    Copy { session: SessionId, step: Id },
     Quiet,
     CreateProject,
     CloneProject,
@@ -330,6 +334,7 @@ pub struct Model {
     discarding: Vec<JobId>,
     pub attended: BTreeSet<SessionId>,
     pub alerts: Vec<Alert>,
+    pub copied: Option<String>,
 }
 
 impl Model {
@@ -375,6 +380,7 @@ impl Model {
             discarding: vec![],
             attended: BTreeSet::new(),
             alerts: vec![],
+            copied: None,
         }
     }
 
@@ -616,6 +622,7 @@ impl Model {
                         self.fail(live!(toast.dropped_while_sending));
                     }
                     Pending::CloneProject => self.clone_lost(),
+                    Pending::Copy { .. } => self.fail(live!(link.dropped)),
                     Pending::Usage { backend } => {
                         self.usage.entry(backend).or_default().reading = false;
                         self.changes |= Changes::USAGE;
@@ -1153,6 +1160,7 @@ impl Model {
                     self.fail(e);
                 }
             }
+            Pending::Copy { session, step } => self.copy_told(session, step, result),
             Pending::Quiet => {
                 if let Err(e) = result {
                     self.fail(e);
@@ -2343,7 +2351,7 @@ mod tests {
         assert_eq!((model.view, &model.selected), (View::Work, &None));
     }
 
-    fn session() -> Session {
+    pub(super) fn session() -> Session {
         Session {
             id: SessionId(3),
             title: "Resta".into(),
@@ -2357,7 +2365,7 @@ mod tests {
         }
     }
 
-    fn worktree(id: u32, repo: &str, commit: Option<&str>) -> Worktree {
+    pub(super) fn worktree(id: u32, repo: &str, commit: Option<&str>) -> Worktree {
         let origin = Origin {
             repo: repo.into(),
             path: "/w".into(),
@@ -2374,7 +2382,7 @@ mod tests {
         worktree
     }
 
-    fn own(id: &str) -> Id {
+    pub(super) fn own(id: &str) -> Id {
         id.try_into().unwrap()
     }
 

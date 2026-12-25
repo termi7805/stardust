@@ -705,6 +705,10 @@ The agents work with it: if you do not want them to have access to your account,
         next_message = "The current message goes on as it was. The change applies from the next one.";
         placeholder = "Write a message…";
         more = "More options";
+        see_files = "View its files";
+        no_longer = "The session has changed and that option can no longer be used.";
+        ask_discard(name) = "Discard the changes of “{name}”?";
+        ask_delete(name) = "Delete the conversation of “{name}”?";
         same_worktree = "New session in this worktree";
         same_folder = "New session here";
         unarchive = "Restore from the archive";
@@ -761,6 +765,11 @@ The agents work with it: if you do not want them to have access to your account,
         not_offered(agent) = "{agent} does not show what its subagents do.";
         silent = "It has not said anything yet.";
         not_kept = "What this subagent did was not kept.";
+        copy = "Copy its conversation";
+        copied = "Conversation copied";
+        copied_so_far = "Copied what it has said so far: it is still working";
+        copied_cut_so_far = "Copied what it has said so far, without its beginning: it is too long to be kept whole";
+        copied_cut = "Conversation copied without its beginning: it was too long to be kept whole";
     }
 
     effort {

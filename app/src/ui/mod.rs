@@ -22,6 +22,7 @@ mod input;
 mod job;
 mod limits;
 mod log_view;
+mod manager;
 mod markdown;
 mod monitor;
 mod notify;
@@ -124,6 +125,7 @@ pub fn init(cx: &mut App) {
     file_view::init(cx);
     explorer::init(cx);
     context_menu::init(cx);
+    sidebar::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-c", input::Copy, Some("Talk")),
         KeyBinding::new("up", SelectUp, Some("DiffList")),
