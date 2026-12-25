@@ -10,6 +10,7 @@ mod effort;
 mod folder_picker;
 mod galaxy;
 mod home;
+mod inline;
 mod input;
 mod job;
 mod limits;
