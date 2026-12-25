@@ -608,6 +608,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         failed = "Ha fallado";
         limit = "Sin uso disponible";
         done = "Terminado";
+        copy_reply = "Copiar respuesta";
+        reply_copied = "Respuesta copiada";
     }
 
     tool {

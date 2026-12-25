@@ -553,7 +553,7 @@ fn can_write(model: &Model, session: &Session) -> bool {
     model.online() && session.status.waiting() && enter
 }
 
-fn turn_end(turn: &Turn) -> Option<Div> {
+fn turn_end(turn: &Turn, copy: Option<Stateful<Div>>) -> Option<Div> {
     let end = turn.ended.as_ref()?;
     let (icon, label, color) = match end.status {
         SessionStatus::Stopped => ("stop", t!(turn.stopped), COLOR_SYNTAX_COMMENT),
@@ -572,8 +572,34 @@ fn turn_end(turn: &Turn) -> Option<Div> {
         .gap_1p5()
         .text_size(SMALL)
         .child(glyph(icon, 13., color))
-        .child(format!("{label} · {took}"));
+        .child(format!("{label} · {took}"))
+        .children(copy);
     Some(div().w_full().flex().justify_center().px_6().pt_1().pb_4().child(line))
+}
+
+fn copy_reply(model: &Entity<Model>, session: SessionId, first: u64) -> Stateful<Div> {
+    let model = model.clone();
+    div()
+        .id(("copy-reply", first))
+        .tab_index(0)
+        .aria_label(t!(turn.copy_reply))
+        .ml_2()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(RADIUS_BADGE))
+        .cursor_pointer()
+        .hover(|s| s.text_color(COLOR_TEXT_PRIMARY))
+        .focus_visible(|s| s.text_color(COLOR_TEXT_PRIMARY))
+        .child(glyph("copy", 13., COLOR_TEXT_MUTED))
+        .child(t!(turn.copy_reply))
+        .on_click(move |_, _, cx| {
+            let open = model.read(cx).open.as_ref().filter(|open| open.id == session);
+            let conversation = open.and_then(|open| open.conversation.as_ref());
+            let Some(reply) = conversation.and_then(|c| c.reply(first)) else { return };
+            cx.write_to_clipboard(ClipboardItem::new_string(reply));
+            act(&model, cx, |m| m.inform(Live::new(|| t!(turn.reply_copied).to_owned())));
+        })
 }
 
 pub fn composer(
@@ -876,7 +902,7 @@ impl Render for SessionView {
         let session = session.clone();
         let worktree = model.worktree(session.worktree).cloned();
         let diff = open.diff.clone();
-        let talk = self.model.clone();
+        let (talk, id) = (self.model.clone(), session.id);
         let selection = self.selection.clone();
         let root = worktree.as_ref().map(|w| w.path.clone());
         let rows = list(self.list.clone(), move |ix, _: &mut Window, cx: &mut App| {
@@ -888,7 +914,12 @@ impl Render for SessionView {
                 Some(shown) => {
                     let is_step = step(Some(ix));
                     let (before, after) = (step(ix.checked_sub(1)), step(Some(ix + 1)));
-                    let end = conversation.and_then(|c| c.turn_ending_at(ix)).and_then(turn_end);
+                    let end = conversation.and_then(|c| {
+                        let turn = c.turn_ending_at(ix)?;
+                        let copy =
+                            c.said_in(turn).next().map(|_| copy_reply(&talk, id, turn.first));
+                        turn_end(turn, copy)
+                    });
                     let place = conversation.map_or(0, |c| c.forgotten) + ix as u64;
                     let mut pieces = Pieces::new(selection.clone(), place);
                     let shown = entry(
