@@ -940,7 +940,9 @@ impl Render for SessionStart {
         let send = send.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
         let composer = composer(self.input.clone(), Some(self.pickers(cx)), send)
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)));
-        let composer = commands::attach(&self.commands, self.backend, composer, window, cx);
+        let repo = self.project(cx).map_or_else(|| PathBuf::from(&self.repo), |p| p.repo.clone());
+        let composer =
+            commands::attach(&self.commands, (self.backend, &repo), composer, window, cx);
         div()
             .size_full()
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| match this.menu {

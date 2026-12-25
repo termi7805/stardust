@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -8,8 +8,8 @@ use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stardust_core::{
-    Backend, Conversation, Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults,
-    ProjectId, Session, SessionId, Worktree, WorktreeId, protocol::AgentCommand,
+    Conversation, Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults, ProjectId,
+    Session, SessionId, Worktree, WorktreeId, protocol::AgentCommands,
 };
 
 use stardust_runtime::problem::{Because, failure};
@@ -54,15 +54,13 @@ pub struct Store {
     _lock: std::fs::File,
 }
 
-pub type Commands = HashMap<Backend, Vec<AgentCommand>>;
-
 pub struct Saved {
     pub records: Vec<Record>,
     pub sessions: Vec<SessionRecord>,
     pub worktrees: Vec<Worktree>,
     pub projects: Vec<Project>,
     pub events: Vec<Event>,
-    pub commands: Commands,
+    pub commands: Vec<AgentCommands>,
     pub next_job: u32,
     pub next_session: u32,
     pub next_worktree: u32,
@@ -142,7 +140,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn save_commands(&mut self, commands: &Commands) -> Result<()> {
+    pub fn save_commands(&mut self, commands: &[AgentCommands]) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO settings VALUES ('commands', ?)",
             [serde_json::to_string(commands)?],
@@ -412,7 +410,7 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stardust_core::{Engine, Entry, Notice};
+    use stardust_core::{Backend, Engine, Entry, Notice};
 
     fn open(dir: &Path) -> (Store, Saved) {
         Store::open(dir, usize::MAX >> 1).unwrap()
@@ -663,6 +661,24 @@ mod tests {
         }
         let copy = Connection::open(dir.path().join("stardust.db.formato-3")).unwrap();
         assert_eq!(rows(&copy, "SELECT id, data FROM jobs").unwrap()[0].1, record.as_bytes());
+    }
+
+    #[test]
+    fn commands_saved_without_their_repository_are_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _) = open(dir.path());
+        let old = r#"{"claude":[{"name":"/mio","description":null}]}"#;
+        store.db.execute("INSERT INTO settings VALUES ('commands', ?)", [old]).unwrap();
+        drop(store);
+        let (reopened, saved) = open(dir.path());
+        assert_eq!((saved.commands, saved.warnings), (vec![], vec![]));
+
+        store = reopened;
+        let (backend, repo) = (Backend::Claude, "/r".into());
+        let known = [AgentCommands { backend, repo, commands: vec![] }];
+        store.save_commands(&known).unwrap();
+        drop(store);
+        assert_eq!(open(dir.path()).1.commands, known);
     }
 
     #[test]

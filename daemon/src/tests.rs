@@ -17,8 +17,8 @@ use stardust_core::{
     ProjectDefaults, Role, Session, SessionId, SessionStatus, Snapshot, Usage, Workflow,
     WorkflowOrigin, Worktree as Tree, WorktreeId, WorktreeStatus,
     protocol::{
-        self, AgentCommand, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, Request,
-        ServerMessage,
+        self, AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo,
+        Reply, Request, ServerMessage,
     },
 };
 use stardust_runtime::{
@@ -628,7 +628,7 @@ impl Client {
         }
     }
 
-    async fn commands(&mut self) -> HashMap<Tool, Vec<AgentCommand>> {
+    async fn commands(&mut self) -> Vec<AgentCommands> {
         match self.call(Command::Subscribe).await {
             Ok(Reply::State { commands, .. }) => commands,
             other => panic!("{other:?}"),
@@ -1876,7 +1876,7 @@ async fn a_session_survives_stops_crashes_and_restarts() {
 }
 
 #[tokio::test]
-async fn the_commands_of_an_agent_are_remembered_and_only_sent_when_they_change() {
+async fn the_commands_of_each_project_are_remembered_and_only_sent_when_they_change() {
     LocalSet::new()
         .run_until(async {
             let mut daemon = Daemon::new(Fake::default()).await;
@@ -1889,18 +1889,28 @@ async fn the_commands_of_an_agent_are_remembered_and_only_sent_when_they_change(
                 client.turn(id).await;
             }
             let sent = client.seen.iter().filter_map(|message| match message {
-                ServerMessage::Commands { backend: Tool::Claude, commands } => Some(commands),
+                ServerMessage::Commands { offered } => Some(offered.clone()),
                 _ => None,
             });
-            assert_eq!(sent.collect::<Vec<_>>(), [&offered("/a /b"), &offered("/a")]);
+            let list = |repo: &Path, names: &str| AgentCommands {
+                backend: Tool::Claude,
+                repo: repo.canonicalize().unwrap(),
+                commands: offered(names),
+            };
+            let repo = daemon.dir.path().join("repo");
+            assert_eq!(sent.collect::<Vec<_>>(), [list(&repo, "/a /b"), list(&repo, "/a")]);
 
             daemon.restart().await;
             let mut client = daemon.client().await;
-            let known = HashMap::from([(Tool::Claude, offered("/a"))]);
-            assert_eq!(client.commands().await, known);
+            assert_eq!(client.commands().await, [list(&repo, "/a")]);
+            let other = daemon.dir.path().join("otro/repo");
+            fs::create_dir_all(&other).unwrap();
+            let id = client.open_in(Place::Folder { repo: other.clone() }, "ofrece /c").await;
+            client.turn(id).await;
+            assert_eq!(client.commands().await, [list(&repo, "/a"), list(&other, "/c")]);
             let id = client.open(&daemon, "hola").await;
             client.turn(id).await;
-            assert_eq!(*daemon.fake.knew.borrow(), [None, Some(offered("/a"))]);
+            assert_eq!(*daemon.fake.knew.borrow(), [None, None, Some(offered("/a"))]);
         })
         .await;
 }

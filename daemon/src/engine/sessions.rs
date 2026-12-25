@@ -356,6 +356,9 @@ impl<B: Backend> Engine<B> {
         let worktree = self.sessions.chats[&id].record.session.worktree;
         let worktree = self.worktrees.get(worktree).expect("acaba de entrar en él").clone();
         let trees = self.trees_of(&worktree);
+        let backend = self.sessions.chats[&id].record.session.engine.backend;
+        let known = self.commands.iter().find(|c| c.backend == backend && c.repo == worktree.repo);
+        let commands = known.map(|c| c.commands.clone());
         let chat = self.sessions.chats.get_mut(&id).expect("quien llama la ha encontrado");
         let history = chat.record.conversation.transcript(MAX_TRANSCRIPT_BYTES);
         let (input, inputs) = mpsc::channel(8);
@@ -372,7 +375,7 @@ impl<B: Backend> Engine<B> {
             state,
             resume: chat.record.resume.clone(),
             history,
-            commands: self.commands.get(&chat.record.session.engine.backend).cloned(),
+            commands,
             limits,
         };
         let agent = Agent {
@@ -479,15 +482,20 @@ impl<B: Backend> Engine<B> {
     }
 
     fn offers(&mut self, id: SessionId, commands: Vec<AgentCommand>) {
-        let backend = self.sessions.chats[&id].record.session.engine.backend;
-        if self.commands.get(&backend) == Some(&commands) {
+        let session = &self.sessions.chats[&id].record.session;
+        let backend = session.engine.backend;
+        let Some(worktree) = self.worktrees.get(session.worktree) else { return };
+        let offered = AgentCommands { backend, repo: worktree.repo.clone(), commands };
+        if self.commands.contains(&offered) {
             return;
         }
-        self.commands.insert(backend, commands.clone());
+        self.commands.retain(|c| c.backend != backend || c.repo != offered.repo);
+        self.commands.push(offered.clone());
+        self.commands.drain(..self.commands.len().saturating_sub(MAX_COMMAND_LISTS));
         if let Err(e) = self.store.save_commands(&self.commands) {
             eprintln!("stardustd: {}", t!(daemon.unsaved, error = explain(&e)));
         }
-        self.broadcast(|| ServerMessage::Commands { backend, commands });
+        self.broadcast(|| ServerMessage::Commands { offered });
     }
 
     fn end_turn(&mut self, id: SessionId, error: Option<Failure>) {

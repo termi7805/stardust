@@ -1,4 +1,7 @@
-use std::ops::Range;
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use gpui::{
     App, Context, Div, Entity, Focusable, MouseButton, ScrollStrategy, UniformListScrollHandle,
@@ -20,6 +23,7 @@ pub struct CommandMenu {
     model: Entity<Model>,
     input: Entity<TextInput>,
     backend: Backend,
+    repo: PathBuf,
     typed: Option<String>,
     selected: usize,
     dismissed: bool,
@@ -43,14 +47,14 @@ impl CommandMenu {
         })
         .detach();
         let scroll = UniformListScrollHandle::new();
-        let backend = Backend::default();
-        Self { model, input, backend, typed: None, selected: 0, dismissed: false, scroll }
+        let (backend, repo) = (Backend::default(), PathBuf::new());
+        Self { model, input, backend, repo, typed: None, selected: 0, dismissed: false, scroll }
     }
 
     fn matches<'a>(&self, cx: &'a App) -> Vec<&'a AgentCommand> {
         let typed = self.typed.as_deref().filter(|_| !self.dismissed);
-        let known = self.model.read(cx).commands.get(&self.backend);
-        typed.zip(known).map_or(vec![], |(typed, known)| matching(typed, known))
+        let known = || self.model.read(cx).commands(self.backend, &self.repo);
+        typed.map_or(vec![], |typed| matching(typed, known()))
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -85,12 +89,12 @@ impl CommandMenu {
 
 pub fn attach(
     menu: &Entity<CommandMenu>,
-    backend: Backend,
+    (backend, repo): (Backend, &Path),
     composer: Div,
     window: &Window,
     cx: &mut App,
 ) -> Div {
-    menu.update(cx, |menu, _| menu.backend = backend);
+    menu.update(cx, |menu, _| (menu.backend, menu.repo) = (backend, repo.into()));
     let state = menu.read(cx);
     let focused = state.input.focus_handle(cx).is_focused(window);
     if !focused || state.matches(cx).is_empty() {
@@ -131,9 +135,9 @@ fn typed(before: &str) -> Option<&str> {
     command.then_some(before)
 }
 
-fn matching<'a>(typed: &str, known: &'a [AgentCommand]) -> Vec<&'a AgentCommand> {
+fn matching<'a>(typed: &str, mut known: Vec<&'a AgentCommand>) -> Vec<&'a AgentCommand> {
     let Some(sign) = typed.chars().next() else { return vec![] };
-    let known: Vec<_> = known.iter().filter(|c| c.name.starts_with(sign)).collect();
+    known.retain(|c| c.name.starts_with(sign));
     let names = known.iter().map(|c| &c.name[sign.len_utf8()..]);
     let found = fuzzy::filter(&typed[sign.len_utf8()..], names);
     found.into_iter().map(|ix| known[ix]).collect()
@@ -197,7 +201,7 @@ mod tests {
     fn found(typed: &str) -> Vec<String> {
         let command = |name: &str| AgentCommand { name: name.into(), description: None };
         let known = ["/compact", "/init", "/code-review", "$revisar"].map(command);
-        matching(typed, &known).into_iter().map(|c| c.name.clone()).collect()
+        matching(typed, known.iter().collect()).into_iter().map(|c| c.name.clone()).collect()
     }
 
     #[test]
@@ -216,6 +220,6 @@ mod tests {
         assert_eq!(found("/review"), ["/code-review"]);
         assert_eq!(found("$"), ["$revisar"]);
         assert!(found("/home/x/a.rs").is_empty() && found("-").is_empty());
-        assert!(matching("/", &[]).is_empty());
+        assert!(matching("/", vec![]).is_empty());
     }
 }

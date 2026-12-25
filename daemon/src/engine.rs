@@ -16,8 +16,8 @@ use stardust_core::{
     JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project, ProjectId,
     SpecError, StepStatus, Subject, ToolStep, Usage, UsageRead, is_deceptive,
     protocol::{
-        BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply, ServerMessage,
-        System,
+        AgentCommands, BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply,
+        ServerMessage, System,
     },
     ready_nodes,
 };
@@ -41,7 +41,7 @@ use crate::{
     execute::{Batch, Finish, Task, Work, execute, limited},
     prompt,
     server::{Outbox, Responder, encode},
-    store::{Commands, Record, Saved, Segment, Store},
+    store::{Record, Saved, Segment, Store},
     text::{clip, map_text, visible_line},
 };
 
@@ -56,6 +56,7 @@ mod projects;
 mod sessions;
 mod worktrees;
 
+const MAX_COMMAND_LISTS: usize = 32;
 const NOTIFY_DELAY: Duration = Duration::from_millis(100);
 const SOFT_SAVE_DELAY: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(5);
@@ -132,7 +133,7 @@ pub struct Engine<B> {
     clones: clones::Clones,
     sessions: Sessions,
     worktrees: Worktrees,
-    commands: Commands,
+    commands: Vec<AgentCommands>,
     next_job: u32,
     next_event: u64,
     recent: VecDeque<Event>,

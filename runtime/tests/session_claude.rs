@@ -45,7 +45,7 @@ while read -r line; do
     continue;;
   esac
   printf '%s\n' "$line" >> "$file"
-  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\",\"model\":\"falso\"}"
+  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\",\"model\":\"falso\",\"slash_commands\":[\"mio\",\"clear\",\"model\",\"effort\",\"context\"]}"
   case "$line" in *caducado*)
     echo '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate. API Error: 401","total_cost_usd":0}'
     continue;;
@@ -197,6 +197,9 @@ async fn a_dead_agent_continues_its_conversation() {
     assert!(result.unwrap_err().contains("terminó"));
     assert_eq!(events[0], SessionEvent::Started { id: ID.into() });
     assert_eq!(texts(&events), ["1", "2", "3"]);
+    let SessionEvent::Commands(offered) = &events[2] else { panic!("{events:?}") };
+    let names: Vec<_> = offered.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["/mio", "/context"]);
     assert_eq!(costs(&events), [1., 2.]);
 
     let (result, events) = f.talk(f.resuming(ID), &["cuatro"]).await;

@@ -20,8 +20,8 @@ use stardust_core::{
     Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin, Worktree, WorktreeId,
     WorktreeStatus,
     protocol::{
-        AgentCommand, BackendInfo, Branch, Command, ModelInfo, Reply, Request, ServerMessage,
-        System, VERSION, socket_path,
+        AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
+        ServerMessage, System, VERSION, socket_path,
     },
 };
 
@@ -63,6 +63,10 @@ fn talks() -> Vec<Session> {
         (3, 2, "Cambiar el color del botón", claude, "claude-opus-5-6"),
     ];
     if sessions_wanted() { all.map(session).into() } else { vec![] }
+}
+
+fn offered(backend: Backend, commands: Vec<AgentCommand>) -> AgentCommands {
+    AgentCommands { backend, repo: "/repos/payments-api".into(), commands }
 }
 
 fn commands() -> Vec<AgentCommand> {
@@ -231,7 +235,7 @@ impl State {
                     sessions: talks(),
                     projects: projects(),
                     worktrees: worktrees(),
-                    commands: [(Backend::Claude, commands())].into(),
+                    commands: vec![offered(Backend::Claude, commands())],
                 });
             }
             Command::Create { spec } => {
@@ -460,7 +464,8 @@ impl State {
             }
             "comandos" => {
                 let commands = commands().into_iter().take(2).collect();
-                self.broadcast(&ServerMessage::Commands { backend: Backend::Codex, commands });
+                let offered = offered(Backend::Codex, commands);
+                self.broadcast(&ServerMessage::Commands { offered });
             }
             "recorta" => self.truncated = !self.truncated,
             "cae" => {

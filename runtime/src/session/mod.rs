@@ -178,7 +178,10 @@ fn offered<'a>(
 fn is_command(text: &str, known: Option<&[AgentCommand]>, hidden: &[&str]) -> bool {
     let name = text.split(char::is_whitespace).next().unwrap_or_default();
     match known {
-        Some(known) => known.iter().any(|c| c.name == name) || hidden.contains(&name),
+        Some(known) => {
+            name.starts_with('/')
+                && (known.iter().any(|c| c.name == name) || hidden.contains(&name))
+        }
         None => text.trim_end().strip_prefix('/').is_some_and(|name| {
             !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || "-_:".contains(c))
         }),
@@ -643,11 +646,18 @@ mod tests {
     fn only_what_the_agent_offers_is_a_command() {
         let known = [command("/compact", None), command("$revisar", None)];
         let is = |text: &str| is_command(text, Some(&known), &["/clear"]);
-        for text in ["/compact", "/compact lo de ayer", "/compact\nahora", "$revisar", "/clear"] {
+        for text in ["/compact", "/compact lo de ayer", "/compact\nahora", "/clear"] {
             assert!(is(text), "{text}");
         }
-        for text in ["/home/x/a.rs está roto", "/compacta", "/tmp", "usa /compact", " /compact", ""]
-        {
+        for text in [
+            "/home/x/a.rs está roto",
+            "/compacta",
+            "/tmp",
+            "usa /compact",
+            " /compact",
+            "$revisar",
+            "",
+        ] {
             assert!(!is(text), "{text}");
         }
         assert!(!is_command("/compact", Some(&[]), &[]));
