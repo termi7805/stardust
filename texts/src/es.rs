@@ -287,6 +287,18 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         close = "Cerrar";
     }
 
+    files {
+        outside(path) = "Está fuera del proyecto: {path}";
+        missing = "Ya no existe.";
+        denied = "No tienes permiso para abrirlo.";
+        special = "No es un fichero normal, así que no se puede abrir.";
+        binary = "Es un fichero binario.";
+        too_big(max) = "Es demasiado grande para abrirlo aquí: pasa de {max} MB.";
+        not_a_folder = "No es una carpeta.";
+        is_a_folder = "Es una carpeta.";
+        unreadable(reason) = "No se ha podido leer: {reason}";
+    }
+
     home {
         greeting_1 = "¿Qué construimos hoy?";
         greeting_2 = "¿Por dónde empezamos?";

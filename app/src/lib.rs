@@ -1,6 +1,7 @@
 mod assets;
 mod client;
 mod diff;
+pub mod files;
 mod frame;
 mod fuzzy;
 mod launch;

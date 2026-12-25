@@ -287,6 +287,18 @@ The agents work with it: if you do not want them to have access to your account,
         close = "Close";
     }
 
+    files {
+        outside(path) = "It is outside the project: {path}";
+        missing = "It no longer exists.";
+        denied = "You do not have permission to open it.";
+        special = "It is not a regular file, so it cannot be opened.";
+        binary = "It is a binary file.";
+        too_big(max) = "It is too big to open here: it is over {max} MB.";
+        not_a_folder = "It is not a folder.";
+        is_a_folder = "It is a folder.";
+        unreadable(reason) = "It could not be read: {reason}";
+    }
+
     home {
         greeting_1 = "What shall we build today?";
         greeting_2 = "Where do we start?";
