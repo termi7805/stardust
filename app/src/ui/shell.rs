@@ -12,7 +12,7 @@ use super::{
     ToggleEvents, act,
     answer::Answers,
     dock::Dock,
-    explorer::{self, Compared, Explorer, OpenFolder, ShowInTree},
+    explorer::{self, Explorer, OpenFolder, Restaged, ShowInTree},
     file_view::{FileView, OpenFile, Touched, folder},
     home::Home,
     job::JobView,
@@ -98,7 +98,7 @@ impl Root {
         let explorer = cx.new(|cx| Explorer::new(model.clone(), files.clone(), window, cx));
         cx.subscribe_in(&files, window, |this, _, _: &Touched, window, cx| this.saved(window, cx))
             .detach();
-        cx.subscribe(&explorer, |_, _, _: &Compared, cx| cx.notify()).detach();
+        cx.subscribe(&explorer, |_, _, _: &Restaged, cx| cx.notify()).detach();
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
@@ -313,6 +313,9 @@ impl Root {
         if self.sign_in.is_some() {
             return self.close_sign_in(window, cx);
         }
+        if self.explorer.update(cx, |explorer, cx| explorer.withdraw(window, cx)) {
+            return;
+        }
         let model = self.model.read(cx);
         let reading = self.files.focus_handle(cx).contains_focused(window, cx);
         let idle = self.focus.is_focused(window);
@@ -425,7 +428,12 @@ impl Root {
             .pt(px(96.))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                cx.listener(|this, _, window, cx| match this.palette.is_some() {
+                    true => this.close_palette(window, cx),
+                    false => {
+                        this.explorer.update(cx, |explorer, cx| explorer.withdraw(window, cx));
+                    }
+                }),
             )
             .child(
                 div()
@@ -468,7 +476,10 @@ impl Render for Root {
         let palette = self.palette.as_ref().map(|(p, _)| p.clone().into_any_element());
         let sign_in = self.sign_in.as_ref().map(|(s, _)| s.clone().into_any_element());
         let farewell = self.leaving.is_some().then(|| self.farewell(cx).into_any_element());
-        let modal = farewell.or(palette).or(sign_in).map(|p| self.overlay(p, window, cx));
+        let question = self.explorer.update(cx, |explorer, cx| explorer.asked(cx));
+        let question = question.map(IntoElement::into_any_element);
+        let modal =
+            farewell.or(palette).or(sign_in).or(question).map(|p| self.overlay(p, window, cx));
         let row = |height: f32| div().h(px(height)).flex_none();
         let column = |width: f32| div().w(px(width)).flex_none().h_full();
         let content = div()
