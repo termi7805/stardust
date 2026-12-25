@@ -19,7 +19,7 @@ use stardust_system::link::{
 use stardust_texts::t;
 use stardustd::{
     read_line,
-    text::{visible, visible_line},
+    text::{reveal, visible_line},
 };
 use tokio::io::{AsyncWriteExt, BufReader};
 
@@ -36,7 +36,7 @@ fn main() {
         if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == ErrorKind::BrokenPipe) {
             return;
         }
-        eprintln!("stardust: {}", visible(&explain(&e)));
+        eprintln!("stardust: {}", reveal(&explain(&e)));
         std::process::exit(1);
     }
 }
@@ -237,7 +237,7 @@ async fn run_job(flags: Flags<'_>) -> Result<()> {
             "{}\n{}\n\n{}\n\n",
             visible_line(&title),
             visible_line(&url),
-            visible(&body)
+            reveal(&body)
         ))?;
         name.get_or_insert_with(|| issue_name(number, &title));
         task = Some(issue_task(&title, &url, &body));
@@ -274,7 +274,7 @@ fn issue_task(title: &str, url: &str, body: &str) -> String {
          servicios.\n\n{}",
         visible_line(title),
         visible_line(url),
-        visible(&body.replace("\r\n", "\n"))
+        reveal(&body.replace("\r\n", "\n"))
     )
 }
 
@@ -606,7 +606,7 @@ async fn log(job: JobId, node: NodeId) -> Result<()> {
 
 async fn diff(job: JobId, node: NodeId) -> Result<()> {
     let (_, text, truncated) = Client::connect().await?.diff(job, node).await?;
-    print(&visible(&text))?;
+    print(&reveal(&text))?;
     if truncated {
         eprintln!("\nstardust: {}", t!(cli.diff_cut));
     }

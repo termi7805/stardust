@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn translates_a_turn() {
         let delta = |text: &str| json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}});
-        assert_eq!(parse(&delta("ho\u{202e}la")), [SessionEvent::Text("ho⟨U+202E⟩la".into())]);
+        assert_eq!(parse(&delta("ho\u{202e}la")), [SessionEvent::Text("ho‹U+202E›la".into())]);
         let step = json!({"type": "assistant", "message": {"content": [
             {"type": "text", "text": "repetido"},
             {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}});

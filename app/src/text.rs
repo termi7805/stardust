@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use stardust_core::{Backend, Failure, Notice, is_deceptive};
+use stardust_core::{Backend, Failure, Notice, text};
 use stardust_texts::t;
 
 pub const LINE_CHARS: usize = 400;
@@ -134,7 +134,7 @@ pub fn first_line(s: &str) -> String {
 }
 
 pub fn clean(s: &str, max: usize) -> String {
-    let mut out = reveal(&strip_ansi(s.trim_end_matches(['\r', '\n'])));
+    let mut out = text::clean(s.trim_end_matches(['\r', '\n'])).replace('\t', "    ");
     if let Some((cut, _)) = out.char_indices().nth(max) {
         let rest = out[cut..].chars().count();
         out.truncate(cut);
@@ -153,46 +153,7 @@ pub fn clean_block(s: &str, max: usize) -> String {
 }
 
 pub fn reveal(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\t' => out.push_str("    "),
-            c if is_deceptive(c) => write!(out, "‹U+{:04X}›", c as u32).unwrap(),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        let intro = match c {
-            '\u{1b}' => match chars.next() {
-                Some(c) => c,
-                None => break,
-            },
-            '\u{9b}' => '[',
-            c => {
-                out.push(c);
-                continue;
-            }
-        };
-        match intro {
-            '[' => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
-            ']' | 'P' | 'X' | '^' | '_' => {
-                while let Some(c) = chars.next() {
-                    if c == '\u{7}' || c == '\u{9c}' || (c == '\u{1b}' && chars.next().is_some()) {
-                        break;
-                    }
-                }
-            }
-            '(' | ')' | '#' | '%' => _ = chars.next(),
-            _ => {}
-        }
-    }
-    out
+    text::reveal(s).replace('\t', "    ")
 }
 
 pub fn wrap(line: &str, cols: usize) -> Vec<Range<usize>> {
@@ -310,7 +271,7 @@ mod tests {
         assert_eq!(clean("\u{1b}[31mrojo\u{1b}[0m\r\n", 99), "rojo");
         assert_eq!(clean("\u{1b}]8;;http://x\u{7}enlace\u{1b}]8;;\u{1b}\\!", 99), "enlace!");
         assert_eq!(clean("\u{9b}2Jx\u{1b}(By\u{1b}", 99), "xy");
-        assert_eq!(clean("10%\r20%\u{8}", 99), "10%‹U+000D›20%‹U+0008›");
+        assert_eq!(clean("10%\r20%\u{8}", 99), "10%␍20%‹U+0008›");
         assert_eq!(clean("a\tb", 99), "a    b");
     }
 

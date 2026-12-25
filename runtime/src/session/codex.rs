@@ -322,7 +322,7 @@ mod tests {
                 step("j", "Bash", "a"),
                 SessionEvent::Started { id: "t".into() },
                 step("j", "Bash", "b"),
-                SessionEvent::Text("\n\nho⟨U+202E⟩la".into()),
+                SessionEvent::Text("\n\nho‹U+202E›la".into()),
             ]
         );
     }

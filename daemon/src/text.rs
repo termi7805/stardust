@@ -1,6 +1,6 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use stardust_core::is_deceptive;
+pub use stardust_core::text::reveal;
 
 pub fn map_text<T: Clone + Serialize + DeserializeOwned>(
     value: &T,
@@ -35,20 +35,8 @@ pub fn clip_start(s: &str, max: usize) -> String {
     format!("…{}", &s[s.ceil_char_boundary(s.len() - max)..])
 }
 
-pub fn visible(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if is_deceptive(c) {
-            out.extend(c.escape_unicode());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 pub fn visible_line(s: &str) -> String {
-    visible(s).replace(['\n', '\t'], " ")
+    reveal(s).replace(['\n', '\t'], " ")
 }
 
 #[cfg(test)]
@@ -56,12 +44,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_sequences_become_visible() {
-        assert_eq!(visible("a\x1b[2Jb\r\u{9b}c"), "a\\u{1b}[2Jb\\u{d}\\u{9b}c");
-        assert_eq!(visible("x\u{202e}y\u{200b}"), "x\\u{202e}y\\u{200b}");
-        assert_eq!(visible("a\u{2800}\u{fe01}\u{3164}"), "a\\u{2800}\\u{fe01}\\u{3164}");
-        assert_eq!(visible("ñ\t日本\n"), "ñ\t日本\n");
-        assert_eq!(visible_line("a\nb"), "a b");
+    fn a_visible_line_is_one_line() {
+        assert_eq!(visible_line("a\nb\x1b\tc"), "a b‹U+001B› c");
     }
 
     #[test]

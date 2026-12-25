@@ -6,7 +6,7 @@ use std::{
 
 use stardust_core::{Job, Node, NodeId, NodeKind, Role};
 
-use crate::text::{clip, clip_start, visible};
+use crate::text::{clip, clip_start, reveal};
 
 const MAX_PROMPT_BYTES: usize = 112 * 1024;
 const MAX_CONTEXT_BYTES: usize = 48 * 1024;
@@ -50,11 +50,11 @@ fn warn(out: &mut String, mark: &str) {
 
 pub fn build(wf: &Job, node: &Node, prompt: &str, asked: &[Vec<String>]) -> String {
     let mark = new_mark();
-    let mut out = visible(&prompt.replace("\r\n", "\n"));
+    let mut out = reveal(&prompt.replace("\r\n", "\n"));
     if !node.directives.is_empty() {
         out.push_str("\n\n## Instrucciones de la persona responsable\n");
         for d in &node.directives {
-            let _ = write!(out, "\n- {}", visible(d));
+            let _ = write!(out, "\n- {}", reveal(d));
         }
     }
     let context = context(wf, node, &mark, out.len());
@@ -68,7 +68,7 @@ pub fn build(wf: &Job, node: &Node, prompt: &str, asked: &[Vec<String>]) -> Stri
              persona responsable, en el mismo orden. No vuelvas a preguntar lo mismo.\n\n<{mark}>\n"
         );
         for q in asked.iter().flatten() {
-            let _ = writeln!(out, "- {}", visible(q));
+            let _ = writeln!(out, "- {}", reveal(q));
         }
         let _ = writeln!(out, "</{mark}>");
     }
@@ -94,7 +94,7 @@ fn context(wf: &Job, node: &Node, mark: &str, used: usize) -> String {
     let mut blocks = vec![];
     for (i, n) in relevant.iter().enumerate() {
         let share = (left / 2).max(left / (relevant.len() - i));
-        let summary = clip(&visible(&n.summary), share);
+        let summary = clip(&reveal(&n.summary), share);
         left = left.saturating_sub(summary.len());
         blocks.push(format!("\n<{mark} fase=\"{}\">\n{summary}\n</{mark}>\n", n.spec.id));
     }
@@ -115,7 +115,7 @@ pub fn fix(wf: &Job, node: &Node, run: &str) -> FixPrompt {
     );
     if let Some(task) = task(wf, node) {
         let _ =
-            write!(head, "\n\nTarea que se está implementando, como contexto:\n{}", visible(task));
+            write!(head, "\n\nTarea que se está implementando, como contexto:\n{}", reveal(task));
     }
     warn(&mut head, &mark);
     let context = context(wf, node, &mark, head.len() + MAX_OUTPUT_BYTES);
@@ -131,7 +131,7 @@ pub struct FixPrompt {
 impl FixPrompt {
     pub fn with_output(&self, output: &str) -> String {
         let Self { head, mark } = self;
-        let output = clip_start(&visible(output), MAX_OUTPUT_BYTES);
+        let output = clip_start(&reveal(output), MAX_OUTPUT_BYTES);
         format!("{head}\n## Final de la salida\n\n<{mark}>\n{output}\n</{mark}>\n")
     }
 }
@@ -208,7 +208,7 @@ mod tests {
         let node = wf.node(&id("implementar")).unwrap();
         let asked = [vec!["¿A\x1b o B?".into()]];
         let text = build(&wf, node, "BASE\u{e0041}", &asked);
-        assert!(text.starts_with("BASE\\u{e0041}\n") && text.contains("- usa tabs"));
+        assert!(text.starts_with("BASE‹U+E0041›\n") && text.contains("- usa tabs"));
         assert!(text.contains("no fiables") && text.contains("¿A"));
         assert!(!text.chars().any(stardust_core::is_deceptive));
         assert_ne!(text, build(&wf, node, "BASE\u{e0041}", &asked), "la marca es aleatoria");

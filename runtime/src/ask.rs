@@ -44,7 +44,7 @@ pub fn parse(answer: &str) -> Result<Outcome> {
 fn questions_are_strict_and_bounded() {
     let asks = |list: &[&str]| Outcome::Asks(list.iter().map(|q| (*q).to_owned()).collect());
     let block = |list: &str| format!("Dudo.\n{OPEN}\n{list}\n{CLOSE}\n");
-    assert_eq!(parse(&block(r#"["¿A?", " ¿B\u202e? "]"#)).unwrap(), asks(&["¿A?", "¿B⟨U+202E⟩?"]));
+    assert_eq!(parse(&block(r#"["¿A?", " ¿B\u202e? "]"#)).unwrap(), asks(&["¿A?", "¿B‹U+202E›?"]));
     let long = parse(&block(&format!("[\"{}\"]", "x".repeat(5000)))).unwrap();
     assert!(matches!(long, Outcome::Asks(q) if q[0].len() == MAX_QUESTION));
     for plain in ["Hecho", "uso <preguntas> en una frase </preguntas>", ""] {

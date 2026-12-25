@@ -250,7 +250,7 @@ async fn the_skills_of_the_project_are_offered() {
     fs::write(skill.join("SKILL.md"), head).unwrap();
     let said = f.talk(None, "", &["$revisar esto", "dos"]).await;
     let offered =
-        r#"Commands([AgentCommand { name: "$revisar", description: Some("Mira ⟨U+202E⟩todo") }])"#;
+        r#"Commands([AgentCommand { name: "$revisar", description: Some("Mira ‹U+202E›todo") }])"#;
     assert_eq!(said, [&format!("id {ID}"), offered, "van 1", "fin 0", offered, "van 2", "fin 0"]);
     let heard = f.read("entrada");
     assert!(heard.starts_with("Trabajas en un worktree aislado"), "{heard}");

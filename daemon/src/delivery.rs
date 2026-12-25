@@ -4,7 +4,7 @@ use stardust_core::{Job, JobId, Node, NodeId, NodeKind, Role};
 
 use crate::{
     prompt::{ancestors, is_read_only},
-    text::{clip, visible, visible_line},
+    text::{clip, reveal, visible_line},
 };
 
 const MAX_SECTION_BYTES: usize = 12 * 1024;
@@ -44,7 +44,7 @@ pub fn body(wf: &Job, gate: &NodeId) -> String {
     let agents = |filter: fn(&Node) -> bool| {
         let mut out = String::new();
         for n in phases.iter().filter(|n| filter(n) && !n.summary.is_empty()) {
-            let text = inert(&clip(&visible(&n.summary), MAX_SECTION_BYTES));
+            let text = inert(&clip(&reveal(&n.summary), MAX_SECTION_BYTES));
             let _ = write!(out, "\n### {}\n\n{text}\n", inert(&visible_line(&n.spec.name)));
         }
         out
@@ -52,7 +52,7 @@ pub fn body(wf: &Job, gate: &NodeId) -> String {
     let mut checks = String::new();
     for n in &phases {
         if let NodeKind::Command { run, .. } = &n.spec.kind {
-            let run = clip(&visible(run), 1000).replace('\n', "\n      ");
+            let run = clip(&reveal(run), 1000).replace('\n', "\n      ");
             let name = inert(&visible_line(&n.spec.name));
             let _ = write!(checks, "\n- {name}: superada\n\n      {run}\n");
         }
