@@ -385,8 +385,7 @@ impl Client {
     }
 
     async fn open() -> Result<(Self, u32)> {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR").context(t!(cli.no_runtime_dir))?;
-        let path = protocol::socket_path(dir.as_ref());
+        let path = protocol::socket_path(&stardust_system::runtime()?);
         let stream = UnixStream::connect(&path)
             .await
             .with_context(|| t!(cli.cannot_connect, path = path.display()))?;

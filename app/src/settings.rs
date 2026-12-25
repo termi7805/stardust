@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    env, fs, io,
+    fs, io,
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
 };
@@ -48,9 +48,7 @@ pub struct Settings {
 }
 
 fn path() -> Option<PathBuf> {
-    let state = env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    let state = state.or_else(|| Some(env::home_dir()?.join(".local/state")))?;
-    Some(state.join("stardust/app.json"))
+    Some(stardust_system::state().ok()?.join("app.json"))
 }
 
 impl Settings {

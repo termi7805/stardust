@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "core", "daemon", "runtime", "texts"]
+members = ["app", "core", "daemon", "runtime", "system", "texts"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 stardust-core = { path = "core" }
 stardust-runtime = { path = "runtime" }
+stardust-system = { path = "system" }
 stardust-texts = { path = "texts" }
 agent-client-protocol-schema = { version = "1.26.1", default-features = false }
 anyhow = "1"

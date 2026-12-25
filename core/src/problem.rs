@@ -227,8 +227,6 @@ pub enum Problem {
     CannotCopyState,
     WrongId,
     BadPathText,
-    NoRuntimeDir,
-    NoDataDir,
     MissingVariable { name: String },
     PositiveInteger { name: String },
     MissingPath { path: PathText },
