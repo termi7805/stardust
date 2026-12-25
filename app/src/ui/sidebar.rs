@@ -1,7 +1,10 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
-use gpui::{Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px};
-use stardust_core::{Job, Project, ProjectId, Session};
+use gpui::{
+    Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Task, Transformation, Window, div,
+    percentage, prelude::*, px, svg,
+};
+use stardust_core::{Job, Project, ProjectId, Session, SessionId};
 use stardust_texts::t;
 
 use super::{
@@ -15,11 +18,24 @@ use crate::{
 };
 
 const MAX_DONE: usize = 12;
+const MAX_SUBAGENTS: usize = 3;
+const TICK: Duration = Duration::from_millis(125);
+const STEPS: u8 = 10;
 
 pub struct Sidebar {
     model: Entity<Model>,
     archived: bool,
     folded: BTreeSet<ProjectId>,
+    quiet: BTreeSet<SessionId>,
+    whole: BTreeSet<SessionId>,
+    step: u8,
+    next: Option<Task<()>>,
+}
+
+fn toggle(set: &mut BTreeSet<SessionId>, id: SessionId) {
+    if !set.remove(&id) {
+        set.insert(id);
+    }
 }
 
 fn section(name: &'static str) -> Div {
@@ -53,7 +69,9 @@ fn place(
 impl Sidebar {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::JOBS | Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW, cx);
-        Self { model, archived: false, folded: Settings::load().folded }
+        let folded = Settings::load().folded;
+        let (quiet, whole) = Default::default();
+        Self { model, archived: false, folded, quiet, whole, step: 0, next: None }
     }
 
     fn fold(&mut self, project: ProjectId, cx: &mut Context<Self>) {
@@ -71,9 +89,10 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn session(&self, session: &Session, active: bool) -> Stateful<Div> {
+    fn session(&self, session: &Session, active: bool, cx: &Context<Self>) -> Div {
         let (model, id) = (self.model.clone(), session.id);
-        row(("session", id.0), active)
+        let (count, folded) = (session.subagents.len(), self.quiet.contains(&id));
+        let row = row(("session", id.0), active)
             .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
             .child(dot(session_look(session).1))
             .child(
@@ -84,7 +103,93 @@ impl Sidebar {
                     .flex_1()
                     .child(session.title.clone()),
             )
-            .child(logo(session.engine.backend, 13.))
+            .when(folded && count > 0, |d| {
+                d.child(muted().text_size(SMALL).child(count.to_string()))
+            })
+            .when(count > 0, |d| {
+                let (icon, label) = match folded {
+                    true => ("chevron", t!(nav.unfold_subagents)),
+                    false => ("chevron-up", t!(nav.fold_subagents)),
+                };
+                d.child(
+                    icon_button(("fold-session", id.0), icon, label, Look::Ghost, true)
+                        .size(px(22.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            toggle(&mut this.quiet, id);
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(logo(session.engine.backend, 13.));
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(row)
+            .when(count > 0 && !folded, |d| d.child(self.subagents(session, cx)))
+    }
+
+    fn spins(&self, model: &Model) -> bool {
+        model.sessions.iter().any(|s| !s.subagents.is_empty() && !self.quiet.contains(&s.id))
+    }
+
+    fn spin(&mut self, cx: &mut Context<Self>) {
+        self.next = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TICK).await;
+            this.update(cx, |this, cx| {
+                this.next = None;
+                this.step = (this.step + 1) % STEPS;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn subagents(&self, session: &Session, cx: &Context<Self>) -> Stateful<Div> {
+        let (id, all) = (session.id, &session.subagents);
+        let whole = self.whole.contains(&id);
+        let turn = Transformation::rotate(percentage(f32::from(self.step) / f32::from(STEPS)));
+        let more = all.len().saturating_sub(MAX_SUBAGENTS);
+        let shown = if whole { all.len() } else { MAX_SUBAGENTS };
+        let line = |name: (&'static str, usize)| row(name, false).h(px(26.)).text_size(SMALL);
+        div()
+            .id(("subagents", id.0))
+            .ml(px(18.))
+            .flex()
+            .flex_col()
+            .children(all.iter().take(shown).enumerate().map(|(ix, subagent)| {
+                let (model, step) = (self.model.clone(), subagent.id.clone());
+                let detail = match subagent.detail.is_empty() {
+                    true => t!(tool.subagent).to_owned(),
+                    false => subagent.detail.clone(),
+                };
+                line(("subagent", ix))
+                    .on_click(move |_, _, cx| act(&model, cx, |m| m.open_step(id, step.clone())))
+                    .child(
+                        svg()
+                            .path("wait")
+                            .flex_none()
+                            .size(px(12.))
+                            .text_color(COLOR_ACCENT_CERENKOV)
+                            .with_transformation(turn),
+                    )
+                    .child(muted().flex_1().min_w_0().truncate().child(detail))
+            }))
+            .when(more > 0, |d| {
+                let text = match whole {
+                    true => t!(nav.fewer_subagents).to_owned(),
+                    false => t!(nav.more_subagents, count = more),
+                };
+                d.child(
+                    line(("more-subagents", 0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            toggle(&mut this.whole, id);
+                            cx.notify();
+                        }))
+                        .child(muted().pl(px(22.)).child(text)),
+                )
+            })
     }
 
     fn project(&self, project: &Project, model: &Model, cx: &Context<Self>) -> Div {
@@ -95,7 +200,7 @@ impl Sidebar {
         let active = model.on(View::Project(id)) || (folded && inside);
         let color = if active { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
         let sessions =
-            model.sessions_of(Some(id)).map(|s| self.session(s, model.on(View::Session(s.id))));
+            model.sessions_of(Some(id)).map(|s| self.session(s, model.on(View::Session(s.id)), cx));
         div()
             .flex()
             .flex_col()
@@ -142,15 +247,19 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let still = !window.is_window_active() || cx.reduce_motion();
+        if self.next.is_none() && !still && self.spins(self.model.read(cx)) {
+            self.spin(cx);
+        }
         let model = self.model.read(cx);
         let sessions: Vec<_> = model
             .sessions_of(None)
-            .map(|s| self.session(s, model.on(View::Session(s.id))))
+            .map(|s| self.session(s, model.on(View::Session(s.id)), cx))
             .collect();
         let archived: Vec<_> = model
             .archived_of(None)
-            .map(|s| self.session(s, model.on(View::Session(s.id))))
+            .map(|s| self.session(s, model.on(View::Session(s.id)), cx))
             .collect();
         let pending = model.pending();
         let projects: Vec<_> = model.projects.iter().map(|p| self.project(p, model, cx)).collect();

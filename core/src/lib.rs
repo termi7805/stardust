@@ -24,8 +24,8 @@ pub use problem::{Action, Failure, PathText, Problem};
 pub use project::{Place, Project, ProjectDefaults, ProjectId};
 pub use schedule::{Capacity, ready_nodes};
 pub use session::{
-    Conversation, Entry, Session, SessionId, SessionStatus, StillWorking, Turn, TurnEnd, Update,
-    split_text,
+    Conversation, Entry, Session, SessionId, SessionStatus, StillWorking, Subagent, Turn, TurnEnd,
+    Update, is_subagent, split_text,
 };
 pub use spec::{
     Backend, EdgeSpec, Engine, FixLoop, JobSpec, NodeId, NodeKind, NodeSpec, Role, SpecError,

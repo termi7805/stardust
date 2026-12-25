@@ -73,6 +73,7 @@ impl Provider for Claude {
             ["--input-format=stream-json", "--include-partial-messages", SETTINGS].map(Into::into),
         );
         args.extend(resume.map(|id| format!("--resume={id}")));
+        launch.env.push(("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".into()));
         self.ask.set(resume.is_some());
         self.spent_usd.set(0.);
         Ok(launch)
@@ -228,6 +229,7 @@ mod tests {
             let efforts = |engine| {
                 let launch =
                     Claude::default().launch(&tools, engine, &Place::default(), resume).unwrap();
+                assert!(launch.env.contains(&("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".into())));
                 let resumed = launch.args.iter().any(|arg| arg.starts_with("--resume="));
                 assert_eq!(resumed, resume.is_some());
                 let efforts = launch.args.into_iter().filter(|arg| arg.contains("effort"));

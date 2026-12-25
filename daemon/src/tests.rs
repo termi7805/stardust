@@ -297,6 +297,11 @@ impl Backend for Fake {
                 if text.ends_with("muere") {
                     bail!("se ha caído");
                 }
+                if text.starts_with("delega") {
+                    let (id, tool) = ("sub".to_owned(), "Agent".to_owned());
+                    let detail = "revisa".into();
+                    events.send(SessionEvent::Step { id, tool, detail }).await?;
+                }
                 let mut error = None;
                 if text.ends_with("cuelga") {
                     while !matches!(inputs.recv().await, Some(Input::Interrupt) | None) {}
@@ -1948,6 +1953,29 @@ async fn sessions_need_a_repository_memory_and_a_valid_model() {
             let error = client.call(open(repo, None)).await.unwrap_err();
             assert!(error.contains("no hay memoria"), "{error}");
             assert!(client.sessions().await.is_empty());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_session_lists_its_subagents_while_they_work() {
+    LocalSet::new()
+        .run_until(async {
+            let daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let id = client.open(&daemon, "delega y cuelga").await;
+            let mut listed = vec![];
+            for _ in 0..500 {
+                listed = client.sessions().await.remove(0).subagents;
+                if !listed.is_empty() {
+                    break;
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!((&listed[0].id[..], &listed[0].detail[..]), ("sub", "revisa"));
+            client.call(Command::Interrupt { session: id }).await.unwrap();
+            let (session, _) = client.turn(id).await;
+            assert_eq!((session.status, session.subagents), (SessionStatus::Stopped, vec![]));
         })
         .await;
 }

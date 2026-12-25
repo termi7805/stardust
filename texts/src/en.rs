@@ -264,6 +264,10 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     nav {
+        fold_subagents = "Hide its subagents";
+        unfold_subagents = "Show its subagents";
+        more_subagents(count) = "+{count} more";
+        fewer_subagents = "Show fewer";
         fold = "Hide its sessions";
         unfold = "Show its sessions";
         new_project = "New project";
