@@ -46,6 +46,15 @@ case "$texto" in
   *cuelga*)
     echo '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"sleep"}}'
     setsid sleep MARCA & sleep MARCA;;
+  *delega*)
+    hija=~/.codex/sessions/2026/rollout-2026-hija.jsonl
+    lanza='"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","receiver_thread_ids":["hija"]'
+    echo "{\"type\":\"item.completed\",\"item\":{$lanza,\"status\":\"completed\"}}"
+    dice='"type":"item_completed","thread_id":"hija","item":{"type":"AgentMessage","content":[{"type":"Text","text":'
+    echo "{\"payload\":{$dice\"miro\"}]}}}" >> $hija
+    while [ ! -e termina ]; do sleep 0.05; done
+    echo "{\"payload\":{$dice\"listo\"}]}}}" >> $hija
+    echo '{"type":"item.completed","item":{"id":"item_2","type":"sub_agent_activity","kind":"completed"}}';;
   *muere*) kill -9 $$;;
   *mala*)
     echo '{"type":"turn.failed","error":{"message":"Invalid image in your last message. Please remove it and try again."}}'
@@ -299,6 +308,44 @@ async fn a_dead_agent_or_daemon_is_resumed() {
     assert_eq!(f.talk(Some(ID), "lo de antes", &["cuatro"]).await, ["van 4", "fin 0"]);
     assert!(!f.read("entrada").contains("lo de antes"));
     f.check_kept();
+}
+
+#[tokio::test]
+async fn a_subagent_is_heard_while_it_works() {
+    let f = Fixture::new("7319.41").await;
+    let (input, inputs) = mpsc::channel(8);
+    let (events, mut heard) = mpsc::channel(64);
+    let cancel = CancellationToken::new();
+    let run = session::run_with(&f.tools, f.request.clone(), inputs, events, cancel);
+    input.send(Input::Message("delega".into())).await.unwrap();
+    let talk = async {
+        let mut all = vec![];
+        loop {
+            let event = heard.recv().await.expect("la sesión sigue");
+            if let SessionEvent::Subagent { event, .. } = &event
+                && show(event) == "miro"
+            {
+                fs::write(f.request.worktree.join("termina"), "").unwrap();
+            }
+            let ended = matches!(event, SessionEvent::TurnEnded { .. });
+            all.push(event);
+            if ended {
+                drop(input);
+                return all;
+            }
+        }
+    };
+    let (result, all) = tokio::join!(run, talk);
+    result.unwrap();
+    let at = all.iter().position(|e| matches!(e, SessionEvent::Step { .. })).unwrap();
+    let SessionEvent::Step { id: step, tool, .. } = &all[at] else { panic!() };
+    assert_eq!(tool, "Agent");
+    let said = |text: &str| SessionEvent::Subagent {
+        id: step.clone(),
+        event: Box::new(SessionEvent::Text(format!("\n\n{text}"))),
+    };
+    let ended = SessionEvent::StepEnded { id: step.clone(), failed: false };
+    assert_eq!(all[at + 1..at + 4], [said("miro"), said("listo"), ended]);
 }
 
 #[tokio::test]

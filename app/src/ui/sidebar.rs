@@ -152,7 +152,9 @@ impl Sidebar {
         let turn = Transformation::rotate(percentage(f32::from(self.step) / f32::from(STEPS)));
         let more = all.len().saturating_sub(MAX_SUBAGENTS);
         let shown = if whole { all.len() } else { MAX_SUBAGENTS };
-        let line = |name: (&'static str, usize)| row(name, false).h(px(26.)).text_size(SMALL);
+        let open = self.model.read(cx).open.as_ref().filter(|open| open.id == id);
+        let open = open.and_then(|open| open.inside.first()).map(|inside| &inside.id[..]);
+        let line = |name: (&'static str, usize), on| row(name, on).h(px(26.)).text_size(SMALL);
         div()
             .id(("subagents", id.0))
             .ml(px(18.))
@@ -164,8 +166,10 @@ impl Sidebar {
                     true => t!(tool.subagent).to_owned(),
                     false => subagent.detail.clone(),
                 };
-                line(("subagent", ix))
-                    .on_click(move |_, _, cx| act(&model, cx, |m| m.open_step(id, step.clone())))
+                line(("subagent", ix), open == Some(&subagent.id))
+                    .on_click(move |_, _, cx| {
+                        act(&model, cx, |m| m.open_subagent(id, step.clone()))
+                    })
                     .child(
                         svg()
                             .path("wait")
@@ -182,7 +186,7 @@ impl Sidebar {
                     false => t!(nav.more_subagents, count = more),
                 };
                 d.child(
-                    line(("more-subagents", 0))
+                    line(("more-subagents", 0), false)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             toggle(&mut this.whole, id);
                             cx.notify();

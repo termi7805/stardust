@@ -1,0 +1,14 @@
+{"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Agent", "input": {"description": "Tarea uno", "prompt": "SUBTAREA uno", "subagent_type": "general-purpose"}}]}, "parent_tool_use_id": null}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "SUBTAREA uno"}]}, "parent_tool_use_id": "toolu_1"}
+{"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [{"type": "text", "text": "Miro la carpeta."}]}, "parent_tool_use_id": "toolu_1"}
+{"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [{"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": {"command": "echo uno", "description": "x"}}]}, "parent_tool_use_id": "toolu_1"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "toolu_2", "type": "tool_result", "content": "uno", "is_error": false}]}, "parent_tool_use_id": "toolu_1"}
+{"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [{"type": "text", "text": "Pido ayuda."}]}, "parent_tool_use_id": "toolu_1"}
+{"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [{"type": "tool_use", "id": "toolu_3", "name": "Agent", "input": {"description": "Tarea nieta", "prompt": "SUBTAREA nieta", "subagent_type": "general-purpose"}}]}, "parent_tool_use_id": "toolu_1"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "SUBTAREA nieta"}]}, "parent_tool_use_id": "toolu_3"}
+{"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [{"type": "tool_use", "id": "toolu_4", "name": "Bash", "input": {"command": "false", "description": "x"}}]}, "parent_tool_use_id": "toolu_3"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "toolu_4", "type": "tool_result", "content": "Exit code 1", "is_error": true}]}, "parent_tool_use_id": "toolu_3"}
+{"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [{"type": "text", "text": "Informe nieta."}]}, "parent_tool_use_id": "toolu_3"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "toolu_3", "type": "tool_result", "content": "informe recortado"}]}, "parent_tool_use_id": "toolu_1"}
+{"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [{"type": "text", "text": "Informe uno."}]}, "parent_tool_use_id": "toolu_1"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "toolu_1", "type": "tool_result", "content": "informe recortado"}]}, "parent_tool_use_id": null}

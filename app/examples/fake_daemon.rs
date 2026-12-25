@@ -76,6 +76,37 @@ fn subagents() -> Vec<Subagent> {
     details.into_iter().enumerate().map(named).collect()
 }
 
+fn working_step(id: &str, kind: ToolKind, tool: &str, detail: &str) -> Update {
+    let (id, tool, detail) = (id.into(), tool.into(), detail.into());
+    Update::Add { entry: Entry::Step { id, kind, tool, detail, failed: None } }
+}
+
+fn inside(subagent: &str) -> Vec<Update> {
+    let asked = "Revisa los tests de src/auth y dime cuáles fallan. No cambies nada.";
+    let ended = |id: &str, failed| Update::StepEnded { id: id.into(), failed };
+    let mut updates = vec![
+        Update::TurnStarted { text: asked.into(), files: vec![], at: now() - 48_000 },
+        Update::Text { text: "Miro primero qué pruebas hay en `src/auth`.".into() },
+        working_step("lee", ToolKind::Read, "Read", "src/auth/deviceFlow.test.ts"),
+        ended("lee", false),
+        working_step("busca", ToolKind::Search, "Grep", "ttl"),
+        ended("busca", false),
+        working_step("falla", ToolKind::Run, "Bash", "cargo test auth"),
+        ended("falla", true),
+        Update::Text { text: ANSWER.into() },
+        working_step("nieta", ToolKind::Subagent, "Agent", "Comprobar la caducidad"),
+    ];
+    if subagent.starts_with("sub") {
+        updates.push(working_step("prueba", ToolKind::Run, "Bash", "cargo test"));
+    } else {
+        let status = SessionStatus::Done;
+        updates.push(ended("nieta", false));
+        updates.push(Update::Text { text: "Fallan **dos** pruebas de caducidad.".into() });
+        updates.push(Update::TurnEnded { status, cost_usd: 0., at: now() });
+    }
+    updates
+}
+
 fn offered(backend: Backend, repo: &str, commands: Vec<AgentCommand>) -> AgentCommands {
     AgentCommands { backend, repo: format!("/repos/{repo}").into(), commands }
 }
@@ -387,6 +418,9 @@ impl State {
                 for update in [
                     Update::TurnStarted { text: talk.title, files: samples(), at: talk.created_at },
                     Update::Text { text: ANSWER.into() },
+                    working_step("suyo", ToolKind::Subagent, "Agent", "Ordenar las pruebas"),
+                    Update::StepEnded { id: "suyo".into(), failed: false },
+                    Update::Text { text: "Listo.".into() },
                     Update::TurnEnded {
                         status: SessionStatus::Done,
                         cost_usd: 0.42,
@@ -397,6 +431,16 @@ impl State {
                 }
                 return Ok(Reply::Conversation { conversation });
             }
+            Command::ReadSubagent { session, subagent } => {
+                let talk = self.session(session).ok_or("no existe la sesión")?;
+                let offered = talk.engine.backend != Backend::Codex;
+                let mut conversation = Conversation::default();
+                if offered && subagent != "sub-3" && subagent != "mal" {
+                    inside(&subagent).into_iter().for_each(|update| conversation.apply(update));
+                }
+                return Ok(Reply::Subagent { conversation, offered });
+            }
+            Command::LeaveSubagent => {}
             Command::Models { backend: Backend::Claude } => {
                 let model = |(name, label): (&str, &str)| ModelInfo {
                     efforts: ["low", "medium", "high", "xhigh", "max"].map(Into::into).into(),
@@ -527,6 +571,18 @@ impl State {
         match line {
             "trabaja" => {
                 let _ = self.change(SessionId(1), |s| s.status = SessionStatus::Working);
+            }
+            "avanza" => {
+                let detail = format!("cargo test {}", now() % 1000);
+                for update in [
+                    Update::StepEnded { id: "prueba".into(), failed: false },
+                    Update::Text { text: "Sigue en verde. Voy con el resto.".into() },
+                    working_step("prueba", ToolKind::Run, "Bash", &detail),
+                ] {
+                    let (session, subagent) = (SessionId(1), "sub-0".to_owned());
+                    let updates = vec![update];
+                    self.broadcast(&ServerMessage::Subagent { session, subagent, updates });
+                }
             }
             "rechaza" => {
                 let claude = |model| Engine::new(Backend::Claude, Some(model));

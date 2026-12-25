@@ -49,12 +49,14 @@ use crate::{
 pub use clones::CloneMsg;
 pub use sessions::SessionMsg;
 use sessions::Sessions;
+use subagents::Watcher;
 pub use worktrees::WorktreeMsg;
 use worktrees::Worktrees;
 
 mod clones;
 mod projects;
 mod sessions;
+mod subagents;
 mod worktrees;
 
 const MAX_COMMAND_LISTS: usize = 32;
@@ -151,6 +153,7 @@ pub struct Engine<B> {
     usage_waiting: HashMap<Tool, Vec<Responder>>,
 
     subscribers: Vec<Outbox>,
+    watchers: Vec<Watcher>,
     changed: HashSet<JobId>,
     unsaved: HashSet<JobId>,
     unsaved_discards: Vec<JobId>,
@@ -219,6 +222,7 @@ impl<B: Backend> Engine<B> {
             models_waiting: HashMap::new(),
             usage_waiting: HashMap::new(),
             subscribers: vec![],
+            watchers: vec![],
             changed: HashSet::new(),
             unsaved: HashSet::new(),
             unsaved_discards: vec![],
@@ -429,6 +433,15 @@ impl<B: Backend> Engine<B> {
             Command::ReadConversation { session } => {
                 let reply = self.conversation(session).map_err(failure);
                 return respond.send(reply);
+            }
+            Command::ReadSubagent { session, subagent } => {
+                return self.read_subagent(respond, session, subagent);
+            }
+            Command::LeaveSubagent => {
+                if let Some(outbox) = respond.outbox() {
+                    self.leave_subagent(outbox);
+                }
+                Ok(())
             }
             Command::CancelClone { dest } => self.cancel_clone(&dest),
             Command::UpdateProject { project, name, defaults } => {
@@ -1315,6 +1328,7 @@ impl<B: Backend> Engine<B> {
     fn save_sessions(&mut self) {
         let (sessions, worktrees) = (&mut self.sessions, &mut self.worktrees);
         if sessions.unsaved.is_empty()
+            && sessions.unsaved_subagents().next().is_none()
             && sessions.removed.is_empty()
             && worktrees.unsaved.is_empty()
             && worktrees.removed.is_empty()
@@ -1323,8 +1337,11 @@ impl<B: Backend> Engine<B> {
         }
         let records = sessions.unsaved.iter().filter_map(|id| sessions.record(*id));
         let places = worktrees.unsaved.iter().filter_map(|id| worktrees.get(*id));
-        match self.store.save_sessions((records, &sessions.removed), (places, &worktrees.removed)) {
+        let subagents = sessions.unsaved_subagents();
+        let gone = (&sessions.removed[..], &worktrees.removed[..]);
+        match self.store.save_sessions((records, subagents, places), gone) {
             Ok(()) => {
+                sessions.subagents_saved();
                 sessions.unsaved.clear();
                 sessions.removed.clear();
                 worktrees.unsaved.clear();

@@ -153,8 +153,46 @@ pub struct Open {
     pub id: SessionId,
     pub conversation: Option<Conversation>,
     pub diff: Option<Shown>,
-    pub at: Option<String>,
+    pub inside: Vec<Inside>,
     reading: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct Inside {
+    pub id: String,
+    pub detail: String,
+    pub conversation: Option<Conversation>,
+    pub offered: bool,
+}
+
+impl Open {
+    pub fn talk(&self) -> Option<&Conversation> {
+        match self.inside.last() {
+            Some(inside) => inside.conversation.as_ref(),
+            None => self.conversation.as_ref(),
+        }
+    }
+
+    pub fn ended(&self) -> Option<bool> {
+        let inside = self.inside.last()?;
+        let above = self.inside.iter().rev().skip(1).map(|inside| inside.conversation.as_ref());
+        let mut above = above.chain([self.conversation.as_ref()]).flatten();
+        let step = above.find_map(|talk| step(talk, &inside.id));
+        match step {
+            Some((_, ended)) => ended,
+            None => {
+                let ended = inside.conversation.as_ref()?.turns.back()?.ended?;
+                Some(ended.status != SessionStatus::Done)
+            }
+        }
+    }
+}
+
+fn step<'a>(talk: &'a Conversation, wanted: &str) -> Option<(&'a str, Option<bool>)> {
+    talk.entries.iter().rev().find_map(|entry| match entry {
+        Entry::Step { id, detail, failed, .. } if id == wanted => Some((&detail[..], *failed)),
+        _ => None,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,6 +236,7 @@ enum Pending {
     Models { backend: Backend },
     Usage { backend: Backend },
     Conversation { session: SessionId },
+    Subagent { session: SessionId, subagent: String },
     Say { session: SessionId, message: Message, after: u64 },
     SessionDiff { session: SessionId, commit: String },
     Engine { session: SessionId, before: Engine },
@@ -705,6 +744,13 @@ impl Model {
                 }
                 self.changes |= Changes::TALK;
             }
+            ServerMessage::Subagent { session, subagent, updates } => {
+                let open = self.open.as_mut().filter(|o| o.id == session);
+                let inside = open.and_then(|o| o.inside.last_mut()).filter(|i| i.id == subagent);
+                let Some(talk) = inside.and_then(|i| i.conversation.as_mut()) else { return };
+                updates.into_iter().for_each(|update| talk.apply(clean_update(update)));
+                self.changes |= Changes::TALK;
+            }
             ServerMessage::Commands { offered } => {
                 let of = (offered.backend, &offered.repo);
                 self.commands.retain(|c| (c.backend, &c.repo) != of);
@@ -971,6 +1017,28 @@ impl Model {
                     Err(e) => self.fail(e),
                 }
             }
+            Pending::Subagent { session, subagent } => {
+                let open = self.open.as_mut().filter(|o| o.id == session);
+                let Some(open) = open else { return };
+                let Some(inside) = open.inside.last_mut().filter(|i| i.id == subagent) else {
+                    return;
+                };
+                self.changes |= Changes::TALK;
+                match result {
+                    Ok(Reply::Subagent { mut conversation, offered }) => {
+                        conversation.entries.iter_mut().for_each(clean_entry);
+                        inside.conversation = Some(conversation);
+                        inside.offered = offered;
+                    }
+                    other => {
+                        open.inside.pop();
+                        self.fail(match other {
+                            Ok(_) => live!(link.unexpected_reply),
+                            Err(e) => e,
+                        });
+                    }
+                }
+            }
             Pending::Say { session, message, .. } => {
                 if let Err(e) = result {
                     self.unsent.push((session, message));
@@ -1054,7 +1122,9 @@ impl Model {
         }
         self.diff = None;
         self.confirming = None;
-        self.open = None;
+        if self.open.take().is_some_and(|open| !open.inside.is_empty()) {
+            self.unwatch();
+        }
         self.viewing = false;
         self.view = view;
         self.changes |= Changes::VIEW | Changes::DIFF;
@@ -1097,7 +1167,8 @@ impl Model {
             return self.back();
         }
         self.show(View::Session(id));
-        self.open = Some(Open { id, conversation: None, diff: None, at: None, reading: None });
+        self.open =
+            Some(Open { id, conversation: None, diff: None, inside: vec![], reading: None });
         self.changes |= Changes::TALK;
         if let Some(session) = self.session(id) {
             self.glance_at_usage(session.engine.backend);
@@ -1111,13 +1182,60 @@ impl Model {
         self.read_session_diff();
     }
 
-    pub fn open_step(&mut self, id: SessionId, step: String) {
+    pub fn open_subagent(&mut self, id: SessionId, subagent: String) {
         if self.viewing || self.view != View::Session(id) {
             self.open_session(id);
         }
         if let Some(open) = &mut self.open {
-            open.at = Some(step);
-            self.changes |= Changes::TALK;
+            let shown = open.inside.last().is_some_and(|inside| inside.id == subagent);
+            if !shown {
+                open.inside.clear();
+                self.go_inside(subagent);
+            }
+        }
+    }
+
+    pub fn go_inside(&mut self, subagent: String) {
+        let Some(open) = &self.open else { return };
+        let mut listed = self.session(open.id).into_iter().flat_map(|s| &s.subagents);
+        let listed = listed.rfind(|s| s.id == subagent).map(|s| &s.detail[..]);
+        let told = open.talk().and_then(|talk| step(talk, &subagent)).map(|(detail, _)| detail);
+        let detail = told.or(listed).unwrap_or_default().to_owned();
+        let inside = Inside { id: subagent, detail, conversation: None, offered: true };
+        self.open.as_mut().expect("está abierta").inside.push(inside);
+        self.changes |= Changes::TALK | Changes::VIEW;
+        self.watch_subagent();
+    }
+
+    pub fn leave_subagent(&mut self) -> bool {
+        let Some(open) = &mut self.open else { return false };
+        if open.inside.pop().is_none() {
+            return false;
+        }
+        self.changes |= Changes::TALK | Changes::VIEW;
+        if open.inside.is_empty() {
+            self.unwatch()
+        } else {
+            self.watch_subagent()
+        }
+        true
+    }
+
+    fn watch_subagent(&mut self) {
+        let Some(open) = &self.open else { return };
+        let Some(inside) = open.inside.last() else { return };
+        let (session, subagent) = (open.id, inside.id.clone());
+        let read = Command::ReadSubagent { session, subagent: subagent.clone() };
+        if self.online()
+            && let Err(e) = self.request(read, Pending::Subagent { session, subagent })
+        {
+            self.fail(e);
+        }
+    }
+
+    fn unwatch(&mut self) {
+        if self.online() {
+            let _ = self.request(Command::LeaveSubagent, Pending::Quiet);
         }
     }
 
@@ -1126,7 +1244,13 @@ impl Model {
             match self.session(id) {
                 Some(_) => {
                     let viewing = std::mem::take(&mut self.viewing);
+                    let open = self.open.as_mut();
+                    let inside = open.map(|open| std::mem::take(&mut open.inside));
                     self.open_session(id);
+                    if let Some(open) = &mut self.open {
+                        open.inside = inside.unwrap_or_default();
+                    }
+                    self.watch_subagent();
                     self.viewing = viewing;
                 }
                 None => self.show(View::NewSession),
@@ -1398,6 +1522,9 @@ impl Model {
         if self.viewing {
             self.viewing = false;
             self.changes |= Changes::VIEW;
+            return;
+        }
+        if self.leave_subagent() {
             return;
         }
         match self.view {
@@ -1740,6 +1867,8 @@ mod tests {
         AttentionKind, DiffStat, Engines, EventKind, JobSpec, Notice, Origin, Problem, Workflow,
         protocol::Request,
     };
+
+    use stardust_core::{Subagent, ToolKind};
 
     use super::*;
 
@@ -2248,6 +2377,67 @@ mod tests {
 
         send(&mut model, ServerMessage::SessionDeleted { session: SessionId(3) });
         assert_eq!(model.view, View::NewSession);
+    }
+
+    #[test]
+    fn a_subagent_is_followed_only_while_it_is_seen() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        let send = |model: &mut Model, m| model.receive(Incoming::Message(m));
+        let id = SessionId(3);
+        let listed = Subagent { id: "a".into(), detail: "revisa".into() };
+        let working = Session { subagents: vec![listed], ..session() };
+        send(&mut model, ServerMessage::Session { session: working });
+        let step = |id: &str| {
+            let (id, kind, tool) = (id.into(), ToolKind::Subagent, "Agent".into());
+            Update::Add {
+                entry: Entry::Step { id, kind, tool, detail: "nieta".into(), failed: None },
+            }
+        };
+        let news = |subagent: &str, update| ServerMessage::Subagent {
+            session: id,
+            subagent: subagent.into(),
+            updates: vec![update],
+        };
+        let answer = |model: &mut Model, offered| {
+            let asked = |p: &Pending| matches!(p, Pending::Subagent { .. });
+            let asked = *model.pending.iter().find(|(_, p)| asked(p)).unwrap().0;
+            let conversation = Conversation::default();
+            reply(model, asked, Ok(Reply::Subagent { conversation, offered }));
+        };
+        let inside = |model: &Model| -> Vec<String> {
+            let open = model.open.as_ref().unwrap();
+            open.inside.iter().map(|i| format!("{} {}", i.id, i.detail)).collect()
+        };
+        let watched = |request: &Request| match &request.command {
+            Command::ReadSubagent { subagent, .. } => Some(subagent.clone()),
+            Command::LeaveSubagent => Some(String::new()),
+            _ => None,
+        };
+        let asked = || sent(&rx).iter().filter_map(watched).collect::<Vec<_>>();
+
+        model.open_subagent(id, "a".into());
+        model.open_subagent(id, "a".into());
+        assert_eq!((asked(), inside(&model)), (vec!["a".into()], vec!["a revisa".to_owned()]));
+        answer(&mut model, true);
+        send(&mut model, news("otro", step("x")));
+        send(&mut model, news("a", step("b")));
+        assert_eq!(model.open.as_ref().unwrap().talk().unwrap().entries.len(), 1);
+
+        model.go_inside("b".into());
+        assert_eq!(inside(&model), ["a revisa", "b nieta"]);
+        assert_eq!(model.open.as_ref().unwrap().ended(), None);
+        model.receive(Incoming::Status(Status::Offline("corte".into())));
+        model.receive(Incoming::Status(Status::Online));
+        model.reopen();
+        assert_eq!((asked(), inside(&model).len()), (vec!["b".into(), "b".into()], 2));
+        model.back();
+        model.back();
+        assert_eq!((asked(), inside(&model).len()), (vec!["a".into(), String::new()], 0));
+        assert!(model.on(View::Session(id)));
+
+        model.open_subagent(id, "a".into());
+        model.show(View::Home);
+        assert_eq!(asked(), ["a", ""]);
     }
 
     #[test]

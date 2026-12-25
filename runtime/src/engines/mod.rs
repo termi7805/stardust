@@ -325,6 +325,7 @@ pub(crate) fn detail(input: &Value) -> String {
         "file_path",
         "filePath",
         "path",
+        "Path",
         "pattern",
         "url",
         "query",

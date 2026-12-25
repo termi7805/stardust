@@ -305,6 +305,25 @@ impl Backend for Fake {
                     let (id, tool) = ("sub".to_owned(), "Agent".to_owned());
                     let detail = "revisa".into();
                     events.send(SessionEvent::Step { id, tool, detail }).await?;
+                    let inside = |id: &str, event| SessionEvent::Subagent {
+                        id: id.into(),
+                        event: Box::new(event),
+                    };
+                    let step = |id: &str, tool: &str| {
+                        let (id, tool) = (id.into(), tool.into());
+                        SessionEvent::Step { id, tool, detail: "mira".into() }
+                    };
+                    for event in [
+                        inside("sub", SessionEvent::Asked("revisa esto".into())),
+                        inside("sub", SessionEvent::Text("\n\nVoy".into())),
+                        inside("sub", step("nieta", "Agent")),
+                        inside("nieta", step("s9", "Bash")),
+                        inside("nieta", SessionEvent::StepEnded { id: "s9".into(), failed: false }),
+                        inside("sub", SessionEvent::StepEnded { id: "nieta".into(), failed: true }),
+                        inside("sub", step("s8", "Bash")),
+                    ] {
+                        events.send(event).await?;
+                    }
                 }
                 let mut error = None;
                 if text.ends_with("cuelga") {
@@ -2043,6 +2062,72 @@ async fn a_session_lists_its_subagents_while_they_work() {
             client.call(Command::Interrupt { session: id }).await.unwrap();
             let (session, _) = client.turn(id).await;
             assert_eq!((session.status, session.subagents), (SessionStatus::Stopped, vec![]));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn what_a_subagent_does_is_told_to_who_looks_and_kept() {
+    LocalSet::new()
+        .run_until(async {
+            let mut daemon = Daemon::new(Fake::default()).await;
+            let (mut client, mut other) = (daemon.client().await, daemon.client().await);
+            let id = client.open(&daemon, "delega y cuelga").await;
+            other.sessions().await;
+            let read =
+                |id: &str| Command::ReadSubagent { session: SessionId(1), subagent: id.into() };
+            assert_eq!(id, SessionId(1));
+            let talk = async |client: &mut Client, of: &str| match client.call(read(of)).await {
+                Ok(Reply::Subagent { conversation, offered: true }) => conversation,
+                other => panic!("{other:?}"),
+            };
+            let mut seen = Conversation::default();
+            for _ in 0..500 {
+                seen = talk(&mut client, "sub").await;
+                if seen.entries.len() == 4 {
+                    break;
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+            let person = Entry::Person { text: "revisa esto".into(), files: vec![] };
+            assert_eq!((&seen.entries[0], seen.is_working()), (&person, true));
+            assert_eq!(seen.entries[1], Entry::Agent { text: "Voy".into() });
+            let nested = talk(&mut client, "nieta").await;
+            let ended = nested.turns[0].ended.unwrap();
+            assert_eq!((nested.entries.len(), ended.status), (1, SessionStatus::Failed));
+            assert_eq!(talk(&mut client, "nadie").await, Conversation::default());
+            let main = client.conversation(id).await;
+            assert!(
+                !main.entries.iter().any(|e| matches!(e, Entry::Step { id, .. } if id == "s8"))
+            );
+
+            talk(&mut client, "sub").await;
+            client.call(Command::Interrupt { session: id }).await.unwrap();
+            client.turn(id).await;
+            other.turn(id).await;
+            let told = |client: &Client| {
+                let updates = client.seen.iter().filter_map(|message| match message {
+                    ServerMessage::Subagent { session, subagent, updates } => {
+                        assert_eq!((*session, &subagent[..]), (id, "sub"));
+                        Some(updates.clone())
+                    }
+                    _ => None,
+                });
+                updates.flatten().collect::<Vec<_>>()
+            };
+            assert_eq!(told(&other), []);
+            for update in told(&client).into_iter().rev().take(2).rev() {
+                seen.apply(update);
+            }
+            assert_eq!(seen.turns[0].ended.unwrap().status, SessionStatus::Stopped);
+            assert_eq!(talk(&mut client, "sub").await, seen);
+            client.call(Command::LeaveSubagent).await.unwrap();
+
+            daemon.restart().await;
+            let mut client = daemon.client().await;
+            assert_eq!(talk(&mut client, "sub").await, seen);
+            client.call(Command::DeleteSession { session: id }).await.unwrap();
+            assert!(client.call(read("sub")).await.is_err());
         })
         .await;
 }
