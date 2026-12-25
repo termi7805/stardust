@@ -1,11 +1,11 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
 
-use stardust_core::{Backend, Engine, Failure, Problem};
+use stardust_core::{Attachment, Backend, Engine, Failure, Problem};
 use stardust_runtime::{
     Tools,
     git::Repo,
     run::Limits,
-    session::{self, Input, SessionEvent, SessionRequest},
+    session::{self, Input, Message, SessionEvent, SessionRequest},
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -63,6 +63,11 @@ echo "{\"type\":\"text\",\"sessionID\":\"$id\",\"part\":{\"text\":\"$text\"}}"
 echo "$paid"
 "#;
 
+const PNG: &[u8] =
+    b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x02\0\0\0\x90\x91h6\0\0\0\
+    \x17IDATx\x9cc\xf8\xcf\xc0@\x12\"M\xf5\xa8\x86Q\rCJ\x03\0\x90\xf9\xff\x01\xf9\xe1\xfax\0\0\0\0\
+    IEND\xaeB`\x82";
+
 fn alive(mark: &str) -> usize {
     let commands = fs::read_dir("/proc").unwrap();
     commands
@@ -105,6 +110,11 @@ impl Talk {
         self.rest().await
     }
 
+    async fn show(&mut self, text: &str, files: &[&Path]) -> Vec<SessionEvent> {
+        self.input.send(Input::Message(showing(text, files))).await.unwrap();
+        self.rest().await
+    }
+
     async fn rest(&mut self) -> Vec<SessionEvent> {
         let mut events = vec![];
         loop {
@@ -114,6 +124,15 @@ impl Talk {
             }
         }
     }
+}
+
+fn showing(text: &str, files: &[&Path]) -> Message {
+    let attached = |path: &&Path| Attachment {
+        name: path.file_name().unwrap().to_string_lossy().into(),
+        path: path.to_path_buf(),
+        bytes: fs::metadata(path).map_or(0, |meta| meta.len()),
+    };
+    Message { text: text.into(), files: files.iter().map(attached).collect() }
 }
 
 fn started(events: &[SessionEvent]) -> Option<&str> {
@@ -174,6 +193,28 @@ async fn prepare(base: &Path, program: &str, provider: &str) -> (Tools, SessionR
         commands: None,
         limits: Limits { memory_mb: 300, max_tasks: 64, timeout_secs: 30, max_log_bytes: 1 << 20 },
     };
+    (tools, request)
+}
+
+async fn prepare_real(base: &Path, mark: &str) -> (Tools, SessionRequest) {
+    let real = Tools::detect().unwrap().opencode.path.canonicalize().unwrap();
+    let mock = include_str!("fixtures/sessions/opencode/mock.py").replace("MARCA", mark);
+    let script = format!(
+        r#"#!/bin/sh
+cat > /tmp/mock.py <<'FIN'
+{mock}
+FIN
+/usr/bin/python3 -I /tmp/mock.py >&2 &
+sleep 1
+export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1
+exec ./programa "$@"
+"#
+    );
+    let (tools, mut request) = prepare(base, &script, "openai").await;
+    request.engine = Engine::new(Backend::Opencode, Some("openai/gpt-5.5"));
+    request.limits.memory_mb = 1500;
+    request.limits.max_tasks = 256;
+    fs::copy(real, request.worktree.join("programa")).unwrap();
     (tools, request)
 }
 
@@ -331,27 +372,10 @@ async fn each_message_continues_the_saved_conversation() {
 #[tokio::test]
 #[ignore = "necesita OpenCode instalado"]
 async fn the_real_program_runs_commands() {
-    let real = Tools::detect().unwrap().opencode.path.canonicalize().unwrap();
     let mark = format!("97{}", std::process::id());
-    let mock = include_str!("fixtures/sessions/opencode/mock.py").replace("MARCA", &mark);
-    let script = format!(
-        r#"#!/bin/sh
-cat > /tmp/mock.py <<'FIN'
-{mock}
-FIN
-/usr/bin/python3 -I /tmp/mock.py >&2 &
-sleep 1
-export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1
-exec ./programa "$@"
-"#
-    );
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let (tools, mut request) = prepare(dir.path(), &script, "openai").await;
-    request.engine = Engine::new(Backend::Opencode, Some("openai/gpt-5.5"));
-    request.limits.memory_mb = 1500;
-    request.limits.max_tasks = 256;
+    let (tools, mut request) = prepare_real(dir.path(), &mark).await;
     let project = request.worktree.clone();
-    fs::copy(real, project.join("programa")).unwrap();
     let write = |path: &str, text: &str| {
         let path = project.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -429,6 +453,126 @@ exec ./programa "$@"
         assert_eq!((compacted.len(), ended(compacted.last()).1), (2, String::new()));
         assert_eq!(talk.say("sigo").await[0], answer("OK sigo"));
         assert!(last().1 <= 3, "{:?}", last());
+        drop(talk);
+    };
+    let (result, ()) = tokio::join!(run, talking);
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn images_go_as_arguments_and_the_rest_as_paths() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (tools, request) = prepare(dir.path(), AGENT, "a").await;
+    let project = request.worktree.clone();
+    let (image, note) = (project.join("una foto.png"), project.join("nota.txt"));
+    fs::write(&image, PNG).unwrap();
+    fs::write(&note, "NOTA").unwrap();
+    let own = project.join(".opencode/command");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("saluda.md"), "hola $1").unwrap();
+    let last = || {
+        let args = fs::read_to_string(project.join("args")).unwrap();
+        args.lines().last().unwrap().to_owned()
+    };
+    let native = format!("--file={}", image.display());
+
+    let (run, mut talk) = open(&tools, &request);
+    let talking = async {
+        assert_eq!(talk.show("uno", &[&image]).await[1], answer("uno,"));
+        assert!(last().ends_with(&native), "{}", last());
+        let both = talk.show("dos", &[&image, &note]).await;
+        assert_eq!(both[0], answer(&format!("uno,- {},", note.display())));
+        assert!(last().contains("--continue") && last().ends_with(&native), "{}", last());
+        talk.show("", &[&image]).await;
+        assert!(last().ends_with(&native), "{}", last());
+        let greeted = talk.show("/saluda ana", &[&image]).await;
+        assert!(matches!(&greeted[0], SessionEvent::Text(t) if t.ends_with("hola ana,")));
+        assert!(last().ends_with(&native), "{}", last());
+        let compacted = talk.show("/compact", &[&image]).await;
+        assert_eq!((compacted.len(), ended(compacted.last()).1), (2, String::new()));
+        assert!(!last().contains("--file"), "{}", last());
+        drop(talk);
+    };
+    let (result, ()) = tokio::join!(run, talking);
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "necesita OpenCode instalado"]
+async fn the_real_program_shows_images_to_the_model() {
+    let mark = format!("96{}", std::process::id());
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (tools, mut request) = prepare_real(dir.path(), &mark).await;
+    let project = request.worktree.clone();
+    fs::create_dir(&request.attachments).unwrap();
+    let write = |name: &str, content: &[u8]| {
+        let path = request.attachments.join(name);
+        fs::write(&path, content).unwrap();
+        path
+    };
+    let (image, broken) = (write("una foto.png", PNG), write("rota.png", &PNG[..30]));
+    let (note, pdf) = (write("nota.txt", b"NOTA-LEIDA"), write("doc.pdf", b"%PDF-1.4 HOJA"));
+    let false_image = write("falsa.png", b"FALSA-LEIDA");
+    let settings = r#"{"providers":{"openai":{"settings":{"baseURL":"http://127.0.0.1:8080/v1"},
+        "models":{"ciego":{"capabilities":{"tools":true,"input":["text"],"output":["text"]}}}}}}"#;
+    fs::write(project.join("opencode.json"), settings).unwrap();
+    let last = || {
+        let all = fs::read_to_string(project.join("pedidos")).unwrap();
+        let (_, _, text): (String, u64, String) =
+            serde_json::from_str(all.lines().last().unwrap()).unwrap();
+        text
+    };
+    let seen = "[input_image image/png]";
+
+    let (run, mut talk) = open(&tools, &request);
+    let talking = async {
+        let bad = talk.show("nada", &[&broken]).await;
+        assert_eq!((bad.len(), started(&bad)), (1, None));
+        assert_eq!(ended(bad.last()).1, "Image could not be decoded: rota.png");
+
+        let first = talk.show("mira", &[&image]).await;
+        let id = started(&first).unwrap_or_else(|| panic!("{first:?}")).to_owned();
+        assert_eq!(ended(first.last()).1, "");
+        assert!(last().starts_with("Trabajas en un worktree aislado"), "{}", last());
+        assert!(last().contains("mira") && last().ends_with(seen), "{}", last());
+
+        for path in [&note, &pdf, &false_image] {
+            talk.show("LEE", &[path]).await;
+            assert!(last().contains(&format!("- {}\n", path.display())), "{}", last());
+        }
+        let read = fs::read_to_string(project.join("leidos")).unwrap();
+        for expected in ["NOTA-LEIDA", "data:application/pdf;base64,", "FALSA-LEIDA"] {
+            assert!(read.contains(expected), "{expected}: {read}");
+        }
+
+        talk.input.send(Input::Message(showing("LENTO", &[&image]))).await.unwrap();
+        let working = async {
+            while alive(&mark) == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), working).await.expect("no empieza");
+        talk.input.send(Input::Interrupt).await.unwrap();
+        talk.rest().await;
+        talk.show("", &[&image]).await;
+        assert!(last().ends_with(seen), "{}", last());
+        drop(talk);
+        id
+    };
+    let (result, id) = tokio::join!(run, talking);
+    result.unwrap();
+
+    request.resume = Some(id);
+    let (run, mut talk) = open(&tools, &request);
+    let talking = async {
+        talk.show("otra vez", &[&image]).await;
+        assert!(last().starts_with("otra vez") && last().ends_with(seen), "{}", last());
+        talk.input
+            .send(Input::Engine(Engine::new(Backend::Opencode, Some("openai/ciego"))))
+            .await
+            .unwrap();
+        talk.show("y ahora", &[&image]).await;
+        assert!(last().contains("this model does not support image input"), "{}", last());
         drop(talk);
     };
     let (result, ()) = tokio::join!(run, talking);

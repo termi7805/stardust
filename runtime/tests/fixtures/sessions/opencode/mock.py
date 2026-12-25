@@ -1,5 +1,6 @@
 # API de OpenAI simulada: apunta en «pedidos» lo último que ha dicho la persona y contesta con su
 # primera línea. Unas palabras clave piden una herramienta, un subagente, una espera o un error.
+# «LEE» pide leer el último adjunto, y lo leído queda en «leidos».
 import http.server
 import json
 import re
@@ -16,7 +17,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         said = [(n, i) for n, i in enumerate(body["input"]) if i.get("role") == "user"]
-        text = "".join(part["text"] for part in said[-1][1]["content"])
+        text = "".join(map(self.shown, said[-1][1]["content"]))
         if "Reply with only the title" in text:
             return self.send_error(500)
         with open("pedidos", "a") as log:
@@ -27,7 +28,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         self.send("response.created", response={"id": "r", "created_at": 1, "model": body["model"]})
-        done = "function_call_output" in json.dumps(body["input"][said[-1][0]:])
+        after = json.dumps(body["input"][said[-1][0] :])
+        done = "function_call_output" in after
         if "structured summary" in text:
             heads = dict.fromkeys(re.findall(r"^#+ .+$", text, re.M))
             self.say("\n\n".join(f"{head}\n- RESUMEN" for head in heads))
@@ -37,12 +39,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif "SUBAGENTE" in text and not done:
             asked = {"agent": "general", "description": "hija", "prompt": "TAREA-HIJA"}
             self.call("subagent", asked)
+        elif "LEE" in text and not done:
+            self.call("read", {"path": re.findall(r"^- (.+)$", text, re.M)[-1]})
         elif "LENTO" in text and not done:
             self.call("shell", {"command": "sleep MARCA"})
         else:
+            if done:
+                with open("leidos", "a") as log:
+                    log.write(after + "\n")
             self.say("OK " + text.strip().splitlines()[-1])
         usage = {"input_tokens": 1000, "output_tokens": 100}
         self.send("response.completed", response={"id": "r", "usage": usage})
+
+    def shown(self, part):
+        kind = re.match(r"data:([^;]+)", part.get("image_url") or part.get("file_data") or "")
+        return f"[{part['type']} {kind[1]}]" if kind else part["text"]
 
     def fail(self, status, message, code):
         self.send_response(status)

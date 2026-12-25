@@ -1,11 +1,11 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 use stardust_core::{Attachment, Engine, Failure, protocol::AgentCommand};
 use stardust_texts::t;
 
-use super::{MAX_ERROR, Place, Provider, SessionEvent};
+use super::{MAX_ERROR, Place, Provider, SessionEvent, with_paths};
 use crate::{
     acp::{Client, Update},
     engines::{self, Launch},
@@ -22,6 +22,9 @@ pub const READY: bool = true;
 const OTHER: &str = "OpenCode ha empezado otra conversación";
 const NOT_STARTED: &str = "Standalone server exited before reporting readiness";
 const GONE: &str = "session not found";
+const BAD_IMAGE: &str = "Image could not be decoded";
+const IMAGES: &[&str] = &["png", "jpg", "jpeg", "jfif", "gif", "webp"];
+const MAX_IMAGE: u64 = 10 << 20;
 const ORDER: &str = ".config/opencode/stardust-orden";
 const WITH_ORDER: &str = r#"/bin/sh "$HOME/.config/opencode/stardust-orden" | "$0" "$@""#;
 
@@ -57,6 +60,10 @@ impl Provider for Opencode {
         false
     }
 
+    fn takes(&self, file: &Attachment) -> bool {
+        file.path.to_str().is_some() && is_image(&file.path)
+    }
+
     fn launch(
         &self,
         tools: &Tools,
@@ -74,6 +81,7 @@ impl Provider for Opencode {
         if resume.is_some() {
             launch.args.push("--continue".into());
         }
+        launch.args.extend(place.files.iter().map(|f| format!("--file={}", f.path.display())));
         let (_, keys) = launch.files.pop().context("faltan las claves de OpenCode")?;
         launch.files.push((".config/opencode/opencode.json", config(&keys)?));
         launch.env.push(("OPENCODE_DB", "stardust/opencode.db".into()));
@@ -100,9 +108,10 @@ impl Provider for Opencode {
         Ok(launch)
     }
 
-    fn message(&mut self, text: &str, _files: &[Attachment]) -> String {
+    fn message(&mut self, text: &str, files: &[Attachment]) -> String {
         self.cost_usd = 0.;
         match self.turn.get_mut() {
+            Turn::Said if text.trim().is_empty() => with_paths("", files.iter()),
             Turn::Said => text.into(),
             Turn::Expanded { said, text: expanded } => {
                 text.strip_suffix(&said[..]).unwrap_or_default().to_owned() + expanded
@@ -146,7 +155,8 @@ impl Provider for Opencode {
             events.extend(client.receive(event).into_iter().flat_map(compacted));
             return events;
         }
-        if let Some(id) = event["sessionID"].as_str().filter(|id| !id.is_empty()) {
+        let unsaid = event["error"]["message"].as_str().is_some_and(|e| e.starts_with(BAD_IMAGE));
+        if let Some(id) = event["sessionID"].as_str().filter(|id| !id.is_empty() && !unsaid) {
             if self.resume.get_mut().as_ref().is_some_and(|resume| resume != id) {
                 let error = Some(Failure::other(OTHER));
                 return vec![SessionEvent::TurnEnded { cost_usd: 0., error }];
@@ -194,6 +204,24 @@ impl Provider for Opencode {
             .iter()
             .any(|known| error.contains(known))
     }
+}
+
+fn is_image(path: &Path) -> bool {
+    let known = |end: &str| IMAGES.iter().any(|known| end.eq_ignore_ascii_case(known));
+    if path.extension().is_some_and(|end| !end.to_str().is_some_and(known)) {
+        return false;
+    }
+    let mut start = vec![];
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);
+    let file = file
+        .ok()
+        .filter(|file| file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_IMAGE));
+    if !file.is_some_and(|file| file.take(12).read_to_end(&mut start).is_ok()) {
+        return false;
+    }
+    let marks: [&[u8]; 4] = [b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a"];
+    marks.iter().any(|mark| start.starts_with(mark))
+        || start.starts_with(b"RIFF") && start.ends_with(b"WEBP")
 }
 
 fn compacted(update: Update) -> Vec<SessionEvent> {
@@ -315,6 +343,64 @@ mod tests {
                 assert!(!args.iter().any(|arg| arg.starts_with("--variant")));
             }
         }
+    }
+
+    #[test]
+    fn only_real_images_go_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let takes = |name: &str, content: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            Opencode::default().takes(&Attachment { name: name.into(), path, bytes: 0 })
+        };
+        let png = b"\x89PNG\r\n\x1a\nresto";
+        for name in ["a.png", "A.PNG", "con espacio, y coma.jpg", "sin"] {
+            assert!(takes(name, png), "{name}");
+        }
+        assert!(takes("a.jpeg", b"\xff\xd8\xff\xe0"));
+        assert!(takes("a.gif", b"GIF89a"));
+        assert!(takes("a.webp", b"RIFF\0\0\0\0WEBPVP8 "));
+        for (name, content) in [
+            ("a.txt", &png[..]),
+            ("falsa.png", b"texto"),
+            ("vacia.png", b""),
+            ("a.pdf", b"%PDF-1.4"),
+            ("a.webp", b"RIFF\0\0\0\0WAVE"),
+            ("grande.png", &[&png[..], &vec![0; MAX_IMAGE as usize]].concat()),
+        ] {
+            assert!(!takes(name, content), "{name}");
+        }
+        let fifo = dir.path().join("cola.png");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR,
+            0,
+        )
+        .unwrap();
+        let others = [fifo.as_path(), dir.path(), &dir.path().join("no.png")];
+        assert!(!others.into_iter().any(is_image));
+    }
+
+    #[test]
+    fn a_bad_image_leaves_no_conversation() {
+        let error = json!({ "type": "error", "sessionID": "ses_1",
+            "error": { "type": "unknown", "message": "Image could not be decoded: a.png" } });
+        let error = Opencode::default().parse(&error);
+        let [SessionEvent::TurnEnded { error: Some(error), .. }] = &error[..] else {
+            panic!("{error:?}")
+        };
+        assert_eq!(error.raw(), "Image could not be decoded: a.png");
+    }
+
+    #[test]
+    fn images_without_text_still_say_something() {
+        let path = "/adjuntos/a.png".into();
+        let files = [Attachment { name: "a.png".into(), path, bytes: 1 }];
+        let mut opencode = Opencode::default();
+        assert!(opencode.message("", &files).contains("- /adjuntos/a.png\n"));
+        assert_eq!(opencode.message("mira", &files), "mira");
     }
 
     #[test]
