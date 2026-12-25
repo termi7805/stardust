@@ -300,7 +300,28 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         unreadable(reason) = "No se ha podido leer: {reason}";
     }
 
+    explorer {
+        checkout = "Checkout del proyecto";
+        worktree = "Worktree";
+        worktree_of(title) = "Worktree de «{title}»";
+        refresh = "Volver a leer los ficheros (F5)";
+        search = "Buscar un fichero…";
+        searching = "Buscando…";
+        search_cut(n) = "Hay demasiados ficheros: solo se busca en los primeros {n}.";
+        none = "Ningún fichero coincide.";
+        reading = "Leyendo…";
+        empty = "Vacía";
+        cut = "Hay más, pero no caben aquí";
+        new = "Nuevo";
+        edited = "Modificado";
+        deleted = "Borrado";
+        no_git(reason) = "No se sabe qué ha cambiado: {reason}";
+        missed(path, why) = "No se puede abrir {path}. {why}";
+        no_projects = "Crea un proyecto para ver sus ficheros";
+    }
+
     viewer {
+        choose = "Elige un fichero para verlo aquí.";
         back = "Volver";
         reading = "Abriendo…";
         anyway = "Abrir de todas formas";
@@ -392,9 +413,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         events = "Mostrar u ocultar los eventos";
         changes = "Mostrar u ocultar los cambios";
         graph = "Ver el grafo del job";
-        files = "Volver a los ficheros abiertos";
+        files = "Ver los ficheros de un proyecto";
+        find_file = "Buscar un fichero por su nombre";
         open_file(path) = "Abrir el fichero {path}";
-        file_help = "Escribe una ruta para abrir un fichero de aquí, como src/main.rs o src/main.rs:12";
+        open_folder(path) = "Abrir la carpeta {path}";
+        file_help = "Escribe una ruta para abrir un fichero de aquí, como src/main.rs o src/main.rs:12, o una carpeta, como src/";
         project = "Proyecto";
         session = "Sesión";
         job = "Job";

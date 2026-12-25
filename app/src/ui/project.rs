@@ -6,7 +6,7 @@ use stardust_core::{
 use stardust_texts::t;
 
 use super::{
-    Confirm, NewSession, act,
+    Confirm, NewSession, ShowFiles, act,
     clone_form::{CloneForm, column, field},
     folder_picker::FolderPicker,
     input::{Hint, TextInput},
@@ -425,6 +425,10 @@ impl ProjectView {
                     div().flex_1().min_w_0().child(name).child(
                         muted().truncate().text_size(SMALL).child(short_path(&project.repo)),
                     ),
+                )
+                .child(
+                    button("files", t!(nav.files), Look::Ghost, true)
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowFiles), cx)),
                 )
                 .child(button("edit", t!(project.preferences), Look::Ghost, online).on_click(
                     cx.listener(move |this, _, window, cx| {

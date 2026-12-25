@@ -300,7 +300,28 @@ The agents work with it: if you do not want them to have access to your account,
         unreadable(reason) = "It could not be read: {reason}";
     }
 
+    explorer {
+        checkout = "Project checkout";
+        worktree = "Worktree";
+        worktree_of(title) = "Worktree of “{title}”";
+        refresh = "Read the files again (F5)";
+        search = "Find a file…";
+        searching = "Searching…";
+        search_cut(n) = "There are too many files: only the first {n} are searched.";
+        none = "No file matches.";
+        reading = "Reading…";
+        empty = "Empty";
+        cut = "There are more, but they do not fit here";
+        new = "New";
+        edited = "Modified";
+        deleted = "Deleted";
+        no_git(reason) = "What has changed is unknown: {reason}";
+        missed(path, why) = "{path} cannot be opened. {why}";
+        no_projects = "Create a project to see its files";
+    }
+
     viewer {
+        choose = "Choose a file to see it here.";
         back = "Back";
         reading = "Opening…";
         anyway = "Open anyway";
@@ -392,9 +413,11 @@ The agents work with it: if you do not want them to have access to your account,
         events = "Show or hide events";
         changes = "Show or hide changes";
         graph = "View the job graph";
-        files = "Back to the open files";
+        files = "See the files of a project";
+        find_file = "Find a file by name";
         open_file(path) = "Open the file {path}";
-        file_help = "Type a path to open a file from here, like src/main.rs or src/main.rs:12";
+        open_folder(path) = "Open the folder {path}";
+        file_help = "Type a path to open a file from here, like src/main.rs or src/main.rs:12, or a folder, like src/";
         project = "Project";
         session = "Session";
         job = "Job";

@@ -7,10 +7,11 @@ use gpui::{
 use stardust_texts::t;
 
 use super::{
-    Dismiss, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, OpenSignIn, ShowFiles,
-    ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, act,
+    Dismiss, FindFile, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette, OpenSignIn,
+    ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, act,
     answer::Answers,
     dock::Dock,
+    explorer::{self, Explorer, OpenFolder},
     file_view::{FileView, OpenFile, folder},
     home::Home,
     job::JobView,
@@ -51,6 +52,7 @@ pub struct Root {
     project: Entity<ProjectView>,
     settings: Entity<SettingsView>,
     files: Entity<FileView>,
+    explorer: Entity<Explorer>,
     start: Entity<SessionStart>,
     palette: Option<(Entity<Palette>, Subscription)>,
     sign_in: Option<(Entity<SignIn>, Subscription)>,
@@ -77,6 +79,8 @@ impl Root {
         });
         let answers = Answers::default();
         let start = cx.new(|cx| SessionStart::new(model.clone(), window, cx));
+        let files = cx.new(|cx| FileView::new(model.clone(), window, cx));
+        let explorer = cx.new(|cx| Explorer::new(model.clone(), files.clone(), window, cx));
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
@@ -90,7 +94,8 @@ impl Root {
             session: cx.new(|cx| SessionView::new(model.clone(), window, cx)),
             project: cx.new(|cx| ProjectView::new(model.clone(), cx)),
             settings: cx.new(|cx| SettingsView::new(model.clone(), cx)),
-            files: cx.new(|cx| FileView::new(model.clone(), window, cx)),
+            files,
+            explorer,
             start,
             model,
             palette: None,
@@ -118,7 +123,7 @@ impl Root {
     }
 
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
-        let files = self.files.read(cx).root();
+        let files = self.explorer.read(cx).root();
         let model = self.model.read(cx);
         let here = folder(model);
         let root = if model.viewing { files.or(here) } else { here.or(files) };
@@ -299,10 +304,16 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fill = || StyleRefinement::default().size_full();
-        let view = self.model.read(cx).view;
+        let Model { view, viewing, .. } = *self.model.read(cx);
         let center = match view {
-            _ if self.model.read(cx).viewing => {
-                self.files.clone().cached(fill()).into_any_element()
+            _ if viewing => {
+                let side = div().flex_none().w(px(explorer::WIDTH)).h_full();
+                div()
+                    .size_full()
+                    .flex()
+                    .child(side.child(self.explorer.clone().cached(fill())))
+                    .child(div().flex_1().min_w_0().child(self.files.clone().cached(fill())))
+                    .into_any_element()
             }
             View::Welcome => self.welcome.clone().cached(fill()).into_any_element(),
             View::Home => self.home.clone().cached(fill()).into_any_element(),
@@ -336,7 +347,15 @@ impl Render for Root {
                 this.settings.update(cx, |settings, cx| settings.enter(cx));
             }))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
-                this.files.update(cx, |files, cx| files.enter(window, cx))
+                this.close_palette(window, cx);
+                this.explorer.update(cx, |explorer, cx| explorer.enter(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FindFile, window, cx| {
+                this.close_palette(window, cx);
+                this.explorer.update(cx, |explorer, cx| explorer.find_file(window, cx))
+            }))
+            .on_action(cx.listener(|this, ask: &OpenFolder, window, cx| {
+                this.explorer.update(cx, |explorer, cx| explorer.open_folder(ask, window, cx))
             }))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
             .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| {
@@ -357,7 +376,7 @@ impl Render for Root {
             .line_height(LINE)
             .font_family(sans())
             .map(|d| {
-                if view == View::Welcome {
+                if view == View::Welcome && !viewing {
                     return d.child(center);
                 }
                 d.child(row(LAYOUT_TITLEBAR_HEIGHT_PX).child(self.top.clone().cached(fill())))

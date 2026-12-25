@@ -4,6 +4,7 @@ mod diff;
 pub mod files;
 mod frame;
 mod fuzzy;
+mod git;
 mod launch;
 mod layout;
 mod log;
@@ -13,6 +14,7 @@ mod settings;
 mod sign_in;
 mod text;
 mod theme;
+mod tree;
 mod ui;
 mod usage;
 

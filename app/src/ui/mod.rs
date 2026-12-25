@@ -9,6 +9,7 @@ mod discard;
 mod dock;
 mod effort;
 mod engine;
+mod explorer;
 mod file_view;
 mod folder_picker;
 mod galaxy;
@@ -80,6 +81,7 @@ actions!(
         ShowGraph,
         ShowSettings,
         ShowFiles,
+        FindFile,
         ToggleEvents,
         ToggleChanges,
         FocusNext,
@@ -100,6 +102,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-,", ShowSettings, None),
         KeyBinding::new("ctrl-g", ShowGraph, None),
         KeyBinding::new("ctrl-e", ShowFiles, None),
+        KeyBinding::new("ctrl-p", FindFile, None),
         KeyBinding::new("ctrl-j", ToggleEvents, None),
         KeyBinding::new("ctrl-d", ToggleChanges, None),
         KeyBinding::new("tab", FocusNext, None),
@@ -113,6 +116,7 @@ pub fn init(cx: &mut App) {
     ]);
     input::init(cx);
     file_view::init(cx);
+    explorer::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-c", input::Copy, Some("Talk")),
         KeyBinding::new("enter", session::Send, Some("Composer > TextArea")),
