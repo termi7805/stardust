@@ -60,7 +60,7 @@ impl AssetSource for Assets {
             "link" => include_bytes!("../icons/link.svg"),
             "copy" => include_bytes!("../icons/copy.svg"),
             "panel" => include_bytes!("../icons/panel.svg"),
-            "tree" => include_bytes!("../icons/tree.svg"),
+            "files" => include_bytes!("../icons/files.svg"),
             "gate" => include_bytes!("../icons/gate.svg"),
             "logo-claude" => include_bytes!("../icons/logo-claude.svg"),
             "logo-codex" => include_bytes!("../icons/logo-codex.svg"),
