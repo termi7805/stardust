@@ -1,8 +1,8 @@
-use std::{cell::RefCell, io::Read, path::Path};
+use std::{cell::RefCell, collections::HashMap, io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
-use stardust_core::{Attachment, Engine, Failure, protocol::AgentCommand};
+use stardust_core::{Attachment, Engine, Failure, ToolKind, protocol::AgentCommand};
 use stardust_system::files::peek;
 use stardust_texts::t;
 
@@ -12,6 +12,7 @@ use crate::{
     engines::{self, Launch},
     sandbox::Tools,
     text,
+    tool::tool_kind,
 };
 
 mod commands;
@@ -27,6 +28,7 @@ const BAD_IMAGE: &str = "Image could not be decoded";
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "jfif", "gif", "webp"];
 const MAX_IMAGE: u64 = 10 << 20;
 const ORDER: &str = ".config/opencode/stardust-orden";
+const PLUGIN: &str = ".config/opencode/plugins/stardust.js";
 const WITH_ORDER: &str = r#"/bin/sh "$HOME/.config/opencode/stardust-orden" | "$0" "$@""#;
 
 #[derive(Default)]
@@ -35,6 +37,50 @@ pub struct Opencode {
     turn: RefCell<Turn>,
     offered: RefCell<Option<Vec<AgentCommand>>>,
     cost_usd: f64,
+    subagents: Subagents,
+}
+
+#[derive(Default)]
+struct Subagents {
+    watched: bool,
+    working: Vec<Subagent>,
+    done: HashMap<String, Done>,
+}
+
+struct Subagent {
+    step: String,
+    child: String,
+    since: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Done {
+    at: u64,
+    failed: bool,
+}
+
+impl Subagents {
+    fn began(&mut self, subagent: Subagent) -> Vec<SessionEvent> {
+        let child = subagent.child.clone();
+        self.working.push(subagent);
+        self.done.get(&child).copied().map_or(vec![], |done| self.end(&child, done))
+    }
+
+    fn told(&mut self, told: &Value) -> Vec<SessionEvent> {
+        if told == "watching" {
+            self.watched = true;
+        }
+        let Some(child) = told["child"].as_str() else { return vec![] };
+        let at = told["at"].as_u64().unwrap_or(u64::MAX);
+        let done = Done { at, failed: told["status"] != "completed" };
+        self.done.insert(child.into(), done);
+        self.end(child, done)
+    }
+
+    fn end(&mut self, child: &str, Done { at, failed }: Done) -> Vec<SessionEvent> {
+        let ended = self.working.extract_if(.., |one| one.child == child && one.since <= at);
+        ended.map(|one| SessionEvent::StepEnded { id: one.step, failed }).collect()
+    }
 }
 
 #[derive(Default)]
@@ -85,6 +131,7 @@ impl Provider for Opencode {
         launch.args.extend(place.files.iter().map(|f| format!("--file={}", f.path.display())));
         let (_, keys) = launch.files.pop().context("faltan las claves de OpenCode")?;
         launch.files.push((".config/opencode/opencode.json", config(&keys)?));
+        launch.files.push((PLUGIN, include_bytes!("opencode/plugin.js").into()));
         launch.env.push(("OPENCODE_DB", "stardust/opencode.db".into()));
         *self.resume.borrow_mut() = resume.map(Into::into);
         *self.offered.borrow_mut() = Some(commands::offer(&place.path, engine));
@@ -111,6 +158,7 @@ impl Provider for Opencode {
 
     fn message(&mut self, text: &str, files: &[Attachment]) -> String {
         self.cost_usd = 0.;
+        self.subagents = Subagents::default();
         match self.turn.get_mut() {
             Turn::Said if text.trim().is_empty() => with_paths("", files.iter()),
             Turn::Said => text.into(),
@@ -170,15 +218,22 @@ impl Provider for Opencode {
                 events.push(SessionEvent::Text(format!("\n\n{text}")));
             }
             Some("tool_use") => {
-                let (id, state) = (string(&part["partID"], 100), &part["state"]);
-                events.extend([
-                    SessionEvent::Step {
-                        id: id.clone(),
-                        tool: string(&part["tool"], 100),
-                        detail: engines::detail(&state["input"]),
-                    },
-                    SessionEvent::StepEnded { id, failed: state["status"] == "error" },
-                ]);
+                let (step, state) = (string(&part["partID"], 100), &part["state"]);
+                let tool = string(&part["tool"], 100);
+                let failed = state["status"] == "error";
+                let child = state["metadata"]["metadata"]["sessionID"].as_str();
+                let child = child.filter(|_| {
+                    self.subagents.watched && !failed && tool_kind(&tool) == ToolKind::Subagent
+                });
+                let detail = engines::detail(&state["input"]);
+                events.push(SessionEvent::Step { id: step.clone(), tool, detail });
+                match child.map(str::to_owned) {
+                    Some(child) => {
+                        let since = state["time"]["start"].as_u64().unwrap_or_default();
+                        events.extend(self.subagents.began(Subagent { step, child, since }));
+                    }
+                    None => events.push(SessionEvent::StepEnded { id: step, failed }),
+                }
             }
             Some("step_finish") => {
                 let cost = part["cost"].as_f64().filter(|c| c.is_finite());
@@ -198,6 +253,10 @@ impl Provider for Opencode {
             _ => {}
         }
         events
+    }
+
+    fn told(&mut self, told: &Value) -> Vec<SessionEvent> {
+        self.subagents.told(told)
     }
 
     fn lost(&self, error: &str) -> bool {
@@ -264,8 +323,28 @@ mod tests {
 
     fn replay(provider: &mut Opencode, lines: &str) -> Vec<SessionEvent> {
         provider.message("hola", &[]);
-        let events = lines.lines().map(|line| serde_json::from_str(line).unwrap());
-        events.flat_map(|event| provider.parse(&event)).collect()
+        let events = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let events = events.flat_map(|event| match event.get("stardust") {
+            Some(told) => provider.told(told),
+            None => provider.parse(&event),
+        });
+        events.collect()
+    }
+
+    fn delegated(step: &str, child: &str, start: u64) -> Value {
+        let metadata = json!({ "metadata": { "sessionID": child, "status": "running" } });
+        json!({ "type": "tool_use", "part": { "partID": step, "tool": "subagent", "state": {
+            "status": "completed", "input": { "description": "mira" }, "metadata": metadata,
+            "time": { "start": start, "end": start + 1 },
+        } } })
+    }
+
+    fn finished(child: &str, status: &str, at: u64) -> Value {
+        json!({ "child": child, "status": status, "at": at })
+    }
+
+    fn step_ended(id: &str, failed: bool) -> SessionEvent {
+        SessionEvent::StepEnded { id: id.into(), failed }
     }
 
     #[test]
@@ -306,6 +385,60 @@ mod tests {
         };
         assert_eq!(*error, Failure::other("Invalid API key. (401)"));
         assert!(!opencode.lost(&error.raw()));
+    }
+
+    #[test]
+    fn a_subagent_works_until_opencode_says_it_is_done() {
+        let step = "prt_2adf5ca1a001ITdr3XqgAURclf";
+        let recording = recording!("subagent.jsonl");
+        let mut events = replay(&mut Opencode::default(), recording);
+        events.retain(|event| !matches!(event, SessionEvent::Started { .. }));
+        let text = |text: &str| SessionEvent::Text(format!("\n\n{text}"));
+        let paid = |cost_usd| SessionEvent::TurnEnded { cost_usd, error: None };
+        let began =
+            SessionEvent::Step { id: step.into(), tool: "subagent".into(), detail: "hija".into() };
+        let expected = [
+            began.clone(),
+            paid(0.008),
+            text("OK SUBAGENTE uno"),
+            paid(0.016),
+            step_ended(step, false),
+            text("OK </background-result>"),
+            paid(0.024),
+        ];
+        assert_eq!(events, expected);
+
+        let unwatched: String = recording
+            .lines()
+            .filter(|l| !l.contains("stardust"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let mut events = replay(&mut Opencode::default(), &unwatched);
+        events.retain(|e| matches!(e, SessionEvent::Step { .. } | SessionEvent::StepEnded { .. }));
+        assert_eq!(events, [began, step_ended(step, false)]);
+    }
+
+    #[test]
+    fn each_subagent_ends_with_its_own_work() {
+        let mut opencode = Opencode::default();
+        opencode.told(&json!("watching"));
+        assert_eq!(opencode.parse(&delegated("a", "uno", 10)).len(), 1);
+        assert_eq!(opencode.parse(&delegated("b", "dos", 11)).len(), 1);
+        assert_eq!(opencode.told(&finished("otro", "completed", 12)), []);
+        assert_eq!(opencode.told(&finished("dos", "error", 20)), [step_ended("b", true)]);
+        assert_eq!(opencode.told(&finished("dos", "error", 20)), []);
+
+        assert_eq!(opencode.parse(&delegated("c", "dos", 30)).len(), 1);
+        assert_eq!(opencode.told(&finished("dos", "error", 20)), []);
+        assert_eq!(opencode.told(&finished("dos", "completed", 40)), [step_ended("c", false)]);
+        assert_eq!(opencode.told(&finished("uno", "cancelled", 41)), [step_ended("a", true)]);
+
+        opencode.told(&finished("tres", "error", 51));
+        assert_eq!(opencode.parse(&delegated("d", "tres", 50))[1..], [step_ended("d", true)]);
+
+        let mut refused = delegated("e", "cuatro", 60);
+        refused["part"]["state"]["status"] = "error".into();
+        assert_eq!(opencode.parse(&refused)[1..], [step_ended("e", true)]);
     }
 
     #[test]
