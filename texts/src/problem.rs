@@ -1,5 +1,6 @@
 use stardust_core::{
-    Action, Failure, NodeStatus, Notice, Problem, SpecError, TransitionError, Verb, WorktreeError,
+    Action, Engine, Failure, NodeStatus, Notice, Problem, SpecError, TransitionError, Verb,
+    WorktreeError,
 };
 
 use crate::t;
@@ -124,6 +125,8 @@ fn problem(problem: &Problem) -> String {
         Problem::AgentClosing => t!(problem.agent_closing).into(),
         Problem::AgentStarting => t!(problem.agent_starting).into(),
         Problem::NotWorking => t!(problem.not_working).into(),
+        Problem::OtherAgent { tool } => t!(problem.other_agent, tool = tool.label()),
+        Problem::EmptyTitle => t!(problem.empty_title).into(),
         Problem::AgentClosed => t!(problem.agent_closed).into(),
         Problem::StardustClosed => t!(problem.stardust_closed).into(),
         Problem::CannotPrepareSession => t!(problem.cannot_prepare_session).into(),
@@ -369,6 +372,11 @@ fn doing(action: &Action) -> String {
     .into()
 }
 
+fn chosen(engine: &Engine) -> String {
+    let model = engine.model.as_deref().unwrap_or(t!(notice.default_model));
+    engine.effort.as_ref().map_or(model.into(), |effort| format!("{model} · {effort}"))
+}
+
 pub fn notice(notice: &Notice) -> String {
     match notice {
         Notice::Started { engine: Some(engine), attempt } => {
@@ -410,6 +418,10 @@ pub fn notice(notice: &Notice) -> String {
         Notice::LimitReached => t!(notice.limit_reached).into(),
         Notice::TurnStopped => t!(notice.turn_stopped).into(),
         Notice::AgentReplaced => t!(notice.agent_replaced).into(),
+        Notice::ModelRefused { refused, kept } => {
+            let tool = refused.backend.label();
+            t!(notice.model_refused, tool = tool, refused = chosen(refused), kept = chosen(kept))
+        }
         Notice::Merged { base, commit } => t!(notice.merged, base = base, commit = commit),
         Notice::PullRequest { url } => t!(notice.pull_request, url = url),
         Notice::PullRequestMerged { url } => t!(notice.pull_request_merged, url = url),

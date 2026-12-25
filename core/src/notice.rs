@@ -34,6 +34,7 @@ pub enum Notice {
     LimitReached,
     TurnStopped,
     AgentReplaced,
+    ModelRefused { refused: Engine, kept: Engine },
     Merged { base: String, commit: String },
     PullRequest { url: String },
     PullRequestMerged { url: String },

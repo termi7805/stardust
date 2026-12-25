@@ -8,7 +8,7 @@ use crate::{
     Worktree, WorktreeId,
 };
 
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -119,6 +119,14 @@ pub enum Command {
     },
     Interrupt {
         session: SessionId,
+    },
+    SetEngine {
+        session: SessionId,
+        engine: Engine,
+    },
+    RenameSession {
+        session: SessionId,
+        title: String,
     },
     ArchiveSession {
         session: SessionId,

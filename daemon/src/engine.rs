@@ -434,6 +434,8 @@ impl<B: Backend> Engine<B> {
                 self.update_project(project, &name, defaults)
             }
             Command::RemoveProject { project } => self.remove_project(project),
+            Command::SetEngine { session, engine } => self.set_engine(session, engine),
+            Command::RenameSession { session, title } => self.rename_session(session, &title),
             Command::Say { session, text } => self.say(session, text),
             Command::Interrupt { session } => self.interrupt(session),
             Command::Answer { job, node, text } => self.answer(job, node, text),

@@ -594,6 +594,7 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     session {
+        next_message = "The current message goes on as it was. The change applies from the next one.";
         placeholder = "Write a message…";
         more = "More options";
         same_worktree = "New session in this worktree";
@@ -660,7 +661,15 @@ The agents work with it: if you do not want them to have access to your account,
         persistent = "Persistent";
     }
 
+    commands {
+        model = "Change the model";
+        effort = "Change the effort";
+        rename = "Change the session title";
+        clear = "Start another session here and keep this one";
+    }
+
     start {
+        needs_session = "That command is for a session already open";
         other_folder = "Another folder: ~/projects/my-repo";
         placeholder = "What do you want to do?";
         model_name = "Model name";
@@ -904,6 +913,8 @@ The agents work with it: if you do not want them to have access to your account,
         no_memory(free, needed) = "there is no memory for another agent: {free} MB are free and {needed} are needed. Close a session or another program";
         agent_closing = "the agent is closing: try again in a moment";
         agent_starting = "the agent is still starting";
+        other_agent(tool) = "{tool} is this session's agent and cannot be changed";
+        empty_title = "the title cannot be empty";
         not_working = "the agent is not working";
         agent_closed = "The agent closed halfway through.";
         stardust_closed = "Stardust closed halfway through. Send a message to carry on.";
@@ -1130,6 +1141,7 @@ The agents work with it: if you do not want them to have access to your account,
         conversation_deleted(title) = "conversation deleted: {title}";
         turn_failed = "the turn has failed";
         limit_reached = "the account has reached its usage limit";
+        model_refused(tool, refused, kept) = "{tool} did not accept {refused}. Your message went on with {kept}.";
         turn_stopped = "You stopped here.";
         agent_replaced = "The agent’s conversation could not be recovered: another one carries on, with what was said so far.";
         merged(base, commit) = "merged into {base}: {commit}";

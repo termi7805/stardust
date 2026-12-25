@@ -14,8 +14,8 @@ use std::{
 };
 
 use stardust_core::{
-    Backend, Billing, Conversation, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines, Event,
-    EventKind, Failure, Job, JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus, Notice,
+    Backend, Billing, Conversation, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines, Entry,
+    Event, EventKind, Failure, Job, JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus, Notice,
     Problem, Project, ProjectId, Role, Session, SessionId, SessionStatus, StepStatus, ToolStep,
     Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin, Worktree, WorktreeId,
     WorktreeStatus,
@@ -36,6 +36,7 @@ struct State {
     events: Vec<Event>,
     system: System,
     clients: Vec<UnixStream>,
+    sessions: Vec<Session>,
     truncated: bool,
 }
 
@@ -65,8 +66,8 @@ fn talks() -> Vec<Session> {
     if sessions_wanted() { all.map(session).into() } else { vec![] }
 }
 
-fn offered(backend: Backend, commands: Vec<AgentCommand>) -> AgentCommands {
-    AgentCommands { backend, repo: "/repos/payments-api".into(), commands }
+fn offered(backend: Backend, repo: &str, commands: Vec<AgentCommand>) -> AgentCommands {
+    AgentCommands { backend, repo: format!("/repos/{repo}").into(), commands }
 }
 
 fn commands() -> Vec<AgentCommand> {
@@ -232,10 +233,13 @@ impl State {
                     jobs: self.jobs.clone(),
                     events: self.events.clone(),
                     system: self.system,
-                    sessions: talks(),
+                    sessions: self.sessions.clone(),
                     projects: projects(),
                     worktrees: worktrees(),
-                    commands: vec![offered(Backend::Claude, commands())],
+                    commands: vec![
+                        offered(Backend::Claude, "payments-api", commands()),
+                        offered(Backend::Claude, "web", commands().split_off(4)),
+                    ],
                 });
             }
             Command::Create { spec } => {
@@ -331,7 +335,7 @@ impl State {
                 return Ok(Reply::Models { models: models.map(model).into() });
             }
             Command::ReadConversation { session } => {
-                let Some(talk) = talks().into_iter().find(|s| s.id == session) else {
+                let Some(talk) = self.session(session).cloned() else {
                     return Err("no existe la sesión".into());
                 };
                 let mut conversation = Conversation::default();
@@ -428,6 +432,12 @@ impl State {
                 let branches = ["main", "pagos-v2", "arreglar-token"].map(branch).into();
                 return Ok(Reply::Branches { current: Some("main".into()), branches });
             }
+            Command::SetEngine { session, engine } => {
+                self.change(session, |s| drop(s.choose(engine)))?;
+            }
+            Command::RenameSession { session, title } => {
+                self.change(session, |s| s.title = title)?;
+            }
             Command::CreateProject { .. }
             | Command::CloneProject { .. }
             | Command::CancelClone { .. }
@@ -452,8 +462,31 @@ impl State {
         Ok(Reply::Done)
     }
 
+    fn session(&self, id: SessionId) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    fn change(&mut self, id: SessionId, f: impl FnOnce(&mut Session)) -> Result<(), String> {
+        let found = self.sessions.iter_mut().find(|s| s.id == id);
+        let session = found.ok_or("no existe la sesión")?;
+        f(session);
+        let session = session.clone();
+        self.broadcast(&ServerMessage::Session { session });
+        Ok(())
+    }
+
     fn console(&mut self, line: &str) {
         match line {
+            "trabaja" => {
+                let _ = self.change(SessionId(1), |s| s.status = SessionStatus::Working);
+            }
+            "rechaza" => {
+                let claude = |model| Engine::new(Backend::Claude, Some(model));
+                let (refused, kept) = (claude("claude-raro"), claude("claude-opus-5-6"));
+                let notice = Notice::ModelRefused { refused, kept };
+                let updates = vec![Update::Add { entry: Entry::Note { notice } }];
+                self.broadcast(&ServerMessage::Conversation { session: SessionId(1), updates });
+            }
             "commit" => {
                 let Some(ix) = self.jobs.iter().position(|w| w.id == REVIEW) else { return };
                 let gate = self.jobs[ix].node_mut(&id("firma")).unwrap();
@@ -464,7 +497,7 @@ impl State {
             }
             "comandos" => {
                 let commands = commands().into_iter().take(2).collect();
-                let offered = offered(Backend::Codex, commands);
+                let offered = offered(Backend::Codex, "payments-api", commands);
                 self.broadcast(&ServerMessage::Commands { offered });
             }
             "recorta" => self.truncated = !self.truncated,
@@ -504,6 +537,7 @@ impl State {
             events: vec![],
             system: System { running_nodes: 1, max_running: 3, available_mb: 3174, total_mb: 7782 },
             clients: vec![],
+            sessions: talks(),
             truncated: false,
         };
 

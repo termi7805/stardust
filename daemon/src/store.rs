@@ -8,8 +8,8 @@ use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stardust_core::{
-    Conversation, Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults, ProjectId,
-    Session, SessionId, Worktree, WorktreeId, protocol::AgentCommands,
+    Conversation, Engine, Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults,
+    ProjectId, Session, SessionId, Worktree, WorktreeId, protocol::AgentCommands,
 };
 
 use stardust_runtime::problem::{Because, failure};
@@ -40,6 +40,8 @@ pub struct SessionRecord {
     pub conversation: Conversation,
     #[serde(default)]
     pub resume: Option<String>,
+    #[serde(default)]
+    pub accepted: Option<Engine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

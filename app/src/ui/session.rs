@@ -6,14 +6,15 @@ use gpui::{
     uniform_list,
 };
 use stardust_core::{
-    DeliveryKind, DeliveryState, Entry, Notice, Session, SessionId, SessionStatus, Turn, Worktree,
-    WorktreeError, WorktreeId,
+    DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
+    SessionStatus, Turn, Worktree, WorktreeError, WorktreeId,
 };
 use stardust_texts::t;
 
 use super::{
     NewSession, accounts, act,
-    commands::{self, CommandMenu},
+    commands::{self, Asked, CommandMenu, Own},
+    engine::{self, EngineEvent, EnginePicker},
     inline::{paint, parse},
     input::{Copy, Hint, TextInput},
     select::{Piece, Pieces, Selection, copied, surface},
@@ -23,8 +24,8 @@ use super::{
 };
 use crate::{
     diff::{DiffText, LineKind},
-    model::{Changes, Model, Offer, Shown, github_url},
-    text::{self, LINE_CHARS, Live, clean, effort_label, model_label, split_model, told},
+    model::{Changes, Model, Shown, github_url},
+    text::{self, LINE_CHARS, Live, clean, told},
     theme::*,
 };
 
@@ -40,6 +41,7 @@ pub struct SessionView {
     selection: Entity<Selection>,
     input: Entity<TextInput>,
     commands: Entity<CommandMenu>,
+    engine: Entity<EnginePicker>,
     shown: Option<(SessionId, u64, usize)>,
     drafts: Vec<(SessionId, String)>,
     menu: bool,
@@ -60,15 +62,88 @@ impl SessionView {
             if changes.intersects(Changes::TALK) {
                 this.sync(&model.clone(), window, cx);
             }
+            if changes.intersects(Changes::TALK | Changes::SESSIONS) {
+                this.follow(cx);
+            }
         })
         .detach();
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
         let selection = cx.new(|cx| Selection::new(list.clone(), cx));
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();
-        let commands = cx.new(|cx| CommandMenu::new(model.clone(), input.clone(), cx));
-        let (shown, drafts) = (None, vec![]);
-        Self { model, list, selection, input, commands, shown, drafts, menu: false, asking: None }
+        let commands = cx.new(|cx| CommandMenu::new(model.clone(), input.clone(), &Own::ALL, cx));
+        cx.subscribe_in(&commands, window, |this, _, asked: &Asked, window, cx| {
+            this.run(asked.0, &asked.1, window, cx);
+        })
+        .detach();
+        let engine = cx.new(|cx| EnginePicker::new(model.clone(), Engine::default(), cx));
+        cx.subscribe_in(&engine, window, |this, picker, event, window, cx| match event {
+            EngineEvent::Opened => {
+                this.menu = false;
+                cx.notify();
+            }
+            EngineEvent::Chosen => {
+                let engine = picker.read(cx).engine();
+                let Some((session, _)) = this.model.read(cx).open_one() else { return };
+                let id = session.id;
+                act(&this.model, cx, |m| m.set_engine(id, engine));
+            }
+            EngineEvent::Closed => this.focus_input(window, cx),
+        })
+        .detach();
+        Self {
+            model,
+            list,
+            selection,
+            input,
+            commands,
+            engine,
+            shown: None,
+            drafts: vec![],
+            menu: false,
+            asking: None,
+        }
+    }
+
+    fn follow(&self, cx: &mut Context<Self>) {
+        if let Some((session, _)) = self.model.read(cx).open_one() {
+            let session = session.clone();
+            self.engine.update(cx, |picker, cx| picker.follow(&session, cx));
+        }
+    }
+
+    fn run(&mut self, own: Own, rest: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((session, _)) = self.model.read(cx).open_one() else { return };
+        let session = session.clone();
+        let mut left = rest.to_owned();
+        match own {
+            Own::Model | Own::Effort => {
+                self.engine.update(cx, |picker, cx| picker.show(window, cx));
+            }
+            Own::Rename if rest.is_empty() => left = format!("{} {}", own.name(), session.title),
+            Own::Rename => {
+                if !act(&self.model, cx, |m| m.rename_session(session.id, rest.into())) {
+                    return;
+                }
+                left.clear();
+            }
+            Own::Clear => {
+                let worktree = self.model.read(cx).worktree(session.worktree);
+                if let Some(Err(e)) = worktree.map(Worktree::can_enter) {
+                    return act(&self.model, cx, |m| {
+                        m.fail(Failure::from(Problem::from(e)).into())
+                    });
+                }
+                self.start_again(&session, window, cx);
+            }
+        }
+        self.input.update(cx, |input, cx| input.set_text(left, cx));
+    }
+
+    fn start_again(&self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
+        let place = (session.worktree, Some(session.engine.clone()));
+        act(&self.model, cx, |m| m.place = Some(place));
+        window.dispatch_action(Box::new(NewSession), cx);
     }
 
     fn sync(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<Self>) {
@@ -147,8 +222,11 @@ impl SessionView {
         }
     }
 
-    fn send(&mut self, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().trim().to_owned();
+        if let Some((own, rest)) = Own::typed(&text) {
+            return self.run(own, rest, window, cx);
+        }
         let model = self.model.read(cx);
         let Some((session, _)) = model.open_one() else { return };
         if text.is_empty() || !can_write(model, session) {
@@ -164,23 +242,6 @@ impl SessionView {
     fn header(&self, session: &Session, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
         let worktree = model.worktree(session.worktree);
-        let mut agent = session.engine.backend.label().to_owned();
-        let used = session.model.as_ref().or(session.engine.model.as_ref());
-        let (name, effort) = used.map_or((None, None), |used| {
-            let (name, effort) = split_model(session.engine.backend, used);
-            let offer = model.models.get(&session.engine.backend);
-            let known = match offer {
-                Some(Offer::Ready(all)) => all.iter().find(|m| m.name == name),
-                _ => None,
-            };
-            (Some(known.map_or_else(|| model_label(name), |m| m.label.clone())), effort)
-        });
-        if let Some(name) = name {
-            agent = format!("{agent} · {name}");
-        }
-        if let Some(effort) = effort.or(session.engine.effort.as_deref()) {
-            agent = format!("{agent} · {}", effort_label(effort));
-        }
         let (label, color) = session_look(session);
         let others = model
             .sessions
@@ -253,8 +314,6 @@ impl SessionView {
                     )
                     .children(git),
             )
-            .child(logo(session.engine.backend, 16.))
-            .child(muted().ml(px(-6.)).min_w_0().truncate().child(agent))
             .child(badge(label, color).text_size(SMALL))
             .child(div().relative().flex_none().child(more).children(menu))
     }
@@ -331,9 +390,10 @@ impl SessionView {
                     false => t!(session.same_worktree),
                 },
                 online && enter,
-                |this, _, place, window, cx| {
-                    act(&this.model, cx, |m| m.place = Some(place));
-                    window.dispatch_action(Box::new(NewSession), cx);
+                |this, id, _, window, cx| {
+                    if let Some(session) = this.model.read(cx).session(id).cloned() {
+                        this.start_again(&session, window, cx);
+                    }
                 },
             ))
             .child(line())
@@ -542,12 +602,23 @@ impl SessionView {
         } else {
             icon_button("send", "send", t!(session.send), Look::Solid(COLOR_ACCENT_CERENKOV), ready)
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.send(cx);
                     this.focus_input(window, cx);
+                    this.send(window, cx);
                 }))
         };
-        let composer = composer(self.input.clone(), None, action)
-            .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)));
+        let several = self.input.read(cx).text().contains('\n');
+        let write =
+            div().flex_grow(1.).flex_shrink(1.).min_w_0().py_1().when(several, |d| d.w_full());
+        let side = div().max_w_full().ml_auto().flex().items_center().gap_2();
+        let composer = bar(composing()
+            .py_2()
+            .flex_wrap()
+            .items_center()
+            .gap_x_2()
+            .gap_y_1()
+            .child(write.child(self.input.clone()))
+            .child(side.child(div().min_w_0().child(self.engine.clone())).child(action)))
+        .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)));
         let worktree = self.model.read(cx).worktree(session.worktree);
         let repo = worktree.map(|w| w.repo.clone()).unwrap_or_default();
         commands::attach(&self.commands, (session.engine.backend, &repo), composer, window, cx)
@@ -608,34 +679,25 @@ fn copy_reply(model: &Entity<Model>, session: SessionId, first: u64) -> Stateful
         })
 }
 
-pub fn composer(
-    input: Entity<TextInput>,
-    under: Option<AnyElement>,
-    action: impl IntoElement,
-) -> Div {
-    let body = card()
+fn composing() -> Div {
+    card()
         .w_full()
         .max_w(px(TEXT_W))
         .pl_4()
         .pr_2()
-        .py_2()
         .flex()
         .rounded(px(RADIUS_MATRIX_CARD))
         .border_color(COLOR_BORDER_STRONG)
-        .shadow_md();
-    div().flex_none().w_full().flex().justify_center().px_6().pb_4().pt_2().child(match under {
-        Some(under) => body
-            .flex_col()
-            .gap_2()
-            .pt_3p5()
-            .child(input)
-            .child(div().flex().items_center().gap_2().child(under).child(action)),
-        None => body
-            .items_end()
-            .gap_2()
-            .child(div().flex_1().min_w_0().py_1().child(input))
-            .child(action),
-    })
+        .shadow_md()
+}
+
+pub fn composer(input: Entity<TextInput>, under: AnyElement, action: impl IntoElement) -> Div {
+    let foot = div().flex().items_center().gap_2().child(under).child(action);
+    bar(composing().pt_3p5().pb_2().flex_col().gap_2().child(input).child(foot))
+}
+
+fn bar(body: Div) -> Div {
+    div().flex_none().w_full().flex().justify_center().px_6().pb_4().pt_2().child(body)
 }
 
 fn pieces(entry: &Entry, root: Option<&Path>) -> Vec<Piece> {
@@ -942,7 +1004,7 @@ impl Render for SessionView {
             .flex_col()
             .child(rows.flex_1().min_h_0())
             .child(self.composer(&session, window, cx));
-        div()
+        engine::closing(&self.engine, div(), cx)
             .size_full()
             .when(self.menu, |d| {
                 d.on_mouse_down(

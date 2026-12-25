@@ -204,6 +204,8 @@ pub enum Problem {
     AgentClosing,
     AgentStarting,
     NotWorking,
+    OtherAgent { tool: Backend },
+    EmptyTitle,
     AgentClosed,
     StardustClosed,
     CannotPrepareSession,

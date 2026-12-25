@@ -100,6 +100,7 @@ struct Fake {
     cloned: RefCell<Vec<String>>,
     said: RefCell<Vec<(String, String)>>,
     resumed: RefCell<Vec<(Option<String>, String)>>,
+    chosen: RefCell<Vec<Option<String>>>,
     knew: RefCell<Vec<Option<Vec<AgentCommand>>>>,
     talking: Cell<u32>,
     retired: RefCell<Vec<String>>,
@@ -266,11 +267,21 @@ impl Backend for Fake {
         self.resumed.borrow_mut().push((request.resume.clone(), request.history.clone()));
         std::fs::create_dir_all(&request.state)?;
         let talk = async {
+            let mut using = request.engine.clone();
             if request.resume.is_none() {
                 events.send(SessionEvent::Started { id: request.name.clone() }).await?;
             }
             while let Some(input) = inputs.recv().await {
+                if let Input::Engine(engine) = &input {
+                    using = engine.clone();
+                }
                 let Input::Message(text) = input else { continue };
+                self.chosen.borrow_mut().push(using.model.clone());
+                if using.model.as_deref() == Some("malo") {
+                    let kept = request.engine.clone();
+                    let refused = std::mem::replace(&mut using, kept.clone());
+                    events.send(SessionEvent::Refused { refused, kept }).await?;
+                }
                 self.said.borrow_mut().push((request.name.clone(), text.clone()));
                 if let Some(names) = text.strip_prefix("ofrece ") {
                     events.send(SessionEvent::Commands(offered(names))).await?;
@@ -1937,6 +1948,52 @@ async fn sessions_need_a_repository_memory_and_a_valid_model() {
             let error = client.call(open(repo, None)).await.unwrap_err();
             assert!(error.contains("no hay memoria"), "{error}");
             assert!(client.sessions().await.is_empty());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_session_changes_its_model_and_title() {
+    LocalSet::new()
+        .run_until(async {
+            let mut daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            let id = client.open(&daemon, "cuelga").await;
+            let engine = |model| Engine::new(Tool::Claude, Some(model)).with_effort(Some("high"));
+            let set = |engine| Command::SetEngine { session: id, engine };
+            while daemon.fake.said.borrow().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            client.call(set(engine("nuevo"))).await.unwrap();
+            client.call(Command::Interrupt { session: id }).await.unwrap();
+            assert_eq!(client.turn(id).await.0.engine, engine("nuevo"));
+            for (wrong, why) in [
+                (Engine::new(Tool::Codex, None), "no se puede cambiar"),
+                (engine("--yolo"), "modelo no válido"),
+            ] {
+                let error = client.call(set(wrong)).await.unwrap_err();
+                assert!(error.contains(why), "{error}");
+            }
+            client.call(say(id, "sigue")).await.unwrap();
+            client.turn(id).await;
+            assert_eq!(*daemon.fake.chosen.borrow(), [None, Some("nuevo".into())]);
+            assert_eq!(daemon.fake.resumed.borrow().len(), 1, "el agente es el mismo");
+
+            let rename = |title: &str| Command::RenameSession { session: id, title: title.into() };
+            assert!(client.call(rename(" \n")).await.unwrap_err().contains("vacío"));
+            client.call(rename(" Otro título\nmás")).await.unwrap();
+            client.call(set(engine("malo"))).await.unwrap();
+            daemon.restart().await;
+            let mut client = daemon.client().await;
+            let session = client.turn(id).await.0;
+            assert_eq!((session.title.as_str(), session.engine), ("Otro título", engine("malo")));
+
+            client.call(say(id, "y ahora")).await.unwrap();
+            let (session, entries) = client.turn(id).await;
+            assert_eq!((session.status, session.engine), (SessionStatus::Done, engine("nuevo")));
+            let refused = Notice::ModelRefused { refused: engine("malo"), kept: engine("nuevo") };
+            assert!(entries.contains(&Entry::Note { notice: refused }), "{entries:?}");
+            assert_eq!(daemon.fake.said.borrow().last().unwrap().1, "y ahora");
         })
         .await;
 }

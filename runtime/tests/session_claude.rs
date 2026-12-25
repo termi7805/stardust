@@ -26,13 +26,14 @@ const ID: &str = "20ae039a-cb6a-409e-9d70-ef825d042228";
 const OTHER: &str = "11111111-2222-3333-4444-555555555555";
 
 const FAKE: &str = r#"#!/bin/sh
-id=NUEVO; resume=
+id=NUEVO; resume=; model=falso
 for arg; do case "$arg" in
+  --model=*) model=${arg#--model=};;
   --resume=*) id=${arg#--resume=}; resume=1;;
   --no-session-persistence) echo 'no guarda nada' >&2; exit 1;;
 esac; done
 grep -q SESION "$CLAUDE_CONFIG_DIR/.credentials.json" || exit 1
-dir=$CLAUDE_CONFIG_DIR/projects/-w; mkdir -p "$dir"; file=$dir/$id.jsonl
+dir=$CLAUDE_CONFIG_DIR/projects/-w; mkdir -p "$dir"; echo "$model" >> "$dir/arranques"; file=$dir/$id.jsonl
 if [ "$resume" ] && ! [ -s "$file" ]; then
   error="No conversation found with session ID: $id"
   echo "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"errors\":[\"$error\"],\"total_cost_usd\":0}"
@@ -45,7 +46,11 @@ while read -r line; do
     continue;;
   esac
   printf '%s\n' "$line" >> "$file"
-  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\",\"model\":\"falso\",\"slash_commands\":[\"mio\",\"clear\",\"model\",\"effort\",\"context\"]}"
+  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\",\"model\":\"$model\",\"slash_commands\":[\"mio\",\"clear\",\"model\",\"effort\",\"context\"]}"
+  if [ "$model" = malo ]; then
+    echo '{"type":"result","subtype":"success","is_error":true,"result":"There'"'"'s an issue with the selected model (malo).","total_cost_usd":0}'
+    continue
+  fi
   case "$line" in *caducado*)
     echo '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate. API Error: 401","total_cost_usd":0}'
     continue;;
@@ -226,4 +231,50 @@ async fn a_lost_conversation_is_relayed_but_an_expired_login_is_not() {
     result.unwrap();
     assert_eq!(events[..2], [SessionEvent::Relayed, SessionEvent::Started { id: ID.into() }]);
     assert_eq!((texts(&events), costs(&events)), (vec!["1-relevo", "2"], vec![1., 2.]));
+}
+
+#[tokio::test]
+async fn the_model_changes_between_messages_and_a_bad_one_is_undone() {
+    let f = Fixture::new().await;
+    let engine = |model| Engine::new(Backend::Claude, Some(model));
+    let (input, inputs) = mpsc::channel(8);
+    let (events, mut heard) = mpsc::channel(64);
+    let request = SessionRequest { engine: engine("uno"), ..f.request.clone() };
+    let run = session::run_with(&f.tools, request, inputs, events, CancellationToken::new());
+    let talk = async {
+        let mut turns = vec![];
+        for model in ["uno", "dos", "dos", "malo", "dos"] {
+            input.send(Input::Engine(engine(model))).await.unwrap();
+            input.send(Input::Message("hola".into())).await.unwrap();
+            let mut turn = vec![];
+            while !matches!(turn.last(), Some(SessionEvent::TurnEnded { .. })) {
+                turn.push(heard.recv().await.unwrap());
+            }
+            turns.push(turn);
+        }
+        drop(input);
+        turns
+    };
+    let both = async { tokio::join!(run, talk) };
+    let (result, turns) = timeout(Duration::from_secs(30), both).await.unwrap();
+    result.unwrap();
+    let models: Vec<Vec<_>> = turns
+        .iter()
+        .map(|turn| {
+            let model = |e: &_| match e {
+                SessionEvent::Model(model) => Some(model.clone()),
+                _ => None,
+            };
+            turn.iter().filter_map(model).collect()
+        })
+        .collect();
+    assert_eq!(models, [vec!["uno"], vec!["dos"], vec!["dos"], vec!["malo", "dos"], vec!["dos"]]);
+    let said: Vec<_> = turns.iter().flat_map(|turn| texts(turn)).collect();
+    assert_eq!(said, ["1", "2", "3", "5", "6"], "la conversación sigue");
+    let refused = SessionEvent::Refused { refused: engine("malo"), kept: engine("dos") };
+    assert!(turns[3].contains(&refused));
+    let spent: Vec<_> = turns.iter().flat_map(|turn| costs(turn)).collect();
+    assert_eq!(spent, [1., 2., 3., 4., 5.]);
+    let starts = fs::read_to_string(f.request.state.join(".claude/projects/-w/arranques")).unwrap();
+    assert_eq!(starts.lines().collect::<Vec<_>>(), ["uno", "dos", "malo", "dos"]);
 }

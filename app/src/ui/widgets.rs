@@ -326,3 +326,36 @@ pub fn tab(
     button(id, label, Look::Ghost, true)
         .when(active, |b| b.bg(veil(0.11)).text_color(COLOR_TEXT_PRIMARY))
 }
+
+pub fn menu(width: f32) -> Div {
+    floating()
+        .key_context("Menu")
+        .w(px(width))
+        .occlude()
+        .text_size(TEXT)
+        .line_height(LINE)
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .rounded(px(RADIUS_NODE_CARD))
+}
+
+pub fn option(id: impl Into<ElementId>, active: bool, ready: bool) -> Stateful<Div> {
+    row(id, active).text_color(if ready { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED })
+}
+
+pub fn chip(
+    id: &'static str,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    open: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    button(id, "", Look::Ghost, true)
+        .aria_label(label.clone())
+        .max_w_full()
+        .px_2()
+        .when(open, |b| b.bg(veil(0.09)).text_color(COLOR_TEXT_PRIMARY))
+        .child(icon)
+        .child(div().min_w_0().truncate().child(label))
+        .child(glyph("chevron", 14., COLOR_TEXT_MUTED))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}

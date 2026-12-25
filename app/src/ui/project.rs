@@ -292,7 +292,7 @@ impl ProjectView {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if enter {
-                            act(&this.model, cx, |m| m.place = Some(id));
+                            act(&this.model, cx, |m| m.place = Some((id, None)));
                             window.dispatch_action(Box::new(NewSession), cx);
                         }
                     })),

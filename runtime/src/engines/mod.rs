@@ -107,6 +107,23 @@ pub(crate) fn rejects_session(tool: Backend, error: &str) -> bool {
     matches!(explain(tool, error), Some(Problem::SessionExpired { .. }))
 }
 
+pub(crate) fn rejects_model(tool: Backend, error: &Failure) -> bool {
+    let unusable = |problem: &Problem| {
+        matches!(
+            problem,
+            Problem::ModelNeedsProvider
+                | Problem::SeveralProviders
+                | Problem::NoProviderKey { .. }
+                | Problem::OpencodeAccountOnly { .. }
+        )
+    };
+    let raw = error.raw().to_lowercase();
+    let effort = raw.contains("variant unavailable")
+        || raw.contains("effort") && (raw.contains("support") || raw.contains("invalid value"));
+    let unknown = matches!(explain(tool, &raw), Some(Problem::UnknownModel { .. }));
+    error.has(unusable) || unknown || effort
+}
+
 #[derive(Default)]
 struct Progress {
     log: String,

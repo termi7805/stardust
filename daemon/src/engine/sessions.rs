@@ -40,6 +40,7 @@ struct Chat {
     live: Option<Live>,
     stopping: bool,
     ending: Option<SessionStatus>,
+    using: Tool,
     past_cost_usd: f64,
     turn_from_usd: f64,
     closing: Option<Vec<Responder>>,
@@ -72,8 +73,10 @@ impl Sessions {
             }
             record.conversation.refit();
             let past_cost_usd = record.session.cost_usd;
+            let using = record.session.engine.clone();
             let chat = Chat {
                 record,
+                using,
                 live: None,
                 stopping: false,
                 ending: None,
@@ -124,6 +127,25 @@ impl Sessions {
 impl Chat {
     fn session(&mut self) -> &mut Session {
         &mut self.record.session
+    }
+
+    fn choose(&mut self, engine: Tool) {
+        let before = self.record.session.choose(engine);
+        let accepted = self.record.accepted.take().unwrap_or(before);
+        self.record.accepted = Some(accepted).filter(|kept| *kept != self.record.session.engine);
+    }
+
+    fn accept(&mut self) {
+        let differs = self.using != self.record.session.engine;
+        self.record.accepted = differs.then(|| self.using.clone());
+    }
+
+    fn refuse(&mut self, refused: &Tool, kept: Tool) {
+        self.using = kept.clone();
+        if self.record.session.engine == *refused {
+            self.record.session.choose(kept);
+        }
+        self.accept();
     }
 }
 
@@ -291,9 +313,12 @@ impl<B: Backend> Engine<B> {
             cost_usd: 0.,
             created_at: now_ms(),
         };
-        let record = SessionRecord { session, conversation: Conversation::default(), resume: None };
+        let using = session.engine.clone();
+        let conversation = Conversation::default();
+        let record = SessionRecord { session, conversation, resume: None, accepted: None };
         let chat = Chat {
             record,
+            using,
             live: None,
             stopping: false,
             ending: None,
@@ -324,10 +349,11 @@ impl<B: Backend> Engine<B> {
         let place = self.worktree(worktree)?;
         place.can_enter()?;
         let ready = place.ready;
-        let live = self.chat(id)?.live.as_ref();
-        let running = live.is_some();
-        let message = Input::Message(text.clone());
-        let sent = ready && live.is_some_and(|live| live.input.try_send(message).is_ok());
+        let chat = self.chat(id)?;
+        let running = chat.live.is_some();
+        let messages = [Input::Engine(chat.session().engine.clone()), Input::Message(text.clone())];
+        let send = |live: &Live| messages.into_iter().all(|m| live.input.try_send(m).is_ok());
+        let sent = ready && chat.live.as_ref().is_some_and(send);
         if running && !sent {
             bail!(Problem::AgentClosing);
         }
@@ -342,6 +368,7 @@ impl<B: Backend> Engine<B> {
         let chat = self.chat(id)?;
         chat.session().start()?;
         chat.stopping = false;
+        chat.using = chat.record.session.engine.clone();
         chat.turn_from_usd = chat.record.session.cost_usd;
         self.told(id, vec![Update::TurnStarted { text: visible(&text), at: now_ms() }]);
         self.session_changed(id);
@@ -362,13 +389,15 @@ impl<B: Backend> Engine<B> {
         let chat = self.sessions.chats.get_mut(&id).expect("quien llama la ha encontrado");
         let history = chat.record.conversation.transcript(MAX_TRANSCRIPT_BYTES);
         let (input, inputs) = mpsc::channel(8);
+        let engine = chat.record.session.engine.clone();
+        let _ = input.try_send(Input::Engine(engine.clone()));
         let _ = input.try_send(Input::Message(text.to_owned()));
         let cancel = CancellationToken::new();
         chat.live = Some(Live { run, started_at: now_ms(), input, cancel: cancel.clone() });
         chat.past_cost_usd = chat.record.session.cost_usd;
         let request = SessionRequest {
             name: format!("sesion{}-{run}-{}", id.0, now_ms()),
-            engine: chat.record.session.engine.clone(),
+            engine: chat.record.accepted.clone().unwrap_or(engine),
             repo: worktree.repo.clone(),
             worktree: worktree.path.clone(),
             trees,
@@ -442,6 +471,13 @@ impl<B: Backend> Engine<B> {
                     self.sessions.unsaved.insert(id);
                     Update::Add { entry: Entry::Note { notice: Notice::AgentReplaced } }
                 }
+                SessionEvent::Refused { refused, kept } => {
+                    let chat = self.sessions.chats.get_mut(&id).expect("está viva");
+                    chat.refuse(&refused, kept.clone());
+                    self.session_changed(id);
+                    let notice = Notice::ModelRefused { refused, kept };
+                    Update::Add { entry: Entry::Note { notice } }
+                }
                 SessionEvent::Model(model) => {
                     let chat = self.sessions.chats.get_mut(&id).expect("está viva");
                     let model = Some(clip(&visible_line(&model), 100));
@@ -472,6 +508,9 @@ impl<B: Backend> Engine<B> {
                     let chat = self.sessions.chats.get_mut(&id).expect("está viva");
                     let cost = chat.past_cost_usd + cost_usd;
                     chat.session().cost_usd = chat.session().cost_usd.max(cost);
+                    if error.is_none() {
+                        chat.accept();
+                    }
                     self.end_turn(id, error);
                     continue;
                 }
@@ -620,6 +659,30 @@ impl<B: Backend> Engine<B> {
     pub(super) fn conversation(&mut self, id: SessionId) -> Result<Reply> {
         let conversation = self.chat(id)?.record.conversation.clone();
         Ok(Reply::Conversation { conversation })
+    }
+
+    pub(super) fn set_engine(&mut self, id: SessionId, engine: Tool) -> Result<()> {
+        engine.check().map_err(Problem::Spec)?;
+        let chat = self.chat(id)?;
+        let now = &chat.record.session.engine;
+        if engine.backend != now.backend {
+            bail!(Problem::OtherAgent { tool: now.backend });
+        }
+        if engine != *now {
+            chat.choose(engine);
+            self.session_changed(id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn rename_session(&mut self, id: SessionId, new: &str) -> Result<()> {
+        let new = title(new);
+        if new.is_empty() {
+            bail!(Problem::EmptyTitle);
+        }
+        self.chat(id)?.session().title = new;
+        self.session_changed(id);
+        Ok(())
     }
 
     pub(super) fn archive_session(&mut self, id: SessionId, archived: bool) -> Result<()> {
