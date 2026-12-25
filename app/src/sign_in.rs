@@ -16,7 +16,7 @@ use stardust_core::Backend;
 use stardust_system::terminal::Terminal;
 use stardust_texts::{lang, t};
 
-use crate::text::clean;
+use crate::{agent::agent, text::clean};
 
 const MAX_LINE: usize = 16 * 1024;
 const MAX_CODE: usize = 2048;
@@ -50,14 +50,7 @@ pub fn host(link: &str) -> &str {
 }
 
 pub fn trusted(backend: Backend, link: &str) -> bool {
-    let hosts: &[&str] = match backend {
-        Backend::Claude => {
-            &["claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com"]
-        }
-        Backend::Codex => &["auth.openai.com"],
-        Backend::Antigravity => &["accounts.google.com"],
-        Backend::Opencode => &[],
-    };
+    let hosts = agent(backend).sign_in_hosts;
     link.bytes().all(|b| b.is_ascii_graphic()) && hosts.contains(&host(link))
 }
 
@@ -128,7 +121,7 @@ impl Reader {
             } else {
                 self.seen.said = Some(said);
             }
-        } else if self.backend == Backend::Codex && is_code(text) {
+        } else if agent(self.backend).device_flag.is_some() && is_code(text) {
             self.seen.code = Some(text.to_owned());
         } else if !text.is_empty() {
             self.seen.said = Some(clean(text, 300));
@@ -454,6 +447,34 @@ mod tests {
                 let gone = stat.is_empty() || [") Z", ") X"].iter().any(|end| stat.contains(end));
                 assert!(gone, "{stat}");
             }
+        }
+    }
+
+    #[test]
+    fn each_agent_signs_in_on_its_own_page() {
+        for (backend, hosts, code) in [
+            (
+                Backend::Claude,
+                &["claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com"][..],
+                false,
+            ),
+            (Backend::Codex, &["auth.openai.com"], true),
+            (Backend::Antigravity, &["accounts.google.com"], false),
+            (Backend::Opencode, &[], false),
+        ] {
+            for host in [
+                "claude.ai",
+                "claude.com",
+                "platform.claude.com",
+                "console.anthropic.com",
+                "auth.openai.com",
+                "accounts.google.com",
+                "opencode.ai",
+            ] {
+                let trusts = trusted(backend, &format!("https://{host}/x"));
+                assert_eq!(trusts, hosts.contains(&host), "{backend:?} {host}");
+            }
+            assert_eq!(read(backend, "ABCD-EFGH\n").code.is_some(), code, "{backend:?}");
         }
     }
 }

@@ -20,6 +20,7 @@ use stardust_core::{
 };
 
 use crate::{
+    agent::{Limits, agent},
     attach::Message,
     client::{Incoming, Link, SUBSCRIBE_ID, Status},
     diff::DiffText,
@@ -1392,7 +1393,7 @@ impl Model {
 
     fn glance_at_usage(&mut self, backend: Backend) {
         let tried = self.usage.get(&backend).map_or(0, |meter| meter.tried_at);
-        if matches!(backend, Backend::Claude | Backend::Codex)
+        if agent(backend).limits == Limits::Glanced
             && self.problem(backend).is_none()
             && now_ms().saturating_sub(tried) >= USAGE_GLANCE_MS
         {
@@ -1403,7 +1404,7 @@ impl Model {
     pub fn look_at_usage(&mut self) {
         self.read_backends();
         for backend in self.ready_backends() {
-            let slow = backend == Backend::Antigravity;
+            let slow = agent(backend).limits == Limits::Slow;
             self.read_usage(backend, if slow { USAGE_GLANCE_MS } else { USAGE_LOOK_MS });
         }
     }
@@ -1912,8 +1913,8 @@ mod tests {
     use std::sync::mpsc::Receiver;
 
     use stardust_core::{
-        AttentionKind, DiffStat, Engines, EventKind, JobSpec, Notice, Origin, Problem, Workflow,
-        protocol::Request,
+        AttentionKind, Billing, DiffStat, Engines, EventKind, JobSpec, Notice, Origin, Problem,
+        Usage, Workflow, protocol::Request,
     };
 
     use stardust_core::{ToolCall, ToolKind};
@@ -2334,6 +2335,40 @@ mod tests {
         offer(&mut model, Backend::Claude, "/b", "/de-b /init");
         assert_eq!(names(&model, Backend::Claude, "/b"), ["/de-b", "/init"]);
         assert_eq!(names(&model, Backend::Claude, "/nuevo"), ["/init"]);
+    }
+
+    #[test]
+    fn each_agent_is_asked_for_its_limits_at_its_own_pace() {
+        let asked = |minutes: Option<u64>, look: fn(&mut Model)| {
+            let (mut model, rx) = model(at_gate("aaa1"));
+            let ready = |backend| BackendInfo { backend, problem: None, session_problem: None };
+            model.backends = Some(Backend::ALL.map(ready).into());
+            if let Some(minutes) = minutes {
+                let usage =
+                    Usage { plan: None, billing: Billing::Unknown, windows: vec![], note: None };
+                let read = UsageRead { at: now_ms() - minutes * 60_000, usage };
+                model.remember_usage(Backend::ALL.map(|b| (b, read.clone())).into());
+            }
+            sent(&rx);
+            look(&mut model);
+            let backends = sent(&rx).into_iter().filter_map(|request| match request.command {
+                Command::Usage { backend } => Some(backend),
+                _ => None,
+            });
+            backends.collect::<Vec<_>>()
+        };
+        let glance = |model: &mut Model| {
+            Backend::ALL.into_iter().for_each(|backend| model.glance_at_usage(backend));
+        };
+        let cheap = [Backend::Claude, Backend::Codex];
+        assert_eq!(asked(None, glance), cheap);
+        assert_eq!(asked(Some(2), glance), []);
+        assert_eq!(asked(Some(6), glance), cheap);
+        let look = Model::look_at_usage;
+        assert_eq!(asked(None, look), Backend::ALL);
+        assert_eq!(asked(Some(0), look), []);
+        assert_eq!(asked(Some(2), look), [Backend::Claude, Backend::Codex, Backend::Opencode]);
+        assert_eq!(asked(Some(6), look), Backend::ALL);
     }
 
     #[test]

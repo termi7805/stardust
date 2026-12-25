@@ -1,6 +1,6 @@
-use stardust_core::protocol::ModelInfo;
+use stardust_core::{Backend, protocol::ModelInfo};
 
-const LEVELS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+const LEVELS: &[&str] = Backend::Antigravity.traits().model_levels;
 const USUAL_LEVEL: &str = "high";
 
 pub fn read(output: &str) -> Vec<ModelInfo> {
@@ -30,7 +30,7 @@ pub fn read(output: &str) -> Vec<ModelInfo> {
 fn split_level<'a>(name: &'a str, label: &'a str) -> Option<(&'a str, &'a str, &'static str)> {
     let (name, suffix) = name.rsplit_once('-')?;
     let (label, shown) = label.strip_suffix(')')?.rsplit_once(" (")?;
-    let level = LEVELS.into_iter().find(|level| *level == suffix)?;
+    let level = LEVELS.iter().copied().find(|level| *level == suffix)?;
     shown.eq_ignore_ascii_case(level).then_some((name, label, level))
 }
 

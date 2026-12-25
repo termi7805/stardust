@@ -10,6 +10,7 @@ use stardust_texts::t;
 
 use super::{Confirm, accounts, input::TextInput, widgets::*};
 use crate::{
+    agent::agent,
     launch,
     model::Model,
     sign_in::{Output, Process, Seen, host, returns_alone},
@@ -84,7 +85,7 @@ impl SignIn {
         cx.notify();
         let Some(tool) = accounts::tool(self.backend) else { return };
         let mut args = vec!["login", tool];
-        args.extend(with_code.then_some("--device-auth"));
+        args.extend(agent(self.backend).device_flag.filter(|_| with_code));
         let started = launch::beside("stardust").and_then(|stardust| {
             Process::start(self.backend, &stardust, &args)
                 .map_err(|e| live!(sign_in.cannot_start, error = e))
@@ -332,7 +333,7 @@ impl SignIn {
                 way("terminal", t!(sign_in.terminal))
                     .on_click(cx.listener(|this, _, _, cx| this.terminal(cx))),
             )
-            .when(self.backend == Backend::Codex, |d| {
+            .when(agent(self.backend).device_flag.is_some(), |d| {
                 let (next, label) = match self.with_code {
                     true => (false, t!(sign_in.without_code)),
                     false => (true, t!(sign_in.with_code)),

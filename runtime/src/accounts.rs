@@ -35,7 +35,16 @@ struct Layout {
     sessions: &'static [&'static str],
     own: &'static [&'static str],
     fixed: &'static [(&'static str, &'static str)],
-    key: Option<&'static str>,
+    login: &'static [&'static str],
+    status: &'static [&'static str],
+    logout: &'static [&'static str],
+    key: Key,
+}
+
+#[derive(Clone, Copy)]
+enum Key {
+    Variable(&'static str),
+    Flag(&'static str),
 }
 
 const KEY: &str = "clave";
@@ -74,7 +83,10 @@ const CLAUDE: Layout = Layout {
         ".claude/workflows",
     ],
     fixed: &[(".claude/settings.json", "{}\n"), (".claude/CLAUDE.md", "")],
-    key: Some("ANTHROPIC_API_KEY"),
+    login: &["auth", "login"],
+    status: &["auth", "status", "--json"],
+    logout: &["auth", "logout"],
+    key: Key::Variable("ANTHROPIC_API_KEY"),
 };
 
 const CODEX: Layout = Layout {
@@ -102,7 +114,10 @@ const CODEX: Layout = Layout {
         ("AGENTS.override.md", ""),
         ("hooks.json", "{}\n"),
     ],
-    key: None,
+    login: &["login"],
+    status: &["login", "status"],
+    logout: &["logout"],
+    key: Key::Flag("--with-api-key"),
 };
 
 const ANTIGRAVITY: Layout = Layout {
@@ -128,10 +143,13 @@ const ANTIGRAVITY: Layout = Layout {
         "antigravity-cli/skills",
     ],
     fixed: &[("antigravity-cli/settings.json", "{}\n"), ("GEMINI.md", "")],
-    key: Some("GEMINI_API_KEY"),
+    login: &["acp", "--login"],
+    status: &["login", "--status"],
+    logout: &["logout"],
+    key: Key::Variable("GEMINI_API_KEY"),
 };
 
-fn layout(backend: Backend) -> Option<&'static Layout> {
+const fn layout(backend: Backend) -> Option<&'static Layout> {
     match backend {
         Backend::Claude => Some(&CLAUDE),
         Backend::Codex => Some(&CODEX),
@@ -139,6 +157,15 @@ fn layout(backend: Backend) -> Option<&'static Layout> {
         Backend::Opencode => None,
     }
 }
+
+const _: () = {
+    let mut i = 0;
+    while i < Backend::ALL.len() {
+        let backend = Backend::ALL[i];
+        assert!(layout(backend).is_some() == backend.traits().signs_in);
+        i += 1;
+    }
+};
 
 pub(crate) enum Account {
     Session(Mount),
@@ -148,7 +175,7 @@ pub(crate) enum Account {
 pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
     let layout = layout(backend).because(Problem::NoAccount)?;
     let folder = tools.accounts.join(layout.folder);
-    if let (Some(variable), Some(key)) = (layout.key, read_key(&folder)?) {
+    if let (Key::Variable(variable), Some(key)) = (layout.key, read_key(&folder)?) {
         return Ok(Account::Key(variable, key.into()));
     }
     let used = |path: &&str| {
@@ -160,21 +187,15 @@ pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
     };
     ensure!(
         layout.sessions.iter().any(used),
-        Problem::SignedOut { tool: backend, command: format!("stardust login {}", name(backend)) }
+        Problem::SignedOut {
+            tool: backend,
+            command: format!("stardust login {}", backend.program())
+        }
     );
     let source = folder.join(layout.mounted);
     prepare(&source, layout)?;
     let Layout { target, own, fixed, .. } = layout;
     Ok(Account::Session(Mount { source, target, own, fixed }))
-}
-
-pub fn name(backend: Backend) -> &'static str {
-    match backend {
-        Backend::Claude => "claude",
-        Backend::Codex => "codex",
-        Backend::Opencode => "opencode",
-        Backend::Antigravity => "agy",
-    }
 }
 
 fn prepare(source: &Path, layout: &Layout) -> Result<()> {
@@ -264,20 +285,15 @@ fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
 }
 
 pub fn login(tools: &Tools, backend: Backend, extra: &[&str]) -> Result<Command> {
-    let (_, folder) = folder_of(tools, backend)?;
+    let (layout, folder) = folder_of(tools, backend)?;
     let mut command = official(tools, backend, &folder);
-    match backend {
-        Backend::Claude => command.args(["auth", "login"]),
-        Backend::Codex => command.arg("login"),
-        Backend::Antigravity | Backend::Opencode => command.args(["acp", "--login"]),
-    };
-    command.args(extra);
+    command.args(layout.login).args(extra);
     Ok(command)
 }
 
 pub fn lock(tools: &Tools, backend: Backend) -> Result<fs::File> {
     folder_of(tools, backend)?;
-    let path = tools.accounts.join(format!(".{}.lock", name(backend)));
+    let path = tools.accounts.join(format!(".{}.lock", backend.program()));
     let file = files::private_file(OpenOptions::new().write(true).create(true).truncate(false))
         .open(path)?;
     let started = Instant::now();
@@ -289,9 +305,9 @@ pub fn lock(tools: &Tools, backend: Backend) -> Result<fs::File> {
 }
 
 pub fn confirm_login(tools: &Tools, backend: Backend) -> Result<bool> {
-    let (_, folder) = folder_of(tools, backend)?;
+    let (layout, folder) = folder_of(tools, backend)?;
     let mut command = official(tools, backend, &folder);
-    command.args(status_args(backend));
+    command.args(layout.status);
     let signed_in = ask_status(command, STATUS_LIMIT)?;
     if signed_in == Some(false) {
         return Ok(false);
@@ -338,14 +354,6 @@ fn read_ready(from: &mut impl Read, kept: &mut Vec<u8>) -> Result<bool> {
         Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
         Err(e) if e.kind() == ErrorKind::Interrupted => Ok(true),
         Err(e) => Err(e.into()),
-    }
-}
-
-fn status_args(backend: Backend) -> &'static [&'static str] {
-    match backend {
-        Backend::Claude => &["auth", "status", "--json"],
-        Backend::Codex => &["login", "status"],
-        Backend::Antigravity | Backend::Opencode => &["login", "--status"],
     }
 }
 
@@ -415,7 +423,7 @@ pub(crate) async fn expired(tools: &Tools, backend: Backend) -> Option<Problem> 
         return (!valid).then_some(expired);
     }
     let engine = Engine::new(backend, None);
-    let args = status_args(backend).iter().map(|&arg| arg.into()).collect();
+    let args = layout.status.iter().map(|&arg| arg.into()).collect();
     let launch = engines::launch(tools, &engine, "", "").ok()?;
     let launch = Launch { args, input: String::new(), acp: None, ..launch };
     let asked = query::run(tools, backend, launch, STATUS_LIMIT, |_| query::Next::Wait).await;
@@ -426,19 +434,23 @@ pub(crate) async fn expired(tools: &Tools, backend: Backend) -> Option<Problem> 
 }
 
 pub fn logout(tools: &Tools, backend: Backend) -> Result<Command> {
-    let (_, folder) = folder_of(tools, backend)?;
+    let (layout, folder) = folder_of(tools, backend)?;
     remove_key(&folder)?;
     let mut command = official(tools, backend, &folder);
-    match backend {
-        Backend::Claude => command.args(["auth", "logout"]),
-        Backend::Codex | Backend::Antigravity | Backend::Opencode => command.arg("logout"),
-    };
+    command.args(layout.logout);
     Ok(command)
+}
+
+pub fn key_flag(backend: Backend) -> Option<&'static str> {
+    match layout(backend)?.key {
+        Key::Flag(flag) => Some(flag),
+        Key::Variable(_) => None,
+    }
 }
 
 pub fn save_key(tools: &Tools, backend: Backend, key: &str) -> Result<()> {
     let (layout, folder) = folder_of(tools, backend)?;
-    if layout.key.is_none() {
+    if let Key::Flag(_) = layout.key {
         bail!(Problem::OwnKey { tool: backend });
     }
     let key = key.trim();
@@ -483,7 +495,10 @@ mod tests {
             (Backend::Antigravity, "HOME", ".gemini/antigravity-cli/antigravity-oauth-token"),
         ] {
             let error = said(open(&tools, backend).err().unwrap());
-            assert!(error.ends_with(&format!(": `stardust login {}`", name(backend))), "{error}");
+            assert!(
+                error.ends_with(&format!(": `stardust login {}`", backend.program())),
+                "{error}"
+            );
             let login = login(&tools, backend, &[]).unwrap();
             let home = login.get_envs().find(|(k, _)| *k == variable).unwrap().1.unwrap();
             assert!(Path::new(home).starts_with(dir.path()));
@@ -626,5 +641,92 @@ mod tests {
         fs::remove_file(folder.join("config.toml")).unwrap();
         symlink(outside.join("nuevo"), folder.join("config.toml")).unwrap();
         assert!(open(&tools, Backend::Codex).is_err() && !outside.join("nuevo").exists());
+    }
+
+    #[test]
+    fn each_agent_signs_in_in_its_own_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = tools(dir.path());
+        script(&mut tools, dir.path(), &format!("echo \"$*\" > {}/dicho", dir.path().display()));
+        let program = tools.claude.path.clone();
+        for tool in [&mut tools.codex, &mut tools.antigravity, &mut tools.opencode] {
+            tool.path = program.clone();
+        }
+        let args = |command: &Command| {
+            let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+            args.join(" ")
+        };
+        for (backend, folder, lock_name, [login_args, status_args, logout_args], envs, own_key) in [
+            (
+                Backend::Claude,
+                "claude",
+                ".claude.lock",
+                ["auth login --x", "auth status --json", "auth logout"],
+                &[
+                    ("ANTHROPIC_API_KEY", None),
+                    ("ANTHROPIC_AUTH_TOKEN", None),
+                    ("ANTHROPIC_CONFIG_DIR", Some("/.anthropic")),
+                    ("CLAUDE_CODE_OAUTH_TOKEN", None),
+                    ("CLAUDE_CONFIG_DIR", Some("/.claude")),
+                ][..],
+                false,
+            ),
+            (
+                Backend::Codex,
+                "codex",
+                ".codex.lock",
+                ["login --x", "login status", "logout"],
+                &[("CODEX_HOME", Some(""))],
+                true,
+            ),
+            (
+                Backend::Antigravity,
+                "antigravity",
+                ".agy.lock",
+                ["acp --login --x", "login --status", "logout"],
+                &[
+                    ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", Some("true")),
+                    ("DISPLAY", None),
+                    ("HOME", Some("")),
+                    ("WAYLAND_DISPLAY", None),
+                ],
+                false,
+            ),
+        ] {
+            drop(lock(&tools, backend).unwrap());
+            assert!(tools.accounts.join(lock_name).is_file());
+            let saved = save_key(&tools, backend, "sk-12345678").map_err(said);
+            assert_eq!(saved.is_err(), own_key, "{saved:?}");
+            let command = login(&tools, backend, &["--x"]).unwrap();
+            assert_eq!(args(&command), login_args);
+            let folder = tools.accounts.join(folder);
+            let folder = folder.to_str().unwrap();
+            let told: Vec<_> = command
+                .get_envs()
+                .map(|(name, value)| (name.to_str().unwrap(), value.map(|v| v.to_str().unwrap())))
+                .collect();
+            let expected = envs.iter().map(|(name, value)| {
+                let value = value.map(|value| match value {
+                    "true" => value.to_owned(),
+                    inside => format!("{folder}{inside}"),
+                });
+                (*name, value)
+            });
+            let expected: Vec<_> = expected.collect();
+            assert!(told.iter().copied().eq(expected.iter().map(|(n, v)| (*n, v.as_deref()))));
+            assert!(confirm_login(&tools, backend).unwrap());
+            let asked = fs::read_to_string(dir.path().join("dicho")).unwrap();
+            assert_eq!(asked.trim(), status_args);
+            assert_eq!(args(&logout(&tools, backend).unwrap()), logout_args);
+        }
+        let refused = [
+            login(&tools, Backend::Opencode, &[]).map(drop),
+            logout(&tools, Backend::Opencode).map(drop),
+            lock(&tools, Backend::Opencode).map(drop),
+            save_key(&tools, Backend::Opencode, "sk-12345678"),
+        ];
+        for refused in refused {
+            assert!(said(refused.unwrap_err()).contains("opencode auth login"));
+        }
     }
 }

@@ -48,9 +48,6 @@ pub async fn list_with(tools: &Tools, backend: Backend) -> Result<Vec<ModelInfo>
 }
 
 fn prepare(tools: &Tools, backend: Backend) -> Result<Option<Launch>> {
-    if backend != Backend::Claude {
-        engines::check_session(tools, backend)?;
-    }
     let args = |args: &[&str]| args.iter().map(|&arg| arg.into()).collect();
     let engine = Engine::new(backend, None);
     Ok(Some(match backend {
@@ -61,22 +58,25 @@ fn prepare(tools: &Tools, backend: Backend) -> Result<Option<Launch>> {
         Backend::Antigravity => {
             Launch { args: args(&["models"]), ..engines::launch(tools, &engine, "", "")? }
         }
-        Backend::Opencode => Launch {
-            script: Some(opencode::LIST),
-            files: vec![(
-                ".local/share/opencode/auth.json",
-                Value::Object(
-                    engines::key_providers(tools)?
-                        .into_iter()
-                        .map(|provider| (provider, json!({ "type": "api", "key": "-" })))
-                        .collect(),
-                )
-                .to_string()
-                .into_bytes(),
-            )],
-            env: vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".into())],
-            ..Launch::default()
-        },
+        Backend::Opencode => {
+            engines::check_session(tools, backend)?;
+            Launch {
+                script: Some(opencode::LIST),
+                files: vec![(
+                    ".local/share/opencode/auth.json",
+                    Value::Object(
+                        engines::key_providers(tools)?
+                            .into_iter()
+                            .map(|provider| (provider, json!({ "type": "api", "key": "-" })))
+                            .collect(),
+                    )
+                    .to_string()
+                    .into_bytes(),
+                )],
+                env: vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".into())],
+                ..Launch::default()
+            }
+        }
     }))
 }
 

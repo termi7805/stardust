@@ -83,6 +83,16 @@ impl AssetSource for Assets {
 
 #[cfg(test)]
 mod tests {
+    use gpui::AssetSource;
+
+    #[test]
+    fn every_agent_has_its_logo() {
+        for backend in stardust_core::Backend::ALL {
+            let logo = crate::agent::agent(backend).logo;
+            assert!(super::Assets.load(logo).unwrap().is_some(), "{logo}");
+        }
+    }
+
     #[test]
     fn the_app_icon_decodes() {
         assert_eq!(super::app_icon().unwrap().dimensions(), (256, 256));

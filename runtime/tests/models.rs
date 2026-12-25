@@ -69,6 +69,20 @@ esac"#,
         ("openai/m-2", &["low".to_owned(), "high".into()][..])
     );
 
+    tools.antigravity.path = base.join("agy");
+    script(
+        &tools.antigravity.path,
+        r#"[ "$*" = models ] || exit 3
+printf 'gemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\n'"#,
+    );
+    assert!(list_with(&tools, Backend::Antigravity).await.is_err());
+    accounts::save_key(&tools, Backend::Antigravity, "sk-12345678").unwrap();
+    let antigravity = list_with(&tools, Backend::Antigravity).await.unwrap();
+    assert_eq!(
+        (&antigravity[0].name[..], &antigravity[0].efforts[..]),
+        ("gemini-4-neon", &["low".to_owned(), "high".into()][..])
+    );
+
     script(&tools.codex.path, "echo ruido >&2; echo 'sin conexión' >&2; exit 1");
     let error = list_with(&tools, Backend::Codex).await.unwrap_err();
     stardust_texts::set_lang(stardust_texts::Lang::Es);

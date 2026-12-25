@@ -8,6 +8,7 @@ use stardust_core::{Backend, DiffStat, Worktree, WorktreeStatus};
 use stardust_texts::t;
 
 use crate::{
+    agent::{Agent, agent},
     talk::{Session, SessionStatus},
     theme::*,
 };
@@ -96,23 +97,18 @@ pub fn brand(size: f32) -> impl IntoElement {
 }
 
 pub fn logo(backend: Backend, size: f32) -> AnyElement {
-    let picture = |name: &'static str| img(name).flex_none().size(px(size)).into_any_element();
-    match backend {
-        Backend::Claude => glyph("logo-claude", size, gpui::rgb(0xd97757)).into_any_element(),
-        Backend::Codex => picture("logo-codex"),
-        Backend::Opencode => glyph("logo-opencode", size, COLOR_TEXT_PRIMARY).into_any_element(),
-        Backend::Antigravity => picture("logo-antigravity"),
+    let Agent { logo, tint, .. } = agent(backend);
+    match tint {
+        Some(tint) => glyph(logo, size, tint).into_any_element(),
+        None => img(logo).flex_none().size(px(size)).into_any_element(),
     }
 }
 
 pub fn faded_logo(backend: Backend, size: f32) -> Div {
-    let gray = |name| glyph(name, size, COLOR_TEXT_MUTED).into_any_element();
-    let picture = |name: &'static str| img(name).size(px(size)).grayscale(true).into_any_element();
-    div().flex_none().opacity(0.5).child(match backend {
-        Backend::Claude => gray("logo-claude"),
-        Backend::Codex => picture("logo-codex"),
-        Backend::Opencode => gray("logo-opencode"),
-        Backend::Antigravity => picture("logo-antigravity"),
+    let Agent { logo, tint, .. } = agent(backend);
+    div().flex_none().opacity(0.5).child(match tint {
+        Some(_) => glyph(logo, size, COLOR_TEXT_MUTED).into_any_element(),
+        None => img(logo).size(px(size)).grayscale(true).into_any_element(),
     })
 }
 

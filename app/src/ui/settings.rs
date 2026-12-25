@@ -142,7 +142,7 @@ impl SettingsView {
         let detail = match &problem {
             _ if asking => t!(sign_in.confirm_logout, tool = backend.label()),
             _ if !known => t!(account.checking).to_owned(),
-            None if backend == Backend::Opencode => t!(account.ready_with_key).to_owned(),
+            None if accounts::tool(backend).is_none() => t!(account.ready_with_key).to_owned(),
             None => t!(account.ready).to_owned(),
             Some(_) if accounts::tool(backend).is_some() && login => t!(account.signed_out).into(),
             Some(problem) => explain(problem).replace('`', ""),

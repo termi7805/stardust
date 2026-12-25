@@ -105,9 +105,8 @@ pub fn effort_label(effort: &str) -> String {
 }
 
 pub fn split_model(backend: Backend, model: &str) -> (&str, Option<&str>) {
-    let levels = ["none", "low", "medium", "high", "xhigh", "max"];
     match model.rsplit_once('-') {
-        Some((name, level)) if backend == Backend::Antigravity && levels.contains(&level) => {
+        Some((name, level)) if backend.traits().model_levels.contains(&level) => {
             (name, Some(level))
         }
         _ => (model, None),
@@ -353,6 +352,10 @@ mod tests {
             split(Backend::Antigravity, "gemini-4-neon-high"),
             ("gemini-4-neon", Some("high"))
         );
+        for backend in [Backend::Claude, Backend::Codex, Backend::Opencode] {
+            assert_eq!(split(backend, "a-high"), ("a-high", None));
+        }
+        assert_eq!(split(Backend::Antigravity, "a-minimal"), ("a-minimal", None));
         assert_eq!(split(Backend::Codex, "gpt-5.1-codex-max"), ("gpt-5.1-codex-max", None));
     }
 
