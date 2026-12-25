@@ -108,6 +108,25 @@ impl Entry {
     }
 }
 
+fn joined<'a>(said: impl Iterator<Item = (usize, bool, &'a str)>) -> Option<String> {
+    let (mut all, mut last) = (String::new(), None);
+    for (i, agent, text) in said {
+        match last {
+            None => {}
+            Some((before, true, len)) if agent && before + 1 == i && len >= MAX_ENTRY_BYTES / 2 => {
+            }
+            Some(_) => {
+                all.truncate(all.trim_end().len());
+                all.push_str("\n\n");
+            }
+        }
+        all.push_str(text);
+        last = Some((i, agent, text.len()));
+    }
+    all.truncate(all.trim_end().len());
+    (!all.is_empty()).then_some(all)
+}
+
 impl Transcript {
     pub fn head(&self) -> Self {
         let (turns, result) = (self.turns.clone(), self.result.clone());
@@ -147,21 +166,16 @@ impl Transcript {
 
     pub fn reply(&self, first: u64) -> Option<String> {
         let turn = self.turns.iter().find(|t| t.first == first)?;
-        let (mut reply, mut last) = (String::new(), None);
-        for (i, text) in self.said_in(turn) {
-            match last {
-                None => {}
-                Some((before, len)) if before + 1 == i && len >= MAX_ENTRY_BYTES / 2 => {}
-                Some(_) => {
-                    reply.truncate(reply.trim_end().len());
-                    reply.push_str("\n\n");
-                }
-            }
-            reply.push_str(text);
-            last = Some((i, text.len()));
-        }
-        reply.truncate(reply.trim_end().len());
-        (!reply.is_empty()).then_some(reply)
+        joined(self.said_in(turn).map(|(i, text)| (i, true, text)))
+    }
+
+    pub fn conversation(&self) -> Option<String> {
+        let said = self.entries.iter().enumerate().filter_map(|(i, entry)| match &entry.content {
+            Content::Person { text, .. } => Some((i, false, text.as_str())),
+            Content::Agent { text } => Some((i, true, text.as_str())),
+            _ => None,
+        });
+        joined(said.filter(|(.., text)| !text.trim().is_empty()))
     }
 
     pub fn write(&mut self, write: Write) -> Result<bool, Rejected> {

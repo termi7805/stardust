@@ -1,14 +1,20 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
 
 use gpui::{
-    Action, Context, Div, Entity, FontWeight, Rgba, Stateful, Task, Transformation, Window, div,
-    percentage, prelude::*, px, svg,
+    Action, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton,
+    MouseDownEvent, Pixels, Point, Rgba, Stateful, Subscription, Task, Transformation, Window,
+    canvas, div, percentage, prelude::*, px, svg,
 };
-use stardust_core::{Job, Project, ProjectId, SessionId};
+use stardust_core::{Job, Project, ProjectId, SessionId, run::Id};
 use stardust_texts::t;
 
 use super::{
-    NewProject, NewSession, ShowFiles, ShowHome, ShowSettings, ShowWork, act, watch, widgets::*,
+    Confirm, Dismiss, NewProject, NewSession, ShowFiles, ShowHome, ShowSettings, ShowWork, act,
+    context_menu::{Closed, ContextMenu, OpenMenu},
+    input::TextInput,
+    manager::{Manager, Renaming},
+    watch,
+    widgets::*,
 };
 use crate::{
     model::{Changes, Model, View},
@@ -23,8 +29,38 @@ const MAX_SUBAGENTS: usize = 3;
 const TICK: Duration = Duration::from_millis(125);
 const STEPS: u8 = 10;
 
+pub fn init(cx: &mut App) {
+    let sidebar = Some("Sidebar");
+    cx.bind_keys([
+        KeyBinding::new("shift-f10", OpenMenu, sidebar),
+        KeyBinding::new("menu", OpenMenu, sidebar),
+    ]);
+}
+
+#[derive(Clone, PartialEq)]
+struct Target {
+    session: SessionId,
+    subagent: Option<Id>,
+}
+
+struct Menu {
+    target: Target,
+    menu: Entity<ContextMenu>,
+    _closed: Subscription,
+}
+
+struct Naming {
+    session: SessionId,
+    input: Entity<TextInput>,
+    back: Option<FocusHandle>,
+    _left: Subscription,
+}
+
 pub struct Sidebar {
     model: Entity<Model>,
+    manager: Entity<Manager>,
+    menu: Option<Menu>,
+    naming: Option<Naming>,
     archived: bool,
     folded: BTreeSet<ProjectId>,
     quiet: BTreeSet<SessionId>,
@@ -68,11 +104,142 @@ fn place(
 }
 
 impl Sidebar {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        manager: Entity<Manager>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         watch(&model, Changes::JOBS | Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW, cx);
+        cx.subscribe_in(&manager, window, |this, _, ask: &Renaming, window, cx| {
+            this.rename(ask.0, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&model, window, |this, model, changes: &Changes, window, cx| {
+            let gone = |naming: &Naming| model.read(cx).session(naming.session).is_none();
+            if changes.intersects(Changes::SESSIONS) && this.naming.as_ref().is_some_and(gone) {
+                this.stop_naming(window, cx);
+                act(&this.model, cx, |m| m.fail(live!(session.no_longer)));
+            }
+        })
+        .detach();
         let folded = Settings::load().folded;
         let (quiet, whole) = Default::default();
-        Self { model, archived: false, folded, quiet, whole, step: 0, next: None }
+        Self {
+            model,
+            manager,
+            menu: None,
+            naming: None,
+            archived: false,
+            folded,
+            quiet,
+            whole,
+            step: 0,
+            next: None,
+        }
+    }
+
+    fn show_menu(
+        &mut self,
+        target: Target,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = target.session;
+        let groups = self.manager.update(cx, |manager, cx| match &target.subagent {
+            Some(step) => manager.subagent_choices(id, step, cx),
+            None => manager.choices(id, |_| true, cx),
+        });
+        let menu = ContextMenu::open(at, groups, window, cx);
+        let closed = cx.subscribe(&menu, |this, _, _: &Closed, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        self.menu = Some(Menu { target, menu, _closed: closed });
+        cx.notify();
+    }
+
+    fn managed(&self, row: Stateful<Div>, target: Target, cx: &Context<Self>) -> Stateful<Div> {
+        let spot = Rc::new(Cell::new(Point::default()));
+        let (seen, same) = (spot.clone(), target.clone());
+        let mark = canvas(move |bounds, _, _| seen.set(bounds.center()), |_, _, _, _| {});
+        let chosen = self.menu.as_ref().is_some_and(|menu| menu.target == target);
+        row.relative()
+            .when(chosen, |d| d.border_color(COLOR_BORDER_STRONG))
+            .child(mark.absolute().inset_0())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.show_menu(target.clone(), ev.position, window, cx);
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &OpenMenu, window, cx| {
+                this.show_menu(same.clone(), spot.get(), window, cx);
+            }))
+    }
+
+    fn rename(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.model.read(cx).session(id) else { return };
+        let title = session.title.clone();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(|| t!(common.name), 1, cx).bare();
+            let all = 0..title.len();
+            input.set_text(title, cx);
+            input.select(all, cx);
+            input
+        });
+        let focus = input.focus_handle(cx);
+        let back = window.focused(cx);
+        window.focus(&focus, cx);
+        let left = cx.on_blur(&focus, window, |this, window, cx| {
+            if window.is_window_active() {
+                this.naming = None;
+                cx.notify();
+            }
+        });
+        self.naming = Some(Naming { session: id, input, back, _left: left });
+        cx.notify();
+    }
+
+    fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(back) = self.naming.take().and_then(|naming| naming.back) {
+            window.focus(&back, cx);
+        }
+        cx.notify();
+    }
+
+    fn commit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Naming { session: id, input, .. }) = &self.naming else { return };
+        let (id, title) = (*id, input.read(cx).text().trim().to_owned());
+        let old = self.model.read(cx).session(id).map(|session| &session.title);
+        let idle = title.is_empty() || old == Some(&title);
+        if idle || act(&self.model, cx, |m| m.retitle(id, title)) {
+            self.stop_naming(window, cx);
+        }
+    }
+
+    fn field(&self, id: SessionId, cx: &Context<Self>) -> Option<Div> {
+        let naming = self.naming.as_ref().filter(|naming| naming.session == id)?;
+        Some(
+            div()
+                .key_context("Menu")
+                .on_action(
+                    cx.listener(|this, _: &Confirm, window, cx| this.commit_name(window, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &Dismiss, window, cx| this.stop_naming(window, cx)),
+                )
+                .flex_1()
+                .min_w_0()
+                .px_1()
+                .rounded(px(RADIUS_BADGE))
+                .bg(COLOR_SURFACE_VOID)
+                .border_1()
+                .border_color(COLOR_ACCENT_CERENKOV)
+                .child(naming.input.clone()),
+        )
     }
 
     fn fold(&mut self, project: ProjectId, cx: &mut Context<Self>) {
@@ -93,36 +260,40 @@ impl Sidebar {
     fn session(&self, session: &Session, active: bool, cx: &Context<Self>) -> Div {
         let (model, id) = (self.model.clone(), session.id);
         let (count, folded) = (session.subagents.len(), self.quiet.contains(&id));
-        let row = row(("session", id.0), active)
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
-            .child(dot(session_look(session).1))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .when(!active, |d| d.text_color(COLOR_TEXT_MUTED))
-                    .flex_1()
-                    .child(session.title.clone()),
-            )
-            .when(folded && count > 0, |d| {
-                d.child(muted().text_size(SMALL).child(count.to_string()))
-            })
-            .when(count > 0, |d| {
-                let (icon, label) = match folded {
-                    true => ("chevron", t!(nav.unfold_subagents)),
-                    false => ("chevron-up", t!(nav.fold_subagents)),
-                };
-                d.child(
-                    icon_button(("fold-session", id.0), icon, label, Look::Ghost, true)
-                        .size(px(22.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            toggle(&mut this.quiet, id);
-                            cx.notify();
-                        })),
+        let row = row(("session", id.0), active).child(dot(session_look(session).1));
+        let row = match self.field(id, cx) {
+            Some(field) => row.child(field),
+            None => self
+                .managed(row, Target { session: id, subagent: None }, cx)
+                .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(!active, |d| d.text_color(COLOR_TEXT_MUTED))
+                        .flex_1()
+                        .child(session.title.clone()),
                 )
-            })
-            .child(logo(session.engine.backend, 13.));
+                .when(folded && count > 0, |d| {
+                    d.child(muted().text_size(SMALL).child(count.to_string()))
+                })
+                .when(count > 0, |d| {
+                    let (icon, label) = match folded {
+                        true => ("chevron", t!(nav.unfold_subagents)),
+                        false => ("chevron-up", t!(nav.fold_subagents)),
+                    };
+                    d.child(
+                        icon_button(("fold-session", id.0), icon, label, Look::Ghost, true)
+                            .size(px(22.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                toggle(&mut this.quiet, id);
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(logo(session.engine.backend, 13.)),
+        };
         div()
             .flex()
             .flex_col()
@@ -167,7 +338,8 @@ impl Sidebar {
                     true => t!(tool.subagent).to_owned(),
                     false => subagent.detail.clone(),
                 };
-                line(("subagent", ix), open == Some(&subagent.id))
+                let target = Target { session: id, subagent: Some(subagent.id.clone()) };
+                self.managed(line(("subagent", ix), open == Some(&subagent.id)), target, cx)
                     .on_click(move |_, _, cx| {
                         act(&model, cx, |m| m.open_subagent(id, step.clone()))
                     })
@@ -288,6 +460,7 @@ impl Render for Sidebar {
             [(t!(job.running), running), (t!(nav.finished), done)];
         let sections = sections.into_iter().filter(|(_, jobs)| !jobs.is_empty());
         div()
+            .key_context("Sidebar")
             .size_full()
             .px_2()
             .py_1()
@@ -380,5 +553,6 @@ impl Render for Sidebar {
                 model.on(View::Settings),
                 ShowSettings,
             )))
+            .children(self.menu.as_ref().map(|open| open.menu.clone()))
     }
 }

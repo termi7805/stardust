@@ -1,27 +1,31 @@
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, DragMoveEvent, Entity, Focusable, FollowMode,
-    FontWeight, ListAlignment, ListOffset, ListState, Pixels, Rgba, Stateful, Task, Window,
-    actions, deferred, div, image_cache, list, prelude::*, px, retain_all,
+    FontWeight, ListAlignment, ListOffset, ListState, Pixels, Point, Rgba, Stateful, Subscription,
+    Task, Window, actions, canvas, div, image_cache, list, point, prelude::*, px, retain_all,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Engine, Failure, Notice, Problem, SessionId, ToolCall, ToolKind,
-    Worktree, WorktreeError, WorktreeId,
+    Worktree, WorktreeError,
     run::{Content, Entry, Id, Outcome, Turn},
 };
 use stardust_texts::t;
 
 use super::{
-    NewSession, ShowFiles, accounts, act,
+    ShowFiles, accounts, act,
     commands::{self, Asked, CommandMenu, Own},
+    context_menu::{Closed, ContextMenu},
     diff_list::{self, DiffList, Owner},
     engine::{self, EngineEvent, EnginePicker},
     file_view::{FileView, Touched},
     input::{Copy, Hint, TextInput},
+    manager::{Manager, start_again},
     markdown::{self, Block, draw},
     select::{Join, Piece, Pieces, Selection, copied, surface},
     shell::center_width,
@@ -32,7 +36,7 @@ use super::{
 use crate::{
     attach::{Files, Message},
     files::Root,
-    model::{Changes, Inside, Model, Open, Shown, github_url},
+    model::{Changes, Deed, Inside, Model, Open, Shown, github_url},
     settings::Settings,
     talk::{Session, SessionStatus},
     text::{self, LINE_CHARS, Live, clean, live, sentence, told},
@@ -62,25 +66,21 @@ pub struct SessionView {
     left: Vec<Option<(u64, Pixels)>>,
     tray: Entity<Tray>,
     drafts: Vec<(SessionId, Message)>,
-    menu: bool,
+    manager: Entity<Manager>,
+    menu: Option<(Entity<ContextMenu>, Subscription)>,
+    spot: Rc<Cell<Point<Pixels>>>,
     changes_hidden: bool,
     diff: Entity<DiffList>,
     files: Entity<FileView>,
     side: Option<f32>,
     saving: Task<()>,
-    asking: Option<Ask>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ask {
-    Delete,
-    Discard,
 }
 
 impl SessionView {
     pub fn new(
         model: Entity<Model>,
         files: Entity<FileView>,
+        manager: Entity<Manager>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -112,10 +112,7 @@ impl SessionView {
         .detach();
         let engine = cx.new(|cx| EnginePicker::new(model.clone(), Engine::default(), cx));
         cx.subscribe_in(&engine, window, |this, picker, event, window, cx| match event {
-            EngineEvent::Opened => {
-                this.menu = false;
-                cx.notify();
-            }
+            EngineEvent::Opened => {}
             EngineEvent::Chosen => {
                 let engine = picker.read(cx).engine();
                 let Some((session, _)) = this.model.read(cx).open_one() else { return };
@@ -137,12 +134,13 @@ impl SessionView {
             left: vec![],
             tray,
             drafts: vec![],
-            menu: false,
+            manager,
+            menu: None,
+            spot: Rc::default(),
             changes_hidden: settings.changes_hidden,
             files,
             side: settings.side_width,
             saving: Task::ready(()),
-            asking: None,
         }
     }
 
@@ -258,16 +256,10 @@ impl SessionView {
                         m.fail(Failure::from(Problem::from(e)).into())
                     });
                 }
-                self.start_again(&session, window, cx);
+                start_again(&self.model, &session, window, cx);
             }
         }
         self.input.update(cx, |input, cx| input.set_text(left, cx));
-    }
-
-    fn start_again(&self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
-        let place = (session.worktree, Some(session.engine.clone()));
-        act(&self.model, cx, |m| m.place = Some(place));
-        window.dispatch_action(Box::new(NewSession), cx);
     }
 
     fn sync(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<Self>) {
@@ -312,7 +304,7 @@ impl SessionView {
             let draft = draft.map(|ix| self.drafts.remove(ix).1).unwrap_or_default();
             self.input.update(cx, |input, cx| input.set_text(draft.text, cx));
             self.tray.update(cx, |tray, cx| tray.set(draft.files, cx));
-            (self.menu, self.asking) = (false, None);
+            self.menu = None;
         }
         let (unsent, arrived) = model.update(cx, |m, _| {
             let mine = |all: &mut Vec<(SessionId, Message)>| {
@@ -416,16 +408,23 @@ impl SessionView {
         }
     }
 
+    fn show_menu(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let away = |deed| !matches!(deed, Deed::Open | Deed::Files | Deed::Rename | Deed::Stop);
+        let groups = self.manager.update(cx, |manager, cx| manager.choices(id, away, cx));
+        let menu = ContextMenu::open(self.spot.get(), groups, window, cx);
+        let closed = cx.subscribe(&menu, |this, _, _: &Closed, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        self.menu = Some((menu, closed));
+        cx.notify();
+    }
+
     fn header(&self, session: &Session, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
         let worktree = model.worktree(session.worktree);
-        let (label, color) = session_look(session);
-        let others = model
-            .sessions
-            .iter()
-            .filter(|s| s.worktree == session.worktree && s.id != session.id && !s.archived)
-            .count();
-        let shared = match others {
+        let (id, (label, color)) = (session.id, session_look(session));
+        let shared = match model.sharing(session) {
             0 => None,
             n => Some(t!(session.shared, n = n)),
         };
@@ -471,15 +470,13 @@ impl SessionView {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)))
         });
         let more = icon_button("more", "more", t!(session.more), Look::Ghost, true)
-            .when(self.menu, |b| b.bg(veil(0.11)))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.menu = !this.menu;
-                cx.notify();
-            }));
-        let menu = self.menu.then(|| {
-            div().absolute().top(px(36.)).right_0().child(deferred(self.options(session, cx)))
-        });
+            .when(self.menu.is_some(), |b| b.bg(veil(0.11)))
+            .on_click(cx.listener(move |this, _, window, cx| this.show_menu(id, window, cx)));
+        let spot = self.spot.clone();
+        let mark = canvas(
+            move |bounds, _, _| spot.set(bounds.bottom_left() + point(px(0.), px(4.))),
+            |_, _, _, _| {},
+        );
         div()
             .h(px(62.))
             .flex_none()
@@ -511,7 +508,14 @@ impl SessionView {
                 icon_button("files", "files", t!(nav.files), Look::Ghost, true)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowFiles), cx)),
             )
-            .child(div().relative().flex_none().child(more).children(menu))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(mark.absolute().inset_0())
+                    .child(more)
+                    .children(self.menu.as_ref().map(|(menu, _)| menu.clone())),
+            )
     }
 
     fn copy(
@@ -540,141 +544,6 @@ impl SessionView {
                 cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
                 act(&model, cx, |m| m.inform(Live::new(move || done().to_owned())));
             })
-    }
-
-    fn options(&self, session: &Session, cx: &mut Context<Self>) -> Div {
-        let model = self.model.read(cx);
-        let (online, idle) = (model.online(), session.status.waiting());
-        let (id, place, archived) = (session.id, session.worktree, session.archived);
-        let worktree = model.worktree(place);
-        let free = worktree.is_some_and(|w| w.clone().retire().is_ok());
-        let enter = worktree.is_some_and(|w| w.can_enter().is_ok());
-        let ready = worktree.is_some_and(|w| w.ready);
-        let in_place = worktree.is_some_and(|w| w.in_place);
-        let discards = worktree.is_some_and(|w| w.ready || w.keeps_work());
-        type Run =
-            fn(&mut SessionView, SessionId, WorktreeId, &mut Window, &mut Context<SessionView>);
-        let option = |id_, icon, label: &'static str, enabled: bool, run: Run| {
-            let color = if enabled { COLOR_TEXT_MUTED } else { COLOR_SYNTAX_COMMENT };
-            row(id_, false)
-                .aria_label(label)
-                .child(glyph(icon, 15., color))
-                .child(div().flex_1().child(label))
-                .when(!enabled, |d| d.opacity(0.5))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if enabled {
-                        this.menu = false;
-                        run(this, id, place, window, cx);
-                        cx.notify();
-                    }
-                }))
-        };
-        let line = || div().my_1().h(px(1.)).bg(COLOR_BORDER_SUBTLE);
-        floating()
-            .w(px(320.))
-            .p_1p5()
-            .occlude()
-            .flex()
-            .flex_col()
-            .rounded(px(RADIUS_NODE_CARD))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(option(
-                "same-worktree",
-                "plus",
-                match in_place {
-                    true => t!(session.same_folder),
-                    false => t!(session.same_worktree),
-                },
-                online && enter,
-                |this, id, _, window, cx| {
-                    if let Some(session) = this.model.read(cx).session(id).cloned() {
-                        this.start_again(&session, window, cx);
-                    }
-                },
-            ))
-            .child(line())
-            .child(match archived {
-                true => option(
-                    "archive",
-                    "archive",
-                    t!(session.unarchive),
-                    online,
-                    |this, id, _, _, cx| act(&this.model, cx, |m| m.archive_session(id, false)),
-                ),
-                false => option(
-                    "archive",
-                    "archive",
-                    t!(session.archive),
-                    online && idle,
-                    |this, id, _, _, cx| act(&this.model, cx, |m| m.archive_session(id, true)),
-                ),
-            })
-            .when(!in_place, |d| {
-                d.child(option(
-                    "retire",
-                    "folder",
-                    t!(session.retire),
-                    online && free && ready,
-                    |this, _, place, _, cx| act(&this.model, cx, |m| m.retire_worktree(place)),
-                ))
-            })
-            .child(line())
-            .when(!in_place, |d| {
-                d.child(option(
-                    "discard",
-                    "alert",
-                    t!(session.discard),
-                    online && free && discards,
-                    |this, _, _, _, _| this.asking = Some(Ask::Discard),
-                ))
-            })
-            .child(option(
-                "delete",
-                "trash",
-                t!(session.delete),
-                online && idle,
-                |this, _, _, _, _| this.asking = Some(Ask::Delete),
-            ))
-    }
-
-    fn confirmation(&self, session: &Session, cx: &mut Context<Self>) -> Option<Div> {
-        let asking = self.asking?;
-        let worktree = self.model.read(cx).worktree(session.worktree);
-        let branch = worktree.map(|w| w.branch.as_str()).unwrap_or_default();
-        let keeps = worktree.is_some_and(Worktree::keeps_work);
-        let (text, action) = match asking {
-            Ask::Delete if keeps => {
-                (t!(session.delete_keeps, branch = branch), t!(session.delete_confirm))
-            }
-            Ask::Delete => (t!(session.delete_warning).into(), t!(session.delete_confirm)),
-            Ask::Discard => {
-                (t!(worktree.discard_warning, branch = branch), t!(worktree.discard_confirm))
-            }
-        };
-        let (id, place) = (session.id, session.worktree);
-        Some(
-            warning(text)
-                .mx_3()
-                .mb_2()
-                .child(button("keep", t!(common.keep), Look::Soft, true).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.asking = None;
-                        cx.notify();
-                    },
-                )))
-                .child(
-                    button("confirm", action, Look::Solid(COLOR_SEMANTIC_FAULT), true).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.asking = None;
-                            act(&this.model, cx, |m| match asking {
-                                Ask::Delete => m.delete_session(id),
-                                Ask::Discard => m.discard_worktree(place),
-                            });
-                            cx.notify();
-                        }),
-                    ),
-                ),
-        )
     }
 
     fn changes(
@@ -1224,21 +1093,11 @@ impl Render for SessionView {
             .child(conversation);
         engine::closing(&self.engine, div(), cx)
             .size_full()
-            .when(self.menu, |d| {
-                d.on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.menu = false;
-                        cx.notify();
-                    }),
-                )
-            })
             .flex()
             .flex_col()
             .text_size(TITLE)
             .line_height(px(22.))
             .child(self.header(&session, cx))
-            .children(self.confirmation(&session, cx))
             .child(
                 div()
                     .flex_1()

@@ -256,7 +256,7 @@ impl ProjectView {
 
     fn worktree(&self, worktree: &Worktree, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
-        let (id, online) = (worktree.id, model.online());
+        let id = worktree.id;
         let (state, color) = worktree_look(worktree);
         let sessions = model.sessions.iter().filter(|s| s.worktree == id && !s.archived).count();
         let used = match (worktree.job, sessions) {
@@ -265,9 +265,8 @@ impl ProjectView {
             (None, n) => Some(t!(common.sessions, n = n)),
         };
         let small = |text: String| muted().flex_none().text_size(SMALL).child(text);
-        let free = online && worktree.clone().retire().is_ok();
-        let enter = online && worktree.can_enter().is_ok();
-        let discards = worktree.ready || worktree.keeps_work();
+        let enter = model.enters(worktree);
+        let (retires, discards) = (model.retires(worktree), model.discards(worktree));
         let line = div()
             .h(px(44.))
             .px_3()
@@ -296,19 +295,14 @@ impl ProjectView {
                     })),
                 )
                 .child(
-                    button(
-                        ("retire", id.0),
-                        t!(worktree.retire),
-                        Look::Ghost,
-                        free && worktree.ready,
-                    )
-                    .text_size(SMALL)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let ready = |w: &Worktree| w.ready && w.clone().retire().is_ok();
-                        if this.model.read(cx).worktree(id).is_some_and(ready) {
-                            act(&this.model, cx, |m| m.retire_worktree(id));
-                        }
-                    })),
+                    button(("retire", id.0), t!(worktree.retire), Look::Ghost, retires)
+                        .text_size(SMALL)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let model = this.model.read(cx);
+                            if model.worktree(id).is_some_and(|w| model.retires(w)) {
+                                act(&this.model, cx, |m| m.retire_worktree(id));
+                            }
+                        })),
                 )
                 .child(
                     icon_button(
@@ -316,10 +310,10 @@ impl ProjectView {
                         "trash",
                         t!(worktree.discard),
                         Look::Ghost,
-                        free && discards,
+                        discards,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if free && discards {
+                        if discards {
                             this.discarding = Some(id);
                             cx.notify();
                         }

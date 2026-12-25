@@ -605,6 +605,24 @@ impl State {
             Command::Rename { run: RunId::Session(session), title } => {
                 self.change(session, Report::Title { title })?;
             }
+            Command::Archive { run: RunId::Session(session), archived } => {
+                self.change(session, Report::Archived { archived })?;
+            }
+            Command::Order { run: RunId::Session(session), order: Order::Interrupt { .. } } => {
+                let run = self.session(session).ok_or("no existe la sesión")?;
+                let write = transcript(run).finishing(Outcome::Stopped, None, now());
+                if let Some(write) = write {
+                    self.change(session, Report::Write { step: Id::chat(), attempt: 1, write })?;
+                }
+            }
+            Command::Delete { run: RunId::Session(session) } => self.remove(session),
+            Command::RetireWorktree { worktree } | Command::DiscardWorktree { worktree } => {
+                let mut all = worktrees(&self.jobs).into_iter();
+                let known = all.find(|w| w.id == worktree).ok_or("no existe el worktree")?;
+                let status = WorktreeStatus::Retired;
+                let worktree = Worktree { ready: false, status, ..known };
+                self.broadcast(&ServerMessage::Worktree { worktree });
+            }
             Command::CreateProject { .. }
             | Command::CloneProject { .. }
             | Command::CancelClone { .. }
@@ -620,9 +638,7 @@ impl State {
             | Command::ReadDiff { .. }
             | Command::Deliver { .. }
             | Command::Archive { .. }
-            | Command::Delete { .. }
-            | Command::RetireWorktree { .. }
-            | Command::DiscardWorktree { .. } => {
+            | Command::Delete { .. } => {
                 return Err("el daemon de mentira no tiene proyectos ni sesiones".into());
             }
             Command::Shutdown => std::process::exit(0),
@@ -644,6 +660,11 @@ impl State {
         let run = run.outline();
         self.broadcast(&ServerMessage::Run(run.into()));
         Ok(())
+    }
+
+    fn remove(&mut self, id: SessionId) {
+        self.sessions.retain(|run| run.id() != id.into());
+        self.broadcast(&ServerMessage::RunRemoved { run: id.into() });
     }
 
     fn say(&mut self, say: impl FnOnce(&Transcript) -> Vec<Told>) {
@@ -710,6 +731,7 @@ impl State {
                 worktree.status = WorktreeStatus::Busy;
                 self.broadcast(&ServerMessage::Worktree { worktree });
             }
+            "borra" => self.remove(SessionId(3)),
             "recorta" => self.truncated = !self.truncated,
             "cae" => {
                 for client in self.clients.drain(..) {

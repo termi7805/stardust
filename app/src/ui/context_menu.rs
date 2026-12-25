@@ -10,7 +10,7 @@ use super::{
 };
 use crate::theme::*;
 
-const WIDTH: f32 = 290.;
+const WIDTH: f32 = 320.;
 const EDGE: f32 = 8.;
 const ROW_H: f32 = 28.;
 
@@ -152,7 +152,7 @@ impl Render for ContextMenu {
                     .when(!choice.enabled, |d| d.opacity(0.5))
                     .child(glyph(choice.icon, 14., color))
                     .child(div().flex_1().min_w_0().truncate().child(choice.label))
-                    .child(keys(choice.keys))
+                    .when(!choice.keys.is_empty(), |d| d.child(keys(choice.keys)))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                         if this.picked != Some(at) {
                             this.picked = Some(at);

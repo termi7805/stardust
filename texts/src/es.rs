@@ -705,6 +705,10 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         next_message = "El mensaje en curso sigue como estaba. El cambio vale desde el siguiente.";
         placeholder = "Escribe un mensaje…";
         more = "Más opciones";
+        see_files = "Ver sus archivos";
+        no_longer = "La sesión ha cambiado y esa opción ya no se puede usar.";
+        ask_discard(name) = "¿Descartar los cambios de «{name}»?";
+        ask_delete(name) = "¿Borrar la conversación de «{name}»?";
         same_worktree = "Nueva sesión en este worktree";
         same_folder = "Nueva sesión aquí";
         unarchive = "Recuperar del archivo";
@@ -761,6 +765,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         not_offered(agent) = "{agent} no deja ver lo que hacen sus subagentes.";
         silent = "Todavía no ha dicho nada.";
         not_kept = "No se guardó lo que hizo este subagente.";
+        copy = "Copiar su conversación";
+        copied = "Conversación copiada";
+        copied_so_far = "Copiado lo que lleva hasta ahora: sigue trabajando";
+        copied_cut_so_far = "Copiado lo que lleva hasta ahora, sin el principio: es tan largo que ya no se guarda entero";
+        copied_cut = "Conversación copiada sin el principio: era tan larga que ya no se guarda entera";
     }
 
     effort {
