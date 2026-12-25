@@ -10,7 +10,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::inline::{Goal, SLOT};
-use crate::{files::Root, theme::*};
+use crate::{files::Root, snippets::Snippets, theme::*};
 
 const ICON: Pixels = px(14.);
 const PULL_EVERY: Duration = Duration::from_millis(30);
@@ -43,6 +43,7 @@ pub struct Selection {
     dragging: bool,
     mouse: Point<Pixels>,
     pull: Option<Task<()>>,
+    snippets: Snippets,
 }
 
 impl Selection {
@@ -55,6 +56,7 @@ impl Selection {
             dragging: false,
             mouse: Point::default(),
             pull: None,
+            snippets: Snippets::default(),
         }
     }
 
@@ -160,6 +162,7 @@ impl Selection {
 pub fn surface(selection: &Entity<Selection>, rows: impl IntoElement, cx: &mut App) -> Div {
     let focus = selection.update(cx, |s, _| {
         s.painted.clear();
+        s.snippets.sweep();
         s.focus.clone()
     });
     let selection = selection.clone();
@@ -219,6 +222,7 @@ impl Pieces {
             text,
             icons: vec![],
             links: vec![],
+            label: None,
         }
     }
 }
@@ -231,9 +235,15 @@ pub struct Selectable {
     styled: StyledText,
     icons: Vec<(usize, &'static str)>,
     links: Vec<(Range<usize>, Goal, Root)>,
+    label: Option<String>,
 }
 
 impl Selectable {
+    pub fn code(mut self, label: &str) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
     pub fn icons(mut self, icons: Vec<(usize, &'static str)>) -> Self {
         self.icons = icons;
         self
@@ -264,6 +274,13 @@ impl Element for Selectable {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
+        if let Some(label) = self.label.take() {
+            let (place, view) = ((self.entry, self.block), window.current_view());
+            let styles = self
+                .selection
+                .update(cx, |s, cx| s.snippets.styles(place, &self.text, &label, view, cx));
+            self.styled = StyledText::new(self.text.clone()).with_highlights(styles);
+        }
         self.styled.request_layout(id, inspector, window, cx)
     }
 

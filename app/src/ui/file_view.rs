@@ -21,8 +21,10 @@ use super::{
 };
 use crate::{
     files::{Reach, Root, Stamp, Trouble},
+    ink::{Code, Colors, Ink, clip},
     model::{Changes, Model, View},
     page::{Lines, Page, Rows},
+    syntax::{Spans, State},
     text::{clean, reveal},
     theme::*,
 };
@@ -129,9 +131,10 @@ struct Sheet {
     show: Option<Show>,
     loading: Option<Task<()>>,
     wrapping: Option<Task<()>>,
+    ink: Option<Ink<Code>>,
 }
 
-type Fresh = (Arc<Page>, Rows, bool, Vec<usize>);
+type Fresh = (Arc<Page>, Rows, bool, Vec<usize>, Option<(Arc<Code>, Colors<State>)>);
 
 struct Painted {
     top: Pixels,
@@ -207,7 +210,7 @@ impl Sheet {
         *old = rows;
     }
 
-    fn replace(&mut self, (page, rows, lossy, moved): Fresh, before: &[usize]) {
+    fn replace(&mut self, (page, rows, lossy, moved, ink): Fresh, before: &[usize]) {
         let now = self.spots();
         let first = self.page.is_none();
         let spot = |i: usize| {
@@ -221,6 +224,7 @@ impl Sheet {
         }
         (self.column, self.lossy, self.wrapping) = (None, lossy, None);
         self.page = Some((page, rows));
+        self.ink = ink.map(|(code, colors)| Ink::with(code, colors));
         if let Some(lines) = self.aim.take() {
             self.go(&lines);
         }
@@ -324,6 +328,7 @@ impl FileView {
                 show: None,
                 loading: None,
                 wrapping: None,
+                ink: None,
             });
             self.sheets.len() - 1
         });
@@ -341,6 +346,7 @@ impl FileView {
     pub fn stay_in(&mut self, root: &Root, cx: &mut Context<Self>) {
         if self.sheet().is_none_or(|sheet| sheet.root != *root) {
             let known = self.sheets.iter().rposition(|sheet| sheet.root == *root);
+            self.rest();
             self.active = known.unwrap_or(self.sheets.len());
             (self.dragging, self.pull) = (false, None);
             self.matches.clear();
@@ -358,7 +364,14 @@ impl FileView {
         self.sheets.get(self.active)
     }
 
+    fn rest(&self) {
+        if let Some(ink) = self.sheet().and_then(|sheet| sheet.ink.as_ref()) {
+            ink.stop();
+        }
+    }
+
     fn switch(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.rest();
         self.active = ix.min(self.sheets.len().saturating_sub(1));
         (self.dragging, self.pull) = (false, None);
         self.bar = self.bar.filter(|bar| *bar == Bar::Find);
@@ -400,6 +413,8 @@ impl FileView {
         let Some(sheet) = self.sheets.iter_mut().find(|sheet| sheet.id == id) else { return };
         let (root, path, reach) = (sheet.root.clone(), sheet.path.clone(), sheet.reach);
         let old = sheet.page.as_ref().map(|(page, _)| page.clone());
+        let ink = sheet.ink.as_ref().map(|ink| (ink.source(), ink.colors()));
+        let aim = sheet.aim.as_ref().map(|lines| lines.start().saturating_sub(1));
         let spots = sheet.spots();
         let before = spots.clone();
         let read = cx.background_spawn(async move {
@@ -411,7 +426,17 @@ impl FileView {
                 let page = Page::new(text.content);
                 let moved = old.map_or(vec![], |old| old.follow(&page, &spots));
                 let rows = page.wrap(width);
-                Some((Arc::new(page), rows, text.lossy, moved))
+                let page = Arc::new(page);
+                let top = || moved.first().map_or(0, |at| page.line_of(*at));
+                let line = aim.unwrap_or_else(top);
+                let ink = Code::of(&page, &path).map(|code| {
+                    let colors = match ink {
+                        Some((old, colors)) => colors.follow(&old, &code, line),
+                        None => Colors::first(&code, line),
+                    };
+                    (code, colors)
+                });
+                Some((page, rows, text.lossy, moved, ink))
             });
             (stamp, fresh)
         });
@@ -446,7 +471,11 @@ impl FileView {
 
     fn watch(&mut self, cx: &mut Context<Self>) {
         self.watching = None;
-        if !self.awake || !self.model.read(cx).viewing {
+        let viewing = self.model.read(cx).viewing;
+        if !viewing {
+            self.rest();
+        }
+        if !self.awake || !viewing {
             return;
         }
         let Some(sheet) = self.sheet().filter(|sheet| sheet.loading.is_none()) else { return };
@@ -678,7 +707,12 @@ impl FileView {
         true
     }
 
-    fn lay(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Vec<Painted> {
+    fn lay(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Painted> {
         self.bounds = bounds;
         let height = self.height();
         let Some(sheet) = self.sheets.get_mut(self.active) else { return vec![] };
@@ -698,11 +732,19 @@ impl FileView {
         let char_w = char_width(window);
         let first = sheet.top as usize;
         let last = ((sheet.top + height).ceil() as usize).min(rows.len());
+        if let Some(ink) = &sheet.ink
+            && first < last
+        {
+            let line = |row| page.line_of(rows.start_of(row));
+            ink.look(line(first)..line(last - 1) + 1, cx.entity_id(), cx);
+        }
         let paint = |row: usize| {
             let range = page.row(rows, row);
             let top = bounds.top() + px(((row as f64 - sheet.top) * ROW.to_f64()) as f32);
-            let shown = reveal(&page.text[range.clone()]);
-            let text = shape(shown, COLOR_TEXT_PRIMARY, window);
+            let line = page.line_of(range.start);
+            let spans = sheet.ink.as_ref().map(|ink| ink.line(line)).unwrap_or_default();
+            let text = dyed(&page.text[range.clone()], &spans, range.start - page.start_of(line));
+            let text = shape_runs(text, window);
             let marked = mark.as_ref().is_some_and(|mark| mark.contains(&range.start));
             let number = page.number(rows, row).map(|n| {
                 let color = if marked { COLOR_TEXT_PRIMARY } else { COLOR_SYNTAX_COMMENT };
@@ -747,7 +789,7 @@ impl FileView {
         let paper = canvas(
             move |bounds, window, cx| {
                 let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                (hitbox, laid.update(cx, |this, _| this.lay(bounds, window)))
+                (hitbox, laid.update(cx, |this, cx| this.lay(bounds, window, cx)))
             },
             move |bounds, (hitbox, lines), window, cx| {
                 window.set_cursor_style(CursorStyle::IBeam, &hitbox);
@@ -1005,14 +1047,39 @@ fn gutter_width(digits: usize, window: &Window) -> Pixels {
 }
 
 fn shape(text: String, color: Rgba, window: &Window) -> ShapedLine {
-    let text = SharedString::from(text);
-    let run = TextRun {
-        len: text.len(),
+    let runs = vec![run(text.len(), color)];
+    shape_runs((text, runs), window)
+}
+
+fn shape_runs((text, runs): (String, Vec<TextRun>), window: &Window) -> ShapedLine {
+    window.text_system().shape_line(SharedString::from(text), TEXT, &runs, None)
+}
+
+fn dyed(row: &str, spans: &Spans, from: usize) -> (String, Vec<TextRun>) {
+    let (mut text, mut runs, mut at) = (String::new(), vec![], 0);
+    let mut put = |part: &str, color| {
+        if !part.is_empty() || row.is_empty() {
+            let shown = reveal(part);
+            runs.push(run(shown.len(), color));
+            text.push_str(&shown);
+        }
+    };
+    for (range, tint) in clip(spans, from..from + row.len()) {
+        put(&row[at..range.start], COLOR_TEXT_PRIMARY);
+        put(&row[range.clone()], tint.color());
+        at = range.end;
+    }
+    put(&row[at..], COLOR_TEXT_PRIMARY);
+    (text, runs)
+}
+
+fn run(len: usize, color: Rgba) -> TextRun {
+    TextRun {
+        len,
         font: font(mono()),
         color: color.into(),
         background_color: None,
         underline: None,
         strikethrough: None,
-    };
-    window.text_system().shape_line(text, TEXT, &[run], None)
+    }
 }
