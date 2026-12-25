@@ -377,6 +377,8 @@ The agents work with it: if you do not want them to have access to your account,
 
     viewer {
         choose = "Choose a file to see it here.";
+        other_window = "Open in another window";
+        no_window(error) = "The window could not be opened. {error}";
         back = "Back";
         reading = "Opening…";
         anyway = "Open anyway";
@@ -494,6 +496,7 @@ The agents work with it: if you do not want them to have access to your account,
         graph = "View the job graph";
         files = "See the files of a project";
         find_file = "Find a file by name";
+        window = "Open the files in another window";
         open_file(path) = "Open the file {path}";
         open_folder(path) = "Open the folder {path}";
         file_help = "Type a path to open a file from here, like src/main.rs or src/main.rs:12, or a folder, like src/";

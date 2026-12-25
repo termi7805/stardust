@@ -48,7 +48,7 @@ impl FileView {
                     if let Some(doc) = this.docs.iter().find(|doc| doc.id == id) {
                         let path = doc.root.join(&doc.path).display().to_string();
                         cx.write_to_clipboard(ClipboardItem::new_string(path));
-                        act(&this.model, cx, |m| m.inform(live!(session.path_copied)));
+                        act(&this.desk.model, cx, |m| m.inform(live!(session.path_copied)));
                     }
                 }),
                 choice("files", t!(viewer.show_in_tree), |this, id, window, cx| {

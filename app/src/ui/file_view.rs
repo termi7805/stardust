@@ -26,11 +26,10 @@ use self::{
     preview::Preview,
 };
 use super::{
-    Dismiss, ToggleChanges, act,
+    Dismiss, OpenWindow, ToggleChanges, act,
     context_menu::{ContextMenu, OpenMenu},
-    explorer,
+    desk::Desk,
     input::{Backspace, Copy, Cut, Delete, DeleteWord, Newline, Paste, PasteText, SelectAll},
-    shell::center_width,
     widgets::*,
 };
 use crate::{
@@ -44,6 +43,7 @@ use crate::{
     text::{clean, reveal},
     theme::*,
 };
+pub use moves::Moving;
 pub use preview::OpenSection;
 
 const PAD: Pixels = px(16.);
@@ -163,7 +163,7 @@ struct Painted {
 }
 
 pub struct FileView {
-    model: Entity<Model>,
+    desk: Desk,
     focus: FocusHandle,
     docs: Vec<Doc>,
     active: usize,
@@ -215,6 +215,11 @@ impl Doc {
         }
     }
 
+    fn has_failed(&self) -> bool {
+        let sheet = &self.sheet;
+        sheet.dirty() && (sheet.conflict.is_some() || sheet.unsaved.is_some())
+    }
+
     fn name(&self, path: &Path) -> String {
         clean(&path.to_string_lossy(), NAME_CHARS)
     }
@@ -227,8 +232,8 @@ impl Focusable for FileView {
 }
 
 impl FileView {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&model, |this, model, changes, cx| {
+    pub fn new(desk: Desk, cx: &mut Context<Self>) -> Self {
+        cx.subscribe(&desk.model, |this, model, changes, cx| {
             if changes.intersects(Changes::VIEW) {
                 this.sit(cx);
                 this.watch(cx);
@@ -241,13 +246,8 @@ impl FileView {
             }
         })
         .detach();
-        cx.observe_window_activation(window, |this, window, cx| {
-            this.awake = window.is_window_active();
-            this.watch(cx);
-        })
-        .detach();
         Self {
-            model,
+            desk,
             focus: cx.focus_handle().tab_stop(true),
             docs: vec![],
             active: 0,
@@ -258,7 +258,7 @@ impl FileView {
             width: 0,
             bounds: Bounds::default(),
             bar: Bar::new(cx),
-            awake: window.is_window_active(),
+            awake: false,
             watching: None,
             dragging: false,
             mouse: Point::default(),
@@ -267,6 +267,13 @@ impl FileView {
             leaving: vec![],
             menu: None,
             reading: Settings::load().markdown,
+        }
+    }
+
+    pub fn wake(&mut self, awake: bool, cx: &mut Context<Self>) {
+        if self.awake != awake {
+            self.awake = awake;
+            self.watch(cx);
         }
     }
 
@@ -303,7 +310,10 @@ impl FileView {
             self.docs[ix].sheet.go(lines);
         }
         self.room = beside.unwrap_or(self.room);
-        act(&self.model, cx, |m| if beside.is_some() { m.open_beside() } else { m.view_files() });
+        match beside {
+            Some(_) => act(&self.desk.model, cx, Model::open_beside),
+            None => self.desk.show(cx),
+        }
         self.width = self.columns(window, cx);
         self.switch(ix, window, cx);
     }
@@ -320,8 +330,7 @@ impl FileView {
     }
 
     fn sit(&mut self, cx: &mut Context<Self>) {
-        let model = self.model.read(cx);
-        let Some((id, root)) = model.file_beside().zip(folder(model)) else { return };
+        let Some((id, root)) = self.desk.beside(cx).zip(self.desk.folder(cx)) else { return };
         let last = self.last.get(&id);
         let known = self.docs.iter().position(|doc| Some(&doc.id) == last && doc.root == root);
         match known {
@@ -391,7 +400,7 @@ impl FileView {
     fn switch(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.bar.open = self.bar.open.filter(|ask| *ask == Ask::Text);
         self.seat(ix.min(self.docs.len().saturating_sub(1)), cx);
-        let model = self.model.read(cx);
+        let model = self.desk.model.read(cx);
         if let (View::Session(id), Some(doc)) = (model.view, self.doc())
             && folder(model).as_ref() == Some(&doc.root)
         {
@@ -408,8 +417,7 @@ impl FileView {
     }
 
     fn tabbed(&self, cx: &App) -> Vec<usize> {
-        let model = self.model.read(cx);
-        let only = model.file_beside().and_then(|_| folder(model));
+        let only = self.desk.beside(cx).and_then(|_| self.desk.folder(cx));
         let shown = |doc: &Doc| only.as_ref().is_none_or(|root| doc.root == *root);
         (0..self.docs.len()).filter(|ix| shown(&self.docs[*ix])).collect()
     }
@@ -442,9 +450,12 @@ impl FileView {
             let none = self.is_empty();
             let gone = self.docs.remove(ix);
             cx.emit(Touched);
-            if self.open_in(&gone.root) == 0 && folder(self.model.read(cx)) == Some(gone.root) {
-                let beside = self.model.read(cx).file_beside().is_some();
-                act(&self.model, cx, Model::close_beside);
+            if !self.desk.is_own()
+                && self.open_in(&gone.root) == 0
+                && self.desk.folder(cx) == Some(gone.root)
+            {
+                let beside = self.desk.beside(cx).is_some();
+                act(&self.desk.model, cx, Model::close_beside);
                 if beside {
                     self.active = self.docs.len();
                     return cx.notify();
@@ -614,14 +625,15 @@ impl FileView {
     }
 
     pub fn show_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dirty = |doc: &Doc| doc.sheet.dirty();
-        let failed =
-            |doc: &Doc| dirty(doc) && (doc.sheet.conflict.is_some() || doc.sheet.unsaved.is_some());
-        let ix = self.docs.iter().position(failed);
-        if let Some(ix) = ix.or(self.docs.iter().position(dirty)) {
-            act(&self.model, cx, Model::view_files);
+        let ix = self.docs.iter().position(Doc::has_failed);
+        if let Some(ix) = ix.or(self.docs.iter().position(|doc| doc.sheet.dirty())) {
+            self.desk.show(cx);
             self.switch(ix, window, cx);
         }
+    }
+
+    pub fn has_failed(&self) -> bool {
+        self.docs.iter().any(Doc::has_failed)
     }
 
     pub fn is_saving(&self) -> bool {
@@ -670,8 +682,7 @@ impl FileView {
 
     fn watch(&mut self, cx: &mut Context<Self>) {
         self.watching = None;
-        let model = self.model.read(cx);
-        let viewing = model.viewing || model.file_beside().is_some();
+        let viewing = self.desk.shown(cx) || self.desk.beside(cx).is_some();
         if !viewing {
             self.rest();
         }
@@ -963,9 +974,9 @@ impl FileView {
     }
 
     fn width_of(&self, window: &Window, cx: &App) -> f32 {
-        match self.model.read(cx).file_beside() {
+        match self.desk.beside(cx) {
             Some(_) => self.room,
-            None => center_width(window) - explorer::WIDTH,
+            None => self.desk.width(window),
         }
     }
 
@@ -977,8 +988,7 @@ impl FileView {
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
-        let model = self.model.read(cx);
-        let beside = model.file_beside().is_some();
+        let beside = self.desk.beside(cx).is_some();
         let last = |doc: &Doc| doc.path.file_name().map(|name| name.to_owned());
         let shown = self.tabbed(cx).into_iter().map(|ix| (ix, &self.docs[ix]));
         let tabs = shown.map(|(ix, doc)| {
@@ -1038,16 +1048,21 @@ impl FileView {
                 ),
             )
             .when(beside, |d| {
+                let apart =
+                    icon_button("apart", "window", t!(viewer.other_window), Look::Ghost, true)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenWindow), cx);
+                        });
                 let whole = icon_button("whole", "maximize", t!(viewer.whole), Look::Ghost, true)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        act(&this.model, cx, Model::view_files);
+                        this.desk.show(cx);
                         window.focus(&this.focus, cx);
                         cx.emit(this.shown());
                     }));
                 let close = dismiss("close-beside").on_click(cx.listener(|this, _, _, cx| {
-                    act(&this.model, cx, Model::close_beside);
+                    act(&this.desk.model, cx, Model::close_beside);
                 }));
-                d.child(whole).child(close)
+                d.child(apart).child(whole).child(close)
             })
     }
 
@@ -1132,7 +1147,7 @@ impl Render for FileView {
                     None => cx.propagate(),
                 }
             }));
-        let beside = self.model.read(cx).file_beside().is_some();
+        let beside = self.desk.beside(cx).is_some();
         let some = beside || !self.docs.is_empty();
         let view = view.when(some, |view| view.child(self.tabs(cx)));
         let Some(doc) = self.doc() else {

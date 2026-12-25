@@ -19,9 +19,10 @@ use stardust_texts::t;
 
 use self::manage::Manage;
 use super::{
-    Confirm, Dismiss, FindFile, SelectDown, SelectUp, act,
+    Confirm, Dismiss, FindFile, OpenWindow, SelectDown, SelectUp, act,
     context_menu::OpenMenu,
-    file_view::{FileView, OpenFile, Shown, Touched, folder},
+    desk::Desk,
+    file_view::{FileView, OpenFile, Shown, Touched},
     input::{Changed, Copy, Cut, Paste, SelectAll, TextInput},
     tray::AttachFile,
     widgets::*,
@@ -30,6 +31,7 @@ use crate::{
     files::{Kind, Names, Reach, Root, Trouble},
     git::{Change, State},
     model::{Changes, Model},
+    talk::Session,
     text::{clean, live},
     theme::*,
     tree::{Tree, What, search},
@@ -102,7 +104,7 @@ struct Search {
 type Seen = Option<(WorktreeStatus, String, String)>;
 
 pub struct Explorer {
-    model: Entity<Model>,
+    desk: Desk,
     files: Entity<FileView>,
     focus: FocusHandle,
     query: Entity<TextInput>,
@@ -127,6 +129,7 @@ pub struct Explorer {
 
 struct Place {
     name: String,
+    session: Option<String>,
     what: String,
     branch: Option<String>,
     apart: bool,
@@ -139,16 +142,19 @@ fn worktree<'a>(model: &'a Model, root: &Root) -> Option<&'a Worktree> {
     all.clone().find(live).or_else(|| all.next())
 }
 
+pub fn session_in<'a>(model: &'a Model, root: &Root) -> Option<&'a Session> {
+    let apart = worktree(model, root).filter(|w| !w.in_place)?;
+    let mut sessions = model.sessions.iter().rev().filter(|s| s.worktree == apart.id);
+    sessions.clone().find(|s| !s.archived).or_else(|| sessions.next())
+}
+
 fn place(model: &Model, root: &Root) -> Place {
     let worktree = worktree(model, root);
     let apart = worktree.filter(|w| !w.in_place);
     let repo = apart.map_or(root.path(), |w| &w.repo);
     let project = model.project_of(repo).and_then(|id| model.project(id));
     let folder = || repo.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let session = apart.and_then(|w| {
-        let mut sessions = model.sessions.iter().rev().filter(|s| s.worktree == w.id);
-        sessions.clone().find(|s| !s.archived).or_else(|| sessions.next())
-    });
+    let session = session_in(model, root);
     let what = match (apart, session) {
         (None, _) => t!(explorer.checkout).to_owned(),
         (_, Some(session)) => t!(explorer.worktree_of, title = session.title),
@@ -156,6 +162,7 @@ fn place(model: &Model, root: &Root) -> Place {
     };
     Place {
         name: project.map_or_else(folder, |project| project.name.clone()),
+        session: session.map(|session| session.title.clone()),
         what,
         branch: worktree.map(|w| w.branch.clone()),
         apart: apart.is_some(),
@@ -164,12 +171,12 @@ fn place(model: &Model, root: &Root) -> Place {
 
 impl Explorer {
     pub fn new(
-        model: Entity<Model>,
+        desk: Desk,
         files: Entity<FileView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.subscribe(&model, |this, _, changes, cx| {
+        cx.subscribe(&desk.model, |this, _, changes, cx| {
             if changes.intersects(Changes::VIEW | Changes::SESSIONS | Changes::PROJECTS) {
                 this.look(cx);
             }
@@ -181,16 +188,8 @@ impl Explorer {
                 this.stop_comparing(cx);
                 this.reveal(root, path, false, window, cx);
             }
-            None if this.model.read(cx).viewing => window.focus(&this.focus, cx),
+            None if this.desk.shown(cx) => window.focus(&this.focus, cx),
             None => {}
-        })
-        .detach();
-        cx.observe_window_activation(window, |this, window, cx| {
-            this.awake = window.is_window_active();
-            this.waiting = None;
-            if this.awake {
-                this.refresh(cx);
-            }
         })
         .detach();
         let query = cx.new(|cx| TextInput::new(|| t!(explorer.search), 1, cx).bare());
@@ -201,7 +200,8 @@ impl Explorer {
         })
         .detach();
         Self {
-            model,
+            shown: desk.is_own(),
+            desk,
             files,
             focus: cx.focus_handle().tab_stop(true),
             query,
@@ -213,8 +213,7 @@ impl Explorer {
             missed: None,
             search: Search::default(),
             scroll: UniformListScrollHandle::new(),
-            shown: false,
-            awake: window.is_window_active(),
+            awake: false,
             seen: None,
             reading: None,
             again: false,
@@ -225,13 +224,38 @@ impl Explorer {
         }
     }
 
-    pub fn root(&self) -> Option<Root> {
-        self.root.clone()
+    pub fn wake(&mut self, awake: bool, cx: &mut Context<Self>) {
+        if self.awake != awake {
+            (self.awake, self.waiting) = (awake, None);
+            if awake {
+                self.refresh(cx);
+            }
+        }
+    }
+
+    pub fn here(&self, cx: &App) -> Option<Root> {
+        let (root, here) = (self.root.clone(), self.desk.folder(cx));
+        if self.desk.shown(cx) { root.or(here) } else { here.or(root) }
+    }
+
+    pub fn somewhere(&self, cx: &App) -> Option<Root> {
+        let first = || self.desk.model.read(cx).projects.first();
+        self.here(cx).or_else(|| first().map(|project| Root::new(&project.repo)))
+    }
+
+    pub fn title(&self, cx: &App) -> Option<String> {
+        let place = place(self.desk.model.read(cx), self.root.as_ref()?);
+        let branch = self.branch.clone().or(place.branch);
+        let (first, last) = match place.session {
+            Some(session) => (session, Some(place.name)),
+            None => (place.name, None),
+        };
+        let parts: Vec<_> = [Some(first), branch, last].into_iter().flatten().collect();
+        Some(clean(&parts.join(" · "), NAME_CHARS))
     }
 
     pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let model = self.model.read(cx);
-        if model.viewing {
+        if self.desk.shown(cx) {
             let to_tree =
                 self.files.read(cx).is_empty() || !self.focus.contains_focused(window, cx);
             return match to_tree {
@@ -239,16 +263,15 @@ impl Explorer {
                 false => self.files.update(cx, |files, cx| files.focus(window, cx)),
             };
         }
-        let first = || model.projects.first().map(|project| Root::new(&project.repo));
-        let Some(root) = folder(model).or(self.root.clone()).or_else(first) else {
-            return act(&self.model, cx, |m| m.inform(live!(explorer.no_projects)));
+        let Some(root) = self.somewhere(cx) else {
+            return act(&self.desk.model, cx, |m| m.inform(live!(explorer.no_projects)));
         };
         self.go(&root, cx);
         self.show(window, cx);
     }
 
     pub fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.model.read(cx).viewing {
+        if !self.desk.shown(cx) {
             self.enter(window, cx);
         }
         if self.root.is_some() {
@@ -268,11 +291,11 @@ impl Explorer {
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        act(&self.model, cx, Model::view_files);
+        self.desk.show(cx);
         window.focus(&self.focus, cx);
     }
 
-    fn go(&mut self, root: &Root, cx: &mut Context<Self>) {
+    pub fn go(&mut self, root: &Root, cx: &mut Context<Self>) {
         if self.root.as_ref() != Some(root) {
             self.root = Some(root.clone());
             (self.tree, self.aim, self.missed) = (Tree::default(), None, None);
@@ -317,8 +340,7 @@ impl Explorer {
     }
 
     fn look(&mut self, cx: &mut Context<Self>) {
-        let model = self.model.read(cx);
-        let shown = model.viewing;
+        let (model, shown) = (self.desk.model.read(cx), self.desk.shown(cx));
         let here = self.root.as_ref().and_then(|root| worktree(model, root));
         let seen = here.map(|w| (w.status, w.base.clone(), w.tip.clone()));
         let news = shown && (!self.shown || self.seen != seen);
@@ -345,7 +367,7 @@ impl Explorer {
         self.waiting = None;
         let started = Instant::now();
         let list = self.list(self.tree.open_folders(), cx);
-        let here = worktree(self.model.read(cx), &root).filter(|w| !w.in_place);
+        let here = worktree(self.desk.model.read(cx), &root).filter(|w| !w.in_place);
         let base = here.map(|w| w.base.clone());
         let state = cx.background_spawn(async move { State::read(root.path(), base.as_deref()) });
         self.reading = Some(cx.spawn(async move |this, cx| {
@@ -365,7 +387,7 @@ impl Explorer {
     }
 
     fn wait(&mut self, took: Duration, cx: &mut Context<Self>) {
-        let model = self.model.read(cx);
+        let model = self.desk.model.read(cx);
         let here = self.root.as_ref().and_then(|root| worktree(model, root));
         if !self.shown || !self.awake || here.is_none_or(|w| w.status != WorktreeStatus::Busy) {
             return;
@@ -540,10 +562,13 @@ impl Explorer {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let place = place(self.model.read(cx), self.root.as_ref()?);
+        let place = place(self.desk.model.read(cx), self.root.as_ref()?);
         let color = if place.apart { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
         let back = icon_button("back", "back", t!(viewer.back), Look::Ghost, true)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(Dismiss), cx));
+        let apart = icon_button("apart", "window", t!(viewer.other_window), Look::Ghost, true)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWindow), cx));
+        let own = self.desk.is_own();
         let refresh = icon_button("refresh", "refresh", t!(explorer.refresh), Look::Ghost, true)
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         let line = |icon, text: String| {
@@ -557,7 +582,7 @@ impl Explorer {
             .flex()
             .items_center()
             .gap_2()
-            .child(back)
+            .when(!own, |d| d.child(back))
             .child(
                 div()
                     .flex_1()
@@ -566,7 +591,8 @@ impl Explorer {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(place.name),
             )
-            .child(refresh);
+            .child(refresh)
+            .when(!own, |d| d.child(apart));
         let about = muted()
             .px_4()
             .pb_2()

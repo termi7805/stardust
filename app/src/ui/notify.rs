@@ -2,7 +2,7 @@ use gpui::{App, Entity, SharedString, SystemNotification, WindowHandle};
 use stardust_core::{JobId, SessionId};
 use stardust_texts::t;
 
-use super::{Root, act};
+use super::{Root, act, desk};
 use crate::{
     model::{Alert, Changes, Model, Reason, Target},
     settings::Settings,
@@ -63,7 +63,7 @@ pub fn watch(model: &Entity<Model>, cx: &mut App) {
         }
         if changes.intersects(Changes::ALERTS) {
             let alerts = model.update(cx, |m, _| std::mem::take(&mut m.alerts));
-            if cx.active_window().is_some() || Settings::load().notifications_off {
+            if desk::is_main_focused(cx) || Settings::load().notifications_off {
                 return;
             }
             for Alert { target, title, reason } in alerts {

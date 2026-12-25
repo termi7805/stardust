@@ -448,7 +448,7 @@ impl FileView {
         cx.notify();
         let settings = Settings { markdown: reading, ..Settings::load() };
         if let Err(e) = settings.save() {
-            act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
+            act(&self.desk.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
         }
     }
 

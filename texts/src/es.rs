@@ -377,6 +377,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
 
     viewer {
         choose = "Elige un fichero para verlo aquí.";
+        other_window = "Abrir en otra ventana";
+        no_window(error) = "No se ha podido abrir la ventana. {error}";
         back = "Volver";
         reading = "Abriendo…";
         anyway = "Abrir de todas formas";
@@ -494,6 +496,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         graph = "Ver el grafo del job";
         files = "Ver los ficheros de un proyecto";
         find_file = "Buscar un fichero por su nombre";
+        window = "Abrir los ficheros en otra ventana";
         open_file(path) = "Abrir el fichero {path}";
         open_folder(path) = "Abrir la carpeta {path}";
         file_help = "Escribe una ruta para abrir un fichero de aquí, como src/main.rs o src/main.rs:12, o una carpeta, como src/";

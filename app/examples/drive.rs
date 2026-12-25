@@ -17,17 +17,24 @@ fn main() -> anyhow::Result<()> {
             }
         }
     });
-    stardust_app::run_with(move |window, cx| {
-        window
-            .spawn(cx, async move |cx| {
-                while let Ok(line) = rx.recv().await {
-                    if cx.update(|window, cx| run(&line, window, cx)).is_err() {
-                        break;
-                    }
-                    cx.background_executor().timer(Duration::from_millis(120)).await;
+    stardust_app::run_with(move |_, cx| {
+        cx.spawn(async move |cx| {
+            let mut at = 0;
+            while let Ok(line) = rx.recv().await {
+                match line.strip_prefix("window ").and_then(|n| n.parse().ok()) {
+                    Some(n) => at = n,
+                    None => cx.update(|cx| {
+                        let open = cx.windows().len();
+                        match cx.windows().get(at) {
+                            Some(on) => drop(on.update(cx, |_, window, cx| run(&line, window, cx))),
+                            None => eprintln!("no hay ventana {at}: {open} abiertas"),
+                        }
+                    }),
                 }
-            })
-            .detach();
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+            }
+        })
+        .detach();
     })
 }
 
@@ -85,6 +92,8 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
             Ok(action) => window.dispatch_action(action, cx),
             Err(e) => eprintln!("{e}"),
         },
+        ("front", _) => window.activate_window(),
+        ("bounds", _) => eprintln!("{:?} {}", window.window_bounds(), window.is_window_active()),
         ("quit", _) => cx.quit(),
         _ => eprintln!("orden desconocida: {line}"),
     }

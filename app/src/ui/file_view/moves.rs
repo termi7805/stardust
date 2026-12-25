@@ -12,6 +12,17 @@ impl Doc {
     fn whole(&self) -> PathBuf {
         self.root.join(&self.path)
     }
+
+    fn loose(mut self) -> Self {
+        (self.loading, self.wrapping) = (None, None);
+        (self.preview, self.paced, self.closing) = (None, None, false);
+        self
+    }
+}
+
+pub struct Moving {
+    docs: Vec<Doc>,
+    active: Option<usize>,
 }
 
 impl FileView {
@@ -25,15 +36,43 @@ impl FileView {
         self.docs.iter().any(|doc| doc.sheet.dirty() && doc.whole().starts_with(&path))
     }
 
-    pub fn hold(&mut self, root: &Root, path: &Path, cx: &mut Context<Self>) -> bool {
-        if self.under(root, path).any(|doc| doc.saving.is_some() || doc.held) {
-            return false;
+    pub fn is_busy(&self, root: &Root, path: &Path) -> bool {
+        let path = root.join(path);
+        let busy = |doc: &Doc| doc.saving.is_some() || doc.held;
+        self.docs.iter().any(|doc| busy(doc) && doc.whole().starts_with(&path))
+    }
+
+    pub fn give(&mut self, root: &Root, cx: &mut Context<Self>) -> Moving {
+        self.rest();
+        let active = self.doc().map(|doc| doc.id);
+        let mine = |doc: &mut Doc| doc.root == *root;
+        let docs: Vec<_> = self.docs.extract_if(.., mine).map(Doc::loose).collect();
+        let at = |docs: &[Doc]| docs.iter().position(|doc| Some(doc.id) == active);
+        let moving = Moving { active: at(&docs), docs };
+        self.seat(at(&self.docs).unwrap_or(self.docs.len()), cx);
+        cx.emit(Touched);
+        moving
+    }
+
+    pub fn receive(&mut self, moving: Moving, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.docs.len();
+        for mut doc in moving.docs {
+            self.next_id += 1;
+            doc.id = self.next_id;
+            self.docs.push(doc);
         }
+        if let Some(ix) = moving.active {
+            self.switch(first + ix, window, cx);
+        }
+        cx.emit(Touched);
+        cx.notify();
+    }
+
+    pub fn hold(&mut self, root: &Root, path: &Path, cx: &mut Context<Self>) {
         for doc in self.under(root, path) {
             (doc.held, doc.loading) = (true, None);
         }
         self.watch(cx);
-        true
     }
 
     pub fn release(&mut self, root: &Root, path: &Path, cx: &mut Context<Self>) {
