@@ -1164,6 +1164,34 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         of_job(job) = "este worktree es de {job}";
     }
 
+    refused {
+        unsupported = "esta ejecución no admite esa orden";
+        disconnected = "el programa que la lleva no está conectado";
+        closed = "la ejecución ya está cerrada";
+        not_working = "ese paso no está en marcha";
+        still_working = "ese paso aún no ha terminado";
+        not_waiting = "ese paso ya no espera esa respuesta";
+        commit_changed = "el contenido ha cambiado desde que lo viste";
+    }
+
+    rejected {
+        bad_id = "identificador no válido";
+        bad_text = "texto vacío o no válido";
+        bad_amount = "cantidad no válida";
+        bad_commit = "commit no válido";
+        too_long(max) = "demasiado largo: como mucho {max} bytes";
+        too_many(max) = "demasiados elementos: como mucho {max}";
+        unknown_need(need) = "no existe la petición {need}";
+        cycle = "los pasos forman un ciclo";
+        gap(expected) = "falta algo antes: se esperaba {expected}";
+        not_started = "ese intento no ha empezado";
+        still_open = "lo anterior aún no ha terminado";
+        ended = "ese intento ya ha terminado";
+        conflict = "contradice lo que ya se había contado";
+        not_allowed = "esta ejecución no puede contar eso";
+        not_loaded = "falta leer su conversación";
+    }
+
     action {
         open_repository = "abrir el repositorio";
         check_tools = "comprobar las herramientas";

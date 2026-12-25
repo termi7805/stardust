@@ -10,12 +10,14 @@ use crate::{Failure, JobId, Problem, ProjectId, SessionId};
 mod pen;
 #[cfg(test)]
 mod pen_tests;
+mod plan;
 mod report;
 mod step;
 #[cfg(test)]
 mod tests;
 mod transcript;
 
+pub use plan::{Outline, Phase, Plan};
 pub use report::{Abilities, Applied, Order, Refused, Rejected, Report, Written};
 pub use step::{
     Ask, Attempt, Changes, End, Id, Link, Need, Outcome, Parent, Status, Step, StepInfo, StepKind,

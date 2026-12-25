@@ -15,7 +15,7 @@ use stardust_core::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
         ServerMessage, System,
     },
-    run::{Content, Id, Order, Outcome, RunId, Transcript, Write},
+    run::{Content, Id, Order, Outcome, Outline, RunId, Transcript, Write},
     valid_effort,
 };
 
@@ -250,6 +250,7 @@ enum Pending {
     Models { backend: Backend },
     Usage { backend: Backend },
     Talk { session: SessionId, step: Id },
+    Tools { source: (NodeKey, u32) },
     Say { session: SessionId, message: Message, after: u64 },
     SessionDiff { session: SessionId, commit: String },
     Engine { session: SessionId, before: Engine },
@@ -268,6 +269,11 @@ pub enum Offer {
     Reading,
     Ready(Vec<ModelInfo>),
     Failed(Live),
+}
+
+struct Followed {
+    source: (NodeKey, u32),
+    calls: Option<Talk>,
 }
 
 struct Unsure {
@@ -317,6 +323,7 @@ pub struct Model {
     pub diff: Option<Diff>,
     approving: Vec<(NodeKey, String)>,
     pub log: LogStore,
+    tools: Option<Followed>,
     answering: Vec<NodeKey>,
     pub notice: Option<Notice>,
     pub confirming: Option<JobId>,
@@ -361,6 +368,7 @@ impl Model {
             diff: None,
             approving: vec![],
             log: LogStore::default(),
+            tools: None,
             answering: vec![],
             notice: None,
             confirming: None,
@@ -634,7 +642,7 @@ impl Model {
         match message {
             ServerMessage::Hello { .. } => {}
             ServerMessage::Reply { id: SUBSCRIBE_ID, result } => match result {
-                Ok(Reply::State { jobs, events, system, runs, projects, worktrees, commands }) => {
+                Ok(Reply::State { events, system, runs, projects, worktrees, commands }) => {
                     self.commands = commands.into_iter().map(clean_commands).collect();
                     self.projects = projects.into_iter().map(clean_project).collect();
                     self.changes |= Changes::PROJECTS;
@@ -645,11 +653,13 @@ impl Model {
                     }
                     self.worktrees = worktrees.into_iter().map(clean_worktree).collect();
                     self.worktrees.sort_by_key(|w| w.id);
-                    self.sessions = runs.iter().filter_map(Session::read).collect();
+                    self.sessions =
+                        runs.iter().filter_map(|outline| Session::read(&outline.run)).collect();
                     self.changes |= Changes::SESSIONS;
                     self.unattend(|m, id| m.session(id).is_none_or(|s| !s.status.waiting()));
                     self.reopen();
-                    self.jobs = jobs.into_iter().map(sanitized).collect();
+                    self.jobs = runs.into_iter().filter_map(Outline::job).map(sanitized).collect();
+                    self.tools = None;
                     self.jobs.sort_by_key(|w| w.id);
                     self.events.clear();
                     events.into_iter().for_each(|e| self.push_event(e));
@@ -666,13 +676,13 @@ impl Model {
                     self.reply(pending, result.map_err(Live::from));
                 }
             }
-            ServerMessage::Job { job } => {
-                let job = sanitized(job);
+            ServerMessage::Run(outline) if outline.plan.is_some() => {
+                let Some(job) = outline.job().map(sanitized) else { return };
                 self.job_alert(&job);
                 self.put_job(job);
                 self.reconcile();
             }
-            ServerMessage::Discarded { job } => {
+            ServerMessage::RunRemoved { run: RunId::Workflow(job) } => {
                 self.jobs.retain(|w| w.id != job);
                 self.changes |= Changes::JOBS;
                 self.reconcile();
@@ -692,8 +702,8 @@ impl Model {
                     self.show(View::Home);
                 }
             }
-            ServerMessage::Run { run } => {
-                let Some(mut session) = Session::read(&run) else { return };
+            ServerMessage::Run(outline) => {
+                let Some(mut session) = Session::read(&outline.run) else { return };
                 if let Some(chosen) = self.chosen_engine(session.id) {
                     session.engine = chosen;
                 }
@@ -745,6 +755,19 @@ impl Model {
             ServerMessage::Writes { run: RunId::Session(session), step, writes, .. } => {
                 self.written(session, step, writes);
             }
+            ServerMessage::Writes { run: RunId::Workflow(job), step, attempt, writes } => {
+                let here = |t: &&mut Followed| {
+                    let ((of, node), now) = &t.source;
+                    (*of, node.as_str(), *now) == (job, step.as_str(), attempt)
+                };
+                let Some(tools) = self.tools.as_mut().filter(here) else { return };
+                let Some(talk) = &mut tools.calls else { return };
+                self.changes |= Changes::JOBS;
+                if writes.into_iter().any(|write| talk.write(write).is_err()) {
+                    self.tools = None;
+                    self.follow_tools();
+                }
+            }
             ServerMessage::Writes { .. } => {}
             ServerMessage::Commands { offered } => {
                 let of = (offered.backend, &offered.repo);
@@ -792,6 +815,35 @@ impl Model {
         if self.online() {
             let _ = self.request(Command::Leave { run: session.into(), step }, Pending::Quiet);
         }
+    }
+
+    fn follow_tools(&mut self) {
+        let seen = self.selection().filter(|_| self.view == View::Job(Tab::Activity));
+        let started = seen.filter(|(_, node)| node.started_at.is_some() && self.online());
+        let source = started.map(|(job, node)| ((job.id, node.spec.id.clone()), node.attempt));
+        if self.tools.as_ref().map(|tools| &tools.source) == source.as_ref() {
+            return;
+        }
+        if let Some(old) = self.tools.take()
+            && self.online()
+            && source.as_ref().is_none_or(|(key, _)| *key != old.source.0)
+        {
+            let (run, step) = (old.source.0.0.into(), (&old.source.0.1).into());
+            let _ = self.request(Command::Leave { run, step }, Pending::Quiet);
+        }
+        let Some(source) = source else { return };
+        let command = Command::Follow { run: source.0.0.into(), step: (&source.0.1).into() };
+        if self.request(command, Pending::Tools { source: source.clone() }).is_ok() {
+            self.tools = Some(Followed { source, calls: None });
+        }
+    }
+
+    pub fn tools(&self) -> Option<&Transcript> {
+        let (job, node) = self.selection()?;
+        let tools = self.tools.as_ref()?;
+        let here = tools.source.1 == node.attempt
+            && (tools.source.0.0, &tools.source.0.1) == (job.id, &node.spec.id);
+        tools.calls.as_ref().filter(|_| here).map(Talk::said)
     }
 
     fn put_job(&mut self, new: Job) {
@@ -867,6 +919,7 @@ impl Model {
             }
         }
         self.follow_log();
+        self.follow_tools();
     }
 
     fn follow_log(&mut self) {
@@ -1054,6 +1107,19 @@ impl Model {
                 }
                 open.conversation = Some(talk);
             }
+            Pending::Tools { source } => {
+                let Some(tools) = self.tools.as_mut().filter(|t| t.source == source) else {
+                    return;
+                };
+                match result {
+                    Ok(Reply::Transcript { attempt, transcript, .. }) if attempt == source.1 => {
+                        tools.calls = Some(transcript.into());
+                        self.changes |= Changes::JOBS;
+                    }
+                    Ok(_) => {}
+                    Err(e) => self.fail(e),
+                }
+            }
             Pending::Say { session, message, .. } => {
                 if let Err(e) = result {
                     self.unsent.push((session, message));
@@ -1141,6 +1207,7 @@ impl Model {
         self.viewing = false;
         self.view = view;
         self.changes |= Changes::VIEW | Changes::DIFF;
+        self.follow_tools();
     }
 
     fn leave_session(&mut self) {
@@ -1560,6 +1627,7 @@ impl Model {
         self.selected = Some(key);
         self.changes |= Changes::VIEW;
         self.follow_log();
+        self.follow_tools();
         if self.view == View::Job(Tab::Changes) {
             self.open_diff();
         }
@@ -1570,6 +1638,7 @@ impl Model {
         self.viewing = false;
         self.view = View::Job(Tab::Changes);
         self.changes |= Changes::VIEW | Changes::DIFF;
+        self.follow_tools();
         let Some((key, commit)) = self
             .selection()
             .and_then(|(w, n)| Some(((w.id, n.spec.id.clone()), n.commit.clone()?)))
@@ -1819,7 +1888,7 @@ fn sanitized(mut job: Job) -> Job {
             }
             NodeKind::Gate => {}
         }
-        for step in &mut node.steps {
+        for step in node.steps.iter_mut().chain(&mut node.kept) {
             clean_call(&mut step.call);
         }
         block(&mut node.summary);
@@ -1879,10 +1948,9 @@ mod tests {
             &mut model,
             SUBSCRIBE_ID,
             Ok(Reply::State {
-                jobs: vec![job],
                 events: vec![],
                 system: SYSTEM,
-                runs: vec![],
+                runs: vec![(&job).into()],
                 projects: vec![],
                 worktrees: vec![],
                 commands: vec![],
@@ -1897,7 +1965,7 @@ mod tests {
     }
 
     fn update(model: &mut Model, job: Job) {
-        model.receive(Incoming::Message(ServerMessage::Job { job }));
+        model.receive(Incoming::Message(ServerMessage::Run((&job).into())));
     }
 
     pub(super) fn sent(rx: &Receiver<Vec<u8>>) -> Vec<Request> {
@@ -2123,7 +2191,7 @@ mod tests {
         model.discard(id);
         assert_eq!(sent(&rx).len(), 1);
 
-        model.receive(Incoming::Message(ServerMessage::Discarded { job: id }));
+        model.receive(Incoming::Message(ServerMessage::RunRemoved { run: id.into() }));
         assert!(model.jobs.is_empty() && !model.discarding(id));
         assert_eq!((model.view, model.active, &model.selected), (View::Work, None, &None));
     }
@@ -2133,7 +2201,7 @@ mod tests {
         let (mut model, _rx) = model(at_gate("aaa1"));
         let other = Job::new(JobId(2), job("/r"), 0).unwrap();
         update(&mut model, other);
-        model.receive(Incoming::Message(ServerMessage::Discarded { job: JobId(2) }));
+        model.receive(Incoming::Message(ServerMessage::RunRemoved { run: JobId(2).into() }));
         assert_eq!((model.view, &model.selected), (View::Job(Tab::Summary), &Some(gate())));
     }
 
@@ -2264,7 +2332,6 @@ mod tests {
     fn a_job_the_daemon_forgets_returns_home() {
         let (mut model, _rx) = model(at_gate("aaa1"));
         let state = Reply::State {
-            jobs: vec![],
             events: vec![],
             system: SYSTEM,
             runs: vec![],
@@ -2327,7 +2394,7 @@ mod tests {
             let requests = rx.try_iter().map(|l| serde_json::from_slice(&l).unwrap());
             requests.collect::<Vec<Request>>()
         };
-        send(&mut model, ServerMessage::Run { run: session().run() });
+        send(&mut model, ServerMessage::Run(session().run().into()));
         model.open_session(SessionId(3));
         let asked = sent();
         assert!(matches!(asked.last().unwrap().command, Command::Follow { .. }));
@@ -2377,13 +2444,62 @@ mod tests {
     }
 
     #[test]
+    fn the_tools_of_a_phase_are_read_apart_and_only_while_it_is_seen() {
+        let mut job = at_gate("aaa1");
+        let first = job.nodes[0].spec.id.clone();
+        job.reject(&gate().1, "no".into(), 3).unwrap();
+        job.retry(&first).unwrap();
+        let attempt = job.start(&first, 4).unwrap();
+        let call = || ToolCall { tool: "Read\t".into(), ..ToolCall::default() };
+        let begin =
+            |job: &mut Job| job.running_mut(&first, attempt).unwrap().begin("a".into(), call());
+        begin(&mut job);
+        let (mut model, _rx) = model(job.clone());
+        let asked = |model: &Model| {
+            let asked =
+                |(id, p): (&u64, &Pending)| matches!(p, Pending::Tools { .. }).then_some(*id);
+            model.pending.iter().find_map(asked)
+        };
+        assert_eq!(asked(&model), None, "nadie la mira");
+        model.open_node((job.id, first.clone()), Tab::Activity);
+        assert!(model.tools().is_none());
+        let id = asked(&model).unwrap();
+        let transcript = job.nodes[0].transcript();
+        reply(&mut model, id, Ok(Reply::Transcript { attempt, transcript, offered: true }));
+
+        let run = RunId::from(job.id);
+        let writes = vec![begin(&mut job)];
+        let send = |model: &mut Model, message| model.receive(Incoming::Message(message));
+        let late = |attempt| ServerMessage::Writes {
+            run,
+            step: (&first).into(),
+            attempt,
+            writes: writes.clone(),
+        };
+        send(&mut model, late(attempt - 1));
+        assert_eq!(model.tools().unwrap().entries.len(), 1, "lo de otro intento no cuenta");
+        send(&mut model, late(attempt));
+        let tools = model.tools().unwrap();
+        let clean = |e: &stardust_core::run::Entry| matches!(&e.content, Content::Tool(call) if call.tool == "Read    ");
+        assert!(tools.entries.len() == 2 && tools.entries.iter().all(clean));
+
+        job.fail(&first, attempt, Failure::other("x"), 5).unwrap();
+        job.retry(&first).unwrap();
+        job.start(&first, 6).unwrap();
+        send(&mut model, ServerMessage::Run((&job).into()));
+        assert!(model.tools().is_none() && asked(&model).is_some(), "otro intento, otra lista");
+        model.show(View::Work);
+        assert!(model.tools.is_none());
+    }
+
+    #[test]
     fn a_subagent_is_followed_only_while_it_is_seen() {
         let (mut model, rx) = model(at_gate("aaa1"));
         let send = |model: &mut Model, m| model.receive(Incoming::Message(m));
         let id = SessionId(3);
         let listed = Subagent { id: own("a"), detail: "revisa".into() };
         let working = Session { subagents: vec![listed], ..session() };
-        send(&mut model, ServerMessage::Run { run: working.run() });
+        send(&mut model, ServerMessage::Run(working.run().into()));
         let news = |subagent: &str, tool: &str| {
             let (kind, detail) = (ToolKind::Subagent, "nieta".into());
             let call = ToolCall { kind, tool: "Agent".into(), detail, ..ToolCall::default() };
@@ -2440,7 +2556,7 @@ mod tests {
     #[test]
     fn looking_at_files_keeps_the_talk_as_it_was() {
         let (mut model, rx) = model(at_gate("aaa1"));
-        model.receive(Incoming::Message(ServerMessage::Run { run: session().run() }));
+        model.receive(Incoming::Message(ServerMessage::Run(session().run().into())));
         model.open_session(SessionId(3));
         let id = sent(&rx).last().unwrap().id;
         reply(&mut model, id, Ok(transcript(vec![])));
@@ -2485,7 +2601,7 @@ mod tests {
         let alone = Session { id: SessionId(4), worktree: WorktreeId(9), ..session() };
         let old = Session { id: SessionId(5), archived: true, ..session() };
         for session in [session(), alone, old] {
-            send(&mut model, ServerMessage::Run { run: session.run() });
+            send(&mut model, ServerMessage::Run(session.run().into()));
         }
         assert_eq!(model.archived_of(Some(id)).map(|s| s.id.0).collect::<Vec<_>>(), [5]);
         let ids = |project| model.sessions_of(project).map(|s| s.id.0).collect::<Vec<_>>();
@@ -2502,7 +2618,7 @@ mod tests {
         let (mut model, _rx) = model(failed(Problem::Stopped));
         let status = |model: &mut Model, status| {
             let session = Session { status, ..session() };
-            model.receive(Incoming::Message(ServerMessage::Run { run: session.run() }));
+            model.receive(Incoming::Message(ServerMessage::Run(session.run().into())));
         };
         let pending = |model: &Model| model.pending_sessions().count();
         let id = SessionId(3);
@@ -2541,7 +2657,7 @@ mod tests {
     fn a_message_cut_by_the_connection_is_kept_until_it_is_known_to_have_arrived() {
         for arrives in [false, true] {
             let (mut model, _rx) = model(at_gate("aaa1"));
-            model.receive(Incoming::Message(ServerMessage::Run { run: session().run() }));
+            model.receive(Incoming::Message(ServerMessage::Run(session().run().into())));
             let id = SessionId(3);
             let person = |text: &str| Content::Person { text: text.into(), files: vec![] };
             let read = |model: &mut Model, entries: Vec<Content>| {
@@ -2572,7 +2688,7 @@ mod tests {
         let (mut model, rx) = model(at_gate("aaa1"));
         let old = session();
         let show = |model: &mut Model, session: Session| {
-            model.receive(Incoming::Message(ServerMessage::Run { run: session.run() }));
+            model.receive(Incoming::Message(ServerMessage::Run(session.run().into())));
         };
         show(&mut model, old.clone());
         rx.try_iter().for_each(drop);

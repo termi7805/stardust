@@ -1,5 +1,9 @@
+use std::iter;
+
 use gpui::SharedString;
-use stardust_core::{Job, Node, NodeId, NodeKind, NodeStatus, ToolStep};
+use stardust_core::{
+    DiffStat, Job, Node, NodeId, NodeKind, NodeStatus, ToolKind, ToolStep, run::Outcome,
+};
 use stardust_texts::t;
 
 use crate::{
@@ -24,7 +28,8 @@ pub fn selected(model: &Model) -> Option<SharedString> {
 }
 
 pub fn select(model: &mut Model, step: &str, open: bool) {
-    let Some((job, node)) = model.active.zip(NodeId::try_from(step).ok()) else { return };
+    let top = step.split(['/', ':']).next().unwrap_or(step);
+    let Some((job, node)) = model.active.zip(NodeId::try_from(top).ok()) else { return };
     match open {
         true => model.open_node((job, node), Tab::Summary),
         false => model.select((job, node)),
@@ -43,7 +48,11 @@ fn from_job(job: &Job) -> Graph {
     };
     Graph {
         id: job.id.to_string().into(),
-        steps: job.nodes.iter().map(step).collect(),
+        steps: job
+            .nodes
+            .iter()
+            .flat_map(|node| iter::once(step(node)).chain(branch(node)))
+            .collect(),
         links: job.spec.edges.iter().map(link).collect(),
     }
 }
@@ -88,47 +97,105 @@ fn step(node: &Node) -> Step {
     }
 }
 
+fn branch(node: &Node) -> impl Iterator<Item = Step> {
+    let agents = node
+        .kept
+        .iter()
+        .filter(|step| step.call.kind == ToolKind::Subagent && round_of(node, &step.id).is_none());
+    agents.filter_map(|step| {
+        let now = timed(node, step, String::new())?;
+        let (label, state) = match now.state {
+            State::Working => (t!(phase.running), State::Working),
+            State::Failed => (t!(phase.failed), State::Failed),
+            state => (t!(phase.verified), state),
+        };
+        let name = first_line(&step.call.detail);
+        Some(Step {
+            id: text(&step.id),
+            parent: Some(text(node.spec.id.as_str())),
+            name: name.clone().into(),
+            icon: "subagent",
+            state,
+            label: label.into(),
+            engine: "".into(),
+            note: "".into(),
+            waits: false,
+            diff: DiffStat::default(),
+            attempt: 1,
+            tries: vec![Try { name: name.into(), ..now }],
+        })
+    })
+}
+
 fn tries(node: &Node, state: State) -> Vec<Try> {
-    let Some(from) = node.started_at.filter(|_| state != State::Pending) else { return vec![] };
-    let to = node.ended_at.filter(|_| state != State::Working);
-    let rounds = rounds(node);
-    if !rounds.is_empty() {
-        return rounds;
-    }
-    let name = match node.attempt {
+    let name = |attempt| match attempt {
         0 | 1 => phase_name(node),
         n => format!("{} · {}", phase_name(node), t!(graph.attempt, n = n)),
     };
-    vec![Try { name: name.into(), from, to, state }]
+    let past = node.past.iter().map(|past| Try {
+        name: name(past.number).into(),
+        from: past.started_at,
+        to: Some(past.ended_at),
+        state: match past.outcome {
+            Outcome::Done => State::Done,
+            Outcome::Stopped | Outcome::Skipped => State::Stopped,
+            Outcome::Failed | Outcome::Limit => State::Failed,
+        },
+    });
+    let mut tries: Vec<_> = past.collect();
+    let Some(from) = node.started_at.filter(|_| state != State::Pending) else { return tries };
+    let to = node.ended_at.filter(|_| state != State::Working);
+    let rounds = rounds(node);
+    if rounds.is_empty() {
+        tries.push(Try { name: name(node.attempt).into(), from, to, state });
+    }
+    tries.extend(rounds);
+    tries
+}
+
+enum Round {
+    Run,
+    Fix,
+}
+
+fn round_of(node: &Node, id: &str) -> Option<Round> {
+    if !matches!(node.spec.kind, NodeKind::Command { fix: Some(_), .. }) {
+        return None;
+    }
+    let rest = id.strip_prefix(node.spec.id.as_str())?;
+    match rest.starts_with(':') {
+        true => Some(Round::Run),
+        false => (rest.starts_with('/') && !rest.contains(':')).then_some(Round::Fix),
+    }
+}
+
+fn timed(node: &Node, step: &ToolStep, name: String) -> Option<Try> {
+    let state = match step.call.failed() {
+        None => State::Working,
+        Some(false) => State::Done,
+        Some(true) => State::Failed,
+    };
+    let to = step.call.ended.map(|end| end.at.or(node.ended_at));
+    let to = to.or_else(|| (node.status != NodeStatus::Running).then_some(node.ended_at));
+    Some(Try { name: name.into(), from: step.call.started_at?, to: to.flatten(), state })
 }
 
 fn rounds(node: &Node) -> Vec<Try> {
-    if !matches!(node.spec.kind, NodeKind::Command { fix: Some(_), .. }) {
-        return vec![];
-    }
-    let id = node.spec.id.as_str();
     let (mut runs, mut fixes) = (0, 0);
     let round = |step: &ToolStep| {
-        let rest = step.id.strip_prefix(id)?;
-        let name = if rest.starts_with(':') {
-            runs += 1;
-            t!(graph.attempt, n = runs)
-        } else if rest.starts_with('/') && !rest.contains(':') {
-            fixes += 1;
-            t!(graph.fix, n = fixes)
-        } else {
-            return None;
+        let name = match round_of(node, &step.id)? {
+            Round::Run => {
+                runs += 1;
+                t!(graph.attempt, n = runs)
+            }
+            Round::Fix => {
+                fixes += 1;
+                t!(graph.fix, n = fixes)
+            }
         };
-        let state = match step.call.failed() {
-            None => State::Working,
-            Some(false) => State::Done,
-            Some(true) => State::Failed,
-        };
-        let to = step.call.ended.map(|end| end.at.or(node.ended_at));
-        let to = to.or_else(|| (node.status != NodeStatus::Running).then_some(node.ended_at));
-        Some(Try { name: name.into(), from: step.call.started_at?, to: to.flatten(), state })
+        timed(node, step, name)
     };
-    let found: Vec<Try> = node.steps.iter().filter_map(round).collect();
+    let found: Vec<Try> = node.kept.iter().filter_map(round).collect();
     if found.len() > 1 { found } else { vec![] }
 }
 
@@ -180,7 +247,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        node.steps = vec![
+        node.kept = vec![
             step("gate:0", 100, Some((150, true))),
             step("gate/1/1", 150, Some((300, false))),
             step("gate/1/1:0", 160, Some((170, false))),
@@ -194,5 +261,40 @@ mod tests {
             (300, None, State::Working),
         ];
         assert_eq!(times, expected);
+    }
+
+    #[test]
+    fn past_attempts_keep_their_time_and_subagents_are_branches() {
+        let mut job = job();
+        let first = job.nodes[0].spec.id.clone();
+        for (from, to) in [(10, 30), (100, 140)] {
+            let attempt = job.start(&first, from).unwrap();
+            job.fail(&first, attempt, stardust_core::Failure::other("x"), to).unwrap();
+            job.retry(&first).unwrap();
+        }
+        let attempt = job.start(&first, 200).unwrap();
+        let node = job.running_mut(&first, attempt).unwrap();
+        let call = ToolCall {
+            kind: ToolKind::Subagent,
+            tool: "Task".into(),
+            detail: "Mirar las rutas".into(),
+            started_at: Some(205),
+            ended: None,
+        };
+        node.begin(format!("{first}:0"), call);
+        let job = stardust_core::run::Outline::from(&job).job().unwrap();
+        let graph = from_job(&job);
+        let times: Vec<_> = graph.steps[0].tries.iter().map(|t| (t.from, t.to, t.state)).collect();
+        let expected = [
+            (10, Some(30), State::Failed),
+            (100, Some(140), State::Failed),
+            (200, None, State::Working),
+        ];
+        assert_eq!((times, graph.steps[0].took(210)), (expected.into(), Some(70)));
+        assert_eq!(graph.branch(0), [(1, 0)]);
+        assert_eq!(
+            (&graph.steps[1].name[..], graph.steps[1].took(210)),
+            ("Mirar las rutas", Some(5))
+        );
     }
 }

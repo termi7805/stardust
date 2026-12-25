@@ -1,6 +1,7 @@
 use stardust_core::{
     Action, Engine, Failure, NodeStatus, Notice, Problem, SpecError, TransitionError, Verb,
     WorktreeError,
+    run::{Refused, Rejected},
 };
 
 use crate::t;
@@ -23,6 +24,8 @@ fn problem(problem: &Problem) -> String {
         Problem::Spec(error) => spec(error),
         Problem::Transition(error) => transition(error),
         Problem::Worktree(error) => worktree(error),
+        Problem::Refused(why) => refused(why),
+        Problem::Report(why) => rejected(why),
         Problem::StillWorking => t!(problem.still_working).into(),
         Problem::CommandEnded { code, fixes: 0, tail } => {
             t!(problem.command_ended, exit = exit(*code), tail = tail)
@@ -347,6 +350,44 @@ fn worktree(error: &WorktreeError) -> String {
     .into()
 }
 
+fn refused(why: &Refused) -> String {
+    match why {
+        Refused::Unsupported => t!(refused.unsupported),
+        Refused::Disconnected => t!(refused.disconnected),
+        Refused::Closed => t!(refused.closed),
+        Refused::UnknownStep(step) => return t!(problem.unknown_step, step = step),
+        Refused::NotWorking => t!(refused.not_working),
+        Refused::StillWorking => t!(refused.still_working),
+        Refused::NotWaiting => t!(refused.not_waiting),
+        Refused::CommitChanged => t!(refused.commit_changed),
+    }
+    .into()
+}
+
+fn rejected(why: &Rejected) -> String {
+    match why {
+        Rejected::BadId => t!(rejected.bad_id),
+        Rejected::BadText => t!(rejected.bad_text),
+        Rejected::BadAmount => t!(rejected.bad_amount),
+        Rejected::BadCommit => t!(rejected.bad_commit),
+        Rejected::TooLong { max } => return t!(rejected.too_long, max = max),
+        Rejected::TooMany { max } => return t!(rejected.too_many, max = max),
+        Rejected::UnknownStep(step) => return t!(problem.unknown_step, step = step),
+        Rejected::UnknownNeed(need) => return t!(rejected.unknown_need, need = need),
+        Rejected::Cycle => t!(rejected.cycle),
+        Rejected::Gap { expected } => return t!(rejected.gap, expected = expected),
+        Rejected::OldAttempt => t!(transition.stale_attempt),
+        Rejected::NotStarted => t!(rejected.not_started),
+        Rejected::StillOpen => t!(rejected.still_open),
+        Rejected::Ended => t!(rejected.ended),
+        Rejected::Closed => t!(refused.closed),
+        Rejected::Conflict => t!(rejected.conflict),
+        Rejected::NotAllowed => t!(rejected.not_allowed),
+        Rejected::NotLoaded => t!(rejected.not_loaded),
+    }
+    .into()
+}
+
 fn doing(action: &Action) -> String {
     match action {
         Action::OpenRepository => t!(action.open_repository),
@@ -459,7 +500,14 @@ mod tests {
         let text = "no se pudo entregar: no se pudo abrir el repositorio: sin respuesta tras 30 s";
         assert_eq!(failure(&error), text);
         assert_eq!(failure(&limit), "Codex ha llegado a su límite de uso: 429");
+        let old = Failure::from(Refused::CommitChanged);
+        assert_eq!(failure(&old), "el contenido ha cambiado desde que lo viste");
+        assert_eq!(
+            failure(&Rejected::Gap { expected: 3 }.into()),
+            "falta algo antes: se esperaba 3"
+        );
         set_lang(Lang::En);
+        assert_eq!(failure(&old), "the content has changed since you saw it");
         let text = "it could not be delivered: could not open the repository: no answer after 30 s";
         assert_eq!(failure(&error), text);
     }

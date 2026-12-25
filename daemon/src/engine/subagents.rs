@@ -156,7 +156,8 @@ impl<B: Backend> Engine<B> {
     pub(super) fn follow(&mut self, respond: Responder, run: RunId, step: Id) {
         let read = match run {
             RunId::Session(id) => self.transcript(id, &step),
-            _ => Err(anyhow!(Problem::CannotDo { run })),
+            RunId::Workflow(id) => self.tools(id, &step),
+            RunId::External(_) => Err(anyhow!(Problem::CannotDo { run })),
         };
         if let Some(outbox) = respond.outbox() {
             let outbox = outbox.clone();
@@ -172,6 +173,24 @@ impl<B: Backend> Engine<B> {
             }
         }
         respond.send(read.map_err(failure));
+    }
+
+    fn tools(&mut self, id: JobId, step: &Id) -> Result<Reply> {
+        let node = self.record(id)?.job.node(&orders::node_id(step)?)?;
+        let (attempt, transcript) = (node.attempt, node.transcript());
+        Ok(Reply::Transcript { attempt, transcript, offered: true })
+    }
+
+    pub(super) fn tools_ended(&mut self, id: JobId, node: &NodeId) {
+        let Some(record) = self.records.get(&id) else { return };
+        let Ok(node) = record.job.node(node) else { return };
+        if node.status != NodeStatus::Failed {
+            return;
+        }
+        let Some((at, outcome)) = node.ended_at.zip(node.outcome()) else { return };
+        let (step, attempt) = (Id::from(&node.spec.id), node.attempt);
+        let end = Write::Finished { at, outcome, result: String::new() };
+        self.send_writes(id.into(), &step, attempt, vec![end]);
     }
 
     pub(super) fn leave(&mut self, outbox: &Outbox, run: RunId, step: &Id) {

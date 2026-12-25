@@ -508,6 +508,56 @@ fn only_what_a_run_admits_can_be_ordered() {
 }
 
 #[test]
+fn only_an_agent_that_can_go_on_is_spoken_to() {
+    let say = |step: &str| Order::Say { step: id(step), text: "a".into(), files: vec![] };
+    let mut run = workflow();
+    let command = Report::Step { step: info("check", StepKind::Command) };
+    let gate = Report::Step { step: info("gate", StepKind::Gate) };
+    let turn = Write::TurnEnded { turn: 1, at: 3, outcome: Outcome::Done, cost_usd: None };
+    all(&mut run, [step("chat"), command, gate, started("chat", 1, 1), child("sub", "chat", 1)]);
+    all(&mut run, [write("chat", 1, Write::TurnStarted { turn: 1, at: 2 }), started("sub", 1, 2)]);
+    for other in ["check", "gate"] {
+        assert_eq!(run.accepts(&say(other)), Err(Refused::Unsupported));
+    }
+    assert_eq!((run.accepts(&say("chat")), run.accepts(&say("sub"))), (Ok(()), Ok(())));
+    all(&mut run, [write("chat", 1, turn), ended("sub", 1, 3, Outcome::Done)]);
+    assert_eq!(run.steps()[0].status(), Status::Ended(Outcome::Done));
+    assert_eq!(run.accepts(&say("chat")), Ok(()), "una sesión en reposo sigue");
+    assert_eq!(run.accepts(&say("sub")), Err(Refused::NotWorking), "un subagente acabado no");
+}
+
+#[test]
+fn a_closed_run_without_steps_is_not_pending() {
+    let mut run = workflow();
+    assert_eq!(run.status(), Status::Pending);
+    all(&mut run, [Report::Closed { at: 1 }]);
+    assert_eq!(run.status(), Status::Ended(Outcome::Stopped));
+}
+
+#[test]
+fn each_step_keeps_its_worktree_and_its_changes() {
+    let mut run = workflow();
+    let changes = |commit: &str, files| Changes {
+        commit: commit.into(),
+        diff: DiffStat { files, ..DiffStat::default() },
+    };
+    let steps = [("a", 1, "abc", 1), ("b", 2, "def", 2), ("c", 2, "fed", 3)];
+    for (name, tree, commit, files) in steps {
+        let step = StepInfo { worktree: Some(WorktreeId(tree)), ..info(name, StepKind::Agent) };
+        let (of, changes) = (id(name), changes(commit, files));
+        let changed = Report::Changes { step: of, attempt: 1, changes };
+        all(&mut run, [Report::Step { step }, started(name, 1, 1), changed]);
+        all(&mut run, [ended(name, 1, 2, Outcome::Done)]);
+    }
+    let run: Run = serde_json::from_str(&serde_json::to_string(&run).unwrap()).unwrap();
+    for (name, tree, commit, files) in steps {
+        let step = run.step(&id(name)).unwrap();
+        assert_eq!(step.info.worktree, Some(WorktreeId(tree)));
+        assert_eq!(step.current().unwrap().changes, Some(changes(commit, files)));
+    }
+}
+
+#[test]
 fn a_program_from_outside_cannot_touch_what_is_ours() {
     let session = RunId::Session(SessionId(1));
     for (id, program) in [(RunId::External(1), None), (session, Some("ci".to_owned()))] {

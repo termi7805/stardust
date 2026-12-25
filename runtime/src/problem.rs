@@ -1,5 +1,8 @@
 use anyhow::{Error, Result};
-use stardust_core::{Failure, Problem, SpecError, StillWorking, TransitionError, WorktreeError};
+use stardust_core::{
+    Failure, Problem, SpecError, StillWorking, TransitionError, WorktreeError,
+    run::{Refused, Rejected},
+};
 
 pub trait Because<T> {
     fn because(self, problem: Problem) -> Result<T>;
@@ -34,6 +37,8 @@ pub fn describe(error: &Error) -> Failure {
         .or_else(|| one::<TransitionError>(error))
         .or_else(|| one::<WorktreeError>(error))
         .or_else(|| one::<StillWorking>(error))
+        .or_else(|| one::<Refused>(error))
+        .or_else(|| one::<Rejected>(error))
         .unwrap_or_else(|| Failure::other(format!("{error:#}")))
 }
 

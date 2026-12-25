@@ -10,7 +10,7 @@ use stardust_core::{
     GithubRepo, Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project,
     Subject, Workflow, Worktree,
     protocol::{self, CloneStage, Command, Reply, Request, ServerMessage},
-    run::{Id, Order},
+    run::{Id, Order, Outline},
 };
 use stardust_runtime::{Tools, accounts, problem::explain};
 use stardust_system::link::{
@@ -432,7 +432,8 @@ impl Client {
 
     async fn state(&mut self) -> Result<(Vec<Job>, Vec<Worktree>, Vec<Event>, protocol::System)> {
         match self.request(Command::Subscribe).await? {
-            Reply::State { jobs, worktrees, events, system, .. } => {
+            Reply::State { runs, worktrees, events, system, .. } => {
+                let jobs = runs.into_iter().filter_map(Outline::job).collect();
                 Ok((jobs, worktrees, events, system))
             }
             _ => bail!(t!(cli.unexpected_reply)),

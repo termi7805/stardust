@@ -742,7 +742,7 @@ impl<B: Backend> Engine<B> {
     fn session_changed(&mut self, id: SessionId) {
         let Some(chat) = self.sessions.chats.get(&id) else { return };
         let run = chat.record.run.outline();
-        self.broadcast(|| ServerMessage::Run { run });
+        self.broadcast(|| ServerMessage::Run(run.into()));
         self.sessions.unsaved.insert(id);
         self.urgent = true;
     }

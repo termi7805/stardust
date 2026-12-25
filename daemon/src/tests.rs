@@ -16,12 +16,16 @@ use stardust_core::{
     AttentionKind, Backend as Tool, DeliveryKind, DeliveryState, DiffStat, EdgeSpec, Engine,
     Engines, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId, JobSpec, JobStatus, Node,
     NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project, ProjectDefaults, Role,
-    SessionId, Snapshot, Spent, Usage, Workflow, Worktree as Tree, WorktreeId, WorktreeStatus,
+    SessionId, Snapshot, Spent, ToolCall, ToolEnd, ToolKind, Usage, Workflow, Worktree as Tree,
+    WorktreeId, WorktreeStatus,
     protocol::{
         self, AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo,
         Reply, Request, ServerMessage,
     },
-    run::{self as outline, Content, Id, Order, Outcome as How, Run, RunId, Status, Transcript},
+    run::{
+        self as outline, Content, Id, Order, Outcome as How, Outline, Run, RunId, Status,
+        Transcript,
+    },
 };
 use stardust_runtime::{
     git::{Checkout as Folder, Committed, Worktree},
@@ -43,11 +47,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     backend::{Backend, Target},
+    chat::SessionRecord,
     config::Config,
     engine::Msg,
     execute::{Finish, Task, Work, execute},
     prompt,
     server::read_line,
+    store::{Record, Store},
 };
 
 const WF: JobId = JobId(1);
@@ -610,7 +616,8 @@ impl Daemon {
         for _ in 0..200 {
             if let Ok(stream) = link::connect(&self.socket()) {
                 let (read, writer) = stream.into_split();
-                let mut client = Client { reader: BufReader::new(read), writer, seen: vec![] };
+                let reader = BufReader::new(read);
+                let mut client = Client { reader, writer, seen: vec![], largest: 0 };
                 assert!(matches!(client.receive().await, Some(ServerMessage::Hello { .. })));
                 return client;
             }
@@ -626,16 +633,22 @@ impl Daemon {
     }
 }
 
+fn jobs(runs: Vec<Outline>) -> Vec<Job> {
+    runs.into_iter().filter_map(Outline::job).collect()
+}
+
 struct Client {
     reader: BufReader<ReadHalf>,
     writer: WriteHalf,
     seen: Vec<ServerMessage>,
+    largest: usize,
 }
 
 impl Client {
     async fn receive(&mut self) -> Option<ServerMessage> {
         let line = timeout(Duration::from_secs(10), read_line(&mut self.reader)).await;
         let line = line.expect("el daemon no contesta").ok()??;
+        self.largest = self.largest.max(line.len());
         Some(serde_json::from_slice(&line).unwrap())
     }
 
@@ -684,7 +697,10 @@ impl Client {
 
     async fn sessions(&mut self) -> Vec<Run> {
         match self.call(Command::Subscribe).await {
-            Ok(Reply::State { runs, .. }) => runs,
+            Ok(Reply::State { runs, .. }) => {
+                let session = |run: &Run| matches!(run.id(), RunId::Session(_));
+                runs.into_iter().map(|outline| outline.run).filter(session).collect()
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -751,9 +767,16 @@ impl Client {
         panic!("no se alcanza: {what}\n{:#?}", self.worktrees().await);
     }
 
+    async fn tools(&mut self, node: &str) -> Vec<ToolCall> {
+        let command = Command::Follow { run: WF.into(), step: node.try_into().unwrap() };
+        let Ok(Reply::Transcript { transcript, .. }) = self.call(command).await else { panic!() };
+        let call = |content| if let Content::Tool(call) = content { call } else { panic!() };
+        transcript.entries.into_iter().map(|entry| call(entry.content)).collect()
+    }
+
     async fn job(&mut self) -> Job {
         match self.call(Command::Subscribe).await {
-            Ok(Reply::State { jobs, .. }) => jobs.into_iter().find(|w| w.id == WF),
+            Ok(Reply::State { runs, .. }) => jobs(runs).into_iter().find(|w| w.id == WF),
             other => panic!("{other:?}"),
         }
         .expect("falta el job")
@@ -1129,9 +1152,10 @@ fn restart_recovers_state() {
         d.restart().await;
 
         let mut c = d.client().await;
-        let Ok(Reply::State { jobs, events, .. }) = c.call(Command::Subscribe).await else {
+        let Ok(Reply::State { runs, events, .. }) = c.call(Command::Subscribe).await else {
             panic!()
         };
+        let jobs = jobs(runs);
         assert_eq!(node(&jobs[0], "plan").status, NodeStatus::Verified);
         assert_eq!(node(&jobs[0], "work").status, NodeStatus::Failed);
         assert!(events.windows(2).all(|w| w[1].seq == w[0].seq + 1), "sin huecos");
@@ -1475,12 +1499,9 @@ fn failing_check_is_fixed_and_repeated() {
             (1, Some(20), Some(1.))
         );
         assert!(verify.summary.contains("intento 3") && verify.summary.contains("resumen de f2"));
-        let rounds: Vec<_> = verify
-            .steps
-            .iter()
-            .filter(|s| s.call.tool != "Bash")
-            .map(|s| s.call.tool.as_str())
-            .collect();
+        let calls = c.tools("verify").await;
+        let rounds: Vec<_> =
+            calls.iter().map(|call| call.tool.as_str()).filter(|tool| *tool != "Bash").collect();
         let expected = [
             "verify, intento 1",
             "Corrección 1",
@@ -1489,8 +1510,10 @@ fn failing_check_is_fixed_and_repeated() {
             "verify, intento 3",
         ];
         assert_eq!(rounds, expected);
-        let ids: HashSet<_> = verify.steps.iter().map(|s| &s.id).collect();
-        assert_eq!(ids.len(), verify.steps.len(), "los pasos de cada vuelta no se mezclan");
+        assert_eq!(calls.len() as u64, verify.tools());
+        let inside: HashSet<_> = verify.kept.iter().map(|step| step.id.as_str()).collect();
+        assert_eq!(inside.len(), verify.kept.len(), "los pasos de cada vuelta no se mezclan");
+        assert!(["verify/1/1", "verify/1/2"].iter().all(|fix| inside.contains(fix)));
 
         let log = c.log("verify").await;
         assert_eq!(log.len() as u64, verify.log_lines);
@@ -1760,13 +1783,9 @@ fn event_flood_is_bounded() {
         let d = Daemon::new(Fake { flood: Cell::new(true), ..holding("plan") }).await;
         let mut c = d.client().await;
         c.create(d.spec()).await;
-        let wf = c.until("omitidas", |wf| node(wf, "plan").steps.len() >= 20).await;
-        assert!(
-            node(&wf, "plan")
-                .steps
-                .iter()
-                .all(|s| s.call.detail.len() < 210 && !s.call.detail.contains('\x1b'))
-        );
+        c.until("omitidas", |wf| node(wf, "plan").tools() >= 20).await;
+        let calls = c.tools("plan").await;
+        assert!(calls.iter().all(|c| c.detail.len() < 210 && !c.detail.contains('\x1b')));
         let begin = Instant::now();
         c.job().await;
         assert!(begin.elapsed() < Duration::from_secs(1), "el motor sigue atendiendo");
@@ -1859,9 +1878,10 @@ fn unreadable_state_does_not_prevent_startup() {
         drop(db);
         (d.stop, d.task) = start(d.dir.path(), &d.fake);
         let mut c = d.client().await;
-        let Ok(Reply::State { jobs, events, .. }) = c.call(Command::Subscribe).await else {
+        let Ok(Reply::State { runs, events, .. }) = c.call(Command::Subscribe).await else {
             panic!()
         };
+        let jobs = jobs(runs);
         assert_eq!(jobs.iter().map(|w| w.id.0).collect::<Vec<_>>(), [2]);
         assert!(events.iter().any(|e| told(e).contains("J-01 no se pudo leer")));
         let Ok(Reply::Created { run }) = c.call(Command::Create { spec: d.spec() }).await else {
@@ -1905,13 +1925,16 @@ fn discard_waits_for_the_dying_and_forgets_everything() {
         );
         assert!(b.call(retry("work")).await.unwrap_err().contains("no existe"));
         for c in [&a, &b] {
-            let gone = |m: &ServerMessage| matches!(m, ServerMessage::Discarded { job: WF });
+            let gone = |m: &ServerMessage| {
+                matches!(m, ServerMessage::RunRemoved { run: RunId::Workflow(WF) })
+            };
             assert!(c.seen.iter().any(gone), "se avisa a todos");
         }
         d.fake.hold.borrow_mut().clear();
         d.restart().await;
         let mut c = d.client().await;
-        let Ok(Reply::State { jobs, .. }) = c.call(Command::Subscribe).await else { panic!() };
+        let Ok(Reply::State { runs, .. }) = c.call(Command::Subscribe).await else { panic!() };
+        let jobs = jobs(runs);
         assert!(jobs.is_empty());
         let created = c.call(Command::Create { spec: d.spec() }).await;
         let new = matches!(created, Ok(Reply::Created { run: RunId::Workflow(JobId(2)) }));
@@ -1945,9 +1968,10 @@ fn discard_without_repository_says_what_is_left() {
         c.at_gate(&d).await;
         c.call(DISCARD).await.unwrap();
         assert_eq!(traces(&d), Vec::<String>::new(), "lo del daemon se borra sin git");
-        let Ok(Reply::State { jobs, events, .. }) = c.call(Command::Subscribe).await else {
+        let Ok(Reply::State { runs, events, .. }) = c.call(Command::Subscribe).await else {
             panic!()
         };
+        let jobs = jobs(runs);
         assert!(jobs.is_empty());
         let last = events.last().unwrap();
         assert_eq!(last.kind, EventKind::Fault);
@@ -1981,8 +2005,8 @@ fn interrupted_discard_is_resumed() {
         let mut c = d.client().await;
         for _ in 0..200 {
             let state = c.call(Command::Subscribe).await;
-            let Ok(Reply::State { jobs, .. }) = state else { panic!() };
-            if jobs.is_empty() {
+            let Ok(Reply::State { runs, .. }) = state else { panic!() };
+            if runs.is_empty() {
                 return assert_eq!(traces(&d), Vec::<String>::new());
             }
             sleep(Duration::from_millis(5)).await;
@@ -2696,6 +2720,113 @@ async fn sessions_share_memory() {
         .await;
 }
 
+fn worked(id: u32, spec: JobSpec) -> Record {
+    let mut job = Job::new(JobId(id), spec, 0).unwrap();
+    let names: Vec<_> = job.nodes.iter().map(|n| n.spec.id.clone()).collect();
+    for name in names {
+        let attempt = job.start(&name, 1).unwrap();
+        let node = job.running_mut(&name, attempt).unwrap();
+        node.log_lines = 3;
+        for n in 0..300u64 {
+            let kind = if n % 5 == 0 { ToolKind::Subagent } else { ToolKind::Read };
+            let detail = format!("{n} {}", "é".repeat(95));
+            let tool = ToolCall {
+                kind,
+                tool: "Read".into(),
+                detail,
+                started_at: Some(n),
+                ..Default::default()
+            };
+            let step = format!("{name}:{n}");
+            node.begin(step.clone(), tool);
+            node.end(&step, ToolEnd { at: Some(n + 1), failed: false });
+        }
+        let summary = "resumen ".repeat(250);
+        job.finish(&name, attempt, "c".repeat(40), DiffStat::default(), summary, 400).unwrap();
+    }
+    Record {
+        job,
+        base: Some("b".into()),
+        node_bases: Default::default(),
+        logs: Default::default(),
+        asked: Default::default(),
+        discarding: false,
+        delivered: None,
+    }
+}
+
+fn talked(id: u32, worktree: WorktreeId) -> SessionRecord {
+    let title = format!("Sesión {id}");
+    let mut record = SessionRecord::new(SessionId(id), title, worktree, Engine::default(), 0);
+    record.start(1);
+    let start = record.transcript().starting(1);
+    record.write(start);
+    for _ in 0..10 {
+        let text = Content::Agent { text: "\u{1}".repeat(60_000) };
+        let write = record.transcript().adding(text);
+        record.write(write);
+    }
+    let end = record.transcript().finishing(How::Done, None, 2).unwrap();
+    record.write(end);
+    record
+}
+
+#[tokio::test]
+async fn a_hundred_long_runs_fit_in_every_message() {
+    LocalSet::new()
+        .run_until(async {
+            let mut d = Daemon::new(Fake::default()).await;
+            let mut c = d.client().await;
+            c.open(&d, "hola").await;
+            let tree = c.worktrees().await.remove(0);
+            d.stop.cancel();
+            (&mut d.task).await.unwrap().unwrap();
+            {
+                let (mut store, _) = Store::open(&d.dir.path().join("data"), 10).unwrap();
+                let records: Vec<_> = (1..=100).map(|id| worked(id, d.spec())).collect();
+                store.save(records.iter(), &[], &[]).unwrap();
+                let sessions: Vec<_> = (2..=100).map(|id| talked(id, tree.id)).collect();
+                store
+                    .save_sessions((sessions.iter(), [].into_iter(), [].into_iter()), (&[], &[]))
+                    .unwrap();
+            }
+            (d.stop, d.task) = start(d.dir.path(), &d.fake);
+            let mut c = d.client().await;
+            let size = |reply: &Reply| serde_json::to_vec(reply).unwrap().len();
+
+            let state = c.call(Command::Subscribe).await.unwrap();
+            let whole = size(&state);
+            let sent = serde_json::to_string(&state).unwrap();
+            assert!(["\"jobs\":", "\"sessions\":"].iter().all(|old| !sent.contains(old)));
+            let Reply::State { runs, .. } = state else { panic!() };
+            assert_eq!(runs.iter().filter(|o| o.plan.is_some()).count(), 100);
+            assert_eq!(runs.len(), 200, "ninguna se queda fuera");
+            let one = runs.iter().map(|o| serde_json::to_vec(o).unwrap().len()).max().unwrap();
+
+            let follow =
+                |run: RunId, step: &str| Command::Follow { run, step: step.try_into().unwrap() };
+            let talk = size(&c.call(follow(SessionId(9).into(), "chat")).await.unwrap());
+            let tools = size(&c.call(follow(JobId(9).into(), "plan")).await.unwrap());
+
+            d.fake.huge_log.set(true);
+            let (run, step) = (JobId(9).into(), step("plan"));
+            let log =
+                size(&c.call(Command::ReadLog { run, step, start: 0, count: 3 }).await.unwrap());
+            c.call(say(SessionId(9), "enorme")).await.unwrap();
+            c.turn(SessionId(9)).await;
+            let writes = c.seen.iter().filter(|m| matches!(m, ServerMessage::Writes { .. }));
+            let writes = writes.map(|m| serde_json::to_vec(m).unwrap().len()).max().unwrap();
+            let (largest, limit) = (c.largest, protocol::MAX_LINE_BYTES);
+            println!(
+                "estado {whole}, ejecución {one}, conversación {talk}, herramientas {tools}, \
+                 log {log}, cambios {writes}; el mayor {largest} de {limit}"
+            );
+            assert!(talk > 2_000_000 && tools > 50_000, "es una prueba de verdad");
+            assert!(largest >= whole.max(talk).max(log) && largest < limit);
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn a_huge_answer_disconnects_nobody() {
     LocalSet::new()
@@ -2711,7 +2842,7 @@ async fn a_huge_answer_disconnects_nobody() {
             for message in std::mem::take(&mut watcher.seen) {
                 match message {
                     ServerMessage::Writes { .. } => panic!("nadie seguía la conversación"),
-                    ServerMessage::Run { run } => ended |= run.status() == done,
+                    ServerMessage::Run(Outline { run, .. }) => ended |= run.status() == done,
                     _ => {}
                 }
             }
@@ -2722,7 +2853,7 @@ async fn a_huge_answer_disconnects_nobody() {
                             seen.write(write).unwrap();
                         }
                     }
-                    ServerMessage::Run { run } => ended = run.status() == done,
+                    ServerMessage::Run(Outline { run, .. }) => ended = run.status() == done,
                     _ => {}
                 }
             }
