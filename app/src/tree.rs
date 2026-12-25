@@ -16,6 +16,7 @@ const NAME_FIRST: i32 = 10;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
     Entry { kind: Kind, ignored: bool, open: bool, change: Option<Change>, touched: bool },
+    New(Kind),
     Reading,
     Empty,
     Cut,
@@ -49,6 +50,7 @@ pub struct Tree {
     state: State,
     pub rows: Vec<Row>,
     selected: Option<PathBuf>,
+    fresh: Option<(PathBuf, Kind)>,
 }
 
 impl Default for Tree {
@@ -59,6 +61,7 @@ impl Default for Tree {
             state: State::default(),
             rows: vec![],
             selected: None,
+            fresh: None,
         };
         tree.lay();
         tree
@@ -78,6 +81,42 @@ impl Tree {
             self.selected = Some(folder.to_owned());
         }
         self.lay();
+    }
+
+    pub fn make_room(&mut self, fresh: Option<(PathBuf, Kind)>) {
+        if self.fresh != fresh {
+            if let Some((folder, _)) = &fresh {
+                self.open.extend(folder.ancestors().map(Path::to_owned));
+            }
+            self.fresh = fresh;
+            self.lay();
+        }
+    }
+
+    pub fn fresh_row(&self) -> Option<usize> {
+        self.rows.iter().position(|row| matches!(row.what, What::New(_)))
+    }
+
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        let now = |path: &PathBuf| match path.strip_prefix(from) {
+            Ok(rest) if rest.as_os_str().is_empty() => to.to_owned(),
+            Ok(rest) => to.join(rest),
+            Err(_) => path.clone(),
+        };
+        self.open = self.open.iter().map(now).collect();
+        self.selected = self.selected.as_ref().map(now);
+        self.listed.retain(|path, _| !path.starts_with(from));
+        self.lay();
+    }
+
+    pub fn leave(&mut self, path: &Path) {
+        self.close(path);
+        if self.selected.as_deref() == Some(path) {
+            let at = self.selected();
+            if self.step(1) == at {
+                self.step(-1);
+            }
+        }
     }
 
     pub fn open_folders(&self) -> Vec<PathBuf> {
@@ -167,8 +206,11 @@ impl Tree {
                 (!row.is_folder(), name.to_lowercase(), (*name).to_owned())
             });
         }
-        if entries.is_empty() {
-            return note(What::Empty);
+        let fresh = self.fresh.as_ref().filter(|(place, _)| place == folder);
+        match fresh {
+            Some((_, kind)) => note(What::New(*kind)),
+            None if entries.is_empty() => return note(What::Empty),
+            None => {}
         }
         for (_, row) in entries {
             let inside = row.is_open().then(|| row.path.clone());
@@ -182,7 +224,7 @@ impl Tree {
         }
     }
 
-    fn find(&self, path: &Path) -> Option<usize> {
+    pub fn find(&self, path: &Path) -> Option<usize> {
         self.rows.iter().position(|row| row.is_entry() && row.path == path)
     }
 
@@ -236,14 +278,14 @@ impl Tree {
     }
 }
 
-pub fn search(paths: &[PathBuf], query: &str) -> Vec<PathBuf> {
+pub fn search<'a>(paths: impl IntoIterator<Item = &'a PathBuf>, query: &str) -> Vec<PathBuf> {
     let score = |path: &Path| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let name = fuzzy::score(query, &name).map(|score| score + NAME_FIRST);
         name.max(fuzzy::score(query, &path.to_string_lossy()))
     };
     let mut hits: Vec<_> =
-        paths.iter().filter_map(|path| Some((Reverse(score(path)?), path))).collect();
+        paths.into_iter().filter_map(|path| Some((Reverse(score(path)?), path))).collect();
     hits.sort_by_key(|(score, path)| (*score, path.as_os_str().len(), *path));
     hits.into_iter().take(MAX_HITS).map(|(_, path)| path.clone()).collect()
 }
@@ -353,6 +395,43 @@ mod tests {
         ];
         assert_eq!(marks.collect::<Vec<_>>(), expected);
         assert_eq!(tree.change(Path::new("web/x")), Some(Change::New));
+    }
+
+    #[test]
+    fn a_new_entry_has_its_row_while_it_is_named() {
+        let mut tree = tree();
+        tree.make_room(Some(("src".into(), Kind::Folder)));
+        assert_eq!((tree.unread(), tree.fresh_row()), (vec!["src".into()], None));
+        tree.list(vec![("src".into(), listing(&[]))]);
+        assert_eq!(shown(&tree), ["src", "·New(Folder)", "web", "LEEME"]);
+        assert_eq!((tree.fresh_row(), tree.step(1), tree.step(1)), (Some(1), Some(0), Some(2)));
+        tree.make_room(Some(("".into(), Kind::File)));
+        assert_eq!(shown(&tree), ["New(File)", "src", "·Empty", "web", "LEEME"]);
+        tree.make_room(None);
+        assert_eq!(tree.fresh_row(), None);
+    }
+
+    #[test]
+    fn what_moves_stays_open_and_what_goes_leaves_the_next() {
+        let mut tree = tree();
+        tree.open(Path::new("src/hondo"));
+        tree.list(vec![
+            ("src".into(), listing(&["hondo/", "a.rs"])),
+            ("src/hondo".into(), listing(&["b"])),
+        ]);
+        tree.select(Path::new("src/hondo/b"));
+        tree.moved(Path::new("src"), Path::new("web/src"));
+        assert_eq!(tree.unread(), ["web/src", "web/src/hondo"].map(PathBuf::from));
+        assert_eq!(tree.selected, Some("web/src/hondo/b".into()));
+
+        let selected = |tree: &Tree| tree.selected.clone().unwrap();
+        tree.select(Path::new("web"));
+        tree.leave(Path::new("web"));
+        assert_eq!(selected(&tree), PathBuf::from("LEEME"));
+        tree.leave(Path::new("LEEME"));
+        assert_eq!(selected(&tree), PathBuf::from("web"));
+        tree.leave(Path::new("src"));
+        assert_eq!(selected(&tree), PathBuf::from("web"), "lo que no se borra sigue elegido");
     }
 
     #[test]

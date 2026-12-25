@@ -705,6 +705,11 @@ impl State {
                 let offered = offered(Backend::Codex, "payments-api", commands);
                 self.broadcast(&ServerMessage::Commands { offered });
             }
+            "ocupa" => {
+                let mut worktree = worktrees(&self.jobs).swap_remove(0);
+                worktree.status = WorktreeStatus::Busy;
+                self.broadcast(&ServerMessage::Worktree { worktree });
+            }
             "recorta" => self.truncated = !self.truncated,
             "cae" => {
                 for client in self.clients.drain(..) {

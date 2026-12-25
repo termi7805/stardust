@@ -13,6 +13,7 @@ pub mod link;
 pub mod meter;
 pub mod process;
 pub mod terminal;
+pub mod trash;
 
 use std::{
     env,

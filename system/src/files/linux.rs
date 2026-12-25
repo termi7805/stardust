@@ -34,6 +34,10 @@ fn found(held: File) -> io::Result<Found> {
 }
 
 impl Found {
+    pub fn at(&self) -> PathBuf {
+        handle(&self.held)
+    }
+
     pub fn metadata(&self) -> io::Result<Metadata> {
         self.held.metadata()
     }

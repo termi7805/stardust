@@ -1,8 +1,8 @@
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui::{
-    Context, Entity, FocusHandle, ScrollStrategy, Stateful, StyledText, UniformListScrollHandle,
-    Window, div, font, prelude::*, px, uniform_list,
+    App, Context, Entity, FocusHandle, Focusable, ScrollStrategy, Stateful, StyledText,
+    UniformListScrollHandle, Window, div, font, prelude::*, px, uniform_list,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;
@@ -29,6 +29,7 @@ const PAGE: isize = 20;
 pub enum Owner {
     Session(SessionId),
     Phase(NodeKey, String),
+    File(PathBuf),
 }
 
 pub struct Shown {
@@ -44,6 +45,12 @@ pub struct DiffList {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     cursor: usize,
+}
+
+impl Focusable for DiffList {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl DiffList {

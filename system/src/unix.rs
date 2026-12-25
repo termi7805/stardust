@@ -1,13 +1,20 @@
 use std::{
     fs, io,
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown},
+        fs::{
+            DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown,
+            symlink,
+        },
         net::{UnixListener, UnixStream},
     },
     path::Path,
 };
 
 use nix::{fcntl::OFlag, unistd::geteuid};
+use rustix::{
+    fs::{CWD, RenameFlags, renameat_with},
+    io::Errno,
+};
 use stardust_core::{Failure, Problem};
 
 use crate::{failed, link::Refusal, os::peer};
@@ -157,4 +164,53 @@ pub fn peek(path: &Path, links: bool) -> io::Result<fs::File> {
 
 pub fn place(meta: &fs::Metadata) -> [u64; 2] {
     [meta.dev(), meta.ino()]
+}
+
+pub fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+    symlink(fs::read_link(from)?, to)
+}
+
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => rename_by_hand(from, to),
+        renamed => Ok(renamed?),
+    }
+}
+
+fn rename_by_hand(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(from)?.is_dir() {
+        fs::create_dir(to)?;
+        return fs::rename(from, to).inspect_err(|_| {
+            let _ = fs::remove_dir(to);
+        });
+    }
+    fs::File::create_new(to)?;
+    fs::rename(from, to).inspect_err(|_| {
+        let _ = fs::remove_file(to);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_without_exclusive_renames_does_not_lose_anything_either() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["a", "b"] {
+            fs::write(at(name), name).unwrap();
+            fs::create_dir(at(&format!("carpeta {name}"))).unwrap();
+        }
+        fs::write(at("carpeta a/x"), "x").unwrap();
+        assert!(rename_by_hand(&at("a"), &at("b")).is_err());
+        assert!(rename_by_hand(&at("carpeta a"), &at("carpeta b")).is_err());
+        assert!(rename_by_hand(&at("carpeta a"), &at("carpeta a/dentro")).is_err());
+        assert!(!at("carpeta a/dentro").exists());
+        assert_eq!(fs::read_to_string(at("b")).unwrap(), "b");
+        rename_by_hand(&at("a"), &at("c")).unwrap();
+        rename_by_hand(&at("carpeta a"), &at("carpeta c")).unwrap();
+        assert_eq!(fs::read_to_string(at("c")).unwrap(), "a");
+        assert!(at("carpeta c/x").exists() && !at("a").exists() && !at("carpeta a").exists());
+    }
 }

@@ -133,6 +133,11 @@ impl TextInput {
         self.changed(cx);
     }
 
+    pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        (self.selection, self.reversed) = (range, false);
+        cx.notify();
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(Changed);
         cx.notify();

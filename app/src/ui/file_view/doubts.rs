@@ -55,6 +55,7 @@ impl FileView {
             let cancel = button("stay", t!(common.cancel), Look::Ghost, true).on_click(
                 cx.listener(|this, _, window, cx| {
                     this.asking = None;
+                    this.leaving.clear();
                     window.focus(&this.focus, cx);
                     cx.notify();
                 }),
@@ -62,7 +63,7 @@ impl FileView {
             let anyway = choice("lose", t!(viewer.close_anyway)).on_click(cx.listener(
                 |this, _, window, cx| {
                     this.asking = None;
-                    this.remove(this.active, window, cx);
+                    this.close_and_go_on(this.active, window, cx);
                 },
             ));
             let save = choice("save-close", t!(viewer.save_and_close)).on_click(cx.listener(

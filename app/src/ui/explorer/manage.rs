@@ -1,0 +1,736 @@
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Pixels, Point,
+    ScrollStrategy, Stateful, Subscription, Window, div, prelude::*, px,
+};
+use stardust_core::WorktreeStatus;
+use stardust_system::trash;
+use stardust_texts::t;
+
+use super::{Compared, Explorer, NAME_CHARS, name, worktree};
+use crate::{
+    files::{Clash, Kind, Order, Root, Trouble, check_name},
+    git::Change,
+    text::{Live, clean, live},
+    theme::*,
+    tree::{Row, What},
+    ui::{
+        Confirm, act,
+        context_menu::{Choice, Closed, ContextMenu},
+        file_changes::{self, FileChanges},
+        input::{Changed, TextInput},
+        tray::AttachFile,
+        widgets::*,
+    },
+};
+
+pub struct Held {
+    root: Root,
+    path: PathBuf,
+    cut: bool,
+}
+
+enum Named {
+    Old(PathBuf),
+    New(PathBuf, Kind),
+}
+
+pub struct Naming {
+    what: Named,
+    input: Entity<TextInput>,
+    seated: bool,
+    _events: [Subscription; 2],
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Trash,
+    Forever,
+    Shift,
+    Taken,
+}
+
+pub struct Question {
+    ask: Ask,
+    order: Order,
+    no: FocusHandle,
+    both: FocusHandle,
+    yes: FocusHandle,
+}
+
+pub struct Failed {
+    order: Order,
+    why: Trouble,
+}
+
+#[derive(Default)]
+pub struct Manage {
+    pub menu: Option<(Entity<ContextMenu>, Subscription)>,
+    pub compared: Option<(Entity<FileChanges>, PathBuf, Subscription)>,
+    pub naming: Option<Naming>,
+    pub question: Option<Question>,
+    pub failed: Option<Failed>,
+    pub within: Option<PathBuf>,
+    held: Option<Held>,
+    working: bool,
+}
+
+type Run = fn(&mut Explorer, &Path, &mut Window, &mut Context<Explorer>);
+
+impl Failed {
+    fn text(&self) -> String {
+        let (name, why) = (name(self.order.about()), &self.why);
+        match &self.order {
+            Order::Make { .. } => t!(explorer.not_made, name = name, why = why),
+            Order::Rename { .. } => t!(explorer.not_renamed, name = name, why = why),
+            Order::Move { .. } => t!(explorer.not_moved, name = name, why = why),
+            Order::Copy { .. } => t!(explorer.not_copied, name = name, why = why),
+            Order::Discard { .. } | Order::Erase { .. } => {
+                t!(explorer.not_deleted, name = name, why = why)
+            }
+        }
+    }
+}
+
+impl Explorer {
+    pub fn compared(&self) -> Option<Entity<FileChanges>> {
+        self.manage.compared.as_ref().map(|(changes, ..)| changes.clone())
+    }
+
+    fn target(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        match self.searching(cx) {
+            true => self.search.hits.get(self.search.picked).cloned(),
+            false => Some(self.tree.rows[self.tree.selected()?].path.clone()),
+        }
+    }
+
+    fn is_folder(&self, path: &Path) -> bool {
+        let row = self.tree.find(path).map(|ix| &self.tree.rows[ix]);
+        path == Path::new("") || row.is_some_and(Row::is_folder)
+    }
+
+    fn is_gone(&self, path: &Path) -> bool {
+        self.tree.change(path) == Some(Change::Deleted)
+    }
+
+    fn agent_here(&self, cx: &Context<Self>) -> bool {
+        let busy = |root: &Root| {
+            let mut all = self.model.read(cx).worktrees.iter();
+            all.any(|w| w.path == root.path() && w.status == WorktreeStatus::Busy)
+        };
+        self.root.as_ref().is_some_and(busy)
+    }
+
+    pub(super) fn is_cut(&self, path: &Path) -> bool {
+        let held = self.manage.held.as_ref();
+        held.is_some_and(|h| h.cut && self.root.as_ref() == Some(&h.root) && path == h.path)
+    }
+
+    pub(super) fn show_menu(
+        &mut self,
+        path: &Path,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.root.is_none() {
+            return;
+        }
+        let groups = self.choices(path, cx);
+        let menu = ContextMenu::open(at, groups, window, cx);
+        let closed = cx.subscribe(&menu, |this, _, _: &Closed, cx| {
+            this.manage.menu = None;
+            cx.notify();
+        });
+        self.manage.menu = Some((menu, closed));
+        cx.notify();
+    }
+
+    pub(super) fn show_menu_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.target(cx).unwrap_or_default();
+        self.show_menu(&path, self.spot.get(), window, cx);
+    }
+
+    fn choices(&self, path: &Path, cx: &mut Context<Self>) -> Vec<Vec<Choice>> {
+        let row = self.tree.find(path).map(|ix| &self.tree.rows[ix].what);
+        let (kind, ignored) = match row {
+            _ if path == Path::new("") => (Kind::Folder, false),
+            Some(What::Entry { kind, ignored, .. }) => (*kind, *ignored),
+            _ => (Kind::File, false),
+        };
+        let (gone, changed) = (self.is_gone(path), self.tree.change(path).is_some());
+        let (folder, file) = (kind == Kind::Folder, kind == Kind::File && !gone);
+        let ready = !self.manage.working && !gone;
+        let held = self.manage.held.as_ref();
+        let pastes = ready && held.is_some_and(|held| Some(&held.root) == self.root.as_ref());
+        let choice = |icon, label, run: Run| {
+            let (this, path) = (cx.weak_entity(), path.to_owned());
+            Choice::new(icon, label, move |window, cx| {
+                let _ = this.update(cx, |this, cx| run(this, &path, window, cx));
+            })
+        };
+        let new = |kind_is_folder: bool| match kind_is_folder {
+            true => choice("folder", t!(explorer.new_folder), |this, path, window, cx| {
+                this.create(path, Kind::Folder, window, cx)
+            }),
+            false => choice("file", t!(explorer.new_file), |this, path, window, cx| {
+                this.create(path, Kind::File, window, cx)
+            }),
+        };
+        let paste = choice("paste", t!(explorer.paste), Self::paste).keys("Ctrl V").enabled(pastes);
+        let make = || vec![new(false).enabled(ready), new(true).enabled(ready)];
+        if path == Path::new("") {
+            let refresh = choice("refresh", t!(explorer.reread), |this, _, _, cx| this.refresh(cx));
+            return vec![make(), vec![paste], vec![refresh.keys("F5")]];
+        }
+        let open = choice("link", t!(explorer.open), Self::open_it).enabled(file || folder);
+        let mut first = vec![open];
+        if !folder {
+            let attach = choice("plus", t!(explorer.attach), |this, path, window, cx| {
+                if let Some(root) = &this.root {
+                    window.dispatch_action(Box::new(AttachFile(root.join(path))), cx);
+                }
+            });
+            first.push(attach.enabled(file));
+        }
+        if !folder && changed {
+            first.push(choice("edit", t!(explorer.see_changes), Self::compare));
+        }
+        let mut inside = vec![];
+        if folder {
+            inside = make();
+            let find = choice("search", t!(explorer.find_within), |this, path, window, cx| {
+                this.manage.within = Some(path.to_owned());
+                this.find_file(window, cx);
+                this.find(window, cx);
+            });
+            inside.push(find.enabled(!ignored));
+        }
+        let clip = vec![
+            choice("cut", t!(explorer.cut_it), |this, path, _, cx| this.pick_up(path, true, cx))
+                .keys("Ctrl X")
+                .enabled(ready),
+            choice("copy", t!(explorer.copy), |this, path, _, cx| this.pick_up(path, false, cx))
+                .keys("Ctrl C")
+                .enabled(ready),
+            paste,
+            choice("duplicate", t!(explorer.duplicate), |this, path, window, cx| {
+                let into = path.parent().unwrap_or(Path::new("")).to_owned();
+                let order = Order::Copy { from: path.to_owned(), into, clash: Clash::Both };
+                this.start(order, window, cx);
+            })
+            .enabled(ready),
+        ];
+        let paths = vec![
+            choice("copy", t!(explorer.copy_path), |this, path, _, cx| {
+                let whole = this.root.as_ref().map(|root| root.join(path));
+                this.tell_path(&whole.unwrap_or_default(), cx);
+            }),
+            choice("copy", t!(explorer.copy_relative), |this, path, _, cx| {
+                this.tell_path(path, cx)
+            }),
+            choice("files", t!(explorer.reveal), |this, path, _, cx| {
+                if let Some(root) = &this.root {
+                    cx.reveal_path(&root.join(path));
+                }
+            })
+            .enabled(!gone),
+        ];
+        let last = vec![
+            choice("edit", t!(explorer.rename), Self::rename).keys("F2").enabled(ready),
+            choice("trash", t!(explorer.delete), Self::discard)
+                .keys(t!(explorer.delete_key))
+                .enabled(ready),
+        ];
+        vec![first, inside, clip, paths, last]
+    }
+
+    fn open_it(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tree.find(path).filter(|_| !self.searching(cx)) {
+            Some(ix) => self.press(ix, window, cx),
+            None => self.open(path.to_owned(), window, cx),
+        }
+    }
+
+    fn tell_path(&self, path: &Path, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+        act(&self.model, cx, |m| m.inform(live!(session.path_copied)));
+    }
+
+    fn compare(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let model = self.model.read(cx);
+        let base = worktree(model, &root).filter(|w| !w.in_place).map(|w| w.base.clone());
+        let (is_new, file) = (self.tree.change(path) == Some(Change::New), path.to_owned());
+        let model = self.model.clone();
+        let changes = cx.new(|cx| FileChanges::new(model, root, file, base, is_new, window, cx));
+        let closed =
+            cx.subscribe_in(&changes, window, |this, _, _: &file_changes::Closed, window, cx| {
+                this.stop_comparing(cx);
+                window.focus(&this.focus, cx);
+            });
+        window.focus(&changes.focus_handle(cx), cx);
+        self.manage.compared = Some((changes, path.to_owned(), closed));
+        cx.emit(Compared);
+    }
+
+    pub(super) fn stop_comparing(&mut self, cx: &mut Context<Self>) {
+        if self.manage.compared.take().is_some() {
+            cx.emit(Compared);
+        }
+    }
+
+    fn pick_up(&mut self, path: &Path, cut: bool, cx: &mut Context<Self>) {
+        if let Some(root) = self.root.clone().filter(|_| !self.is_gone(path)) {
+            self.manage.held = Some(Held { root, path: path.to_owned(), cut });
+            cx.notify();
+        }
+    }
+
+    fn paste(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.manage.held.as_ref().filter(|held| Some(&held.root) == self.root.as_ref());
+        let Some(held) = held else { return };
+        let into = if self.is_folder(path) { Some(path) } else { path.parent() };
+        let (from, into) = (held.path.clone(), into.unwrap_or(Path::new("")).to_owned());
+        let order = match held.cut {
+            true => Order::Move { from, into, clash: Clash::Ask },
+            false => Order::Copy { from, into, clash: Clash::Ask },
+        };
+        self.submit(order, window, cx);
+    }
+
+    fn discard(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_gone(path) && !self.manage.working {
+            self.ask(Ask::Trash, Order::Discard { path: path.to_owned() }, window, cx);
+        }
+    }
+
+    pub(super) fn on_target(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
+        if self.manage.naming.is_none()
+            && let Some(path) = self.target(cx)
+        {
+            run(self, &path, window, cx);
+        }
+    }
+
+    pub(super) fn cut_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_target(|this, path, _, cx| this.pick_up(path, true, cx), window, cx);
+    }
+
+    pub(super) fn copy_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_target(|this, path, _, cx| this.pick_up(path, false, cx), window, cx);
+    }
+
+    pub(super) fn paste_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.manage.naming.is_none() {
+            let path = self.target(cx).unwrap_or_default();
+            self.paste(&path, window, cx);
+        }
+    }
+
+    pub(super) fn rename_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_target(Self::rename, window, cx);
+    }
+
+    pub(super) fn discard_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_target(Self::discard, window, cx);
+    }
+
+    fn rename(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_gone(path) || self.manage.working {
+            return;
+        }
+        if self.searching(cx)
+            && let Some(root) = self.root.clone()
+        {
+            self.reveal(&root, path, false, window, cx);
+        }
+        self.name(Named::Old(path.to_owned()), window, cx);
+    }
+
+    fn create(&mut self, folder: &Path, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear(window, cx);
+        self.name(Named::New(folder.to_owned(), kind), window, cx);
+    }
+
+    fn name(&mut self, what: Named, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| TextInput::new(|| t!(common.name), 1, cx).bare());
+        if let Named::Old(path) = &what {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let stem = Path::new(&name).file_stem().filter(|_| !self.is_folder(path));
+            let end = stem.map_or(name.len(), |stem| stem.len());
+            input.update(cx, |input, cx| {
+                input.set_text(name, cx);
+                input.select(0..end, cx);
+            });
+        }
+        let changed = cx.subscribe(&input, |this, _, _: &Changed, cx| {
+            this.manage.failed = None;
+            cx.notify();
+        });
+        let left = cx.on_blur(&input.focus_handle(cx), window, |this, window, cx| {
+            if window.is_window_active() && !this.manage.working {
+                this.stop_naming(cx);
+            }
+        });
+        self.tree.make_room(match &what {
+            Named::Old(_) => None,
+            Named::New(folder, kind) => Some((folder.clone(), *kind)),
+        });
+        (self.manage.failed, self.manage.question) = (None, None);
+        self.manage.naming = Some(Naming { what, input, seated: false, _events: [changed, left] });
+        self.fetch(cx);
+        self.follow_name();
+        cx.notify();
+    }
+
+    fn name_row(&self) -> Option<usize> {
+        match &self.manage.naming.as_ref()?.what {
+            Named::Old(path) => self.tree.find(path),
+            Named::New(..) => self.tree.fresh_row(),
+        }
+    }
+
+    pub(super) fn follow_name(&mut self) {
+        if let Some(Naming { what: Named::New(folder, _), .. }) = &self.manage.naming
+            && self.tree.trouble(folder).is_some()
+        {
+            self.manage.naming = None;
+            self.tree.make_room(None);
+        }
+        let waiting = self.manage.naming.as_ref().is_some_and(|naming| !naming.seated);
+        if let Some(ix) = self.name_row().filter(|_| waiting) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    pub(super) fn seat_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let there = self.name_row().is_some();
+        if let Some(naming) = self.manage.naming.as_mut().filter(|n| there && !n.seated) {
+            naming.seated = true;
+            let focus = naming.input.focus_handle(cx);
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+    }
+
+    pub(super) fn stop_naming(&mut self, cx: &mut Context<Self>) {
+        self.manage.naming = None;
+        self.manage.failed = None;
+        self.tree.make_room(None);
+        cx.notify();
+    }
+
+    pub(super) fn commit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = self.manage.naming.as_ref().filter(|_| !self.manage.working) else {
+            return;
+        };
+        let text = naming.input.read(cx).text().to_owned();
+        let same =
+            |path: &Path| path.file_name().is_some_and(|name| name.to_string_lossy() == text);
+        let (order, idle) = match &naming.what {
+            Named::Old(path) => {
+                let to = || path.with_file_name(&text);
+                (Order::Rename { from: path.clone(), to: to() }, same(path))
+            }
+            Named::New(folder, kind) => {
+                let folder_too = *kind == Kind::Folder;
+                (Order::Make { path: folder.join(&text), folder: folder_too }, text.is_empty())
+            }
+        };
+        if idle {
+            self.stop_naming(cx);
+            return window.focus(&self.focus, cx);
+        }
+        match check_name(text.as_ref(), cfg!(windows)) {
+            Ok(()) => self.submit(order, window, cx),
+            Err(why) => {
+                self.manage.failed = Some(Failed { order, why });
+                cx.notify();
+            }
+        }
+    }
+
+    fn submit(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+        match order.leaves().is_some() && self.agent_here(cx) {
+            true => self.ask(Ask::Shift, order, window, cx),
+            false => self.start(order, window, cx),
+        }
+    }
+
+    fn ask(&mut self, ask: Ask, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_naming(cx);
+        let handle = || cx.focus_handle().tab_stop(true);
+        let question = Question { ask, order, no: handle(), both: handle(), yes: handle() };
+        let focus = match ask {
+            Ask::Trash | Ask::Shift => &question.yes,
+            Ask::Forever => &question.no,
+            Ask::Taken => &question.both,
+        };
+        window.focus(focus, cx);
+        self.manage.question = Some(question);
+        cx.notify();
+    }
+
+    fn answer(&mut self, clash: Clash, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Question { ask, order, .. }) = self.manage.question.take() else { return };
+        window.focus(&self.focus, cx);
+        let order = match (ask, order) {
+            (Ask::Forever, Order::Discard { path }) => Order::Erase { path },
+            (Ask::Taken, order) => order.settling(clash),
+            (_, order) => order,
+        };
+        self.start(order, window, cx);
+    }
+
+    pub(super) fn withdraw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.manage.question = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn start(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone().filter(|_| !self.manage.working) else { return };
+        if let Some(path) = order.leaves()
+            && !self.files.update(cx, |files, cx| files.hold(&root, path, cx))
+        {
+            return act(&self.model, cx, |m| m.fail(live!(explorer.still_saving)));
+        }
+        self.manage.working = true;
+        (self.manage.failed, self.missed) = (None, None);
+        let (place, asked) = (root.clone(), order.clone());
+        let work = cx.background_spawn(async move { place.carry_out(&asked, trash::send) });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish(&root, order, done, window, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish(
+        &mut self,
+        root: &Root,
+        order: Order,
+        done: Result<PathBuf, Trouble>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.manage.working = false;
+        self.files.update(cx, |files, cx| {
+            if let (Ok(new), true) = (&done, order.replaces()) {
+                files.forget(root, new, window, cx);
+            }
+            match (&done, order.leaves()) {
+                (_, None) => {}
+                (Err(_), Some(path)) => files.release(root, path, cx),
+                (Ok(_), Some(path)) if order.deletes() => files.forget(root, path, window, cx),
+                (Ok(new), Some(path)) => files.moved(root, path, new, cx),
+            }
+        });
+        cx.notify();
+        let here = self.root.as_ref() == Some(root);
+        let asks = |clash: &Clash| *clash == Clash::Ask;
+        match (done, &order) {
+            (Ok(new), _) if here => self.settle_in(&order, new, window, cx),
+            (Ok(_) | Err(Trouble::Cancelled), _) => {}
+            (Err(Trouble::Exists), Order::Move { clash, .. } | Order::Copy { clash, .. })
+                if here && asks(clash) =>
+            {
+                self.ask(Ask::Taken, order, window, cx);
+            }
+            (Err(Trouble::NoTrash), Order::Discard { .. }) if here => {
+                self.ask(Ask::Forever, order, window, cx);
+            }
+            (Err(why), _) => {
+                let failed = Failed { order, why };
+                if here {
+                    self.manage.failed = Some(failed);
+                    self.reread(cx);
+                } else {
+                    act(&self.model, cx, |m| m.fail(Live::new(move || failed.text())));
+                }
+            }
+        }
+    }
+
+    fn settle_in(
+        &mut self,
+        order: &Order,
+        new: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop_naming(cx);
+        if let Some(path) = order.leaves() {
+            let under = |of: Option<&PathBuf>| of.is_some_and(|of| of.starts_with(path));
+            if under(self.manage.within.as_ref()) {
+                self.manage.within = None;
+            }
+            if under(self.manage.held.as_ref().map(|held| &held.path)) {
+                self.manage.held = None;
+            }
+            if under(self.manage.compared.as_ref().map(|(_, path, _)| path)) {
+                self.stop_comparing(cx);
+            }
+            match order.deletes() {
+                true => self.tree.leave(path),
+                false => self.tree.moved(path, &new),
+            }
+        }
+        window.focus(&self.focus, cx);
+        if !order.deletes() {
+            self.tree.open(new.parent().unwrap_or(Path::new("")));
+            self.aim = Some(new.clone());
+        }
+        self.search.names = None;
+        if self.searching(cx) {
+            self.find(window, cx);
+        }
+        self.reread(cx);
+        if let Order::Make { folder: false, .. } = order {
+            self.open(new, window, cx);
+        }
+    }
+
+    fn reread(&mut self, cx: &mut Context<Self>) {
+        self.reading = None;
+        self.refresh(cx);
+    }
+
+    pub(super) fn field(&self, path: &Path) -> Option<Div> {
+        let naming = self.manage.naming.as_ref()?;
+        let mine = match &naming.what {
+            Named::Old(old) => old == path,
+            Named::New(..) => false,
+        };
+        mine.then(|| field(&naming.input))
+    }
+
+    pub(super) fn new_field(&self) -> Option<Div> {
+        self.manage.naming.as_ref().map(|naming| field(&naming.input))
+    }
+
+    pub(super) fn asked(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let Question { ask, order, no, both, yes } = self.manage.question.as_ref()?;
+        let about = name(order.about());
+        let (text, label) = match ask {
+            Ask::Trash => (t!(explorer.ask_trash, name = about), t!(explorer.delete)),
+            Ask::Forever => (t!(explorer.ask_forever, name = about), t!(explorer.delete_forever)),
+            Ask::Shift => (t!(explorer.ask_move, name = about), t!(explorer.go_on)),
+            Ask::Taken => (t!(explorer.ask_replace, name = about), t!(explorer.replace)),
+        };
+        let deletes = matches!(ask, Ask::Trash | Ask::Forever);
+        let root = self.root.as_ref()?;
+        let lost = match order {
+            Order::Move { from, into, .. } | Order::Copy { from, into, .. } => {
+                (*ask == Ask::Taken).then(|| into.join(from.file_name().unwrap_or_default()))
+            }
+            _ => deletes.then(|| order.about().to_owned()),
+        };
+        let unsaved = lost.is_some_and(|path| self.files.read(cx).unsaved_under(root, &path));
+        let busy = *ask == Ask::Shift || (deletes && self.agent_here(cx));
+        let color = match ask {
+            Ask::Trash | Ask::Forever => COLOR_SEMANTIC_FAULT,
+            Ask::Shift | Ask::Taken => COLOR_SEMANTIC_CHECKPOINT,
+        };
+        let line = |text: &'static str| div().text_color(COLOR_TEXT_PRIMARY).child(text);
+        let choice = |id, label, look, focus: &FocusHandle, run: Reply| -> Stateful<Div> {
+            button(id, label, look, true)
+                .track_focus(focus)
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, window, cx| run(this, window, cx)),
+                )
+                .on_action(cx.listener(move |this, _: &Confirm, window, cx| run(this, window, cx)))
+        };
+        Some(
+            div()
+                .flex_none()
+                .mx_3()
+                .mb_2()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded(px(RADIUS_NODE_CARD))
+                .border_1()
+                .border_color(fade(color, 0.3))
+                .bg(fade(color, 0.09))
+                .child(div().child(text))
+                .children(busy.then(|| line(t!(explorer.agent_here))))
+                .children(unsaved.then(|| line(t!(explorer.loses_unsaved))))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap_1p5()
+                        .child(choice("no", t!(common.cancel), Look::Ghost, no, Self::withdraw))
+                        .when(*ask == Ask::Taken, |d| {
+                            d.child(choice(
+                                "both",
+                                t!(explorer.keep_both),
+                                Look::Soft,
+                                both,
+                                |this, window, cx| this.answer(Clash::Both, window, cx),
+                            ))
+                        })
+                        .child(choice(
+                            "yes",
+                            label,
+                            Look::Solid(color),
+                            yes,
+                            |this, window, cx| this.answer(Clash::Replace, window, cx),
+                        )),
+                ),
+        )
+    }
+
+    pub(super) fn failure(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let text = clean(&self.manage.failed.as_ref()?.text(), 2 * NAME_CHARS);
+        let close = dismiss("close-failure").on_click(cx.listener(|this, _, _, cx| {
+            this.manage.failed = None;
+            cx.notify();
+        }));
+        Some(warning(text).mx_3().mb_2().text_size(SMALL).child(close))
+    }
+
+    pub(super) fn scope(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let within = self.manage.within.as_ref()?;
+        let text = t!(explorer.within, name = clean(&within.to_string_lossy(), NAME_CHARS));
+        let close =
+            dismiss("close-scope").size(px(22.)).on_click(cx.listener(|this, _, window, cx| {
+                this.manage.within = None;
+                this.find(window, cx);
+            }));
+        Some(
+            muted()
+                .flex_none()
+                .px_4()
+                .pb_2()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_size(SMALL)
+                .child(glyph("folder", 13., COLOR_TEXT_MUTED))
+                .child(div().flex_1().min_w_0().truncate().child(text))
+                .child(close),
+        )
+    }
+}
+
+type Reply = fn(&mut Explorer, &mut Window, &mut Context<Explorer>);
+
+fn field(input: &Entity<TextInput>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .px_1()
+        .rounded(px(RADIUS_BADGE))
+        .bg(COLOR_SURFACE_VOID)
+        .border_1()
+        .border_color(COLOR_ACCENT_CERENKOV)
+        .child(input.clone())
+}

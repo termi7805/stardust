@@ -1,3 +1,5 @@
+mod change;
+
 use std::{
     collections::HashSet,
     ffi::OsStr,
@@ -13,6 +15,8 @@ use gpui::{App, Task};
 use ignore::WalkBuilder;
 use stardust_system::files::{self, Found};
 use stardust_texts::t;
+
+pub use change::{Clash, Order, check_name};
 
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ITEMS: usize = 10_000;
@@ -33,6 +37,13 @@ pub enum Trouble {
     Unreadable { reason: String },
     Locked,
     Unwritable { reason: String },
+    Exists,
+    BadName,
+    Within,
+    NoTrash,
+    OtherDisk,
+    Stirred,
+    Cancelled,
 }
 
 impl fmt::Display for Trouble {
@@ -51,11 +62,31 @@ impl fmt::Display for Trouble {
             Self::Unreadable { reason } => t!(files.unreadable, reason = reason),
             Self::Locked => t!(files.locked).into(),
             Self::Unwritable { reason } => t!(files.unwritable, reason = reason),
+            Self::Exists => t!(files.exists).into(),
+            Self::BadName => t!(files.bad_name).into(),
+            Self::Within => t!(files.within).into(),
+            Self::NoTrash => t!(files.no_trash).into(),
+            Self::OtherDisk => t!(files.other_disk).into(),
+            Self::Stirred => t!(files.stirred).into(),
+            Self::Cancelled => t!(files.cancelled).into(),
         })
     }
 }
 
 impl std::error::Error for Trouble {}
+
+impl Trouble {
+    fn writing(error: io::Error) -> Self {
+        match error.kind() {
+            ErrorKind::NotFound => Self::Missing,
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => Self::Locked,
+            ErrorKind::AlreadyExists | ErrorKind::DirectoryNotEmpty => Self::Exists,
+            ErrorKind::InvalidFilename => Self::BadName,
+            ErrorKind::CrossesDevices => Self::OtherDisk,
+            _ => Self::Unwritable { reason: error.to_string() },
+        }
+    }
+}
 
 impl From<io::Error> for Trouble {
     fn from(error: io::Error) -> Self {
@@ -129,11 +160,7 @@ impl From<Trouble> for Refusal {
 
 impl From<io::Error> for Refusal {
     fn from(error: io::Error) -> Self {
-        Self::Trouble(match error.kind() {
-            ErrorKind::NotFound => Trouble::Missing,
-            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => Trouble::Locked,
-            _ => Trouble::Unwritable { reason: error.to_string() },
-        })
+        Self::Trouble(Trouble::writing(error))
     }
 }
 

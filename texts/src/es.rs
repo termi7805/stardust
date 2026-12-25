@@ -300,6 +300,14 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         unreadable(reason) = "No se ha podido leer: {reason}";
         locked = "No tienes permiso para cambiarlo.";
         unwritable(reason) = "No se ha podido escribir: {reason}";
+        exists = "Ya existe algo con ese nombre.";
+        bad_name = "Ese nombre no es válido en este sistema.";
+        within = "Una carpeta no cabe dentro de sí misma.";
+        no_trash = "No hay papelera donde dejarlo.";
+        other_disk = "Está en otro disco.";
+        stirred = "Ha cambiado mientras se movía: la copia está hecha, pero el original sigue en su sitio.";
+        cancelled = "Se ha cancelado.";
+        copy = "copia";
     }
 
     attach {
@@ -330,6 +338,41 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         no_git(reason) = "No se sabe qué ha cambiado: {reason}";
         missed(path, why) = "No se puede abrir {path}. {why}";
         no_projects = "Crea un proyecto para ver sus ficheros";
+        open = "Abrir";
+        attach = "Adjuntar a la sesión";
+        see_changes = "Ver cambios";
+        new_file = "Nuevo archivo";
+        new_folder = "Nueva carpeta";
+        find_within = "Buscar dentro";
+        cut_it = "Cortar";
+        copy = "Copiar";
+        paste = "Pegar";
+        duplicate = "Duplicar";
+        copy_path = "Copiar ruta";
+        copy_relative = "Copiar ruta relativa";
+        reveal = "Mostrar en el gestor de archivos";
+        rename = "Renombrar";
+        delete = "Eliminar";
+        delete_key = "Supr";
+        reread = "Actualizar";
+        ask_trash(name) = "¿Mandar «{name}» a la papelera?";
+        ask_forever(name) = "Aquí no hay papelera. Si sigues, «{name}» se borra para siempre.";
+        delete_forever = "Borrar para siempre";
+        ask_move(name) = "¿Mover o cambiar de nombre «{name}»?";
+        go_on = "Seguir";
+        ask_replace(name) = "Ya existe «{name}» en esa carpeta. Al sustituirlo, el que hay va a la papelera.";
+        replace = "Sustituir";
+        keep_both = "Conservar los dos";
+        agent_here = "Hay un agente trabajando en esta carpeta.";
+        loses_unsaved = "Hay cambios sin guardar, que se perderán.";
+        still_saving = "Ese archivo se está guardando. Vuelve a intentarlo.";
+        not_made(name, why) = "No se ha podido crear «{name}». {why}";
+        not_renamed(name, why) = "No se ha podido renombrar «{name}». {why}";
+        not_moved(name, why) = "No se ha podido mover «{name}». {why}";
+        not_copied(name, why) = "No se ha podido copiar «{name}». {why}";
+        not_deleted(name, why) = "No se ha podido eliminar «{name}». {why}";
+        within(name) = "Solo en {name}";
+        changes_of(name) = "Cambios de {name}";
     }
 
     viewer {
@@ -362,6 +405,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         leaving(names, n) = match n { 1 => "Hay un fichero con cambios sin guardar: {names}", _ => "Hay {n} ficheros con cambios sin guardar: {names}" };
         save_and_leave = "Guardar y salir";
         leave_anyway = "Salir sin guardar";
+        close_others = "Cerrar las demás";
+        close_all = "Cerrar todas";
+        show_in_tree = "Mostrar en el explorador";
     }
 
     home {
