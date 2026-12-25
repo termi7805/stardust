@@ -8,7 +8,7 @@ use crate::{
     Worktree, WorktreeId,
 };
 
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -115,6 +115,11 @@ pub enum Command {
     ReadConversation {
         session: SessionId,
     },
+    ReadSubagent {
+        session: SessionId,
+        subagent: String,
+    },
+    LeaveSubagent,
     Say {
         session: SessionId,
         text: String,
@@ -180,6 +185,10 @@ pub enum Reply {
     },
     Conversation {
         conversation: Conversation,
+    },
+    Subagent {
+        conversation: Conversation,
+        offered: bool,
     },
     Backends {
         backends: Vec<BackendInfo>,
@@ -295,6 +304,7 @@ pub enum ServerMessage {
     Worktree { worktree: Worktree },
     WorktreeRemoved { worktree: WorktreeId },
     Conversation { session: SessionId, updates: Vec<Update> },
+    Subagent { session: SessionId, subagent: String, updates: Vec<Update> },
     Commands { offered: AgentCommands },
     Event { event: Event },
     System { system: System },

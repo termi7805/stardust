@@ -1,0 +1,11 @@
+{"type":"thread.started","thread_id":"01a2adf4-c651-7d90-b6bb-2967992bf7fd"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Voy a repartir."}}
+{"type":"item.started","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a2adf4-c651-7d90-b6bb-2967992bf7fd","receiver_thread_ids":["01a2adf4-c72f-7bd3-ab8a-46d4d0fd113a"],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a2adf4-c651-7d90-b6bb-2967992bf7fd","receiver_thread_ids":["01a2adf4-c72f-7bd3-ab8a-46d4d0fd113a"],"prompt":null,"agents_states":{},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a2adf4-c651-7d90-b6bb-2967992bf7fd","receiver_thread_ids":[],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a2adf4-c651-7d90-b6bb-2967992bf7fd","receiver_thread_ids":[],"prompt":null,"agents_states":{},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a2adf4-c651-7d90-b6bb-2967992bf7fd","receiver_thread_ids":[],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.started","item":{"id":"item_4","type":"sub_agent_activity","kind":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"sub_agent_activity","kind":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a2adf4-c651-7d90-b6bb-2967992bf7fd","receiver_thread_ids":[],"prompt":null,"agents_states":{},"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"vale"}}

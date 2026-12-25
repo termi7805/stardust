@@ -15,6 +15,11 @@ Probado con OpenCode 2.6.7 real y `mock.py` (`the_real_program_tells_when_a_suba
 - Stardust deja en `~/.config/opencode/plugins`, dentro del aislamiento, un complemento
   (`plugin.js`) que escucha `experimental.job.updated` y escribe el final en la salida de errores.
   Necesita `--print-logs`: sin él, `run` descarta esa salida del servidor.
+- El mismo complemento reenvía lo que se enseña de cada sesión hija: el encargo, los textos enteros
+  y las herramientas (nombre, datos recortados y si fallan, nunca su salida). Lo de la sesión
+  principal no se reenvía. Puede llegar antes que la llamada que abre el subagente.
+- Un subagente que lanza otro y no lo espera acaba (`completed`) antes que el suyo, y sigue hablando
+  cuando le llega el resultado.
 - Si el complemento no carga (una directiva `plugin.use`, otra versión), el paso empieza y acaba a la
   vez, como antes.
 - `opencode acp` también da la herramienta por terminada al arrancar, no avisa del final y contesta

@@ -8,7 +8,12 @@ use stardust_runtime::{
     session::{self, Input, Message, SessionEvent, SessionRequest},
 };
 
-use super::{projects::open_repo, worktrees::worktree_target, *};
+use super::{
+    projects::open_repo,
+    subagents::{Subagents, update},
+    worktrees::worktree_target,
+    *,
+};
 use crate::{
     attachments::{self, Attached},
     store::SessionRecord,
@@ -41,8 +46,9 @@ struct Live {
     cancel: CancellationToken,
 }
 
-struct Chat {
-    record: SessionRecord,
+pub(super) struct Chat {
+    pub(super) record: SessionRecord,
+    subagents: Subagents,
     live: Option<Live>,
     stopping: bool,
     ending: Option<SessionStatus>,
@@ -82,6 +88,7 @@ impl Sessions {
             let using = record.session.engine.clone();
             let chat = Chat {
                 record,
+                subagents: Subagents::default(),
                 using,
                 live: None,
                 stopping: false,
@@ -102,6 +109,19 @@ impl Sessions {
 
     pub fn record(&self, id: SessionId) -> Option<&SessionRecord> {
         self.chats.get(&id).map(|c| &c.record)
+    }
+
+    pub fn subagents(&mut self, id: SessionId) -> Option<&mut Subagents> {
+        self.chats.get_mut(&id).map(|c| &mut c.subagents)
+    }
+
+    pub fn unsaved_subagents(&self) -> impl Iterator<Item = (SessionId, &str, &Conversation)> {
+        let all = self.chats.iter();
+        all.flat_map(|(id, chat)| chat.subagents.unsaved().map(|(sub, c)| (*id, sub, c)))
+    }
+
+    pub fn subagents_saved(&mut self) {
+        self.chats.values_mut().for_each(|c| c.subagents.saved());
     }
 
     pub fn any_in(&self, worktree: WorktreeId) -> bool {
@@ -155,7 +175,7 @@ impl Chat {
     }
 }
 
-fn batches(updates: Vec<Update>) -> Vec<Vec<Update>> {
+pub(super) fn batches(updates: Vec<Update>) -> Vec<Vec<Update>> {
     let (mut all, mut bytes) = (vec![vec![]], 0);
     let mut add = |update, len| {
         if bytes + len > MAX_RAW_BYTES {
@@ -303,7 +323,7 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    fn chat(&mut self, id: SessionId) -> Result<&mut Chat> {
+    pub(super) fn chat(&mut self, id: SessionId) -> Result<&mut Chat> {
         self.sessions
             .chats
             .get_mut(&id)
@@ -405,6 +425,7 @@ impl<B: Backend> Engine<B> {
         let record = SessionRecord { session, conversation, resume: None, accepted: None };
         let chat = Chat {
             record,
+            subagents: Subagents::default(),
             using,
             live: None,
             stopping: false,
@@ -556,6 +577,10 @@ impl<B: Backend> Engine<B> {
         let mut updates = vec![];
         for event in events {
             let update = match event {
+                SessionEvent::Subagent { id: subagent, event } => {
+                    self.heard_inside(id, subagent, *event);
+                    continue;
+                }
                 SessionEvent::Started { id: resume } => {
                     let chat = self.sessions.chats.get_mut(&id).expect("está viva");
                     chat.record.resume = Some(resume);
@@ -589,7 +614,7 @@ impl<B: Backend> Engine<B> {
                     self.offers(id, commands);
                     continue;
                 }
-                SessionEvent::Usage(_) => continue,
+                SessionEvent::Usage(_) | SessionEvent::Asked(_) => continue,
                 SessionEvent::Text(text) => match updates.last_mut() {
                     Some(Update::Text { text: all }) => {
                         all.push_str(&text);
@@ -597,11 +622,11 @@ impl<B: Backend> Engine<B> {
                     }
                     _ => Update::Text { text },
                 },
-                SessionEvent::Step { id, tool, detail } => {
-                    let kind = tool_kind(&tool);
-                    Update::Add { entry: Entry::Step { id, kind, tool, detail, failed: None } }
+                step @ SessionEvent::Step { .. } => update(step).expect("un paso se cuenta"),
+                SessionEvent::StepEnded { id: step, failed } => {
+                    self.subagent_ended(id, &step, failed);
+                    Update::StepEnded { id: step, failed }
                 }
-                SessionEvent::StepEnded { id, failed } => Update::StepEnded { id, failed },
                 SessionEvent::TurnEnded { cost_usd, error } => {
                     self.told(id, std::mem::take(&mut updates));
                     let chat = self.sessions.chats.get_mut(&id).expect("está viva");
@@ -652,10 +677,12 @@ impl<B: Backend> Engine<B> {
             None => None,
         };
         chat.ending = Some(status);
+        let unfinished = if stopped { status } else { SessionStatus::Failed };
         let worktree = chat.record.session.worktree;
         let mut updates = vec![Update::StepsStopped];
         updates.extend(entry.map(|entry| Update::Add { entry }));
         self.told(id, updates);
+        self.close_subagents(id, unfinished);
         if !self.leave_worktree(worktree, id) {
             self.finish_turn(id);
         }

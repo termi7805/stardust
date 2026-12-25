@@ -60,6 +60,10 @@ impl Selection {
         }
     }
 
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
     pub fn range(&self) -> Option<Range<Place>> {
         let (anchor, head) = self.ends?;
         (anchor != head).then(|| anchor.min(head)..anchor.max(head))

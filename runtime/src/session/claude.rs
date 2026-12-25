@@ -84,6 +84,7 @@ impl Provider for Claude {
         );
         args.extend(resume.map(|id| format!("--resume={id}")));
         launch.env.push(("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".into()));
+        launch.env.push(("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1".into()));
         self.ask.set(resume.is_some());
         self.spent_usd.set(0.);
         self.worktree.replace(place.path.clone());
@@ -155,6 +156,10 @@ impl Provider for Claude {
         events
     }
 
+    fn shows_subagents(&self) -> bool {
+        true
+    }
+
     fn lost(&self, error: &str) -> bool {
         error.lines().any(|line| LOST.iter().any(|lost| line.starts_with(lost)))
     }
@@ -215,9 +220,49 @@ fn printed(content: &Value) -> Option<&str> {
     text.strip_suffix("</local-command-stdout>")
 }
 
+fn string(value: &Value, max: usize) -> String {
+    text::one_line(value.as_str().unwrap_or_default(), max)
+}
+
+fn blocks(event: &Value) -> impl Iterator<Item = &Value> {
+    event["message"]["content"].as_array().into_iter().flatten()
+}
+
+fn steps(event: &Value) -> impl Iterator<Item = SessionEvent> {
+    blocks(event).filter_map(|block| match block["type"].as_str()? {
+        "tool_use" => Some(SessionEvent::Step {
+            id: string(&block["id"], 100),
+            tool: string(&block["name"], 100),
+            detail: engines::detail(&block["input"]),
+        }),
+        "tool_result" => Some(SessionEvent::StepEnded {
+            id: string(&block["tool_use_id"], 100),
+            failed: block["is_error"] == true,
+        }),
+        _ => None,
+    })
+}
+
+fn of_subagent(event: &Value) -> Vec<SessionEvent> {
+    let subagent = string(&event["parent_tool_use_id"], 100);
+    let asked = match event["type"].as_str() {
+        Some("assistant") => false,
+        Some("user") => true,
+        _ => return vec![],
+    };
+    let said = blocks(event).filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str());
+    let said = said.filter_map(|text| match asked {
+        true if event["isSynthetic"] == true => None,
+        true => Some(SessionEvent::Asked(text::reveal(text.trim()))),
+        false => local(text),
+    });
+    said.chain(steps(event)).map(|event| event.inside(&subagent)).collect()
+}
+
 fn parse(event: &Value) -> Vec<SessionEvent> {
-    let string = |v: &Value, max| text::one_line(v.as_str().unwrap_or_default(), max);
-    let blocks = || event["message"]["content"].as_array().into_iter().flatten();
+    if event["parent_tool_use_id"].is_string() {
+        return of_subagent(event);
+    }
     match event["type"].as_str() {
         Some("system") if event["subtype"] == "init" => {
             let commands = event["slash_commands"].as_array().map(|all| {
@@ -239,28 +284,14 @@ fn parse(event: &Value) -> Vec<SessionEvent> {
             None => vec![],
         },
         Some("assistant")
-            if event["message"]["model"] == "<synthetic>"
-                && event["error"].is_null()
-                && event["parent_tool_use_id"].is_null() =>
+            if event["message"]["model"] == "<synthetic>" && event["error"].is_null() =>
         {
-            blocks().filter_map(|b| local(b["text"].as_str()?)).collect()
+            blocks(event).filter_map(|b| local(b["text"].as_str()?)).collect()
         }
-        Some("assistant") => blocks()
-            .filter(|b| b["type"] == "tool_use")
-            .map(|b| SessionEvent::Step {
-                id: string(&b["id"], 100),
-                tool: string(&b["name"], 100),
-                detail: engines::detail(&b["input"]),
-            })
-            .collect(),
-        Some("user") => blocks()
-            .filter(|b| b["type"] == "tool_result")
-            .map(|b| SessionEvent::StepEnded {
-                id: string(&b["tool_use_id"], 100),
-                failed: b["is_error"] == true,
-            })
-            .chain(printed(&event["message"]["content"]).and_then(local))
-            .collect(),
+        Some("assistant") => steps(event).collect(),
+        Some("user") => {
+            steps(event).chain(printed(&event["message"]["content"]).and_then(local)).collect()
+        }
         Some("result") => {
             let failed = event["is_error"] == true || event["subtype"] != "success";
             let reason = event["result"]
@@ -450,13 +481,42 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_does_not_speak_in_the_conversation() {
-        let said = |parent: Value| {
-            json!({"type": "assistant", "parent_tool_use_id": parent,
-                "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "x"}]}})
+    fn what_a_subagent_does_stays_in_its_own_conversation() {
+        let recording = include_str!("../../tests/fixtures/sessions/claude/subagents.jsonl");
+        let (mut own, mut inside) = (vec![], std::collections::BTreeMap::<_, Vec<_>>::new());
+        for event in replay(&mut Claude::default(), recording) {
+            match event {
+                SessionEvent::Subagent { id, event } => inside.entry(id).or_default().push(*event),
+                event => own.push(event),
+            }
+        }
+        let text = |text: &str| SessionEvent::Text(format!("\n\n{text}"));
+        let step = |id: &str, tool: &str, detail: &str| SessionEvent::Step {
+            id: id.into(),
+            tool: tool.into(),
+            detail: detail.into(),
         };
-        assert_eq!(parse(&said(json!("t1"))), []);
-        assert_eq!(parse(&said(Value::Null)), [SessionEvent::Text("\n\nx".into())]);
+        let ended = |id: &str, failed| SessionEvent::StepEnded { id: id.into(), failed };
+        let delegated = |detail| step("toolu_1", "Agent", detail);
+        assert_eq!(own, [delegated("Tarea uno"), ended("toolu_1", false)]);
+        let expected = [
+            SessionEvent::Asked("SUBTAREA uno".into()),
+            text("Miro la carpeta."),
+            step("toolu_2", "Bash", "echo uno"),
+            ended("toolu_2", false),
+            text("Pido ayuda."),
+            step("toolu_3", "Agent", "Tarea nieta"),
+            ended("toolu_3", false),
+            text("Informe uno."),
+        ];
+        assert_eq!(inside["toolu_1"], expected);
+        let nested = [
+            SessionEvent::Asked("SUBTAREA nieta".into()),
+            step("toolu_4", "Bash", "false"),
+            ended("toolu_4", true),
+            text("Informe nieta."),
+        ];
+        assert_eq!(inside["toolu_3"], nested);
     }
 
     #[test]

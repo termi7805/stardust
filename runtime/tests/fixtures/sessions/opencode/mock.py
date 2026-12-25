@@ -36,11 +36,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.say("\n\n".join(f"{head}\n- RESUMEN" for head in heads))
         elif "TAREA-LARGA" in text and not done:
             self.call("shell", {"command": "sleep MARCA"})
+        elif "TAREA-MEDIA" in text:
+            steps = after.count('"function_call_output"')
+            asked = {"agent": "general", "description": "nieta", "prompt": "TAREA-HIJA"}
+            if steps == 0:
+                self.say("Miro la carpeta.")
+                self.call("shell", {"command": "echo hola; exit 3"})
+            elif steps == 1:
+                self.call("subagent", asked)
+            else:
+                self.say("media hecha")
         elif "TAREA-HIJA" in text and "background-result" not in text:
             time.sleep(2)
             self.say("hija hecha")
         elif "SUBAGENTE" in text and not done:
-            tasks = {"ROTO": "TAREA-ROTA", "LARGO": "TAREA-LARGA"}
+            tasks = {"ROTO": "TAREA-ROTA", "LARGO": "TAREA-LARGA", "ANIDADO": "TAREA-MEDIA"}
             task = next((task for word, task in tasks.items() if word in text), "TAREA-HIJA")
             asked = {"agent": "general", "description": "hija", "prompt": task}
             self.call("subagent", asked)

@@ -16,7 +16,7 @@ use stardust_core::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
-    time::Instant,
+    time::{Instant, MissedTickBehavior},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +34,7 @@ mod claude;
 mod codex;
 mod opencode;
 mod relay;
+mod transcript;
 
 const MAX_JSON_LINE: usize = 1024 * 1024;
 const MAX_ERROR: usize = 2000;
@@ -42,6 +43,7 @@ const MAX_COMMANDS: usize = 200;
 const MAX_COMMAND_NAME: usize = 64;
 const MAX_COMMAND_DESCRIPTION: usize = 200;
 const OWED: &str = "contexto-pendiente";
+const FOLLOW: Duration = Duration::from_millis(500);
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -92,16 +94,29 @@ pub enum SessionEvent {
     Refused { refused: Engine, kept: Engine },
     Model(String),
     Commands(Vec<AgentCommand>),
+    Asked(String),
     Text(String),
     Step { id: String, tool: String, detail: String },
     StepEnded { id: String, failed: bool },
+    Subagent { id: String, event: Box<SessionEvent> },
     Usage(Usage),
     TurnEnded { cost_usd: f64, error: Option<Failure> },
+}
+
+impl SessionEvent {
+    fn inside(self, subagent: &str) -> Self {
+        Self::Subagent { id: subagent.into(), event: Box::new(self) }
+    }
+
+    fn ends(&self) -> bool {
+        matches!(self, Self::StepEnded { .. } | Self::TurnEnded { .. })
+    }
 }
 
 #[derive(Default)]
 struct Place {
     path: PathBuf,
+    state: PathBuf,
     told: String,
     said: String,
     files: Vec<Attachment>,
@@ -152,6 +167,18 @@ trait Provider: Send {
         vec![]
     }
 
+    fn shows_subagents(&self) -> bool {
+        false
+    }
+
+    fn following(&self) -> bool {
+        false
+    }
+
+    fn follow(&mut self) -> Vec<SessionEvent> {
+        vec![]
+    }
+
     fn reply(&mut self) -> String {
         String::new()
     }
@@ -195,6 +222,10 @@ pub fn supports(backend: Backend) -> bool {
         Backend::Opencode => opencode::READY,
         Backend::Antigravity => antigravity::READY,
     }
+}
+
+pub fn shows_subagents(backend: Backend) -> bool {
+    provider(backend).shows_subagents()
 }
 
 fn offered<'a>(
@@ -502,7 +533,13 @@ impl Talk<'_> {
         let mut sandbox = Sandbox::new(tools, &format!("{}-{process}", request.name), quota)?;
         sandbox.developer()?;
         let path = request.worktree.canonicalize()?;
-        let place = Place { path, told: self.told(), said: said.into(), files: files.into() };
+        let place = Place {
+            path,
+            state: request.state.clone(),
+            told: self.told(),
+            said: said.into(),
+            files: files.into(),
+        };
         let launch = provider.launch(tools, &request.engine, &place, resume)?;
         let path = tools.program(request.engine.backend).path.canonicalize()?;
         sandbox.agent(&path, &launch)?;
@@ -521,6 +558,15 @@ impl Talk<'_> {
         let program = shell.into_iter().flatten().chain([path.into()]);
         let program: Vec<_> = program.chain(launch.args.into_iter().map(Into::into)).collect();
         sandbox.spawn(&program, Stdio::piped(), Stdio::piped(), Stdio::piped()).await
+    }
+
+    async fn follow(&mut self) -> bool {
+        for event in self.provider.follow() {
+            if self.events.send(event).await.is_err() {
+                return false;
+            }
+        }
+        true
     }
 
     fn kept_mb(&self) -> u64 {
@@ -595,6 +641,9 @@ impl Talk<'_> {
         tokio::pin!(deadline);
         let mut silent = limit.is_some();
 
+        let mut following = tokio::time::interval(FOLLOW);
+        following.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
         let mut ended = None;
         let mut lines = Lines::new(MAX_JSON_LINE, false);
         let (mut buffer, mut ready) = (vec![0; 32 * 1024], vec![]);
@@ -651,9 +700,18 @@ impl Talk<'_> {
                     Some(message) => return Ok(End::Changed { message }),
                     None => return Ok(End::Lost),
                 },
+                _ = following.tick(), if self.provider.following() => {
+                    if !self.follow().await {
+                        return Ok(End::Closed);
+                    }
+                    continue;
+                }
                 n = stdout.read(&mut buffer) => n?,
             };
             if n == 0 {
+                if !self.follow().await {
+                    return Ok(End::Closed);
+                }
                 break;
             }
             lines.feed(&buffer[..n], &mut ready);

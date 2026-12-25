@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 use anyhow::Result;
@@ -12,7 +13,11 @@ use stardust_core::{Attachment, Engine, Failure};
 use stardust_system::files::peek;
 use stardust_texts::t;
 
-use super::{MAX_ERROR, Place, Provider, SessionEvent, offered, with_paths};
+use super::{
+    MAX_ERROR, Place, Provider, SessionEvent, offered,
+    transcript::{self, Transcript},
+    valid_id, with_paths,
+};
 use crate::{
     engines::{self, Launch},
     sandbox::Tools,
@@ -25,6 +30,8 @@ pub const READY: bool = true;
 
 const MAX_IMAGE: u64 = 20 << 20;
 const MAX_MODELS: u64 = 8 << 20;
+const MAX_FOLLOWED: usize = 200;
+const SESSIONS: &str = ".codex/sessions";
 const BAD_IMAGE: &str = "Invalid image in your last message";
 const WITHOUT_COMMAS: &str = r#"n=0
 for arg do
@@ -42,13 +49,23 @@ exec "$0" "$@""#;
 pub struct Codex {
     open: HashSet<String>,
     agents: VecDeque<(String, String)>,
+    known_ends: usize,
+    process: RefCell<String>,
+    sessions: RefCell<PathBuf>,
+    followed: Vec<Followed>,
     project: RefCell<Option<PathBuf>>,
     shown: RefCell<Option<(PathBuf, String)>>,
 }
 
+struct Followed {
+    thread: String,
+    id: String,
+    transcript: Option<Transcript>,
+}
+
 impl Provider for Codex {
     fn kept(&self) -> &'static [(&'static str, &'static str)] {
-        &[(".codex/sessions", ".codex/sessions")]
+        &[(SESSIONS, SESSIONS)]
     }
 
     fn stays(&self) -> bool {
@@ -79,6 +96,8 @@ impl Provider for Codex {
         let models = account.map(|account| account.source.join("models_cache.json"));
         self.shown.replace(models.zip(engine.model.clone()));
         self.project.replace(Some(place.path.clone()));
+        self.sessions.replace(place.state.join(SESSIONS));
+        self.process.replace(format!("-{}", UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis())));
         Ok(launch)
     }
 
@@ -86,7 +105,63 @@ impl Provider for Codex {
         if text.trim().is_empty() { with_paths("", files.iter()) } else { text.into() }
     }
 
+    fn shows_subagents(&self) -> bool {
+        true
+    }
+
+    fn following(&self) -> bool {
+        !self.followed.is_empty()
+    }
+
+    fn follow(&mut self) -> Vec<SessionEvent> {
+        let (mut events, mut at) = (vec![], 0);
+        while let Some(followed) = self.followed.get_mut(at) {
+            at += 1;
+            if followed.transcript.is_none() {
+                followed.transcript = find(&self.sessions.borrow(), &followed.thread);
+            }
+            let news = followed.transcript.as_mut().map(Transcript::news).unwrap_or_default();
+            let (thread, id) = (followed.thread.clone(), followed.id.clone());
+            for line in news {
+                let payload = &line["payload"];
+                match payload["type"].as_str() {
+                    Some("item_completed") if payload["thread_id"] == thread => {
+                        let done = self.done(&payload["item"]).into_iter();
+                        events.extend(done.map(|event| event.inside(&id)));
+                    }
+                    Some(end @ ("task_complete" | "turn_aborted")) => {
+                        if let Some(id) = self.leaves(&thread) {
+                            self.known_ends += 1;
+                            let failed = end == "turn_aborted";
+                            events.push(SessionEvent::StepEnded { id, failed });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        events
+    }
+
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
+        let events = self.translate(event);
+        if !events.iter().any(SessionEvent::ends) {
+            return events;
+        }
+        self.follow().into_iter().chain(events).collect()
+    }
+
+    fn lost(&self, error: &str) -> bool {
+        error.contains(BAD_IMAGE)
+            || error.contains("thread/resume failed")
+                && ["no rollout found", "failed to read session metadata"]
+                    .iter()
+                    .any(|reason| error.contains(reason))
+    }
+}
+
+impl Codex {
+    fn translate(&mut self, event: &Value) -> Vec<SessionEvent> {
         let string = |v: &Value, max| text::one_line(v.as_str().unwrap_or_default(), max);
         let ended = |error| vec![SessionEvent::TurnEnded { cost_usd: 0., error }];
         let item = &event["item"];
@@ -94,6 +169,8 @@ impl Provider for Codex {
             Some("thread.started") => {
                 self.open.clear();
                 self.agents.clear();
+                self.followed.clear();
+                self.known_ends = 0;
                 let started = SessionEvent::Started { id: string(&event["thread_id"], 200) };
                 let project = self.project.get_mut().take();
                 [started].into_iter().chain(project.map(|project| skills(&project))).collect()
@@ -105,7 +182,7 @@ impl Provider for Codex {
                 Some("error") if item["severity"] != "warning" => paragraph(&item["message"]),
                 _ => {
                     let mut events: Vec<_> = self.step(item).into_iter().collect();
-                    let id = string(&item["id"], 100);
+                    let id = self.id(item);
                     if self.open.remove(&id) {
                         let failed = matches!(item["status"].as_str(), Some("failed" | "declined"));
                         events.push(SessionEvent::StepEnded { id, failed });
@@ -128,47 +205,101 @@ impl Provider for Codex {
         }
     }
 
-    fn lost(&self, error: &str) -> bool {
-        error.contains(BAD_IMAGE)
-            || error.contains("thread/resume failed")
-                && ["no rollout found", "failed to read session metadata"]
-                    .iter()
-                    .any(|reason| error.contains(reason))
-    }
-}
-
-impl Codex {
     fn agents(&mut self, item: &Value) -> Vec<SessionEvent> {
         let mut events: Vec<_> = self.step(item).into_iter().collect();
-        let id = text::one_line(item["id"].as_str().unwrap_or_default(), 100);
+        let id = self.id(item);
+        let finished = item["kind"].as_str().and_then(finished);
+        if finished.is_some() {
+            events.extend(self.follow());
+        }
         let mut ended = |id, failed| events.push(SessionEvent::StepEnded { id, failed });
         if self.open.remove(&id) {
             match item["receiver_thread_ids"][0].as_str() {
                 Some(thread) if item["status"] != "failed" => {
-                    self.agents.push_back((text::one_line(thread, 100), id));
+                    let thread = text::one_line(thread, 100);
+                    self.agents.push_back((thread.clone(), id.clone()));
+                    self.attend(thread, id);
                 }
                 _ => ended(id, true),
             }
         }
-        let finished = |state: &str| match state {
-            "completed" | "shutdown" => Some(false),
-            "errored" | "failed" | "interrupted" | "not_found" => Some(true),
-            _ => None,
-        };
-        if let Some(failed) = item["kind"].as_str().and_then(finished)
-            && let Some((_, id)) = self.agents.pop_front()
-        {
-            ended(id, failed);
+        if let Some(failed) = finished {
+            if self.known_ends > 0 {
+                self.known_ends -= 1;
+            } else if let Some((_, id)) = self.agents.pop_front() {
+                ended(id, failed);
+            }
         }
         for (thread, state) in item["agents_states"].as_object().into_iter().flatten() {
-            if let Some(failed) = state["status"].as_str().and_then(finished)
-                && let Some(at) = self.agents.iter().position(|(agent, _)| agent == thread)
-                && let Some((_, id)) = self.agents.remove(at)
+            if let Some(failed) = state["status"].as_str().and_then(self::finished)
+                && let Some(id) = self.leaves(thread)
             {
                 ended(id, failed);
             }
         }
         events
+    }
+
+    fn leaves(&mut self, thread: &str) -> Option<String> {
+        let at = self.agents.iter().position(|(agent, _)| agent == thread)?;
+        self.agents.remove(at).map(|(_, id)| id)
+    }
+
+    fn attend(&mut self, thread: String, id: String) {
+        let new = !self.followed.iter().any(|followed| followed.thread == thread);
+        if new && valid_id(&thread) && self.followed.len() < MAX_FOLLOWED {
+            self.followed.push(Followed { thread, id, transcript: None });
+        }
+    }
+
+    fn done(&mut self, item: &Value) -> Vec<SessionEvent> {
+        let said = || {
+            let parts = item["content"].as_array().into_iter().flatten();
+            parts.filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n\n").into()
+        };
+        let changed = || item["changes"].as_object().and_then(|all| all.keys().next().cloned());
+        let (tool, detail) = match item["type"].as_str() {
+            Some("AgentMessage") => return paragraph(&said()),
+            Some("UserMessage") => {
+                let asked = text::reveal(said().as_str().unwrap_or_default().trim());
+                return vec![SessionEvent::Asked(asked)];
+            }
+            Some("SubAgentActivity") => return self.nested(item),
+            Some("CommandExecution") => ("Bash", command(&item["command"])),
+            Some("FileChange") => ("Edit", changed().into()),
+            Some("McpToolCall") => ("MCP", item["tool"].clone()),
+            Some("WebSearch") => ("WebSearch", item["query"].clone()),
+            _ => return vec![],
+        };
+        let id = text::one_line(item["id"].as_str().unwrap_or_default(), 100);
+        let failed = matches!(item["status"].as_str(), Some("failed" | "declined"));
+        let detail = if detail.is_null() { String::new() } else { engines::detail(&detail) };
+        let step = SessionEvent::Step { id: id.clone(), tool: tool.into(), detail };
+        vec![step, SessionEvent::StepEnded { id, failed }]
+    }
+
+    fn nested(&mut self, item: &Value) -> Vec<SessionEvent> {
+        let Some(thread) = item["agent_thread_id"].as_str() else { return vec![] };
+        let id = text::one_line(thread, 100);
+        let kind = item["kind"].as_str().unwrap_or_default();
+        if kind == "started" {
+            self.attend(id.clone(), id.clone());
+            let name = item["agent_path"].as_str().and_then(|path| path.rsplit('/').next());
+            let detail = text::one_line(name.unwrap_or_default(), 100);
+            return vec![SessionEvent::Step { id, tool: "Agent".into(), detail }];
+        }
+        let ended = |failed| SessionEvent::StepEnded { id, failed };
+        finished(kind).map(ended).into_iter().collect()
+    }
+
+    fn id(&self, item: &Value) -> String {
+        let id = item["id"].as_str().unwrap_or_default();
+        match item["type"].as_str() {
+            Some("collab_tool_call") => {
+                text::one_line(&format!("{id}{}", self.process.borrow()), 100)
+            }
+            _ => text::one_line(id, 100),
+        }
     }
 
     fn step(&mut self, item: &Value) -> Option<SessionEvent> {
@@ -180,11 +311,45 @@ impl Codex {
             "web_search" => ("WebSearch", &item["query"]),
             _ => return None,
         };
-        let id = text::one_line(item["id"].as_str().unwrap_or_default(), 100);
+        let id = self.id(item);
         let new = self.open.insert(id.clone());
         let detail = if input.is_null() { String::new() } else { engines::detail(input) };
         new.then(|| SessionEvent::Step { id, tool: tool.into(), detail })
     }
+}
+
+fn finished(state: &str) -> Option<bool> {
+    match state {
+        "completed" | "shutdown" => Some(false),
+        "errored" | "failed" | "interrupted" | "not_found" => Some(true),
+        _ => None,
+    }
+}
+
+fn command(command: &Value) -> Value {
+    let Some(all) = command.as_array() else { return command.clone() };
+    let all: Vec<_> = all.iter().filter_map(Value::as_str).collect();
+    match all[..] {
+        [_, flags, script] if flags.starts_with('-') && flags.ends_with('c') => script.into(),
+        _ => all.join(" ").into(),
+    }
+}
+
+fn find(sessions: &Path, thread: &str) -> Option<Transcript> {
+    let end = format!("-{thread}.jsonl");
+    let mut folders = vec![(sessions.to_owned(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        for name in transcript::list(&folder) {
+            let path = folder.join(&name);
+            if name.ends_with(&end) {
+                return Some(Transcript::new(sessions, path));
+            }
+            if depth < 3 && name.bytes().all(|b| b.is_ascii_digit()) {
+                folders.push((path, depth + 1));
+            }
+        }
+    }
+    None
 }
 
 fn open(path: &Path, max: u64) -> Option<File> {
@@ -276,6 +441,75 @@ mod tests {
                 ended("a", false),
             ]
         );
+    }
+
+    #[test]
+    fn what_a_subagent_does_is_read_from_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("2026/12/25");
+        std::fs::create_dir_all(&day).unwrap();
+        let mut codex = Codex::default();
+        codex.sessions.replace(dir.path().into());
+        codex.process.replace("-7".into());
+        let threads = [
+            ("01a2adf4-c72f-7bd3-ab8a-46d4d0fd113a", "subtarea"),
+            ("01a2adf4-c89f-7381-8dc1-0fdc2fdfdcdf", "nieta"),
+        ];
+        let files = [
+            include_str!("../../tests/fixtures/sessions/codex/subagents/subtarea.jsonl"),
+            include_str!("../../tests/fixtures/sessions/codex/subagents/nieta.jsonl"),
+        ];
+        let stdout = include_str!("../../tests/fixtures/sessions/codex/subagents/stdout.jsonl");
+        let mut events = vec![];
+        for (n, line) in stdout.lines().enumerate() {
+            if n == 5 {
+                assert!(codex.following());
+                for ((thread, _), text) in threads.iter().zip(files) {
+                    let name = format!("rollout-2026-12-25T17-07-09-{thread}.jsonl");
+                    std::fs::write(day.join(name), text).unwrap();
+                }
+            }
+            events.extend(codex.parse(&serde_json::from_str(line).unwrap()));
+        }
+        let (own, inside): (Vec<_>, Vec<_>) =
+            events.into_iter().partition(|e| !matches!(e, SessionEvent::Subagent { .. }));
+        let text = |text: &str| SessionEvent::Text(format!("\n\n{text}"));
+        let ended = |id: &str, failed| SessionEvent::StepEnded { id: id.into(), failed };
+        assert_eq!(
+            own[1..],
+            [
+                text("Voy a repartir."),
+                step("item_1-7", "Agent", ""),
+                ended("item_1-7", false),
+                text("vale")
+            ]
+        );
+        let of = |wanted: &str| -> Vec<_> {
+            let mine = inside.iter().filter_map(|event| match event {
+                SessionEvent::Subagent { id, event } if id == wanted => Some((**event).clone()),
+                _ => None,
+            });
+            mine.collect()
+        };
+        let nested = threads[1].0;
+        let did = of("item_1-7");
+        let SessionEvent::Step { id: ran, .. } = &did[1] else { panic!("{did:?}") };
+        let SessionEvent::Step { id: edited, .. } = &did[3] else { panic!("{did:?}") };
+        assert_eq!(
+            did,
+            [
+                text("Miro la carpeta."),
+                step(ran, "Bash", "exit 3"),
+                ended(ran, true),
+                step(edited, "Edit", "/s/w/nuevo.txt"),
+                ended(edited, false),
+                step(nested, "Agent", "nieta"),
+                ended(nested, false),
+                text("Informe final."),
+            ]
+        );
+        assert!(matches!(&of(nested)[2], SessionEvent::Text(said) if said.ends_with("nieta.")));
+        assert!(codex.follow().is_empty());
     }
 
     #[test]

@@ -228,7 +228,9 @@ impl Conversation {
             Update::TurnStarted { text, files, at } => {
                 let first = self.forgotten + self.entries.len() as u64;
                 self.turns.push_back(Turn { first, started_at: at, ended: None });
-                self.entries.push_back(Entry::Person { text, files });
+                if !text.is_empty() || !files.is_empty() {
+                    self.entries.push_back(Entry::Person { text, files });
+                }
             }
             Update::TurnEnded { status, cost_usd, at } => {
                 if let Some(turn) = self.turns.back_mut().filter(|t| t.ended.is_none()) {
@@ -266,7 +268,11 @@ impl Conversation {
                 return;
             }
         }
-        self.trim();
+        self.trim(MAX_BYTES);
+    }
+
+    pub fn is_working(&self) -> bool {
+        self.turns.back().is_some_and(|turn| turn.ended.is_none())
     }
 
     fn speak(&mut self, mut text: &str, mut new: bool) {
@@ -340,9 +346,9 @@ impl Conversation {
         (!reply.is_empty()).then_some(reply)
     }
 
-    fn trim(&mut self) {
+    pub fn trim(&mut self, max: usize) {
         let mut bytes: usize = self.entries.iter().map(Entry::len).sum();
-        while bytes > MAX_BYTES
+        while bytes > max
             && self.entries.len() > 1
             && let Some(old) = self.entries.pop_front()
         {
@@ -474,6 +480,18 @@ mod tests {
 
         c.apply(text(&"ñ línea\n".repeat(200_000)));
         assert_eq!((c.turns.len(), c.entries_of(0)), (1, 0..c.entries.len()));
+    }
+
+    #[test]
+    fn a_turn_nobody_wrote_starts_without_a_message() {
+        let mut c = Conversation::default();
+        assert!(!c.is_working());
+        c.apply(Update::TurnStarted { text: String::new(), files: vec![], at: 1 });
+        c.apply(text("hola"));
+        assert!(c.is_working() && c.entries.len() == 1);
+        c.apply(Update::TurnEnded { status: SessionStatus::Done, cost_usd: 0., at: 2 });
+        assert!(!c.is_working());
+        assert_eq!(c.turn_ending_at(0).unwrap().first, 0);
     }
 
     #[test]

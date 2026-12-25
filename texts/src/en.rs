@@ -701,6 +701,14 @@ The agents work with it: if you do not want them to have access to your account,
         subagent_working = "working…";
     }
 
+    subagent {
+        back = "Back to the session";
+        back_inside = "Back to the previous subagent";
+        not_offered(agent) = "{agent} does not show what its subagents do.";
+        silent = "It has not said anything yet.";
+        not_kept = "What this subagent did was not kept.";
+    }
+
     effort {
         faster = "Faster";
         smarter = "Smarter";

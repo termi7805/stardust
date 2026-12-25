@@ -64,6 +64,7 @@ case "$last" in
     echo '{"stardust":"watching"}' >&2
     echo "$sub"; echo "$paid"
     while [ ! -e termina ]; do sleep 0.05; done
+    echo '{"stardust":{"inside":"hija","text":"miro"}}' >&2
     echo "{\"stardust\":{\"child\":\"hija\",\"status\":\"$(cat termina)\",\"at\":9}}" >&2
     rm termina; sleep 0.2;;
 esac
@@ -403,6 +404,8 @@ async fn a_subagent_is_seen_while_it_works() {
             assert_eq!(talk.hear().await, subagent("s", "mira"));
             assert!(tokio::time::timeout(silent, talk.hear()).await.is_err());
             fs::write(&finish, status).unwrap();
+            let (id, event) = ("s".into(), Box::new(answer("miro")));
+            assert_eq!(talk.hear().await, SessionEvent::Subagent { id, event });
             assert_eq!(talk.hear().await, ended_step(failed));
             let rest = talk.rest().await;
             assert!(matches!(&rest[..], [SessionEvent::Text(_), _]), "{rest:?}");
@@ -449,6 +452,28 @@ async fn the_real_program_tells_when_a_subagent_works() {
             assert!(events[done..].iter().any(said), "{events:?}");
             assert_eq!(ended(events.last()).1, "");
         }
+
+        let events = talk.say("SUBAGENTE ANIDADO").await;
+        let mut seen = vec![];
+        for event in &events {
+            let SessionEvent::Subagent { id, event } = event else { continue };
+            seen.push((id.clone(), (**event).clone()));
+        }
+        let of = |wanted: &str| -> Vec<SessionEvent> {
+            seen.iter().filter(|(id, _)| id == wanted).map(|(_, event)| event.clone()).collect()
+        };
+        let child = of(&seen[0].0);
+        assert_eq!(
+            child[..2],
+            [SessionEvent::Asked("TAREA-MEDIA".into()), answer("Miro la carpeta.")]
+        );
+        let nested = child.iter().find_map(|event| match event {
+            SessionEvent::Step { id, tool, .. } if tool == "subagent" => Some(id.clone()),
+            _ => None,
+        });
+        let nested = nested.unwrap_or_else(|| panic!("{events:?}"));
+        assert_eq!(of(&nested), [SessionEvent::Asked("TAREA-HIJA".into()), answer("hija hecha")]);
+        assert!(child.contains(&SessionEvent::StepEnded { id: nested, failed: false }));
 
         talk.input.send(Input::Message("SUBAGENTE LARGO".into())).await.unwrap();
         while !matches!(talk.hear().await, SessionEvent::Step { .. }) {}

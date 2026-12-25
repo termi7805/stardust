@@ -6,8 +6,8 @@ use std::{
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, DragMoveEvent, Entity, Focusable, FollowMode,
-    FontWeight, ListAlignment, ListOffset, ListState, Stateful, Task, Window, actions, deferred,
-    div, image_cache, list, prelude::*, px, retain_all,
+    FontWeight, ListAlignment, ListOffset, ListState, Pixels, Rgba, Stateful, Task, Window,
+    actions, deferred, div, image_cache, list, prelude::*, px, retain_all,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
@@ -32,7 +32,7 @@ use super::{
 use crate::{
     attach::{Files, Message},
     files::Root,
-    model::{Changes, Model, Shown, github_url},
+    model::{Changes, Inside, Model, Open, Shown, github_url},
     settings::Settings,
     text::{self, LINE_CHARS, Live, clean, live, told},
     theme::*,
@@ -48,6 +48,8 @@ const SAVE_AFTER: Duration = Duration::from_millis(400);
 pub const TEXT_W: f32 = 760.;
 const ICON_IN: f32 = -7.;
 
+type Place = (SessionId, Vec<String>);
+
 pub struct SessionView {
     model: Entity<Model>,
     list: ListState,
@@ -55,7 +57,8 @@ pub struct SessionView {
     input: Entity<TextInput>,
     commands: Entity<CommandMenu>,
     engine: Entity<EnginePicker>,
-    shown: Option<(SessionId, u64, usize)>,
+    shown: Option<(Place, u64, usize)>,
+    left: Vec<Option<(u64, Pixels)>>,
     tray: Entity<Tray>,
     drafts: Vec<(SessionId, Message)>,
     menu: bool,
@@ -130,6 +133,7 @@ impl SessionView {
             commands,
             engine,
             shown: None,
+            left: vec![],
             tray,
             drafts: vec![],
             menu: false,
@@ -269,10 +273,13 @@ impl SessionView {
         let read = model.read(cx);
         let Some(open) = &read.open else { return };
         let id = open.id;
-        let now = open.conversation.as_ref().map_or((0, 0), |c| (c.forgotten, c.entries.len()));
-        let old = self.shown.replace((id, now.0, now.1));
-        match old {
-            Some((same, forgotten, len)) if same == id && now.1 > 0 && len > 0 => {
+        let place = (id, open.inside.iter().map(|inside| inside.id.clone()).collect::<Vec<_>>());
+        let now = open.talk().map_or((0, 0), |c| (c.forgotten, c.entries.len()));
+        let old = self.shown.replace((place.clone(), now.0, now.1));
+        let moved = old.as_ref().is_none_or(|(old, ..)| *old != place);
+        match &old {
+            Some((_, forgotten, len)) if !moved && now.1 > 0 && *len > 0 => {
+                let (forgotten, len) = (*forgotten, *len);
                 let gone = ((now.0 - forgotten.min(now.0)) as usize).min(len);
                 self.list.splice(0..gone, 0);
                 let left = len - gone;
@@ -280,12 +287,21 @@ impl SessionView {
                 self.list.remeasure_items(left.saturating_sub(1)..now.1);
             }
             _ => {
+                let left = self.leave(old.as_ref().filter(|_| moved), &place);
                 self.list.reset(now.1);
                 self.list.set_follow_mode(FollowMode::Tail);
+                if let Some((entry, offset_in_item)) = left {
+                    let item_ix = entry.saturating_sub(now.0) as usize;
+                    self.list.scroll_to(ListOffset { item_ix, offset_in_item });
+                }
             }
         }
-        if old.is_none_or(|(shown, ..)| shown != id) {
-            if let Some((old, ..)) = old {
+        if moved {
+            self.selection.update(cx, |selection, cx| selection.clear(cx));
+            self.focus_talk(window, cx);
+        }
+        if old.as_ref().is_none_or(|((shown, _), ..)| *shown != id) {
+            if let Some(((old, _), ..)) = old {
                 let text = self.input.read(cx).text().to_owned();
                 let files = self.tray.update(cx, |tray, cx| tray.set(Files::default(), cx));
                 self.drafts.retain(|(id, _)| *id != old);
@@ -296,17 +312,6 @@ impl SessionView {
             self.input.update(cx, |input, cx| input.set_text(draft.text, cx));
             self.tray.update(cx, |tray, cx| tray.set(draft.files, cx));
             (self.menu, self.asking) = (false, None);
-            self.selection.update(cx, |selection, cx| selection.clear(cx));
-            self.focus_input(window, cx);
-        }
-        let step = model.update(cx, |m, _| {
-            let open = m.open.as_mut().filter(|open| open.conversation.is_some())?;
-            let step = open.at.take()?;
-            let entries = &open.conversation.as_ref()?.entries;
-            entries.iter().rposition(|e| matches!(e, Entry::Step { id, .. } if *id == step))
-        });
-        if let Some(item_ix) = step {
-            self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
         }
         let (unsent, arrived) = model.update(cx, |m, _| {
             let mine = |all: &mut Vec<(SessionId, Message)>| {
@@ -334,6 +339,37 @@ impl SessionView {
         self.tray.update(cx, |tray, cx| tray.set(files, cx));
     }
 
+    fn leave(&mut self, old: Option<&(Place, u64, usize)>, now: &Place) -> Option<(u64, Pixels)> {
+        let ((session, inside), forgotten, _) = old?;
+        if *session != now.0 {
+            self.left.clear();
+            return None;
+        }
+        if inside.len() < now.1.len() {
+            let top = self.list.logical_scroll_top();
+            let here = (forgotten + top.item_ix as u64, top.offset_in_item);
+            self.left.resize(inside.len(), None);
+            self.left.push((!self.list.is_following_tail()).then_some(here));
+            return None;
+        }
+        let left = self.left.get(now.1.len()).copied().flatten();
+        self.left.truncate(now.1.len());
+        left
+    }
+
+    fn focus_talk(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.inside(cx) {
+            return self.focus_input(window, cx);
+        }
+        let focus = self.selection.read(cx).focus().clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn inside(&self, cx: &App) -> bool {
+        self.model.read(cx).open.as_ref().is_some_and(|open| !open.inside.is_empty())
+    }
+
     fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
@@ -342,7 +378,7 @@ impl SessionView {
     fn copy_selection(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let (session, open) = model.open_one().unzip();
-        let conversation = open.and_then(|open| open.conversation.as_ref());
+        let conversation = open.and_then(Open::talk);
         let worktree = session.and_then(|session| model.worktree(session.worktree));
         let root = worktree.map(|worktree| worktree.path.as_path());
         let range = self.selection.read(cx).range();
@@ -756,6 +792,43 @@ impl SessionView {
         )
     }
 
+    fn above(&self, inside: &Inside, ended: Option<bool>, deep: bool) -> Div {
+        let (icon, color) = subagent_look(ended);
+        let label = if deep { t!(subagent.back_inside) } else { t!(subagent.back) };
+        let model = self.model.clone();
+        let bar = div()
+            .w_full()
+            .max_w(px(TEXT_W))
+            .h(px(40.))
+            .pl_1()
+            .pr_3p5()
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .rounded(px(RADIUS_NODE_CARD))
+            .bg(COLOR_SURFACE_PANEL)
+            .text_size(TEXT)
+            .child(icon_button("leave-subagent", "back", label, Look::Ghost, true).on_click(
+                move |_, _, cx| {
+                    act(&model, cx, Model::leave_subagent);
+                },
+            ))
+            .child(glyph(icon, 15., color))
+            .child(div().flex_none().child(t!(tool.subagent)))
+            .child(
+                muted()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono())
+                    .text_size(SMALL)
+                    .child(inside.detail.clone()),
+            )
+            .when(ended.is_none(), |d| d.child(working()))
+            .child(keys("Esc"));
+        div().flex_none().w_full().flex().justify_center().px_6().pt_1().pb_2().child(bar)
+    }
+
     fn composer(
         &self,
         session: &Session,
@@ -870,7 +943,7 @@ fn copy_reply(model: &Entity<Model>, session: SessionId, first: u64) -> Stateful
         .child(t!(turn.copy_reply))
         .on_click(move |_, _, cx| {
             let open = model.read(cx).open.as_ref().filter(|open| open.id == session);
-            let conversation = open.and_then(|open| open.conversation.as_ref());
+            let conversation = open.and_then(Open::talk);
             let Some(reply) = conversation.and_then(|c| c.reply(first)) else { return };
             cx.write_to_clipboard(ClipboardItem::new_string(reply));
             act(&model, cx, |m| m.inform(Live::new(|| t!(turn.reply_copied).to_owned())));
@@ -917,6 +990,7 @@ fn pieces(entry: &Entry, root: Option<&Path>) -> Vec<Piece> {
 }
 
 fn entry(
+    model: &Entity<Model>,
     entry: &Entry,
     follows_step: bool,
     precedes_step: bool,
@@ -940,18 +1014,26 @@ fn entry(
                 )
             }),
         Entry::Agent { text } => body.children(markdown(text, pieces, root)),
-        Entry::Step { kind, tool, detail, failed, .. } => {
+        Entry::Step { id, kind, tool, detail, failed } => {
             let subagent = *kind == ToolKind::Subagent;
             let (name, color) = match failed {
-                None if subagent => ("running", COLOR_ACCENT_CERENKOV),
-                Some(false) if subagent => ("check", COLOR_SEMANTIC_VERIFIED),
+                ended if subagent => subagent_look(*ended),
                 None => (tool_icon(*kind), COLOR_ACCENT_CERENKOV),
                 Some(false) => (tool_icon(*kind), COLOR_SYNTAX_COMMENT),
                 Some(true) => ("alert", COLOR_SEMANTIC_FAULT),
             };
             let round = px(RADIUS_NODE_CARD);
+            let (model, id) = (model.clone(), id.clone());
             body.child(
                 div()
+                    .id(("step", pieces.entry()))
+                    .when(subagent, |d| {
+                        d.tab_index(0)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(COLOR_SURFACE_ELEVATED))
+                            .focus_visible(|s| s.bg(COLOR_SURFACE_ELEVATED))
+                            .on_click(move |_, _, cx| act(&model, cx, |m| m.go_inside(id.clone())))
+                    })
                     .px_3p5()
                     .py_1()
                     .when(!follows_step, |d| d.pt_2p5().rounded_t(round))
@@ -965,22 +1047,15 @@ fn entry(
                     .child(div().flex_none().child(verb(*kind, tool).to_owned()))
                     .child(
                         muted()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_family(mono())
                             .text_size(SMALL)
                             .child(detail.clone()),
                     )
-                    .when(failed.is_none() && subagent, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .ml_auto()
-                                .text_size(SMALL)
-                                .text_color(COLOR_ACCENT_CERENKOV)
-                                .child(t!(tool.subagent_working)),
-                        )
-                    }),
+                    .when(failed.is_none() && subagent, |d| d.child(working()))
+                    .when(subagent, |d| d.child(glyph("chevron-right", 13., COLOR_SYNTAX_COMMENT))),
             )
         }
         Entry::Note { notice } => {
@@ -1009,6 +1084,22 @@ fn entry(
         .when(!precedes_step, |d| d.pb_2())
         .child(body)
         .into_any_element()
+}
+
+fn subagent_look(ended: Option<bool>) -> (&'static str, Rgba) {
+    match ended {
+        None => ("running", COLOR_ACCENT_CERENKOV),
+        Some(false) => ("check", COLOR_SEMANTIC_VERIFIED),
+        Some(true) => ("alert", COLOR_SEMANTIC_FAULT),
+    }
+}
+
+fn working() -> Div {
+    div()
+        .flex_none()
+        .text_size(SMALL)
+        .text_color(COLOR_ACCENT_CERENKOV)
+        .child(t!(tool.subagent_working))
 }
 
 fn verb(kind: ToolKind, tool: &str) -> &str {
@@ -1149,7 +1240,7 @@ impl Render for SessionView {
         let selection = self.selection.clone();
         let root = worktree.as_ref().map(|w| w.path.clone());
         let rows = list(self.list.clone(), move |ix, _: &mut Window, cx: &mut App| {
-            let conversation = talk.read(cx).open.as_ref().and_then(|o| o.conversation.as_ref());
+            let conversation = talk.read(cx).open.as_ref().and_then(Open::talk);
             let entries = conversation.map(|c| &c.entries);
             let get = |ix: usize| entries.and_then(|e| e.get(ix));
             let step = |ix: Option<usize>| matches!(ix.and_then(get), Some(Entry::Step { .. }));
@@ -1166,6 +1257,7 @@ impl Render for SessionView {
                     let place = conversation.map_or(0, |c| c.forgotten) + ix as u64;
                     let mut pieces = Pieces::new(selection.clone(), place);
                     let shown = entry(
+                        &talk,
                         shown,
                         is_step && before,
                         is_step && after,
@@ -1177,6 +1269,22 @@ impl Render for SessionView {
                 None => div().into_any_element(),
             }
         });
+        let inside = open.inside.last().map(|inside| {
+            let ended = open.ended();
+            let blank = inside.conversation.as_ref().map(|c| c.entries.is_empty());
+            let blank = match blank {
+                None => Some(t!(session.reading).to_owned()),
+                Some(false) => None,
+                Some(true) if !inside.offered => {
+                    Some(t!(subagent.not_offered, agent = session.engine.backend.label()))
+                }
+                Some(true) if ended.is_none() => Some(t!(subagent.silent).to_owned()),
+                Some(true) => Some(t!(subagent.not_kept).to_owned()),
+            };
+            (self.above(inside, ended, open.inside.len() > 1), blank)
+        });
+        let (above, blank) = inside.unzip();
+        let within = above.is_some();
         let rows = surface(&self.selection, rows.size_full(), cx);
         let file = self.file(window, cx);
         let alone = file.is_some() && !roomy(center_width(window));
@@ -1185,7 +1293,13 @@ impl Render for SessionView {
             .map(|side| side.when(roomy(center_width(window)), |d| d.child(self.handle(cx))));
         let taken = changes.as_ref().map_or(0., |_| self.side_width(window) + SIDE_GAP);
         let talk = center_width(window) - taken;
-        let conversation = drops(&self.tray, div())
+        let composer = (!within).then(|| self.composer(&session, talk, window, cx));
+        let rows = match blank.flatten() {
+            Some(text) => rows.child(div().absolute().inset_0().child(placeholder(text))),
+            None => rows,
+        };
+        let conversation = if within { div() } else { drops(&self.tray, div()) };
+        let conversation = conversation
             .key_context("Talk")
             .on_action(cx.listener(Self::copy_selection))
             .flex_1()
@@ -1193,8 +1307,9 @@ impl Render for SessionView {
             .h_full()
             .flex()
             .flex_col()
+            .children(above)
             .child(rows.flex_1().min_h_0())
-            .child(self.composer(&session, talk, window, cx));
+            .children(composer);
         let conversation = image_cache(retain_all(("talk", id.0 as u64)))
             .flex_1()
             .min_w_0()

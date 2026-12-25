@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, ErrorCode, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stardust_core::{
@@ -19,7 +19,8 @@ use crate::config;
 mod migrate;
 
 const MAX_EVENTS: u64 = 5000;
-const SCHEMA: u32 = 6;
+const MAX_SUBAGENTS: u32 = 50;
+const SCHEMA: u32 = 7;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
@@ -154,13 +155,26 @@ impl Store {
 
     pub fn save_sessions<'a>(
         &mut self,
-        (sessions, removed): (impl Iterator<Item = &'a SessionRecord>, &[SessionId]),
-        (worktrees, gone): (impl Iterator<Item = &'a Worktree>, &[WorktreeId]),
+        (sessions, subagents, worktrees): (
+            impl Iterator<Item = &'a SessionRecord>,
+            impl Iterator<Item = (SessionId, &'a str, &'a Conversation)>,
+            impl Iterator<Item = &'a Worktree>,
+        ),
+        (removed, gone): (&[SessionId], &[WorktreeId]),
     ) -> Result<()> {
         let tx = self.db.transaction()?;
         for r in sessions {
             tx.prepare_cached("INSERT OR REPLACE INTO sessions VALUES (?, ?)")?
                 .execute(params![r.session.id.0, serde_json::to_string(r)?])?;
+        }
+        for (session, id, conversation) in subagents {
+            tx.prepare_cached("INSERT OR REPLACE INTO subagents VALUES (?, ?, ?)")?
+                .execute(params![session.0, id, serde_json::to_string(conversation)?])?;
+            tx.prepare_cached(
+                "DELETE FROM subagents WHERE session = ?1 AND rowid NOT IN
+                 (SELECT rowid FROM subagents WHERE session = ?1 ORDER BY rowid DESC LIMIT ?2)",
+            )?
+            .execute(params![session.0, MAX_SUBAGENTS])?;
         }
         for w in worktrees {
             tx.prepare_cached("INSERT OR REPLACE INTO worktrees VALUES (?, ?)")?
@@ -168,6 +182,7 @@ impl Store {
         }
         for id in removed {
             tx.execute("DELETE FROM sessions WHERE id = ?", [id.0])?;
+            tx.execute("DELETE FROM subagents WHERE session = ?", [id.0])?;
         }
         for id in gone {
             tx.execute("DELETE FROM worktrees WHERE id = ?", [id.0])?;
@@ -175,6 +190,13 @@ impl Store {
         keep_last(&tx, "last_session", "sessions", removed.iter().map(|id| id.0).max())?;
         keep_last(&tx, "last_worktree", "worktrees", gone.iter().map(|id| id.0).max())?;
         Ok(tx.commit()?)
+    }
+
+    pub fn subagent(&self, session: SessionId, id: &str) -> Result<Option<Conversation>> {
+        let sql = "SELECT data FROM subagents WHERE session = ? AND id = ?";
+        let data: Option<String> =
+            self.db.query_row(sql, params![session.0, id], |r| r.get(0)).optional()?;
+        Ok(data.map(|data| serde_json::from_str(&data)).transpose()?)
     }
 }
 
@@ -237,6 +259,9 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
          CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS unreadable (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS subagents (
+             session INTEGER NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
+             PRIMARY KEY (session, id));
          CREATE TABLE IF NOT EXISTS worktrees (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS projects (
              id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
@@ -429,7 +454,9 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stardust_core::{Backend, Engine, Entry, Notice, ToolKind};
+    use stardust_core::{
+        Backend, DiffStat, Engine, Entry, Notice, ToolKind, Update, WorktreeStatus,
+    };
 
     fn open(dir: &Path) -> (Store, Saved) {
         Store::open(dir, usize::MAX >> 1).unwrap()
@@ -722,6 +749,62 @@ mod tests {
             assert_eq!(saved.warnings, []);
             assert_eq!(saved.records[0].delivered.as_deref(), Some("https://x/pull/1"));
         }
+    }
+
+    #[test]
+    fn version_6_keeps_its_sessions_and_gains_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = json!({
+            "id": 1, "path": "/w", "branch": "b", "repo": "/r", "base_branch": "main",
+            "base": "b", "tip": "t", "created_at": 1, "diff": DiffStat::default(),
+            "status": WorktreeStatus::Free, "ready": true,
+        });
+        let entries = json!([{
+            "type": "step", "id": "sub", "kind": "subagent", "tool": "Agent",
+            "detail": "revisa", "failed": false,
+        }]);
+        let session = json!({
+            "session": {
+                "id": 3, "title": "Sesión", "worktree": 1, "engine": Engine::default(),
+                "status": "done", "model": null, "cost_usd": 0.5, "created_at": 1,
+            },
+            "conversation": { "turns": [], "entries": entries, "forgotten": 0 },
+        });
+        let db = Connection::open(dir.path().join("stardust.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE worktrees (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             PRAGMA user_version = 6;",
+        )
+        .unwrap();
+        db.execute("INSERT INTO worktrees VALUES (1, ?)", [worktree.to_string()]).unwrap();
+        db.execute("INSERT INTO sessions VALUES (3, ?)", [session.to_string()]).unwrap();
+        drop(db);
+
+        let none = || std::iter::empty::<&SessionRecord>();
+        let places = || std::iter::empty::<&Worktree>();
+        let id = SessionId(3);
+        let mut talk = Conversation::default();
+        talk.apply(Update::Text { text: "hola".into() });
+        {
+            let (mut store, saved) = open(dir.path());
+            assert_eq!(saved.warnings, []);
+            assert_eq!(saved.sessions[0].conversation.entries.len(), 1);
+            assert_eq!(store.subagent(id, "sub").unwrap(), None);
+            for n in 0..=MAX_SUBAGENTS {
+                let name = format!("a{n}");
+                let subagents = [(id, &name[..], &talk), (id, "sub", &talk)].into_iter();
+                store.save_sessions((none(), subagents, places()), (&[], &[])).unwrap();
+            }
+        }
+        assert!(dir.path().join("stardust.db.formato-6").exists());
+        let (mut store, _) = open(dir.path());
+        assert_eq!(store.subagent(id, "sub").unwrap(), Some(talk.clone()));
+        assert_eq!(store.subagent(id, "a1").unwrap(), None, "solo quedan las últimas");
+        assert_eq!(store.subagent(id, "a50").unwrap(), Some(talk));
+        let nobody = std::iter::empty::<(SessionId, &str, &Conversation)>();
+        store.save_sessions((none(), nobody, places()), (&[id], &[])).unwrap();
+        assert_eq!(store.subagent(id, "sub").unwrap(), None);
     }
 
     #[test]

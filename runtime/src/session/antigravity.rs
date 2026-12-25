@@ -1,19 +1,24 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
     time::Duration,
 };
 
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Attachment, Engine, Failure};
+use stardust_core::{Attachment, Engine, Failure, ToolKind};
 
-use super::{MAX_ERROR, Message, Place, Provider, SessionEvent, offered};
+use super::{
+    MAX_ERROR, Message, Place, Provider, SessionEvent, offered,
+    transcript::{self, Transcript},
+    valid_id,
+};
 use crate::{
     acp::{Client, Update},
     engines::{self, Launch},
     sandbox::Tools,
-    text,
+    text, tool_kind,
 };
 
 pub const READY: bool = true;
@@ -22,10 +27,30 @@ const HIDDEN: &[&str] = &["/browser", "/schedule"];
 const QUESTION: &str = "ask_question";
 const GOAL_MARKS: [&str; 2] = ["<!-- GOAL_COMPLETE -->", "<!-- GOAL_CANCELLED -->"];
 
+const BRAIN: &str = ".gemini/antigravity-cli/brain";
+const OWN: &str = ".system_generated";
+const MAX_FOLLOWED: usize = 200;
+
 #[derive(Default)]
 pub struct Antigravity {
     client: RefCell<Client>,
     shown: RefCell<Shown>,
+    subagents: RefCell<Subagents>,
+}
+
+#[derive(Default)]
+struct Subagents {
+    brain: PathBuf,
+    parent: String,
+    waiting: HashSet<String>,
+    known: HashSet<String>,
+    followed: Vec<Followed>,
+}
+
+struct Followed {
+    id: String,
+    transcript: Transcript,
+    open: VecDeque<String>,
 }
 
 #[derive(Default)]
@@ -41,7 +66,7 @@ impl Provider for Antigravity {
     fn kept(&self) -> &'static [(&'static str, &'static str)] {
         &[
             (".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/conversations"),
-            (".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/brain"),
+            (BRAIN, BRAIN),
         ]
     }
 
@@ -60,6 +85,8 @@ impl Provider for Antigravity {
         client.cwd = place.path.clone();
         self.client.replace(client);
         self.shown.take();
+        let brain = place.state.join(BRAIN);
+        self.subagents.replace(Subagents { brain, ..Subagents::default() });
         engines::launch(tools, engine, &place.told, "")
     }
 
@@ -81,7 +108,26 @@ impl Provider for Antigravity {
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
         let shown = self.shown.get_mut();
         let updates = self.client.get_mut().receive(event).into_iter();
-        updates.flat_map(|update| shown.translate(update)).collect()
+        let events: Vec<_> = updates.flat_map(|update| shown.translate(update)).collect();
+        let subagents = self.subagents.get_mut();
+        events.iter().for_each(|event| subagents.notice(event));
+        if !events.iter().any(SessionEvent::ends) {
+            return events;
+        }
+        subagents.follow().into_iter().chain(events).collect()
+    }
+
+    fn shows_subagents(&self) -> bool {
+        true
+    }
+
+    fn following(&self) -> bool {
+        let subagents = self.subagents.borrow();
+        !subagents.waiting.is_empty() || !subagents.followed.is_empty()
+    }
+
+    fn follow(&mut self) -> Vec<SessionEvent> {
+        self.subagents.get_mut().follow()
     }
 
     fn reply(&mut self) -> String {
@@ -139,7 +185,11 @@ impl Shown {
                     self.artifacts.insert(id.clone(), content);
                 }
                 let (tool, detail) = (text::one_line(&name, 100), engines::detail(&input));
+                let asked = input["Prompt"].as_str().filter(|_| is_subagent(&tool));
+                let asked = asked.map(|asked| SessionEvent::Asked(text::reveal(asked.trim())));
+                let asked = asked.map(|asked| asked.inside(&id));
                 events.push(SessionEvent::Step { id, tool, detail });
+                events.extend(asked);
             }
             Update::ToolEnded { id, failed, .. } => {
                 let id = text::one_line(&id, 100);
@@ -189,6 +239,92 @@ impl Shown {
         }
         text
     }
+}
+
+impl Subagents {
+    fn notice(&mut self, event: &SessionEvent) {
+        match event {
+            SessionEvent::Started { id } if valid_id(id) => self.parent = id.clone(),
+            SessionEvent::Step { id, tool, .. } if is_subagent(tool) => {
+                self.waiting.insert(id.clone());
+            }
+            SessionEvent::TurnEnded { .. } => self.waiting.clear(),
+            _ => {}
+        }
+    }
+
+    fn follow(&mut self) -> Vec<SessionEvent> {
+        self.find();
+        let mut events = vec![];
+        for Followed { id, transcript, open } in &mut self.followed {
+            let news = transcript.news();
+            let done = news.iter().flat_map(|line| did(line, open));
+            events.extend(done.map(|event| event.inside(id)));
+        }
+        events
+    }
+
+    fn find(&mut self) {
+        if self.waiting.is_empty() || self.parent.is_empty() {
+            return;
+        }
+        for name in transcript::list(&self.brain.join(&self.parent).join(OWN).join("subagents")) {
+            let Some(child) = name.strip_suffix(".json").filter(|child| valid_id(child)) else {
+                continue;
+            };
+            if self.known.contains(child) || self.followed.len() >= MAX_FOLLOWED {
+                continue;
+            }
+            let own = self.brain.join(child).join(OWN);
+            let messages = own.join("messages");
+            let call = transcript::list(&messages).into_iter().find_map(|name| {
+                let message = transcript::json(&self.brain, &messages.join(name))?;
+                let call = message["sourceMetadata"]["tool"]["toolCall"]["id"].as_str()?;
+                Some(text::one_line(call, 100))
+            });
+            let Some(id) = call else { continue };
+            self.known.insert(child.into());
+            if self.waiting.remove(&id) {
+                let path = own.join("logs/transcript.jsonl");
+                let transcript = Transcript::new(&self.brain, path);
+                self.followed.push(Followed { id, transcript, open: VecDeque::new() });
+            }
+        }
+    }
+}
+
+fn is_subagent(tool: &str) -> bool {
+    tool_kind(tool) == ToolKind::Subagent
+}
+
+fn did(line: &Value, open: &mut VecDeque<String>) -> Vec<SessionEvent> {
+    if line["source"] != "MODEL" {
+        return vec![];
+    }
+    if line["type"] != "PLANNER_RESPONSE" {
+        let failed = matches!(line["status"].as_str(), Some("ERROR" | "INVALID" | "CANCELED"));
+        let ended = open.pop_front().map(|id| SessionEvent::StepEnded { id, failed });
+        return ended.into_iter().collect();
+    }
+    let ended = open.drain(..).map(|id| SessionEvent::StepEnded { id, failed: false });
+    let mut events: Vec<_> = ended.collect();
+    let said = text::reveal(line["content"].as_str().unwrap_or_default().trim());
+    events.extend((!said.is_empty()).then(|| SessionEvent::Text(format!("\n\n{said}"))));
+    for (n, call) in line["tool_calls"].as_array().into_iter().flatten().enumerate() {
+        let id = format!("{}-{n}", line["step_index"]);
+        let tool = text::one_line(call["name"].as_str().unwrap_or("?"), 100);
+        let args = call["args"].as_object().into_iter().flatten();
+        let args = args.map(|(name, value)| (name.clone(), plain(value)));
+        let detail = engines::detail(&Value::Object(args.collect()));
+        open.push_back(id.clone());
+        events.push(SessionEvent::Step { id, tool, detail });
+    }
+    events
+}
+
+fn plain(value: &Value) -> Value {
+    let inner = value.as_str().and_then(|text| serde_json::from_str(text).ok());
+    inner.unwrap_or_else(|| value.clone())
 }
 
 fn artifact(input: &Value) -> Option<String> {
@@ -260,6 +396,56 @@ mod tests {
         assert_eq!(events[events.len() - 3..], [ended(one), ended(two), end]);
         let count = events.iter().filter(|e| matches!(e, SessionEvent::StepEnded { .. })).count();
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn what_a_subagent_does_is_read_from_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, child) = ("padre", "145ac2de-199a-46e2-9cf2-fd222d013c45");
+        let own = |agent: &str| dir.path().join(agent).join(OWN);
+        for folder in
+            [own(parent).join("subagents"), own(child).join("messages"), own(child).join("logs")]
+        {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let call = "0e167406-71d0-48ab-bc92-101813cb562b";
+        let mut agent = Antigravity::default();
+        agent.subagents.replace(Subagents { brain: dir.path().into(), ..Default::default() });
+        agent.subagents.get_mut().notice(&SessionEvent::Started { id: parent.into() });
+        let update =
+            |update: Value| json!({ "method": "session/update", "params": { "update": update } });
+        let start = agent.parse(&update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": call, "name": "invoke_subagent",
+            "title": "x", "status": "in_progress",
+            "rawInput": { "Prompt": "SUBTAREA uno", "Role": "Revisor" },
+        })));
+        let inside = |event: SessionEvent| event.inside(call);
+        assert_eq!(start[1..], [inside(SessionEvent::Asked("SUBTAREA uno".into()))]);
+        assert!(agent.following() && agent.follow().is_empty());
+
+        std::fs::write(own(parent).join(format!("subagents/{child}.json")), "{}").unwrap();
+        let write = |name: &str, text: &str| std::fs::write(own(child).join(name), text).unwrap();
+        write("messages/read.json", "{}");
+        write("messages/uno.json", recording!("subagents/message.json"));
+        write("logs/transcript.jsonl", recording!("subagents/transcript.jsonl"));
+        let step = |id: &str, tool: &str, detail: &str| {
+            let (id, tool, detail) = (id.into(), tool.into(), detail.into());
+            inside(SessionEvent::Step { id, tool, detail })
+        };
+        let ended = |id: &str, failed| inside(SessionEvent::StepEnded { id: id.into(), failed });
+        let text = |text: &str| inside(SessionEvent::Text(format!("\n\n{text}")));
+        let expected = [
+            text("Miro la carpeta."),
+            step("1-0", "run_command", "echo uno; exit 2"),
+            step("1-1", "read_file", "/s/w/nota.txt"),
+            ended("1-0", true),
+            ended("1-1", false),
+            step("4-0", "read_file", "/no/existe"),
+            ended("4-0", true),
+            text("Informe final."),
+        ];
+        assert_eq!(agent.follow(), expected);
+        assert!(agent.follow().is_empty());
     }
 
     #[test]

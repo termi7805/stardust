@@ -701,6 +701,14 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         subagent_working = "trabajando…";
     }
 
+    subagent {
+        back = "Volver a la sesión";
+        back_inside = "Volver al subagente anterior";
+        not_offered(agent) = "{agent} no deja ver lo que hacen sus subagentes.";
+        silent = "Todavía no ha dicho nada.";
+        not_kept = "No se guardó lo que hizo este subagente.";
+    }
+
     effort {
         faster = "Más rápido";
         smarter = "Más listo";
