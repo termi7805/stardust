@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Background, Bounds, BoxShadow, Context, Corners, Entity, PathBuilder, Pixels, Point, Rgba,
-    Size, Task, Window, canvas, fill, linear_color_stop, linear_gradient, point, prelude::*, px,
-    size,
+    Size, Subscription, Task, Window, canvas, fill, linear_color_stop, linear_gradient, point,
+    prelude::*, px, size,
 };
 
 use crate::{
@@ -182,26 +182,29 @@ pub struct Comets {
     dice: Dice,
     flying: Vec<(Instant, Comet)>,
     next: Option<Task<()>>,
+    _active: Subscription,
 }
 
 impl Comets {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&model, |this, _, changes, cx| {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.subscribe_in(&model, window, |this, _, changes, window, cx| {
             if changes.intersects(Changes::VIEW) {
-                this.follow(cx);
+                this.follow(window, cx);
             }
         })
         .detach();
+        let _active = cx.observe_window_activation(window, Self::follow);
         let dice = Dice(now_ms() as u32);
-        let mut comets = Self { model, dice, flying: Vec::new(), next: None };
-        comets.follow(cx);
+        let mut comets = Self { model, dice, flying: Vec::new(), next: None, _active };
+        comets.follow(window, cx);
         comets
     }
 
-    fn follow(&mut self, cx: &mut Context<Self>) {
-        if self.model.read(cx).view != View::Home {
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).view != View::Home || !window.is_window_active() {
             self.next = None;
             self.flying.clear();
+            cx.notify();
         } else if self.next.is_none() {
             self.wait(FIRST, cx);
         }

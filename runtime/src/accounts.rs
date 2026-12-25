@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs::{self, DirBuilder, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -41,6 +41,7 @@ struct Layout {
 const KEY: &str = "clave";
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
 const STATUS_LIMIT: Duration = Duration::from_secs(12);
+const STATUS_OUTPUT: usize = 1024 * 1024;
 const STATUS_LASTS: Duration = Duration::from_secs(60);
 const REJECTION_LASTS: Duration = Duration::from_secs(10 * 60);
 
@@ -273,7 +274,7 @@ pub fn login(tools: &Tools, backend: Backend, extra: &[&str]) -> Result<Command>
     match backend {
         Backend::Claude => command.args(["auth", "login"]),
         Backend::Codex => command.arg("login"),
-        _ => command.args(["acp", "--login"]),
+        Backend::Antigravity | Backend::Opencode => command.args(["acp", "--login"]),
     };
     command.args(extra);
     Ok(command)
@@ -296,7 +297,7 @@ pub fn confirm_login(tools: &Tools, backend: Backend) -> Result<bool> {
     let (_, folder) = folder_of(tools, backend)?;
     let mut command = official(tools, backend, &folder);
     command.args(status_args(backend));
-    let signed_in = ask_status(command)?;
+    let signed_in = ask_status(command, STATUS_LIMIT)?;
     if signed_in == Some(false) {
         return Ok(false);
     }
@@ -304,27 +305,52 @@ pub fn confirm_login(tools: &Tools, backend: Backend) -> Result<bool> {
     Ok(true)
 }
 
-fn ask_status(mut command: Command) -> Result<Option<bool>> {
+fn ask_status(mut command: Command, limit: Duration) -> Result<Option<bool>> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
+    let mut stdout = child.stdout.take().expect("stdout es una tubería");
+    let mut stderr = child.stderr.take().expect("stderr es una tubería");
+    rustix::io::ioctl_fionbio(&stdout, true)?;
+    rustix::io::ioctl_fionbio(&stderr, true)?;
+    let (mut output, mut errors) = (vec![], vec![]);
     let started = Instant::now();
-    while child.try_wait()?.is_none() {
-        if started.elapsed() > STATUS_LIMIT {
-            let _ = child.kill();
-            break;
+    let status = loop {
+        let ended = child.try_wait()?;
+        let late = started.elapsed() > limit;
+        let more = read_ready(&mut stdout, &mut output)? | read_ready(&mut stderr, &mut errors)?;
+        match ended {
+            Some(status) if late || !more => break status,
+            None if late => {
+                let _ = child.kill();
+                break child.wait()?;
+            }
+            _ if !more => thread::sleep(Duration::from_millis(50)),
+            _ => {}
         }
-        thread::sleep(Duration::from_millis(50));
+    };
+    let text = [output, errors].concat();
+    Ok(understand(status.code(), &String::from_utf8_lossy(&text)))
+}
+
+fn read_ready(from: &mut impl Read, kept: &mut Vec<u8>) -> Result<bool> {
+    let mut chunk = [0; 64 * 1024];
+    match from.read(&mut chunk) {
+        Ok(read) => {
+            let room = STATUS_OUTPUT - kept.len();
+            kept.extend_from_slice(&chunk[..read.min(room)]);
+            Ok(read > 0)
+        }
+        Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
+        Err(e) if e.kind() == ErrorKind::Interrupted => Ok(true),
+        Err(e) => Err(e.into()),
     }
-    let output = child.wait_with_output()?;
-    let text = [output.stdout, output.stderr].concat();
-    Ok(understand(output.status.code(), &String::from_utf8_lossy(&text)))
 }
 
 fn status_args(backend: Backend) -> &'static [&'static str] {
     match backend {
         Backend::Claude => &["auth", "status", "--json"],
         Backend::Codex => &["login", "status"],
-        _ => &["login", "--status"],
+        Backend::Antigravity | Backend::Opencode => &["login", "--status"],
     }
 }
 
@@ -410,7 +436,7 @@ pub fn logout(tools: &Tools, backend: Backend) -> Result<Command> {
     let mut command = official(tools, backend, &folder);
     match backend {
         Backend::Claude => command.args(["auth", "logout"]),
-        _ => command.arg("logout"),
+        Backend::Codex | Backend::Antigravity | Backend::Opencode => command.arg("logout"),
     };
     Ok(command)
 }
@@ -507,6 +533,37 @@ mod tests {
         assert!(!confirm_login(&tools, Backend::Claude).unwrap() && kept(&tools));
         script(&mut tools, dir.path(), "[ \"$*\" = 'auth status --json' ] || echo not logged in");
         assert!(confirm_login(&tools, Backend::Claude).unwrap() && !kept(&tools));
+    }
+
+    #[test]
+    fn a_status_that_says_too_much_does_not_get_stuck() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = tools(dir.path());
+        let noise = "head -c 400000 /dev/zero; head -c 400000 /dev/zero >&2";
+        for (end, signed_in) in [("echo not logged in >&2; exit 1", false), ("exit 0", true)] {
+            script(&mut tools, dir.path(), &format!("{noise}; {end}"));
+            let started = Instant::now();
+            assert_eq!(confirm_login(&tools, Backend::Claude).unwrap(), signed_in);
+            assert!(started.elapsed() < STATUS_LIMIT / 2, "{:?}", started.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_status_keeps_its_limit_with_the_pipes_left_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = tools(dir.path());
+        for (body, signed_in) in [
+            ("sleep 8 & echo not logged in; exit 1", Some(false)),
+            ("sleep 8 & exit 0", Some(true)),
+            ("sleep 8 & exec sleep 8", None),
+            ("exec cat /dev/zero", None),
+        ] {
+            script(&mut tools, dir.path(), body);
+            let command = Command::new(&tools.claude.path);
+            let started = Instant::now();
+            assert_eq!(ask_status(command, Duration::from_secs(1)).unwrap(), signed_in, "{body}");
+            assert!(started.elapsed() < Duration::from_secs(4), "{body}");
+        }
     }
 
     #[test]

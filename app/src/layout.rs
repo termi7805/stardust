@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
-use stardust_core::{EdgeSpec, NodeId};
+use stardust_core::{EdgeSpec, JobId, NodeId};
 
 pub const NODE_W: f32 = crate::theme::LAYOUT_WORKFLOW_NODE_WIDTH_PX;
 pub const NODE_H: f32 = 132.;
@@ -61,9 +61,57 @@ pub fn layout<'a>(ids: impl IntoIterator<Item = &'a NodeId>, edges: &[EdgeSpec])
     Layout { nodes, levels, width: span(levels, NODE_W, GAP_X) + 2. * MARGIN, height }
 }
 
+#[derive(Default)]
+pub struct Kept(Option<Placed>);
+
+struct Placed {
+    job: JobId,
+    ids: Vec<NodeId>,
+    edges: Vec<EdgeSpec>,
+    layout: Rc<Layout>,
+}
+
+impl Kept {
+    pub fn of<'a>(
+        &mut self,
+        job: JobId,
+        ids: impl Iterator<Item = &'a NodeId> + Clone,
+        edges: &[EdgeSpec],
+    ) -> Rc<Layout> {
+        let same = |p: &Placed| p.job == job && p.edges == edges && p.ids.iter().eq(ids.clone());
+        if let Some(placed) = self.0.as_ref().filter(|p| same(p)) {
+            return placed.layout.clone();
+        }
+        let layout = Rc::new(layout(ids.clone(), edges));
+        let (ids, edges) = (ids.cloned().collect(), edges.to_vec());
+        self.0 = Some(Placed { job, ids, edges, layout: layout.clone() });
+        layout
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_layout_is_kept_until_the_graph_or_the_job_changes() {
+        let id = |s: &str| NodeId::try_from(s).unwrap();
+        let edge = |a, b| EdgeSpec { from: id(a), to: id(b), label: String::new() };
+        let ids = ["a", "b", "c"].map(id);
+        let (line, fork) = ([edge("a", "b"), edge("b", "c")], [edge("a", "b"), edge("a", "c")]);
+        let mut kept = Kept::default();
+        let mut last = kept.of(JobId(1), ids.iter(), &line);
+        assert!(Rc::ptr_eq(&last, &kept.of(JobId(1), ids.iter(), &line)));
+        for (job, ids, edges) in
+            [(1, &ids[..], &fork), (1, &ids[..2], &fork), (2, &ids[..2], &fork)]
+        {
+            let new = kept.of(JobId(job), ids.iter(), edges);
+            assert!(!Rc::ptr_eq(&last, &new));
+            assert_eq!(*new, layout(ids, edges));
+            assert!(Rc::ptr_eq(&new, &kept.of(JobId(job), ids.iter(), edges)));
+            last = new;
+        }
+    }
 
     fn graph(ids: &[&str], edges: &[(&str, &str)]) -> Layout {
         let id = |s: &str| NodeId::try_from(s).unwrap();
