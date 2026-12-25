@@ -4,7 +4,7 @@ use std::{
     process::Stdio,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Error, Result, bail, ensure};
 use stardust_core::{
     AttentionKind, Backend, DeliveryKind, DiffStat, Engine, Engines, Event, EventKind, Failure,
     GithubRepo, Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project,
@@ -12,18 +12,16 @@ use stardust_core::{
     protocol::{self, CloneStage, Command, Reply, Request, ServerMessage},
 };
 use stardust_runtime::{Tools, accounts, problem::explain};
+use stardust_system::link::{
+    Refusal,
+    waiting::{self as link, ReadHalf, WriteHalf},
+};
 use stardust_texts::t;
 use stardustd::{
-    own_uid, read_line,
+    read_line,
     text::{visible, visible_line},
 };
-use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    net::{
-        UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
-};
+use tokio::io::{AsyncWriteExt, BufReader};
 
 const SIGN_IN: &str = "STARDUST_SIGN_IN";
 
@@ -370,8 +368,8 @@ fn print_line(text: &str) -> Result<()> {
 }
 
 struct Client {
-    reader: BufReader<OwnedReadHalf>,
-    writer: OwnedWriteHalf,
+    reader: BufReader<ReadHalf>,
+    writer: WriteHalf,
 }
 
 impl Client {
@@ -386,10 +384,12 @@ impl Client {
 
     async fn open() -> Result<(Self, u32)> {
         let path = protocol::socket_path(&stardust_system::runtime()?);
-        let stream = UnixStream::connect(&path)
-            .await
-            .with_context(|| t!(cli.cannot_connect, path = path.display()))?;
-        ensure!(stream.peer_cred()?.uid() == own_uid()?, t!(cli.foreign_socket));
+        let stream = link::connect(&path).map_err(|refusal| match refusal {
+            Refusal::Broken(e) => {
+                Error::from(e).context(t!(cli.cannot_connect, path = path.display()))
+            }
+            Refusal::Unsafe(problem) => problem.into(),
+        })?;
         let (read, writer) = stream.into_split();
         let mut client = Self { reader: BufReader::new(read), writer };
         match client.receive().await? {

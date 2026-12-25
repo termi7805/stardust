@@ -47,7 +47,7 @@ fn test_spec() -> JobSpec {
     let edge = |a: &str, b: &str| EdgeSpec { from: id(a), to: id(b), label: String::new() };
     JobSpec {
         name: "Demo".into(),
-        repo: "/repo".into(),
+        repo: if cfg!(windows) { "C:/repo" } else { "/repo" }.into(),
         base_branch: "main".into(),
         delivery: DeliveryKind::Merge,
         task: "la tarea".into(),

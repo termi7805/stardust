@@ -1,12 +1,7 @@
 use std::{
     env,
-    fs::{self, Permissions},
     io::{self, BufRead, BufReader, Write},
     net::Shutdown,
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
@@ -24,6 +19,7 @@ use stardust_core::{
         ServerMessage, System, VERSION, socket_path,
     },
 };
+use stardust_system::link::{Listener, Stream};
 
 const RUNNING: JobId = JobId(4);
 const REVIEW: JobId = JobId(1);
@@ -35,7 +31,7 @@ struct State {
     jobs: Vec<Job>,
     events: Vec<Event>,
     system: System,
-    clients: Vec<UnixStream>,
+    clients: Vec<Stream>,
     sessions: Vec<Session>,
     truncated: bool,
 }
@@ -144,15 +140,10 @@ fn worktrees() -> Vec<Worktree> {
 }
 
 fn main() -> io::Result<()> {
-    let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").expect("falta XDG_RUNTIME_DIR"));
+    let runtime = stardust_system::runtime().expect("falta la carpeta de la sesión");
     assert!(!runtime.starts_with("/run"), "usa un XDG_RUNTIME_DIR temporal, no el de la sesión");
     let socket = socket_path(&runtime);
-    let dir = socket.parent().unwrap();
-    fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, Permissions::from_mode(0o700))?;
-    let _ = fs::remove_file(&socket);
-    let listener = UnixListener::bind(&socket)?;
-    fs::set_permissions(&socket, Permissions::from_mode(0o600))?;
+    let listener = Listener::bind(&socket).map_err(io::Error::other)?;
 
     let mut sample = State::sample();
     if env::args().any(|a| a == "--vacio") {
@@ -170,18 +161,17 @@ fn main() -> io::Result<()> {
             console.lock().unwrap().console(line.trim());
         }
     });
-    for stream in listener.incoming() {
-        let (stream, state) = (stream?, state.clone());
+    loop {
+        let (stream, state) = (listener.accept()?, state.clone());
         thread::spawn(move || {
             if let Err(e) = serve(stream, &state) {
                 eprintln!("cliente: {e}");
             }
         });
     }
-    Ok(())
 }
 
-fn serve(mut stream: UnixStream, state: &Mutex<State>) -> io::Result<()> {
+fn serve(mut stream: Stream, state: &Mutex<State>) -> io::Result<()> {
     send(&mut stream, &ServerMessage::Hello { version: VERSION })?;
     let reader = BufReader::new(stream.try_clone()?);
     for line in reader.lines() {
@@ -203,7 +193,7 @@ fn serve(mut stream: UnixStream, state: &Mutex<State>) -> io::Result<()> {
     Ok(())
 }
 
-fn send(stream: &mut UnixStream, message: &ServerMessage) -> io::Result<()> {
+fn send(stream: &mut Stream, message: &ServerMessage) -> io::Result<()> {
     let mut line = serde_json::to_vec(message)?;
     line.push(b'\n');
     stream.write_all(&line)

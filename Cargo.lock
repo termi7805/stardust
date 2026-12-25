@@ -3290,6 +3290,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -5009,7 +5010,11 @@ dependencies = [
 name = "stardust-system"
 version = "0.1.0"
 dependencies = [
+ "nix",
+ "socket2",
  "stardust-core",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

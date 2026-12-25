@@ -1,10 +1,5 @@
 use std::{
-    fs,
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt},
-        net::UnixStream,
-    },
     path::Path,
     sync::{
         Arc, Mutex,
@@ -17,6 +12,7 @@ use std::{
 
 use async_channel::{Receiver, Sender};
 use stardust_core::protocol::{Command, MAX_LINE_BYTES, Request, ServerMessage, VERSION};
+use stardust_system::link::{self, Refusal, Stream};
 use stardust_texts::t;
 
 use crate::text::{Live, live};
@@ -182,8 +178,7 @@ fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
     Failure { reason, absent: false, was_online, status: None }
 }
 
-fn connect(socket: &Path, link: &Link) -> Result<(BufReader<UnixStream>, UnixStream), Failure> {
-    let uid = rustix::process::geteuid().as_raw();
+fn connect(socket: &Path, state: &Link) -> Result<(BufReader<Stream>, Stream), Failure> {
     let io_failure = |e: io::Error| Failure {
         absent: matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused),
         reason: match e.kind() {
@@ -198,32 +193,20 @@ fn connect(socket: &Path, link: &Link) -> Result<(BufReader<UnixStream>, UnixStr
         was_online: false,
         status: None,
     };
-    let dir = socket.parent().unwrap_or(Path::new("/"));
-    let meta = fs::symlink_metadata(dir).map_err(io_failure)?;
-    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-        let dir = dir.to_owned();
-        return Err(live!(link.open_folder, path = dir.display()).into());
-    }
-    let meta = fs::symlink_metadata(socket).map_err(io_failure)?;
-    if !meta.file_type().is_socket() || meta.uid() != uid {
-        let socket = socket.to_owned();
-        return Err(live!(link.not_a_socket, path = socket.display()).into());
-    }
-    let stream = UnixStream::connect(socket).map_err(io_failure)?;
-    let peer = rustix::net::sockopt::socket_peercred(&stream).map_err(|e| io_failure(e.into()))?;
-    if peer.uid.as_raw() != uid {
-        return Err(live!(link.foreign_socket).into());
-    }
+    let stream = link::connect(socket).map_err(|refusal| match refusal {
+        Refusal::Broken(e) => io_failure(e),
+        Refusal::Unsafe(problem) => Live::from(stardust_core::Failure::from(problem)).into(),
+    })?;
     stream.set_read_timeout(Some(HELLO_TIMEOUT)).map_err(io_failure)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT)).map_err(io_failure)?;
     let writer = stream.try_clone().map_err(io_failure)?;
     let mut reader = BufReader::new(stream);
     match read_message(&mut reader, &mut vec![]) {
         Ok(ServerMessage::Hello { version: VERSION }) => {
-            link.restart.store(false, Ordering::Relaxed);
+            state.restart.store(false, Ordering::Relaxed);
         }
         Ok(ServerMessage::Hello { .. }) => {
-            let status = if link.restart.swap(false, Ordering::Relaxed) {
+            let status = if state.restart.swap(false, Ordering::Relaxed) {
                 shut_down(reader, writer).map_err(io_failure)?;
                 Status::Connecting
             } else {
@@ -238,7 +221,7 @@ fn connect(socket: &Path, link: &Link) -> Result<(BufReader<UnixStream>, UnixStr
     Ok((reader, writer))
 }
 
-fn shut_down(mut reader: BufReader<UnixStream>, mut writer: UnixStream) -> io::Result<()> {
+fn shut_down(mut reader: BufReader<Stream>, mut writer: Stream) -> io::Result<()> {
     let request = Request { id: SUBSCRIBE_ID, command: Command::Shutdown };
     let mut line = serde_json::to_vec(&request)?;
     line.push(b'\n');
@@ -285,12 +268,13 @@ fn read_message(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Ser
 #[cfg(test)]
 mod tests {
     use std::{
-        os::unix::{fs::PermissionsExt, net::UnixListener},
+        fs,
         path::PathBuf,
         sync::atomic::{AtomicU32, Ordering},
     };
 
     use stardust_core::protocol::{Reply, System, socket_path};
+    use stardust_system::{link::Listener, private_dir};
     use stardust_texts::{Lang, set_lang};
 
     use super::*;
@@ -301,13 +285,11 @@ mod tests {
     fn socket() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = socket_path(dir.path());
-        let parent = path.parent().unwrap();
-        fs::create_dir(parent).unwrap();
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
+        private_dir(path.parent().unwrap()).unwrap();
         (dir, path)
     }
 
-    fn send(stream: &mut UnixStream, message: &ServerMessage) {
+    fn send(stream: &mut Stream, message: &ServerMessage) {
         let mut line = serde_json::to_vec(message).unwrap();
         line.push(b'\n');
         stream.write_all(&line).unwrap();
@@ -319,8 +301,8 @@ mod tests {
         serde_json::from_str(&line).unwrap()
     }
 
-    fn accept(listener: &UnixListener) -> (UnixStream, BufReader<UnixStream>) {
-        let (mut stream, _) = listener.accept().unwrap();
+    fn accept(listener: &Listener) -> (Stream, BufReader<Stream>) {
+        let mut stream = listener.accept().unwrap();
         send(&mut stream, &ServerMessage::Hello { version: VERSION });
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let request = receive(&mut reader);
@@ -350,7 +332,7 @@ mod tests {
     fn subscribes_sends_and_reconnects() {
         set_lang(Lang::Es);
         let (_dir, path) = socket();
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let (link, rx) = start(path, no_launch);
         let (mut stream, mut reader) = accept(&listener);
         until_online(&rx);
@@ -378,14 +360,14 @@ mod tests {
     #[test]
     fn another_version_is_replaced_only_when_asked() {
         let (_dir, path) = socket();
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let (launched, launches) = std::sync::mpsc::channel();
         let (link, rx) = start(path.clone(), move || {
             launched.send(()).unwrap();
             Ok(())
         });
         let old = || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = listener.accept().unwrap();
             send(&mut stream, &ServerMessage::Hello { version: VERSION + 1 });
             stream
         };
@@ -415,11 +397,13 @@ mod tests {
         assert!(huge.limit() > 0, "no lee más allá del límite");
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_a_directory_open_to_others() {
+        use std::os::unix::fs::PermissionsExt;
         set_lang(Lang::Es);
         let (_dir, path) = socket();
-        let _listener = UnixListener::bind(&path).unwrap();
+        let _listener = Listener::bind(&path).unwrap();
         fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
         let (_link, rx) = start(path, no_launch);
         assert!(offline(&rx).contains("privado"));
@@ -437,7 +421,7 @@ mod tests {
         });
         assert_eq!(offline(&rx), "stardustd no está en marcha");
         assert_eq!(launches.load(Ordering::Relaxed), 1);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let _connection = accept(&listener);
         until_online(&rx);
     }

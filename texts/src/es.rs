@@ -67,7 +67,6 @@ Uso: stardust <orden>
         unexpected_greeting = "saludo inesperado de stardustd";
         disconnected = "stardustd cerró la conexión";
         cannot_connect(path) = "no se puede conectar con stardustd en {path}";
-        foreign_socket = "el socket pertenece a otro usuario";
         other_protocol(theirs, ours) = "stardustd usa el protocolo {theirs} y este cliente el {ours}: apágalo con «stardust shutdown» y vuelve a abrirlo";
         diff_cut = "el diff es demasiado grande y se ha cortado";
     }
@@ -181,9 +180,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         window_closed = "la ventana se ha cerrado";
         not_running = "stardustd no está en marcha";
         bad_socket(error) = "no se puede usar el socket: {error}";
-        open_folder(path) = "{path} no es un directorio privado del usuario";
-        not_a_socket(path) = "{path} no es un socket del usuario";
-        foreign_socket = "el socket lo atiende otro usuario";
         no_greeting = "stardustd no ha saludado al conectar";
         closed = "stardustd ha cerrado la conexión";
         lost(error) = "conexión con stardustd perdida: {error}";
@@ -979,6 +975,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         missing_path(path) = "no existe {path}";
         not_a_directory(path) = "{path} no es un directorio";
         foreign_owner(path) = "{path} pertenece a otro usuario";
+        not_private(path) = "{path} no es un directorio privado del usuario";
         open_to_others(path) = "{path} debe ser un directorio del usuario en el que nadie más pueda escribir";
         must_be_private(path) = "{path} debe ser un directorio privado";
         not_a_socket(path) = "{path} no es un socket";

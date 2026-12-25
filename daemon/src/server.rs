@@ -1,80 +1,35 @@
-use std::{
-    cell::Cell,
-    fs,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
-};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::Deserialize;
 use stardust_core::{
     Failure, Problem,
     protocol::{self, MAX_LINE_BYTES, Reply, Request, ServerMessage},
 };
-use stardust_runtime::problem::Because;
+use stardust_system::link::waiting::{Listener, Stream, WriteHalf};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
     sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     task::JoinSet,
     time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{config, engine::Msg};
+use crate::engine::Msg;
 
 const MAX_CONNECTIONS: usize = 32;
 const MAX_IN_FLIGHT: usize = 8;
 const MAX_QUEUED_LINES: usize = 1024;
 const MAX_QUEUED_BYTES: usize = 4 * MAX_LINE_BYTES;
 
-pub struct Socket {
-    listener: UnixListener,
-    path: PathBuf,
-    uid: u32,
-    _lock: fs::File,
-}
-
-impl Socket {
-    pub fn bind(runtime_dir: &Path) -> Result<Self> {
-        let uid = config::own_uid()?;
-        let meta =
-            fs::metadata(runtime_dir).because(Problem::MissingPath { path: runtime_dir.into() })?;
-        ensure!(
-            meta.is_dir() && meta.uid() == uid && meta.mode() & 0o022 == 0,
-            Problem::OpenToOthers { path: runtime_dir.into() }
-        );
-        let path = protocol::socket_path(runtime_dir);
-        let dir = path.parent().context("ruta de socket sin directorio")?;
-        config::private_dir(dir)?;
-        let lock = config::lock(&dir.join("stardustd.lock"))?;
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            ensure!(meta.file_type().is_socket(), Problem::NotASocket { path: (&path).into() });
-            fs::remove_file(&path)?;
-        }
-        let listener = UnixListener::bind(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        Ok(Self { listener, path, uid, _lock: lock })
-    }
-}
-
-impl Drop for Socket {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-pub async fn accept(socket: Socket, engine: mpsc::Sender<Msg>, closing: CancellationToken) {
+pub async fn accept(mut door: Listener, engine: mpsc::Sender<Msg>, closing: CancellationToken) {
     let mut connections = JoinSet::new();
     loop {
         let stream = tokio::select! {
             _ = closing.cancelled() => break,
             _ = connections.join_next(), if !connections.is_empty() => continue,
-            accepted = socket.listener.accept() => match accepted {
-                Ok((stream, _)) => stream,
+            accepted = door.accept() => match accepted {
+                Ok(stream) => stream,
                 Err(e) => {
                     eprintln!("stardustd: accept: {e}");
                     sleep(Duration::from_secs(1)).await;
@@ -82,15 +37,14 @@ pub async fn accept(socket: Socket, engine: mpsc::Sender<Msg>, closing: Cancella
                 }
             },
         };
-        let same_user = stream.peer_cred().is_ok_and(|c| c.uid() == socket.uid);
-        if same_user && connections.len() < MAX_CONNECTIONS {
+        if connections.len() < MAX_CONNECTIONS {
             connections.spawn_local(connection(stream, engine.clone(), closing.clone()));
         }
     }
     while connections.join_next().await.is_some() {}
 }
 
-async fn connection(stream: UnixStream, engine: mpsc::Sender<Msg>, closing: CancellationToken) {
+async fn connection(stream: Stream, engine: mpsc::Sender<Msg>, closing: CancellationToken) {
     let (read, write) = stream.into_split();
     let (outbox, lines) = Outbox::new();
     outbox.send(&ServerMessage::Hello { version: protocol::VERSION });
@@ -150,7 +104,7 @@ pub async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Optio
 }
 
 async fn write_lines(
-    mut socket: OwnedWriteHalf,
+    mut socket: WriteHalf,
     mut lines: mpsc::Receiver<Arc<str>>,
     queued: Rc<Cell<usize>>,
 ) {

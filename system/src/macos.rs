@@ -1,3 +1,7 @@
+use std::os::fd::AsFd;
+
+use nix::unistd::getpeereid;
+
 use crate::{Folder, home};
 
 pub fn runtime() -> Folder {
@@ -10,4 +14,8 @@ pub fn data() -> Folder {
 
 pub fn state() -> Folder {
     data()
+}
+
+pub fn peer(stream: &impl AsFd) -> nix::Result<u32> {
+    Ok(getpeereid(stream)?.0.as_raw())
 }

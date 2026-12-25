@@ -11,7 +11,7 @@ use nix::libc;
 use stardust_core::{Attachment, MAX_ATTACHED_MB, MAX_ATTACHMENTS, Problem, is_deceptive};
 use stardust_runtime::problem::Because;
 
-use crate::config::private_dir;
+use stardust_system::private_dir;
 
 const MAX_BYTES: u64 = (MAX_ATTACHED_MB as u64) << 20;
 const MAX_NAME_BYTES: usize = 120;
