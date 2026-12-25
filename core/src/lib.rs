@@ -5,6 +5,7 @@ mod notice;
 mod problem;
 mod project;
 pub mod protocol;
+pub mod run;
 mod schedule;
 mod session;
 mod spec;
