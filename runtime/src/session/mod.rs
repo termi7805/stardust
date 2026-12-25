@@ -37,6 +37,7 @@ mod relay;
 
 const MAX_JSON_LINE: usize = 1024 * 1024;
 const MAX_ERROR: usize = 2000;
+const TOLD: &str = "stardust";
 const MAX_COMMANDS: usize = 200;
 const MAX_COMMAND_NAME: usize = 64;
 const MAX_COMMAND_DESCRIPTION: usize = 200;
@@ -146,6 +147,10 @@ trait Provider: Send {
     }
 
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent>;
+
+    fn told(&mut self, _told: &Value) -> Vec<SessionEvent> {
+        vec![]
+    }
 
     fn reply(&mut self) -> String {
         String::new()
@@ -555,13 +560,30 @@ impl Talk<'_> {
                 }
             }
         };
+        let (tell, mut told) = mpsc::unbounded_channel::<Value>();
         let errors = async move {
             let (mut tail, mut buffer) = (vec![], vec![0; 4096]);
-            while let Ok(n @ 1..) = stderr.read(&mut buffer).await {
-                tail.extend_from_slice(&buffer[..n]);
-                tail.drain(..tail.len().saturating_sub(MAX_ERROR));
+            let (mut lines, mut ready) = (Lines::new(MAX_JSON_LINE, true), vec![]);
+            loop {
+                let n = stderr.read(&mut buffer).await.unwrap_or(0);
+                lines.feed(&buffer[..n], &mut ready);
+                if n == 0 {
+                    lines.finish(&mut ready);
+                }
+                for line in ready.drain(..) {
+                    let Line::Text(line) = line else { continue };
+                    if let Some(told) = told_apart(&line) {
+                        let _ = tell.send(told);
+                        continue;
+                    }
+                    tail.extend(line);
+                    tail.push(b'\n');
+                    tail.drain(..tail.len().saturating_sub(MAX_ERROR));
+                }
+                if n == 0 {
+                    return String::from_utf8_lossy(&tail).into_owned();
+                }
             }
-            String::from_utf8_lossy(&tail).into_owned()
         };
         tokio::pin!(write, errors);
         let (mut writing, mut listening) = (true, true);
@@ -586,6 +608,12 @@ impl Talk<'_> {
                 }
                 text = &mut errors, if tail.is_none() => {
                     tail = Some(text);
+                    continue;
+                }
+                Some(told) = told.recv() => {
+                    if !self.pass_on(&told).await {
+                        return Ok(End::Closed);
+                    }
                     continue;
                 }
                 input = self.input.recv(), if listening => {
@@ -703,6 +731,11 @@ impl Talk<'_> {
             Some(tail) => tail,
             None => errors.await,
         };
+        while let Ok(told) = told.try_recv() {
+            if !self.pass_on(&told).await {
+                return Ok(End::Closed);
+            }
+        }
         let failure: Option<Failure> = match running.wait().await? {
             Some(0) => None,
             code => {
@@ -728,6 +761,20 @@ impl Talk<'_> {
         };
         Ok(End::Exited { error })
     }
+
+    async fn pass_on(&mut self, told: &Value) -> bool {
+        for event in self.provider.told(told) {
+            if self.events.send(event).await.is_err() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn told_apart(line: &[u8]) -> Option<Value> {
+    let mut line: Value = serde_json::from_slice(line).ok()?;
+    line.get_mut(TOLD).map(Value::take)
 }
 
 fn private_folder(path: &Path) -> Result<()> {

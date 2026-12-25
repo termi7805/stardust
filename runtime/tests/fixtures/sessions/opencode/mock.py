@@ -1,5 +1,6 @@
 # API de OpenAI simulada: apunta en «pedidos» lo último que ha dicho la persona y contesta con su
 # primera línea. Unas palabras clave piden una herramienta, un subagente, una espera o un error.
+# «SUBAGENTE ROTO» falla al empezar y «SUBAGENTE LARGO» no acaba nunca.
 # «LEE» pide leer el último adjunto, y lo leído queda en «leidos».
 import http.server
 import json
@@ -22,7 +23,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_error(500)
         with open("pedidos", "a") as log:
             log.write(json.dumps([body["model"], len(said), text], ensure_ascii=False) + "\n")
-        if "CUOTA" in text:
+        if "CUOTA" in text or "TAREA-ROTA" in text and "background-result" not in text:
             return self.fail(429, "You exceeded your current quota", "insufficient_quota")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -33,11 +34,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "structured summary" in text:
             heads = dict.fromkeys(re.findall(r"^#+ .+$", text, re.M))
             self.say("\n\n".join(f"{head}\n- RESUMEN" for head in heads))
+        elif "TAREA-LARGA" in text and not done:
+            self.call("shell", {"command": "sleep MARCA"})
         elif "TAREA-HIJA" in text and "background-result" not in text:
             time.sleep(2)
             self.say("hija hecha")
         elif "SUBAGENTE" in text and not done:
-            asked = {"agent": "general", "description": "hija", "prompt": "TAREA-HIJA"}
+            tasks = {"ROTO": "TAREA-ROTA", "LARGO": "TAREA-LARGA"}
+            task = next((task for word, task in tasks.items() if word in text), "TAREA-HIJA")
+            asked = {"agent": "general", "description": "hija", "prompt": task}
             self.call("subagent", asked)
         elif "LEE" in text and not done:
             self.call("read", {"path": re.findall(r"^- (.+)$", text, re.M)[-1]})

@@ -2,6 +2,26 @@ Grabaciones de OpenCode 2.6.7 (`opencode run --standalone --format=json`) con un
 127.0.0.1 y una clave inventada. `resumed.jsonl` e `invalid-key.jsonl` continúan la conversación de
 `tools.jsonl`; `broken-database.jsonl` intenta continuar con una base de datos dañada.
 
+`subagent.jsonl` añade a lo que dice `run` las líneas `{"stardust": …}` que el complemento escribe en
+la salida de errores, en el orden en que llegaron.
+
+## Subagentes
+
+Probado con OpenCode 2.6.7 real y `mock.py` (`the_real_program_tells_when_a_subagent_works`).
+
+- Los subagentes trabajan siempre en segundo plano: la herramienta `subagent` acaba en cuanto arranca
+  la sesión hija, y `run` lo cuenta entonces. Lo que falta en `run` es el final: solo hay
+  `background_wait`, sin decir cuál acaba ni si falla.
+- Stardust deja en `~/.config/opencode/plugins`, dentro del aislamiento, un complemento
+  (`plugin.js`) que escucha `experimental.job.updated` y escribe el final en la salida de errores.
+  Necesita `--print-logs`: sin él, `run` descarta esa salida del servidor.
+- Si el complemento no carga (una directiva `plugin.use`, otra versión), el paso empieza y acaba a la
+  vez, como antes.
+- `opencode acp` también da la herramienta por terminada al arrancar, no avisa del final y contesta
+  `end_turn` con el subagente en marcha: lo que dice después el agente llega fuera del turno.
+- `opencode serve` con `GET /api/event` da los mismos eventos que el complemento, a cambio de otro
+  proceso (unos 80 MB), un puerto y una contraseña.
+
 ## Slash commands
 
 Probado con OpenCode 2.6.7 real, sin red, contra una API de OpenAI simulada (`mock.py`, que también

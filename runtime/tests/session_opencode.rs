@@ -55,6 +55,18 @@ last=$(printf '%s\n' "$message" | tail -n 1)
 echo "$last" >> "$db"
 paid="{\"type\":\"step_finish\",\"sessionID\":\"$id\",\"part\":{\"cost\":0.5}}"
 tool="{\"type\":\"tool_use\",\"sessionID\":\"$id\",\"part\":{\"partID\":\"p\",\"tool\":\"shell\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"ls\"}}}}"
+job="\"metadata\":{\"metadata\":{\"sessionID\":\"hija\"}},\"time\":{\"start\":5}"
+sub="{\"type\":\"tool_use\",\"sessionID\":\"$id\",\"part\":{\"partID\":\"s\",\"tool\":\"subagent\",\"state\":{\"status\":\"completed\",\"input\":{\"description\":\"mira\"},$job}}}"
+case "$last" in
+  *delega*)
+    cat ~/.config/opencode/plugins/stardust.js > complemento
+    echo 'un aviso cualquiera' >&2
+    echo '{"stardust":"watching"}' >&2
+    echo "$sub"; echo "$paid"
+    while [ ! -e termina ]; do sleep 0.05; done
+    echo "{\"stardust\":{\"child\":\"hija\",\"status\":\"$(cat termina)\",\"at\":9}}" >&2
+    rm termina; sleep 0.2;;
+esac
 case "$last" in
   *muere*) echo "$paid"; kill -9 $$;;
   *lento*) echo "$paid"; echo "$tool"; setsid sleep MARCA & sleep MARCA;;
@@ -142,6 +154,10 @@ fn started(events: &[SessionEvent]) -> Option<&str> {
         SessionEvent::Started { id } => Some(id.as_str()),
         _ => None,
     })
+}
+
+fn subagent(id: &str, detail: &str) -> SessionEvent {
+    SessionEvent::Step { id: id.into(), tool: "subagent".into(), detail: detail.into() }
 }
 
 fn answer(text: &str) -> SessionEvent {
@@ -365,6 +381,86 @@ async fn each_message_continues_the_saved_conversation() {
         assert_eq!((nothing.len(), ended(nothing.last()).1), (2, String::new()));
         assert!(!worktree.join("args").exists());
         assert_eq!(talk.say("/saluda eva").await[1], answer("hola eva,"));
+        drop(talk);
+    };
+    let (result, ()) = tokio::join!(run, talking);
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn a_subagent_is_seen_while_it_works() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (tools, request) = prepare(dir.path(), AGENT, "a").await;
+    let finish = request.worktree.join("termina");
+    let ended_step = |failed| SessionEvent::StepEnded { id: "s".into(), failed };
+    let silent = Duration::from_millis(300);
+
+    let (run, mut talk) = open(&tools, &request);
+    let talking = async {
+        talk.say("uno").await;
+        for (status, failed) in [("completed", false), ("error", true)] {
+            talk.input.send(Input::Message("delega".into())).await.unwrap();
+            assert_eq!(talk.hear().await, subagent("s", "mira"));
+            assert!(tokio::time::timeout(silent, talk.hear()).await.is_err());
+            fs::write(&finish, status).unwrap();
+            assert_eq!(talk.hear().await, ended_step(failed));
+            let rest = talk.rest().await;
+            assert!(matches!(&rest[..], [SessionEvent::Text(_), _]), "{rest:?}");
+            assert_eq!(ended(rest.last()).1, "");
+        }
+
+        talk.input.send(Input::Message("delega".into())).await.unwrap();
+        assert_eq!(talk.hear().await, subagent("s", "mira"));
+        talk.input.send(Input::Interrupt).await.unwrap();
+        let stopped =
+            SessionEvent::TurnEnded { cost_usd: 3., error: Some(Problem::Stopped.into()) };
+        assert_eq!(talk.rest().await, [stopped]);
+        assert!(matches!(talk.say("dos").await[0], SessionEvent::Text(_)));
+        drop(talk);
+    };
+    let (result, ()) = tokio::join!(run, talking);
+    result.unwrap();
+    let plugin = fs::read_to_string(request.worktree.join("complemento")).unwrap();
+    assert_eq!(plugin, include_str!("../src/session/opencode/plugin.js"));
+}
+
+#[tokio::test]
+#[ignore = "necesita OpenCode instalado"]
+async fn the_real_program_tells_when_a_subagent_works() {
+    let mark = format!("95{}", std::process::id());
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (tools, request) = prepare_real(dir.path(), &mark).await;
+    let settings =
+        r#"{"providers":{"openai":{"settings":{"baseURL":"http://127.0.0.1:8080/v1"}}}}"#;
+    fs::write(request.worktree.join("opencode.json"), settings).unwrap();
+
+    let (run, mut talk) = open(&tools, &request);
+    let talking = async {
+        for (text, failed) in [("SUBAGENTE", false), ("SUBAGENTE ROTO", true)] {
+            let events = talk.say(text).await;
+            let began = events.iter().position(|e| matches!(e, SessionEvent::Step { .. }));
+            let done = events.iter().position(
+                |e| matches!(e, SessionEvent::StepEnded { failed: f, .. } if *f == failed),
+            );
+            let (began, done) = (began.unwrap(), done.unwrap_or_else(|| panic!("{events:?}")));
+            assert!(began < done, "{events:?}");
+            let said = |event: &SessionEvent| matches!(event, SessionEvent::Text(_));
+            assert!(failed || events[began..done].iter().any(said), "{events:?}");
+            assert!(events[done..].iter().any(said), "{events:?}");
+            assert_eq!(ended(events.last()).1, "");
+        }
+
+        talk.input.send(Input::Message("SUBAGENTE LARGO".into())).await.unwrap();
+        while !matches!(talk.hear().await, SessionEvent::Step { .. }) {}
+        while alive(&mark) == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        talk.input.send(Input::Interrupt).await.unwrap();
+        let stopped = talk.rest().await;
+        assert!(!stopped.iter().any(|e| matches!(e, SessionEvent::StepEnded { .. })));
+        assert_eq!(ended(stopped.last()).1, Failure::from(Problem::Stopped).raw());
+        assert_eq!(alive(&mark), 0);
+        assert_eq!(talk.say("sigo").await[0], answer("OK sigo"));
         drop(talk);
     };
     let (result, ()) = tokio::join!(run, talking);
