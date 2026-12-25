@@ -349,10 +349,15 @@ fn live(state: &Mutex<State>) {
         if i % 10 == 0 {
             node.spent += Spent { tokens: Some(420), cost_usd: Some(0.004) };
             let detail = format!("docs/rfc-09.md · bloque {}", i / 10);
-            for step in &mut node.steps {
-                step.call.end(tool_end(false));
-            }
-            node.steps.push(step("Edit", &detail, now(), None));
+            let open = node.steps.iter().filter(|step| step.call.ended.is_none());
+            let open: Vec<_> = open.map(|step| step.id.clone()).collect();
+            let mut writes: Vec<_> =
+                open.iter().filter_map(|id| node.end(id, tool_end(false))).collect();
+            let next = step("Edit", &detail, now(), None);
+            writes.push(node.begin(format!("implementar:{}", node.tools()), next.call));
+            let (run, attempt) = (RUNNING.into(), node.attempt);
+            let step = own("implementar");
+            state.broadcast(&ServerMessage::Writes { run, step, attempt, writes });
             state.event(RUNNING.0, "implementar", EventKind::Tool, &detail);
         }
         state.system.available_mb = 2900 + i % 7 * 40;
@@ -371,10 +376,14 @@ impl State {
         match command {
             Command::Subscribe => {
                 return Ok(Reply::State {
-                    jobs: self.jobs.clone(),
                     events: self.events.clone(),
                     system: self.system,
-                    runs: self.sessions.iter().map(Run::outline).collect(),
+                    runs: self
+                        .sessions
+                        .iter()
+                        .map(|run| run.outline().into())
+                        .chain(self.jobs.iter().map(Into::into))
+                        .collect(),
                     projects: projects(),
                     worktrees: worktrees(&self.jobs),
                     commands: vec![
@@ -444,7 +453,7 @@ impl State {
             Command::Delete { run: RunId::Workflow(job) } => {
                 let ix = position(&self.jobs, job)?;
                 self.jobs.remove(ix);
-                self.broadcast(&ServerMessage::Discarded { job });
+                self.broadcast(&ServerMessage::RunRemoved { run: job.into() });
             }
             Command::Instruct { run: RunId::Workflow(job), step, text } => {
                 let ix = position(&self.jobs, job)?;
@@ -494,6 +503,12 @@ impl State {
                     }
                 };
                 return Ok(Reply::Transcript { attempt: 1, transcript, offered });
+            }
+            Command::Follow { run: RunId::Workflow(job), step } => {
+                let ix = position(&self.jobs, job)?;
+                let node = self.jobs[ix].node(&phase(&step)?).map_err(|e| e.to_string())?;
+                let (attempt, transcript) = (node.attempt, node.transcript());
+                return Ok(Reply::Transcript { attempt, transcript, offered: true });
             }
             Command::Leave { .. } => {}
             Command::Models { backend: Backend::Claude } => {
@@ -627,7 +642,7 @@ impl State {
         let run = found.ok_or("no existe la sesión")?;
         run.apply(report).map_err(|e| e.to_string())?;
         let run = run.outline();
-        self.broadcast(&ServerMessage::Run { run });
+        self.broadcast(&ServerMessage::Run(run.into()));
         Ok(())
     }
 
@@ -636,7 +651,7 @@ impl State {
         let writes = tell(run, say);
         let (id, outline) = (run.id(), run.outline());
         self.broadcast(&ServerMessage::Writes { run: id, step: Id::chat(), attempt: 1, writes });
-        self.broadcast(&ServerMessage::Run { run: outline });
+        self.broadcast(&ServerMessage::Run(outline.into()));
     }
 
     fn say_inside(&mut self, say: impl FnOnce(&Transcript) -> Vec<Told>) {
@@ -713,8 +728,7 @@ impl State {
     }
 
     fn broadcast_job(&mut self, ix: usize) {
-        let job = self.jobs[ix].clone();
-        self.broadcast(&ServerMessage::Job { job });
+        self.broadcast(&ServerMessage::Run((&self.jobs[ix]).into()));
     }
 
     fn broadcast(&mut self, message: &ServerMessage) {
@@ -824,6 +838,18 @@ impl State {
         node.steps.push(step("Read", "src/http/limits.rs", now() - 40_000, Some(120)));
         node.steps.push(step("Grep", "token_bucket", now() - 38_000, Some(2_300)));
         node.steps.push(step("Edit", "docs/rfc-09.md\u{1b}[2J\u{8}", now() - 30_000, None));
+        for (ix, (detail, ms)) in [
+            ("Buscar los límites que ya existen", Some(14_000)),
+            ("Medir el coste por petición", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut agent = step("Task", detail, now() - 28_000 + ix as u64 * 2_000, ms);
+            agent.id = format!("implementar:agente-{ix}");
+            agent.call.kind = ToolKind::Subagent;
+            node.steps.push(agent);
+        }
         node.directives.push("Compara con «leaky bucket» antes de decidir.".into());
         state.jobs.push(limiter);
 

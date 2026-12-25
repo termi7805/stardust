@@ -114,6 +114,6 @@ fn job(run: RunId) -> Result<JobId> {
     Ok(id)
 }
 
-fn node_id(step: &Id) -> Result<NodeId> {
+pub(super) fn node_id(step: &Id) -> Result<NodeId> {
     NodeId::try_from(step.as_str()).ok().because(Problem::UnknownStep { step: step.to_string() })
 }

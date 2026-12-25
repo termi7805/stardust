@@ -83,9 +83,8 @@ impl Graph {
 
 impl Step {
     pub fn took(&self, now: u64) -> Option<u64> {
-        let from = self.tries.iter().map(|t| t.from).min()?;
-        let to = self.tries.iter().map(|t| t.to.unwrap_or(now)).max()?;
-        Some(to.saturating_sub(from))
+        let took = |t: &Try| t.to.unwrap_or(now).saturating_sub(t.from);
+        self.tries.iter().map(took).reduce(|a, b| a + b)
     }
 }
 

@@ -14,14 +14,14 @@ use anyhow::{Result, anyhow, bail};
 use stardust_core::{
     Action, Backend as Tool, Capacity, Delivery, DeliveryKind, Event, EventKind, Failure, Job,
     JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project,
-    ProjectId, SessionId, SpecError, Spent, Subject, ToolCall, ToolEnd, ToolStep, Usage, UsageRead,
+    ProjectId, SessionId, SpecError, Spent, Subject, ToolCall, ToolEnd, Usage, UsageRead,
     is_deceptive,
     protocol::{
         AgentCommands, BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply,
         ServerMessage, System,
     },
     ready_nodes,
-    run::{self, Change, Content, Id, Report, Write},
+    run::{self, Change, Content, Id, Outline, Report, Write},
 };
 use stardust_runtime::{
     github::PullRequest,
@@ -81,7 +81,6 @@ const MAX_JOB_DIRECTIVES: usize = 64;
 const MAX_ACTIVE_JOBS: usize = 100;
 const MAX_LOADED_COMPLETED: usize = 100;
 const MAX_SUMMARY_BYTES: usize = 16 * 1024;
-const MAX_STEPS: usize = 200;
 const MAX_TOOL_EVENTS: u32 = 500;
 const MAX_QUESTIONS: usize = 10;
 const MAX_QUESTION_BYTES: usize = 1000;
@@ -751,6 +750,7 @@ impl<B: Backend> Engine<B> {
         for (node, attempt) in &running {
             self.record(id)?.job.fail(node, *attempt, Problem::Stopped.into(), now_ms())?;
             self.event((id, node), EventKind::Cancelled, Notice::Stopped);
+            self.tools_ended(id, node);
             if let Some(run) = self.runs.get(&(id, node.clone())) {
                 run.cancel.cancel();
             }
@@ -810,7 +810,7 @@ impl<B: Backend> Engine<B> {
             self.event(Subject::System, EventKind::Fault, notice);
         }
         self.forget_job_worktree(id);
-        self.broadcast(|| ServerMessage::Discarded { job: id });
+        self.broadcast(|| ServerMessage::RunRemoved { run: id.into() });
         for respond in self.discarding.remove(&id).unwrap_or_default() {
             respond.send(Ok(Reply::Done));
         }
@@ -1066,15 +1066,16 @@ impl<B: Backend> Engine<B> {
             last.lines = lines;
         }
         node.log_lines = segments.iter().map(|s| s.lines + u64::from(s.title.is_some())).sum();
-        let mut notices = vec![];
+        let (mut notices, mut writes) = (vec![], vec![]);
         for report in batch.reports {
-            if let Some(call) = tell(node, &mut run.spent, report) {
+            if let Some(call) = tell(node, &mut run.spent, &mut writes, report) {
                 notices.push(Notice::Tool { tool: call.tool, detail: call.detail });
             }
         }
         if batch.omitted {
             notices.push(Notice::ToolsSkipped);
         }
+        self.send_writes(key.0.into(), &(&key.1).into(), attempt, writes);
         for notice in notices {
             let Some(run) = self.runs.get_mut(key) else { break };
             run.tool_events += 1;
@@ -1139,6 +1140,7 @@ impl<B: Backend> Engine<B> {
             (EventKind::Fault, Notice::Failed(error))
         });
         self.event((id, &node), kind, notice);
+        self.tools_ended(id, &node);
         self.touch(id);
     }
 
@@ -1147,6 +1149,7 @@ impl<B: Backend> Engine<B> {
         let lost = record.job.recover(now_ms());
         for node in &lost {
             self.event((id, node), EventKind::Fault, Notice::Failed(Problem::Interrupted.into()));
+            self.tools_ended(id, node);
         }
         if !lost.is_empty() {
             self.touch(id);
@@ -1262,8 +1265,8 @@ impl<B: Backend> Engine<B> {
         }
         changed.sort_unstable();
         for id in changed {
-            let job = fit(&self.records[&id].job).0;
-            self.broadcast(|| ServerMessage::Job { job });
+            let outline = fit(&self.records[&id].job).0;
+            self.broadcast(|| ServerMessage::Run(outline));
         }
         let system = self.system();
         self.broadcast(|| ServerMessage::System { system });
@@ -1339,28 +1342,33 @@ impl<B: Backend> Engine<B> {
         let events: Vec<_> = self.recent.iter().cloned().collect();
         let mut order: Vec<_> = self.records.values().map(|r| &r.job).collect();
         order.sort_by_key(|w| (w.status() == JobStatus::Completed, Reverse(w.id)));
-        let runs = self.sessions.list();
+        let sessions = self.sessions.list();
         let worktrees = self.worktrees.list();
         let projects: Vec<_> = self.projects.values().cloned().collect();
         let commands = self.commands.clone();
         let fixed = json_len(&events)
-            + json_len(&runs)
+            + json_len(&sessions)
             + json_len(&worktrees)
             + json_len(&projects)
             + json_len(&commands);
         let mut left = MAX_STATE_BYTES.saturating_sub(fixed);
         let mut jobs = vec![];
-        for wf in order {
-            let (wf, len) = fit(wf);
+        for (sent, wf) in order.iter().enumerate() {
+            let (mut wf, mut len) = fit(wf);
+            if len > left / (order.len() - sent) {
+                wf.trim();
+                len = json_len(&wf);
+            }
             if len > left {
                 break;
             }
             left -= len;
             jobs.push(wf);
         }
-        jobs.sort_by_key(|w| w.id);
+        jobs.sort_by_key(|outline: &Outline| outline.run.id());
+        let runs = sessions.into_iter().map(Outline::from).chain(jobs).collect();
         let system = self.system();
-        Reply::State { jobs, events, system, runs, projects, worktrees, commands }
+        Reply::State { events, system, runs, projects, worktrees, commands }
     }
 }
 
@@ -1479,12 +1487,14 @@ fn target(wf: &Job) -> Target {
     Target { repo: wf.spec.repo.clone(), base: wf.spec.base_branch.clone() }
 }
 
-fn tell(node: &mut Node, spent: &mut BTreeMap<Id, Spent>, report: Report) -> Option<ToolCall> {
+fn tell(
+    node: &mut Node,
+    spent: &mut BTreeMap<Id, Spent>,
+    writes: &mut Vec<Write>,
+    report: Report,
+) -> Option<ToolCall> {
     let mut begin = |id: String, call: ToolCall| {
-        if node.steps.len() >= MAX_STEPS {
-            node.steps.remove(0);
-        }
-        node.steps.push(ToolStep { id, call: call.clone() });
+        writes.push(node.begin(id, call.clone()));
         Some(call)
     };
     match report {
@@ -1500,7 +1510,8 @@ fn tell(node: &mut Node, spent: &mut BTreeMap<Id, Spent>, report: Report) -> Opt
         }
         Report::Ended { step, at, outcome, .. } => {
             let end = ToolEnd { at: Some(at), failed: outcome != run::Outcome::Done };
-            end_step(node, step.as_str(), end)
+            writes.extend(node.end(step.as_str(), end));
+            None
         }
         Report::Progress { step, model, tokens, cost_usd, .. } => {
             if step.as_str() == node.spec.id.as_str() {
@@ -1517,19 +1528,15 @@ fn tell(node: &mut Node, spent: &mut BTreeMap<Id, Spent>, report: Report) -> Opt
             let id = format!("{step}:{id}");
             match change {
                 Change::Add { content: Content::Tool(call) } => begin(id, call),
-                Change::ToolEnded { end } => end_step(node, &id, end),
+                Change::ToolEnded { end } => {
+                    writes.extend(node.end(&id, end));
+                    None
+                }
                 _ => None,
             }
         }
         _ => None,
     }
-}
-
-fn end_step(node: &mut Node, id: &str, end: ToolEnd) -> Option<ToolCall> {
-    if let Some(step) = node.steps.iter_mut().rev().find(|s| s.id == id) {
-        step.call.end(end);
-    }
-    None
 }
 
 fn branch(id: JobId, node: &NodeId) -> String {
@@ -1578,22 +1585,22 @@ fn json_len(value: &impl serde::Serialize) -> usize {
     serde_json::to_string(value).map_or(usize::MAX, |s| s.len())
 }
 
-fn fit(wf: &Job) -> (Job, usize) {
+fn fit(wf: &Job) -> (Outline, usize) {
+    let sent = Outline::from(wf);
+    let len = json_len(&sent);
+    if len <= MAX_STATE_BYTES / 2 {
+        return (sent, len);
+    }
     let mut copy = wf.clone();
-    let mut len = json_len(&copy);
-    if len > MAX_STATE_BYTES / 2 {
-        copy.nodes.iter_mut().for_each(|n| n.steps.clear());
-        len = json_len(&copy);
+    for n in &mut copy.nodes {
+        n.summary = clip(&n.summary, 500);
+        n.questions.iter_mut().for_each(|q| *q = clip(q, 200));
+        n.error = n.error.as_ref().map(|e| map_text(e, &|s| clip(s, 500)));
     }
-    if len > MAX_STATE_BYTES / 2 {
-        for n in &mut copy.nodes {
-            n.summary = clip(&n.summary, 500);
-            n.questions.iter_mut().for_each(|q| *q = clip(q, 200));
-            n.error = n.error.as_ref().map(|e| map_text(e, &|s| clip(s, 500)));
-        }
-        len = json_len(&copy);
-    }
-    (copy, len)
+    let mut sent = Outline::from(&copy);
+    sent.trim();
+    let len = json_len(&sent);
+    (sent, len)
 }
 
 fn fit_lines(lines: Vec<String>) -> Vec<String> {

@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DeliveryKind, Failure, Notice, Problem, SessionId, Spent, ToolStep, WorktreeId,
-    run::{Ask, Id, Need, RunId},
+    run::{Ask, Id, Need, Outcome, RunId},
     spec::{JobSpec, NodeId, NodeKind, NodeSpec, SpecError},
 };
+
+const MAX_PAST: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -68,7 +70,13 @@ pub struct Node {
     pub attempt: u32,
     pub started_at: Option<u64>,
     pub ended_at: Option<u64>,
+    #[serde(default)]
+    pub past: Vec<Past>,
     pub steps: Vec<ToolStep>,
+    #[serde(default)]
+    pub dropped: u64,
+    #[serde(default)]
+    pub kept: Vec<ToolStep>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(flatten)]
@@ -83,6 +91,14 @@ pub struct Node {
     pub questions: Vec<String>,
     pub log_lines: u64,
     pub directives: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Past {
+    pub number: u32,
+    pub started_at: u64,
+    pub ended_at: u64,
+    pub outcome: Outcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -228,7 +244,10 @@ impl Job {
                 attempt: 0,
                 started_at: None,
                 ended_at: None,
+                past: vec![],
                 steps: vec![],
+                dropped: 0,
+                kept: vec![],
                 model: None,
                 spent: Spent::default(),
                 past_cost_usd: None,
@@ -463,9 +482,17 @@ impl Job {
 
 impl Node {
     fn reset(&mut self) {
+        if let Some(started_at) = self.started_at {
+            let ended_at = self.ended_at.unwrap_or(started_at);
+            let outcome = self.outcome().unwrap_or(Outcome::Stopped);
+            self.past.push(Past { number: self.attempt, started_at, ended_at, outcome });
+            self.past.drain(..self.past.len().saturating_sub(MAX_PAST));
+        }
         self.started_at = None;
         self.ended_at = None;
         self.steps.clear();
+        self.dropped = 0;
+        self.kept.clear();
         self.model = None;
         let now = std::mem::take(&mut self.spent).cost_usd;
         self.past_cost_usd = self.past_cost_usd.into_iter().chain(now).reduce(|a, b| a + b);
@@ -481,7 +508,7 @@ impl Node {
         self.status = NodeStatus::Failed;
         self.error = Some(error);
         self.ended_at = Some(now);
-        for step in &mut self.steps {
+        for step in self.steps.iter_mut().chain(&mut self.kept) {
             step.call.stop(now);
         }
     }

@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Access, Backend, DeliveryKind, Engine, Event, Failure, Job, JobId, JobSpec, Place, Project,
+    Access, Backend, DeliveryKind, Engine, Event, Failure, JobSpec, Place, Project,
     ProjectDefaults, ProjectId, UsageRead, Worktree, WorktreeId,
-    run::{Id, Order, Run, RunId, Transcript, Write},
+    run::{Id, Order, Outline, RunId, Transcript, Write},
 };
 
-pub const VERSION: u32 = 21;
+pub const VERSION: u32 = 22;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -140,10 +140,9 @@ pub enum Reply {
         run: RunId,
     },
     State {
-        jobs: Vec<Job>,
         events: Vec<Event>,
         system: System,
-        runs: Vec<Run>,
+        runs: Vec<Outline>,
         projects: Vec<Project>,
         worktrees: Vec<Worktree>,
         commands: Vec<AgentCommands>,
@@ -260,12 +259,10 @@ pub struct System {
 pub enum ServerMessage {
     Hello { version: u32 },
     Reply { id: u64, result: Result<Reply, Failure> },
-    Job { job: Job },
-    Discarded { job: JobId },
     Project { project: Project },
     ProjectRemoved { project: ProjectId },
     Cloning { dest: PathBuf, stage: CloneStage, percent: u8 },
-    Run { run: Run },
+    Run(Outline),
     RunRemoved { run: RunId },
     Writes { run: RunId, step: Id, attempt: u32, writes: Vec<Write> },
     Worktree { worktree: Worktree },
@@ -287,16 +284,5 @@ mod tests {
         );
         let req: Request = serde_json::from_str(json).unwrap();
         assert_eq!(serde_json::to_string(&req).unwrap(), json);
-    }
-
-    #[test]
-    fn job_round_trips() {
-        let spec = crate::test_spec();
-        let job = Job::new(JobId(1), spec, 0).unwrap();
-        let json = serde_json::to_string(&ServerMessage::Job { job: job.clone() });
-        let ServerMessage::Job { job: back } = serde_json::from_str(&json.unwrap()).unwrap() else {
-            panic!()
-        };
-        assert_eq!(back, job);
     }
 }

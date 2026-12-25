@@ -20,7 +20,7 @@ pub use delivery::{Delivery, DeliveryKind, DeliveryState};
 pub use github::GithubRepo;
 pub use job::{
     Attention, AttentionKind, DiffStat, Event, EventKind, Job, JobId, JobStatus, Node, NodeStatus,
-    Subject, TransitionError, Verb,
+    Past, Subject, TransitionError, Verb,
 };
 pub use notice::Notice;
 pub use problem::{Action, Failure, PathText, Problem};

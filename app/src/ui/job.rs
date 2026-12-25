@@ -2,7 +2,10 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, ScrollHandle,
     StyleRefinement, Window, div, prelude::*, px, relative,
 };
-use stardust_core::{Attention, AttentionKind, Job, JobId, Node, NodeKind, NodeStatus};
+use stardust_core::{
+    Attention, AttentionKind, Job, JobId, Node, NodeKind, NodeStatus,
+    run::{Content, Transcript},
+};
 use stardust_texts::t;
 
 use super::{
@@ -285,11 +288,7 @@ impl JobView {
             )
             .child(badge(node_label(node), color).text_size(SMALL).mr_4())
             .child(item("tab-summary", t!(job_view.summary).into(), Tab::Summary))
-            .child(item(
-                "tab-activity",
-                count(t!(job_view.activity), node.steps.len() as u64),
-                Tab::Activity,
-            ))
+            .child(item("tab-activity", count(t!(job_view.activity), node.tools()), Tab::Activity))
             .child(item("tab-log", t!(job_view.log).into(), Tab::Log))
             .child(item(
                 "tab-changes",
@@ -467,8 +466,8 @@ impl JobView {
             )
     }
 
-    fn activity(&self, node: &Node) -> Div {
-        if node.steps.is_empty() {
+    fn activity(&self, node: &Node, tools: Option<&Transcript>) -> Div {
+        if node.tools() == 0 {
             let text = match node.spec.kind {
                 NodeKind::Agent { .. } => t!(job_view.no_tools_yet),
                 _ => t!(job_view.no_tools),
@@ -478,7 +477,16 @@ impl JobView {
         let start = node.started_at.unwrap_or(0);
         let end = node.ended_at.unwrap_or_else(text::now_ms);
         let span = end.saturating_sub(start);
-        let hidden = node.steps.len().saturating_sub(MAX_STEPS);
+        let calls = tools.into_iter().flat_map(|tools| &tools.entries);
+        let calls: Vec<_> = calls
+            .filter_map(|entry| match &entry.content {
+                Content::Tool(call) => Some(call),
+                _ => None,
+            })
+            .collect();
+        let shown = calls.len().saturating_sub(MAX_STEPS);
+        let hidden = if tools.is_some() { node.tools() as usize + shown } else { 0 };
+        let hidden = hidden.saturating_sub(calls.len());
         div()
             .px_5()
             .pt_1()
@@ -486,8 +494,7 @@ impl JobView {
             .flex()
             .flex_col()
             .when(hidden > 0, |d| d.child(muted().child(t!(job_view.hidden_steps, n = hidden))))
-            .children(node.steps.iter().skip(hidden).map(|step| {
-                let call = &step.call;
+            .children(calls.into_iter().skip(shown).map(|call| {
                 let color = step_color(call.failed());
                 let began = call.started_at.unwrap_or(start);
                 let stopped = call.ended.and_then(|ended| ended.at);
@@ -576,7 +583,7 @@ impl Render for JobView {
         };
         let content = match tab {
             Tab::Summary => scroll(self.summary(&wf, &node, cx)),
-            Tab::Activity => scroll(self.activity(&node)),
+            Tab::Activity => scroll(self.activity(&node, self.model.read(cx).tools())),
             Tab::Log => self.log.clone().cached(fill()).into_any_element(),
             Tab::Changes => self.diff.clone().cached(fill()).into_any_element(),
         };
