@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +7,7 @@ use crate::{Attachment, Failure, MAX_ATTACHMENTS, Notice, ToolCall, ToolEnd};
 
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
 pub const MAX_RESULT_BYTES: usize = 20 * 1024;
-const MAX_BYTES: usize = 512 * 1024;
+pub const MAX_TRANSCRIPT_BYTES: usize = 512 * 1024;
 const MAX_TURNS: usize = 1000;
 const ENTRY_OVERHEAD: usize = 64;
 
@@ -111,6 +111,52 @@ impl Entry {
 impl Transcript {
     pub fn next(&self) -> u64 {
         self.first + self.entries.len() as u64
+    }
+
+    pub fn is_working(&self) -> bool {
+        self.turns.back().is_some_and(|turn| turn.ended.is_none())
+    }
+
+    pub fn entries_of(&self, turn: usize) -> Range<usize> {
+        let at = |turn: &Turn| turn.first.saturating_sub(self.first) as usize;
+        let start = self.turns.get(turn).map_or(self.entries.len(), at);
+        start..self.turns.get(turn + 1).map_or(self.entries.len(), at)
+    }
+
+    pub fn turn_ending_at(&self, entry: usize) -> Option<&Turn> {
+        let next = self.turns.iter().enumerate().position(|(i, _)| {
+            let range = self.entries_of(i);
+            !range.is_empty() && range.end == entry + 1
+        })?;
+        self.turns.get(next).filter(|t| t.ended.is_some())
+    }
+
+    pub fn said_in(&self, turn: &Turn) -> impl Iterator<Item = (usize, &str)> {
+        let at = self.turns.iter().position(|t| t.first == turn.first);
+        let range = at.map_or(0..0, |at| self.entries_of(at));
+        range.filter_map(|i| match self.entries.get(i).map(|e| &e.content) {
+            Some(Content::Agent { text }) if !text.trim().is_empty() => Some((i, text.as_str())),
+            _ => None,
+        })
+    }
+
+    pub fn reply(&self, first: u64) -> Option<String> {
+        let turn = self.turns.iter().find(|t| t.first == first)?;
+        let (mut reply, mut last) = (String::new(), None);
+        for (i, text) in self.said_in(turn) {
+            match last {
+                None => {}
+                Some((before, len)) if before + 1 == i && len >= MAX_ENTRY_BYTES / 2 => {}
+                Some(_) => {
+                    reply.truncate(reply.trim_end().len());
+                    reply.push_str("\n\n");
+                }
+            }
+            reply.push_str(text);
+            last = Some((i, text.len()));
+        }
+        reply.truncate(reply.trim_end().len());
+        (!reply.is_empty()).then_some(reply)
     }
 
     pub fn write(&mut self, write: Write) -> Result<bool, Rejected> {
@@ -242,8 +288,12 @@ impl Transcript {
     }
 
     fn trim(&mut self) {
+        self.trim_to(MAX_TRANSCRIPT_BYTES);
+    }
+
+    pub fn trim_to(&mut self, max: usize) {
         let mut bytes: usize = self.entries.iter().map(Entry::len).sum();
-        while bytes > MAX_BYTES
+        while bytes > max
             && self.entries.len() > 1
             && let Some(old) = self.entries.pop_front()
         {

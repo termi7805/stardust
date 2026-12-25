@@ -1,5 +1,6 @@
 mod attachments;
 mod backend;
+mod chat;
 mod config;
 mod delivery;
 mod engine;

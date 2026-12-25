@@ -13,16 +13,15 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
-    AttentionKind, Backend as Tool, Conversation, DeliveryKind, DeliveryState, DiffStat, EdgeSpec,
-    Engine, Engines, Entry, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId, JobSpec,
-    JobStatus, Node, NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project,
-    ProjectDefaults, Role, Session, SessionId, SessionStatus, Snapshot, Spent, Usage, Workflow,
-    Worktree as Tree, WorktreeId, WorktreeStatus,
+    AttentionKind, Backend as Tool, DeliveryKind, DeliveryState, DiffStat, EdgeSpec, Engine,
+    Engines, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId, JobSpec, JobStatus, Node,
+    NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project, ProjectDefaults, Role,
+    SessionId, Snapshot, Spent, Usage, Workflow, Worktree as Tree, WorktreeId, WorktreeStatus,
     protocol::{
         self, AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo,
         Reply, Request, ServerMessage,
     },
-    run::{self as outline, Id, Order, RunId},
+    run::{self as outline, Content, Id, Order, Outcome as How, Run, RunId, Status, Transcript},
 };
 use stardust_runtime::{
     git::{Checkout as Folder, Committed, Worktree},
@@ -683,9 +682,9 @@ impl Client {
         }
     }
 
-    async fn sessions(&mut self) -> Vec<Session> {
+    async fn sessions(&mut self) -> Vec<Run> {
         match self.call(Command::Subscribe).await {
-            Ok(Reply::State { sessions, .. }) => sessions,
+            Ok(Reply::State { runs, .. }) => runs,
             other => panic!("{other:?}"),
         }
     }
@@ -697,24 +696,26 @@ impl Client {
         }
     }
 
-    async fn turn(&mut self, id: SessionId) -> (Session, Vec<Entry>) {
+    async fn turn(&mut self, id: SessionId) -> (Run, Vec<Content>) {
         for _ in 0..500 {
-            let session = self.sessions().await.into_iter().find(|s| s.id == id).unwrap();
-            if session.status.waiting() {
-                let command = Command::ReadConversation { session: id };
-                let Ok(Reply::Conversation { conversation }) = self.call(command).await else {
-                    panic!()
-                };
-                return (session, conversation.entries.into());
+            let run = self.sessions().await.into_iter().find(|s| s.id() == id.into()).unwrap();
+            if matches!(run.status(), Status::Ended(_)) {
+                let talk = self.conversation(id).await;
+                return (run, talk.entries.into_iter().map(|entry| entry.content).collect());
             }
             sleep(Duration::from_millis(5)).await;
         }
         panic!("el turno no acaba");
     }
 
-    async fn conversation(&mut self, session: SessionId) -> Conversation {
-        match self.call(Command::ReadConversation { session }).await {
-            Ok(Reply::Conversation { conversation }) => conversation,
+    async fn conversation(&mut self, session: SessionId) -> Transcript {
+        self.follow(session, "chat").await.unwrap()
+    }
+
+    async fn follow(&mut self, session: SessionId, step: &str) -> Result<Transcript, String> {
+        let step = step.try_into().unwrap();
+        match self.call(Command::Follow { run: session.into(), step }).await? {
+            Reply::Transcript { attempt: 1, transcript, offered: true } => Ok(transcript),
             other => panic!("{other:?}"),
         }
     }
@@ -735,7 +736,8 @@ impl Client {
 
     async fn worktree(&mut self, session: SessionId) -> Tree {
         let sessions = self.sessions().await;
-        let id = sessions.iter().find(|s| s.id == session).unwrap().worktree;
+        let run = sessions.iter().find(|s| s.id() == session.into()).unwrap();
+        let id = chat(run).info.worktree.unwrap();
         self.worktrees().await.into_iter().find(|w| w.id == id).unwrap()
     }
 
@@ -803,6 +805,10 @@ impl Client {
 
 fn node<'a>(wf: &'a Job, id: &str) -> &'a Node {
     wf.node(&id.try_into().unwrap()).unwrap()
+}
+
+fn chat(run: &Run) -> &outline::Step {
+    run.step(&Id::chat()).unwrap()
 }
 
 fn answer(id: &str, text: &str) -> Command {
@@ -1990,8 +1996,8 @@ fn say(session: SessionId, text: &str) -> Command {
     Command::Order { run: session.into(), order }
 }
 
-fn problem(entries: &[Entry]) -> String {
-    let Some(Entry::Problem { failure }) = entries.last() else { panic!("{entries:?}") };
+fn problem(entries: &[Content]) -> String {
+    let Some(Content::Problem { failure }) = entries.last() else { panic!("{entries:?}") };
     said(failure)
 }
 
@@ -2004,11 +2010,14 @@ async fn a_session_talks_delivers_and_goes_on() {
             let id = client.open(&daemon, "Añade la resta\ncon su test").await;
             let (session, entries) = client.turn(id).await;
             let turn = Spent { tokens: Some(7), cost_usd: Some(0.5) };
-            assert_eq!((session.title.as_str(), session.spent), ("Añade la resta", turn));
-            assert_eq!(session.status, SessionStatus::Done);
-            let text = |text: &str| Entry::Agent { text: text.into() };
+            assert_eq!(
+                (session.title(), session.tokens(), session.cost_usd()),
+                ("Añade la resta", turn.tokens, turn.cost_usd)
+            );
+            assert_eq!(session.status(), Status::Ended(How::Done));
+            let text = |text: &str| Content::Agent { text: text.into() };
             assert_eq!((&entries[1], &entries[3]), (&text("Va"), &text("hecho")));
-            assert!(matches!(&entries[2], Entry::Step(step) if step.call.failed() == Some(false)));
+            assert!(matches!(&entries[2], Content::Tool(call) if call.failed() == Some(false)));
 
             let tree = client.worktree(id).await;
             assert_eq!((tree.base_branch.as_str(), tree.status), ("main", WorktreeStatus::Free));
@@ -2054,13 +2063,13 @@ async fn sessions_go_but_their_changes_stay_until_asked() {
                 sleep(Duration::from_millis(5)).await;
             }
             let (session, entries) = client.turn(id).await;
-            assert!(session.archived && entries.len() > 2);
+            assert!(session.archived() && entries.len() > 2);
             assert_eq!(client.worktree(id).await.commit(), tree.commit());
             daemon.restart().await;
             let mut client = daemon.client().await;
-            assert!(client.turn(id).await.0.archived);
+            assert!(client.turn(id).await.0.archived());
             client.call(say(id, "sigue")).await.unwrap();
-            assert!(!client.turn(id).await.0.archived, "escribir la retoma");
+            assert!(!client.turn(id).await.0.archived(), "escribir la retoma");
 
             client.call(delete(id)).await.unwrap();
             assert!(client.sessions().await.is_empty());
@@ -2113,7 +2122,7 @@ async fn several_sessions_share_a_worktree() {
             assert!(client.call(deliver).await.unwrap_err().contains("espera a que terminen"));
 
             client.call(interrupt(first)).await.unwrap();
-            assert_eq!(client.turn(first).await.0.status, SessionStatus::Stopped);
+            assert_eq!(client.turn(first).await.0.status(), Status::Ended(How::Stopped));
             let shared = client.worktree(first).await;
             assert_eq!((shared.status, shared.commit()), (WorktreeStatus::Free, Some("c1")));
             client.call(delete(first)).await.unwrap();
@@ -2194,13 +2203,13 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             assert!(client.call(say(id, "y más")).await.unwrap_err().contains("trabajando"));
             client.call(interrupt(id)).await.unwrap();
             let (_, entries) = client.turn(id).await;
-            assert!(matches!(entries.last(), Some(Entry::Note { .. })), "{entries:?}");
-            assert!(matches!(&entries[2], Entry::Step(step) if step.call.failed() == Some(true)));
+            assert!(matches!(entries.last(), Some(Content::Note { .. })), "{entries:?}");
+            assert!(matches!(&entries[2], Content::Tool(call) if call.failed() == Some(true)));
 
             client.call(say(id, "muere")).await.unwrap();
             let (session, entries) = client.turn(id).await;
             assert_eq!(problem(&entries), "se ha caído");
-            assert_eq!(session.status, SessionStatus::Failed);
+            assert_eq!(session.status(), Status::Ended(How::Failed));
             let tree = client.worktree(id).await;
             assert!(tree.commit().is_some(), "guarda lo que dejó a medias");
 
@@ -2221,13 +2230,13 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             let (session, entries) = client.turn(id).await;
             let talk = client.conversation(id).await;
             let ends: Vec<_> = talk.turns.iter().map(|t| t.ended.unwrap()).collect();
-            let stopped = (SessionStatus::Stopped, Some(0.5));
-            assert_eq!((ends[0].status, ends[0].cost_usd), stopped);
-            assert_eq!((ends.len(), ends[2].status), (3, SessionStatus::Failed));
-            assert_eq!(session.spent.cost_usd, Some(0.5));
+            let stopped = (How::Stopped, Some(0.5));
+            assert_eq!((ends[0].outcome, ends[0].cost_usd), stopped);
+            assert_eq!((ends.len(), ends[2].outcome), (3, How::Failed));
+            assert_eq!(session.cost_usd(), Some(0.5));
             assert!(!problem(&entries).is_empty());
             client.call(say(id, "sigue")).await.unwrap();
-            assert_eq!(client.turn(id).await.0.spent.cost_usd, Some(1.));
+            assert_eq!(client.turn(id).await.0.cost_usd(), Some(1.));
             assert_eq!(daemon.fake.resumed.borrow().last().unwrap().0, Some(first.0));
 
             client.call(delete(id)).await.unwrap();
@@ -2315,16 +2324,18 @@ async fn a_session_lists_its_subagents_while_they_work() {
             let id = client.open(&daemon, "delega y cuelga").await;
             let mut listed = vec![];
             for _ in 0..500 {
-                listed = client.sessions().await.remove(0).subagents;
+                let run = client.sessions().await.remove(0);
+                let inside = run.steps().iter().filter(|step| step.info.parent.is_some());
+                listed = inside.cloned().collect();
                 if !listed.is_empty() {
                     break;
                 }
                 sleep(Duration::from_millis(5)).await;
             }
-            assert_eq!((&listed[0].id[..], &listed[0].detail[..]), ("sub", "revisa"));
+            assert_eq!((listed[0].info.id.as_str(), &listed[0].info.name[..]), ("sub", "revisa"));
             client.call(interrupt(id)).await.unwrap();
             let (session, _) = client.turn(id).await;
-            assert_eq!((session.status, session.subagents), (SessionStatus::Stopped, vec![]));
+            assert_eq!((session.status(), session.steps().len()), (Status::Ended(How::Stopped), 1));
         })
         .await;
 }
@@ -2337,14 +2348,8 @@ async fn what_a_subagent_does_is_told_to_who_looks_and_kept() {
             let (mut client, mut other) = (daemon.client().await, daemon.client().await);
             let id = client.open(&daemon, "delega y cuelga").await;
             other.sessions().await;
-            let read =
-                |id: &str| Command::ReadSubagent { session: SessionId(1), subagent: id.into() };
-            assert_eq!(id, SessionId(1));
-            let talk = async |client: &mut Client, of: &str| match client.call(read(of)).await {
-                Ok(Reply::Subagent { conversation, offered: true }) => conversation,
-                other => panic!("{other:?}"),
-            };
-            let mut seen = Conversation::default();
+            let talk = async |client: &mut Client, of: &str| client.follow(id, of).await.unwrap();
+            let mut seen = Transcript::default();
             for _ in 0..500 {
                 seen = talk(&mut client, "sub").await;
                 if seen.entries.len() == 4 {
@@ -2352,17 +2357,15 @@ async fn what_a_subagent_does_is_told_to_who_looks_and_kept() {
                 }
                 sleep(Duration::from_millis(5)).await;
             }
-            let person = Entry::Person { text: "revisa esto".into(), files: vec![] };
-            assert_eq!((&seen.entries[0], seen.is_working()), (&person, true));
-            assert_eq!(seen.entries[1], Entry::Agent { text: "Voy".into() });
+            let person = Content::Person { text: "revisa esto".into(), files: vec![] };
+            assert_eq!((&seen.entries[0].content, seen.is_working()), (&person, true));
+            assert_eq!(seen.entries[1].content, Content::Agent { text: "Voy".into() });
             let nested = talk(&mut client, "nieta").await;
             let ended = nested.turns[0].ended.unwrap();
-            assert_eq!((nested.entries.len(), ended.status), (1, SessionStatus::Failed));
-            assert_eq!(talk(&mut client, "nadie").await, Conversation::default());
+            assert_eq!((nested.entries.len(), ended.outcome), (1, How::Failed));
+            assert_eq!(talk(&mut client, "nadie").await, Transcript::default());
             let main = client.conversation(id).await;
-            assert!(
-                !main.entries.iter().any(|e| matches!(e, Entry::Step(step) if step.id == "s8"))
-            );
+            assert!(main.entries.iter().all(|e| e.id.as_str() != "s8"));
 
             talk(&mut client, "sub").await;
             client.call(interrupt(id)).await.unwrap();
@@ -2370,27 +2373,27 @@ async fn what_a_subagent_does_is_told_to_who_looks_and_kept() {
             other.turn(id).await;
             let told = |client: &Client| {
                 let updates = client.seen.iter().filter_map(|message| match message {
-                    ServerMessage::Subagent { session, subagent, updates } => {
-                        assert_eq!((*session, &subagent[..]), (id, "sub"));
-                        Some(updates.clone())
+                    ServerMessage::Writes { step, writes, .. } if step.as_str() == "sub" => {
+                        Some(writes.clone())
                     }
                     _ => None,
                 });
                 updates.flatten().collect::<Vec<_>>()
             };
             assert_eq!(told(&other), []);
-            for update in told(&client).into_iter().rev().take(2).rev() {
-                seen.apply(update);
+            for write in told(&client).into_iter().rev().take(1) {
+                assert!(seen.write(write).unwrap());
             }
-            assert_eq!(seen.turns[0].ended.unwrap().status, SessionStatus::Stopped);
+            assert_eq!(seen.turns[0].ended.unwrap().outcome, How::Stopped);
             assert_eq!(talk(&mut client, "sub").await, seen);
-            client.call(Command::LeaveSubagent).await.unwrap();
+            let leave = Command::Leave { run: id.into(), step: step("sub") };
+            client.call(leave).await.unwrap();
 
             daemon.restart().await;
             let mut client = daemon.client().await;
             assert_eq!(talk(&mut client, "sub").await, seen);
             client.call(delete(id)).await.unwrap();
-            assert!(client.call(read("sub")).await.is_err());
+            assert!(client.follow(id, "sub").await.is_err());
         })
         .await;
 }
@@ -2417,10 +2420,10 @@ async fn attachments_reach_the_agent_and_go_with_the_session() {
                 panic!()
             };
             let (session, entries) = client.turn(id).await;
-            assert_eq!(session.title, "nota.txt");
+            assert_eq!(session.title(), "nota.txt");
             let kept = at("data/adjuntos").join(id.0.to_string());
-            let attached = |entry: &Entry| match entry {
-                Entry::Person { files, .. } => files[0].path.clone(),
+            let attached = |entry: &Content| match entry {
+                Content::Person { files, .. } => files[0].path.clone(),
                 other => panic!("{other:?}"),
             };
             assert_eq!(attached(&entries[0]), kept.join("1/nota.txt"));
@@ -2457,7 +2460,7 @@ async fn a_session_changes_its_model_and_title() {
             }
             client.call(set(engine("nuevo"))).await.unwrap();
             client.call(interrupt(id)).await.unwrap();
-            assert_eq!(client.turn(id).await.0.engine, engine("nuevo"));
+            assert_eq!(chat(&client.turn(id).await.0).info.engine, Some(engine("nuevo")));
             for (wrong, why) in [
                 (Engine::new(Tool::Codex, None), "no se puede cambiar"),
                 (engine("--yolo"), "modelo no válido"),
@@ -2477,13 +2480,15 @@ async fn a_session_changes_its_model_and_title() {
             daemon.restart().await;
             let mut client = daemon.client().await;
             let session = client.turn(id).await.0;
-            assert_eq!((session.title.as_str(), session.engine), ("Otro título", engine("malo")));
+            let used = |run: &Run| chat(run).info.engine.clone().unwrap();
+            let done = Status::Ended(How::Done);
+            assert_eq!((session.title(), used(&session)), ("Otro título", engine("malo")));
 
             client.call(say(id, "y ahora")).await.unwrap();
             let (session, entries) = client.turn(id).await;
-            assert_eq!((session.status, session.engine), (SessionStatus::Done, engine("nuevo")));
+            assert_eq!((session.status(), used(&session)), (done, engine("nuevo")));
             let refused = Notice::ModelRefused { refused: engine("malo"), kept: engine("nuevo") };
-            assert!(entries.contains(&Entry::Note { notice: refused }), "{entries:?}");
+            assert!(entries.contains(&Content::Note { notice: refused }), "{entries:?}");
             assert_eq!(daemon.fake.said.borrow().last().unwrap().1, "y ahora");
         })
         .await;
@@ -2700,21 +2705,30 @@ async fn a_huge_answer_disconnects_nobody() {
             watcher.sessions().await;
             let mut client = daemon.client().await;
             let id = client.open(&daemon, "enorme").await;
-            let mut seen = Conversation::default();
-            loop {
+            let mut seen = watcher.follow(id, "chat").await.unwrap();
+            let done = Status::Ended(How::Done);
+            let mut ended = false;
+            for message in std::mem::take(&mut watcher.seen) {
+                match message {
+                    ServerMessage::Writes { .. } => panic!("nadie seguía la conversación"),
+                    ServerMessage::Run { run } => ended |= run.status() == done,
+                    _ => {}
+                }
+            }
+            while !ended {
                 match watcher.receive().await.expect("sigue conectado") {
-                    ServerMessage::Conversation { updates, .. } => {
-                        updates.into_iter().for_each(|u| seen.apply(u));
+                    ServerMessage::Writes { writes, .. } => {
+                        for write in writes {
+                            seen.write(write).unwrap();
+                        }
                     }
-                    ServerMessage::Session { session } if session.status == SessionStatus::Done => {
-                        break;
-                    }
+                    ServerMessage::Run { run } => ended = run.status() == done,
                     _ => {}
                 }
             }
             let (_, entries) = client.turn(id).await;
-            assert!(seen.forgotten > 0 && entries.len() > 3);
-            assert_eq!(Vec::from(seen.entries), entries);
+            assert!(seen.first > 0 && entries.len() > 3);
+            assert!(seen.entries.into_iter().map(|entry| entry.content).eq(entries));
         })
         .await;
 }

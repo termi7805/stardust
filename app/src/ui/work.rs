@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
 };
-use stardust_core::{Attention, AttentionKind, Delivery, Job, Node, NodeStatus, Session};
+use stardust_core::{Attention, AttentionKind, Delivery, Job, Node, NodeStatus};
 use stardust_texts::t;
 
 use super::{
@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Model, Tab, current, github_url, rejected, stopped},
+    talk::Session,
     text::{self, explain, first_line, short_commit},
     theme::*,
 };

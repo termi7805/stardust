@@ -10,8 +10,9 @@ use gpui::{
     actions, deferred, div, image_cache, list, prelude::*, px, retain_all,
 };
 use stardust_core::{
-    DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
-    SessionStatus, ToolCall, ToolKind, ToolStep, Turn, Worktree, WorktreeError, WorktreeId,
+    DeliveryKind, DeliveryState, Engine, Failure, Notice, Problem, SessionId, ToolCall, ToolKind,
+    Worktree, WorktreeError, WorktreeId,
+    run::{Content, Entry, Id, Outcome, Turn},
 };
 use stardust_texts::t;
 
@@ -34,6 +35,7 @@ use crate::{
     files::Root,
     model::{Changes, Inside, Model, Open, Shown, github_url},
     settings::Settings,
+    talk::{Session, SessionStatus},
     text::{self, LINE_CHARS, Live, clean, live, sentence, told},
     theme::*,
 };
@@ -48,7 +50,7 @@ const SAVE_AFTER: Duration = Duration::from_millis(400);
 pub const TEXT_W: f32 = 760.;
 const ICON_IN: f32 = -7.;
 
-type Place = (SessionId, Vec<String>);
+type Place = (SessionId, Vec<Id>);
 
 pub struct SessionView {
     model: Entity<Model>,
@@ -274,7 +276,7 @@ impl SessionView {
         let Some(open) = &read.open else { return };
         let id = open.id;
         let place = (id, open.inside.iter().map(|inside| inside.id.clone()).collect::<Vec<_>>());
-        let now = open.talk().map_or((0, 0), |c| (c.forgotten, c.entries.len()));
+        let now = open.talk().map_or((0, 0), |c| (c.first, c.entries.len()));
         let old = self.shown.replace((place.clone(), now.0, now.1));
         let moved = old.as_ref().is_none_or(|(old, ..)| *old != place);
         match &old {
@@ -385,7 +387,7 @@ impl SessionView {
         let (Some(conversation), Some(range)) = (conversation, range) else {
             return cx.propagate();
         };
-        let entries = (conversation.forgotten..)
+        let entries = (conversation.first..)
             .zip(&conversation.entries)
             .skip_while(|(ix, _)| *ix < range.start.entry)
             .take_while(|(ix, _)| *ix <= range.end.entry)
@@ -900,13 +902,11 @@ fn can_write(model: &Model, session: &Session) -> bool {
 
 fn turn_end(turn: &Turn, copy: Option<Stateful<Div>>) -> Option<Div> {
     let end = turn.ended.as_ref()?;
-    let (icon, label, color) = match end.status {
-        SessionStatus::Stopped => ("stop", t!(turn.stopped), COLOR_SYNTAX_COMMENT),
-        SessionStatus::Failed => ("alert", t!(turn.failed), COLOR_SEMANTIC_FAULT),
-        SessionStatus::Limit => ("alert", t!(turn.limit), COLOR_SEMANTIC_CHECKPOINT),
-        SessionStatus::Done | SessionStatus::Working => {
-            ("check", t!(turn.done), COLOR_SEMANTIC_VERIFIED)
-        }
+    let (icon, label, color) = match end.outcome {
+        Outcome::Stopped => ("stop", t!(turn.stopped), COLOR_SYNTAX_COMMENT),
+        Outcome::Failed => ("alert", t!(turn.failed), COLOR_SEMANTIC_FAULT),
+        Outcome::Limit => ("alert", t!(turn.limit), COLOR_SEMANTIC_CHECKPOINT),
+        Outcome::Done | Outcome::Skipped => ("check", t!(turn.done), COLOR_SEMANTIC_VERIFIED),
     };
     let took = text::duration(end.at.saturating_sub(turn.started_at));
     let line = muted()
@@ -977,12 +977,14 @@ fn bar(body: Div) -> Div {
 }
 
 fn pieces(entry: &Entry, root: Option<&Path>) -> Vec<Piece> {
-    match entry {
-        Entry::Person { text, .. } => {
+    match &entry.content {
+        Content::Person { text, .. } => {
             vec![Piece { lead: String::new(), text: text.clone(), gap: false }]
         }
-        Entry::Agent { text } => blocks(text).into_iter().map(|block| block.piece(root)).collect(),
-        Entry::Step(_) | Entry::Note { .. } | Entry::Problem { .. } => vec![],
+        Content::Agent { text } => {
+            blocks(text).into_iter().map(|block| block.piece(root)).collect()
+        }
+        Content::Tool(_) | Content::Note { .. } | Content::Problem { .. } => vec![],
     }
 }
 
@@ -995,8 +997,8 @@ fn entry(
     root: Option<&Path>,
 ) -> AnyElement {
     let body = div().w_full().max_w(px(TEXT_W)).flex().flex_col().gap_2();
-    let body = match entry {
-        Entry::Person { text, files } => body
+    let body = match &entry.content {
+        Content::Person { text, files } => body
             .items_end()
             .when(!files.is_empty(), |d| d.child(tray::sent(files, pieces.entry())))
             .when(!text.is_empty(), |d| {
@@ -1010,8 +1012,8 @@ fn entry(
                         .child(pieces.add(text.clone(), vec![])),
                 )
             }),
-        Entry::Agent { text } => body.children(markdown(text, pieces, root)),
-        Entry::Step(ToolStep { id, call }) => {
+        Content::Agent { text } => body.children(markdown(text, pieces, root)),
+        Content::Tool(call) => {
             let ToolCall { kind, tool, detail, .. } = call;
             let failed = call.failed();
             let subagent = *kind == ToolKind::Subagent;
@@ -1022,7 +1024,7 @@ fn entry(
                 Some(true) => ("alert", COLOR_SEMANTIC_FAULT),
             };
             let round = px(RADIUS_NODE_CARD);
-            let (model, id) = (model.clone(), id.clone());
+            let (model, id) = (model.clone(), entry.id.clone());
             body.child(
                 div()
                     .id(("step", pieces.entry()))
@@ -1057,7 +1059,7 @@ fn entry(
                     .when(subagent, |d| d.child(glyph("chevron-right", 13., COLOR_SYNTAX_COMMENT))),
             )
         }
-        Entry::Note { notice } => {
+        Content::Note { notice } => {
             let text = match notice {
                 Notice::Merged { base, .. } => {
                     clean(&t!(session.merged_into, branch = base), LINE_CHARS)
@@ -1076,7 +1078,7 @@ fn entry(
                     .into_any_element(),
             })
         }
-        Entry::Problem { failure } => body.child(accounts::failed(failure)),
+        Content::Problem { failure } => body.child(accounts::failed(failure)),
     };
     let row = div().w_full().flex().justify_center().px_6();
     row.when(!follows_step, |d| d.pt_2())
@@ -1242,7 +1244,9 @@ impl Render for SessionView {
             let conversation = talk.read(cx).open.as_ref().and_then(Open::talk);
             let entries = conversation.map(|c| &c.entries);
             let get = |ix: usize| entries.and_then(|e| e.get(ix));
-            let step = |ix: Option<usize>| matches!(ix.and_then(get), Some(Entry::Step(_)));
+            let step = |ix: Option<usize>| {
+                matches!(ix.and_then(get).map(|e| &e.content), Some(Content::Tool(_)))
+            };
             match get(ix) {
                 Some(shown) => {
                     let is_step = step(Some(ix));
@@ -1253,7 +1257,7 @@ impl Render for SessionView {
                             c.said_in(turn).next().map(|_| copy_reply(&talk, id, turn.first));
                         turn_end(turn, copy)
                     });
-                    let place = conversation.map_or(0, |c| c.forgotten) + ix as u64;
+                    let place = conversation.map_or(0, |c| c.first) + ix as u64;
                     let mut pieces = Pieces::new(selection.clone(), place);
                     let shown = entry(
                         &talk,
@@ -1270,7 +1274,7 @@ impl Render for SessionView {
         });
         let inside = open.inside.last().map(|inside| {
             let ended = open.ended();
-            let blank = inside.conversation.as_ref().map(|c| c.entries.is_empty());
+            let blank = inside.conversation.as_ref().map(|c| c.said().entries.is_empty());
             let blank = match blank {
                 None => Some(t!(session.reading).to_owned()),
                 Some(false) => None,

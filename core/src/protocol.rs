@@ -3,13 +3,12 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Access, Backend, Conversation, DeliveryKind, Engine, Event, Failure, Job, JobId, JobSpec,
-    Place, Project, ProjectDefaults, ProjectId, Session, SessionId, Update, UsageRead, Worktree,
-    WorktreeId,
-    run::{Id, Order, RunId},
+    Access, Backend, DeliveryKind, Engine, Event, Failure, Job, JobId, JobSpec, Place, Project,
+    ProjectDefaults, ProjectId, UsageRead, Worktree, WorktreeId,
+    run::{Id, Order, Run, RunId, Transcript, Write},
 };
 
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -108,14 +107,14 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<PathBuf>,
     },
-    ReadConversation {
-        session: SessionId,
+    Follow {
+        run: RunId,
+        step: Id,
     },
-    ReadSubagent {
-        session: SessionId,
-        subagent: String,
+    Leave {
+        run: RunId,
+        step: Id,
     },
-    LeaveSubagent,
     ReadWorktreeDiff {
         worktree: WorktreeId,
     },
@@ -144,7 +143,7 @@ pub enum Reply {
         jobs: Vec<Job>,
         events: Vec<Event>,
         system: System,
-        sessions: Vec<Session>,
+        runs: Vec<Run>,
         projects: Vec<Project>,
         worktrees: Vec<Worktree>,
         commands: Vec<AgentCommands>,
@@ -152,11 +151,9 @@ pub enum Reply {
     ProjectCreated {
         project: ProjectId,
     },
-    Conversation {
-        conversation: Conversation,
-    },
-    Subagent {
-        conversation: Conversation,
+    Transcript {
+        attempt: u32,
+        transcript: Transcript,
         offered: bool,
     },
     Backends {
@@ -268,12 +265,11 @@ pub enum ServerMessage {
     Project { project: Project },
     ProjectRemoved { project: ProjectId },
     Cloning { dest: PathBuf, stage: CloneStage, percent: u8 },
-    Session { session: Session },
-    SessionDeleted { session: SessionId },
+    Run { run: Run },
+    RunRemoved { run: RunId },
+    Writes { run: RunId, step: Id, attempt: u32, writes: Vec<Write> },
     Worktree { worktree: Worktree },
     WorktreeRemoved { worktree: WorktreeId },
-    Conversation { session: SessionId, updates: Vec<Update> },
-    Subagent { session: SessionId, subagent: String, updates: Vec<Update> },
     Commands { offered: AgentCommands },
     Event { event: Event },
     System { system: System },

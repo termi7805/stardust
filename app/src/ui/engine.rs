@@ -5,7 +5,7 @@ use gpui::{
     Focusable, FontWeight, MouseButton, SharedString, Window, anchored, deferred, div, prelude::*,
     px,
 };
-use stardust_core::{Backend, Engine, Failure, Session, SessionId, protocol::ModelInfo};
+use stardust_core::{Backend, Engine, Failure, SessionId, protocol::ModelInfo};
 use stardust_texts::t;
 
 use super::{
@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Model, Offer, View},
+    talk::Session,
     text::{effort_label, explain, live, model_label, split_model},
     theme::*,
 };

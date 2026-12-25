@@ -8,15 +8,14 @@ use std::{
 };
 
 use stardust_core::{
-    Attachment, Attention, AttentionKind, Backend, Conversation, Delivery, DeliveryKind, Engine,
-    Entry, Event, Failure, FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus,
-    Place, Project, ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject,
-    ToolCall, Update, UsageRead, Worktree, WorktreeId,
+    Attention, AttentionKind, Backend, Delivery, DeliveryKind, Engine, Event, Failure, FixLoop,
+    Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project, ProjectDefaults,
+    ProjectId, SessionId, Subject, UsageRead, Worktree, WorktreeId,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
         ServerMessage, System,
     },
-    run::{Id, Order, RunId},
+    run::{Content, Id, Order, Outcome, RunId, Transcript, Write},
     valid_effort,
 };
 
@@ -25,7 +24,8 @@ use crate::{
     client::{Incoming, Link, SUBSCRIBE_ID, Status},
     diff::DiffText,
     log::LogStore,
-    text::{BLOCK_CHARS, LINE_CHARS, Live, clean, clean_block, live, now_ms, reveal},
+    talk::{Session, SessionStatus, Talk, clean_call},
+    text::{BLOCK_CHARS, LINE_CHARS, Live, NAME_CHARS, clean, clean_block, live, now_ms, reveal},
 };
 
 mod clone;
@@ -35,7 +35,6 @@ pub use clone::Cloning;
 pub const MAX_EVENTS: usize = 1000;
 const USAGE_GLANCE_MS: u64 = 5 * 60 * 1000;
 const USAGE_LOOK_MS: u64 = 60 * 1000;
-const NAME_CHARS: usize = 200;
 
 pub type NodeKey = (JobId, NodeId);
 
@@ -152,7 +151,7 @@ pub type Shown = (String, Rc<RefCell<DiffText>>, bool);
 
 pub struct Open {
     pub id: SessionId,
-    pub conversation: Option<Conversation>,
+    pub conversation: Option<Talk>,
     pub diff: Option<Shown>,
     pub inside: Vec<Inside>,
     reading: Option<String>,
@@ -160,40 +159,54 @@ pub struct Open {
 
 #[derive(Clone)]
 pub struct Inside {
-    pub id: String,
+    pub id: Id,
     pub detail: String,
-    pub conversation: Option<Conversation>,
+    pub conversation: Option<Talk>,
     pub offered: bool,
 }
 
 impl Open {
-    pub fn talk(&self) -> Option<&Conversation> {
-        match self.inside.last() {
+    pub fn talk(&self) -> Option<&Transcript> {
+        let talk = match self.inside.last() {
             Some(inside) => inside.conversation.as_ref(),
             None => self.conversation.as_ref(),
+        };
+        talk.map(Talk::said)
+    }
+
+    fn following(&self) -> impl Iterator<Item = Id> {
+        let inside = self.inside.last().map(|inside| inside.id.clone());
+        [Id::chat()].into_iter().chain(inside)
+    }
+
+    fn talk_mut(&mut self, step: &Id) -> Option<&mut Talk> {
+        if *step == Id::chat() {
+            return self.conversation.as_mut();
         }
+        self.inside.last_mut().filter(|inside| inside.id == *step)?.conversation.as_mut()
     }
 
     pub fn ended(&self) -> Option<bool> {
         let inside = self.inside.last()?;
         let above = self.inside.iter().rev().skip(1).map(|inside| inside.conversation.as_ref());
-        let mut above = above.chain([self.conversation.as_ref()]).flatten();
+        let mut above = above.chain([self.conversation.as_ref()]).flatten().map(Talk::said);
         let step = above.find_map(|talk| step(talk, &inside.id));
         match step {
             Some((_, ended)) => ended,
             None => {
-                let ended = inside.conversation.as_ref()?.turns.back()?.ended?;
-                Some(ended.status != SessionStatus::Done)
+                let ended = inside.conversation.as_ref()?.said().turns.back()?.ended?;
+                Some(ended.outcome != Outcome::Done)
             }
         }
     }
 }
 
-fn step<'a>(talk: &'a Conversation, wanted: &str) -> Option<(&'a str, Option<bool>)> {
-    talk.entries.iter().rev().find_map(|entry| match entry {
-        Entry::Step(step) if step.id == wanted => Some((&step.call.detail[..], step.call.failed())),
+fn step<'a>(talk: &'a Transcript, wanted: &Id) -> Option<(&'a str, Option<bool>)> {
+    let entry = talk.entries.iter().rev().find(|entry| entry.id == *wanted)?;
+    match &entry.content {
+        Content::Tool(call) => Some((&call.detail[..], call.failed())),
         _ => None,
-    })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,8 +249,7 @@ enum Pending {
     Backends,
     Models { backend: Backend },
     Usage { backend: Backend },
-    Conversation { session: SessionId },
-    Subagent { session: SessionId, subagent: String },
+    Talk { session: SessionId, step: Id },
     Say { session: SessionId, message: Message, after: u64 },
     SessionDiff { session: SessionId, commit: String },
     Engine { session: SessionId, before: Engine },
@@ -507,17 +519,17 @@ impl Model {
     pub fn subject(&self, subject: &Subject) -> Option<String> {
         match subject {
             Subject::System => None,
-            Subject::Session { session } => {
-                let title = self.session(*session).map(|s| s.title.clone());
-                Some(title.unwrap_or_else(|| session.to_string()))
+            Subject::Run { run, .. } => {
+                let name = match run {
+                    RunId::Session(id) => self.session(*id).map(|s| s.title.clone()),
+                    RunId::Workflow(id) => self.job(*id).map(|j| j.spec.name.clone()),
+                    RunId::External(_) => None,
+                };
+                Some(name.unwrap_or_else(|| run.to_string()))
             }
             Subject::Worktree { worktree } => {
                 let branch = self.worktree(*worktree).map(|w| w.branch.clone());
                 Some(branch.unwrap_or_else(|| worktree.to_string()))
-            }
-            Subject::Job { job, .. } => {
-                let name = self.job(*job).map(|j| j.spec.name.clone());
-                Some(name.unwrap_or_else(|| job.to_string()))
             }
         }
     }
@@ -622,15 +634,7 @@ impl Model {
         match message {
             ServerMessage::Hello { .. } => {}
             ServerMessage::Reply { id: SUBSCRIBE_ID, result } => match result {
-                Ok(Reply::State {
-                    jobs,
-                    events,
-                    system,
-                    sessions,
-                    projects,
-                    worktrees,
-                    commands,
-                }) => {
+                Ok(Reply::State { jobs, events, system, runs, projects, worktrees, commands }) => {
                     self.commands = commands.into_iter().map(clean_commands).collect();
                     self.projects = projects.into_iter().map(clean_project).collect();
                     self.changes |= Changes::PROJECTS;
@@ -641,7 +645,7 @@ impl Model {
                     }
                     self.worktrees = worktrees.into_iter().map(clean_worktree).collect();
                     self.worktrees.sort_by_key(|w| w.id);
-                    self.sessions = sessions.into_iter().map(clean_session).collect();
+                    self.sessions = runs.iter().filter_map(Session::read).collect();
                     self.changes |= Changes::SESSIONS;
                     self.unattend(|m, id| m.session(id).is_none_or(|s| !s.status.waiting()));
                     self.reopen();
@@ -688,8 +692,8 @@ impl Model {
                     self.show(View::Home);
                 }
             }
-            ServerMessage::Session { session } => {
-                let mut session = clean_session(session);
+            ServerMessage::Run { run } => {
+                let Some(mut session) = Session::read(&run) else { return };
                 if let Some(chosen) = self.chosen_engine(session.id) {
                     session.engine = chosen;
                 }
@@ -708,7 +712,8 @@ impl Model {
                 self.changes |= Changes::SESSIONS;
                 self.read_session_diff();
             }
-            ServerMessage::SessionDeleted { session } => {
+            ServerMessage::RunRemoved { run } => {
+                let RunId::Session(session) = run else { return };
                 let worktree = self.session(session).and_then(|s| self.worktree(s.worktree));
                 let project = worktree.and_then(|w| self.project_of(&w.repo));
                 self.sessions.retain(|s| s.id != session);
@@ -737,21 +742,10 @@ impl Model {
                 self.worktrees.retain(|w| w.id != worktree);
                 self.changes |= Changes::SESSIONS;
             }
-            ServerMessage::Conversation { session, updates } => {
-                let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
-                let Some(conversation) = &mut open.conversation else { return };
-                for update in updates {
-                    conversation.apply(clean_update(update));
-                }
-                self.changes |= Changes::TALK;
+            ServerMessage::Writes { run: RunId::Session(session), step, writes, .. } => {
+                self.written(session, step, writes);
             }
-            ServerMessage::Subagent { session, subagent, updates } => {
-                let open = self.open.as_mut().filter(|o| o.id == session);
-                let inside = open.and_then(|o| o.inside.last_mut()).filter(|i| i.id == subagent);
-                let Some(talk) = inside.and_then(|i| i.conversation.as_mut()) else { return };
-                updates.into_iter().for_each(|update| talk.apply(clean_update(update)));
-                self.changes |= Changes::TALK;
-            }
+            ServerMessage::Writes { .. } => {}
             ServerMessage::Commands { offered } => {
                 let of = (offered.backend, &offered.repo);
                 self.commands.retain(|c| (c.backend, &c.repo) != of);
@@ -771,6 +765,32 @@ impl Model {
                     self.changes |= Changes::SYSTEM;
                 }
             }
+        }
+    }
+
+    fn written(&mut self, session: SessionId, step: Id, writes: Vec<Write>) {
+        let open = self.open.as_mut().filter(|open| open.id == session);
+        let Some(talk) = open.and_then(|open| open.talk_mut(&step)) else { return };
+        self.changes |= Changes::TALK;
+        let lost = writes.into_iter().any(|write| talk.write(write).is_err());
+        let asked = |p: &Pending| matches!(p, Pending::Talk { session: s, step: t } if (*s, t) == (session, &step));
+        if lost && !self.pending.values().any(asked) {
+            self.follow_step(session, step);
+        }
+    }
+
+    fn follow_step(&mut self, session: SessionId, step: Id) {
+        let command = Command::Follow { run: session.into(), step: step.clone() };
+        if self.online()
+            && let Err(e) = self.request(command, Pending::Talk { session, step })
+        {
+            self.fail(e);
+        }
+    }
+
+    fn leave_step(&mut self, session: SessionId, step: Id) {
+        if self.online() {
+            let _ = self.request(Command::Leave { run: session.into(), step }, Pending::Quiet);
         }
     }
 
@@ -991,54 +1011,48 @@ impl Model {
                 }
                 self.changes |= Changes::USAGE;
             }
-            Pending::Conversation { session } => {
+            Pending::Talk { session, step } => {
                 let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
-                match result {
-                    Ok(Reply::Conversation { mut conversation }) => {
-                        conversation.entries.iter_mut().for_each(clean_entry);
-                        let total = conversation.forgotten + conversation.entries.len() as u64;
-                        let said = |unsure: &Unsure| {
-                            let new = total.saturating_sub(unsure.after) as usize;
-                            let sent = reveal(&unsure.message.text);
-                            let count = unsure.message.files.all().len();
-                            conversation.entries.iter().rev().take(new).any(
-                                    |e| matches!(e, Entry::Person { text, files } if *text == sent && files.len() == count),
-                                )
-                        };
-                        for unsure in self.unsure.extract_if(.., |u| u.session == session) {
-                            if said(&unsure) {
-                                self.unsent.retain(|u| *u != (session, unsure.message.clone()));
-                                self.arrived.push((session, unsure.message));
-                            }
-                        }
-                        open.conversation = Some(conversation);
-                        self.changes |= Changes::TALK;
-                    }
-                    Ok(_) => self.fail(live!(link.unexpected_reply)),
-                    Err(e) => self.fail(e),
-                }
-            }
-            Pending::Subagent { session, subagent } => {
-                let open = self.open.as_mut().filter(|o| o.id == session);
-                let Some(open) = open else { return };
-                let Some(inside) = open.inside.last_mut().filter(|i| i.id == subagent) else {
+                let top = open.inside.last_mut();
+                let chat = step == Id::chat();
+                if !chat && top.as_ref().is_none_or(|inside| inside.id != step) {
                     return;
-                };
+                }
                 self.changes |= Changes::TALK;
-                match result {
-                    Ok(Reply::Subagent { mut conversation, offered }) => {
-                        conversation.entries.iter_mut().for_each(clean_entry);
-                        inside.conversation = Some(conversation);
-                        inside.offered = offered;
+                let (talk, offered) = match result {
+                    Ok(Reply::Transcript { transcript, offered, .. }) => {
+                        (Talk::from(transcript), offered)
                     }
                     other => {
-                        open.inside.pop();
-                        self.fail(match other {
+                        if !chat {
+                            open.inside.pop();
+                        }
+                        return self.fail(match other {
                             Ok(_) => live!(link.unexpected_reply),
                             Err(e) => e,
                         });
                     }
+                };
+                if let Some(inside) = top.filter(|_| !chat) {
+                    (inside.conversation, inside.offered) = (Some(talk), offered);
+                    return;
                 }
+                let said = |unsure: &Unsure| {
+                    let new = talk.said().next().saturating_sub(unsure.after) as usize;
+                    let sent = reveal(&unsure.message.text);
+                    let count = unsure.message.files.all().len();
+                    talk.said().entries.iter().rev().take(new).any(|entry| {
+                        matches!(&entry.content, Content::Person { text, files }
+                            if *text == sent && files.len() == count)
+                    })
+                };
+                for unsure in self.unsure.extract_if(.., |u| u.session == session) {
+                    if said(&unsure) {
+                        self.unsent.retain(|u| *u != (session, unsure.message.clone()));
+                        self.arrived.push((session, unsure.message));
+                    }
+                }
+                open.conversation = Some(talk);
             }
             Pending::Say { session, message, .. } => {
                 if let Err(e) = result {
@@ -1130,8 +1144,8 @@ impl Model {
     }
 
     fn leave_session(&mut self) {
-        if self.open.take().is_some_and(|open| !open.inside.is_empty()) {
-            self.unwatch();
+        if let Some(open) = self.open.take() {
+            open.following().for_each(|step| self.leave_step(open.id, step));
         }
     }
 
@@ -1178,34 +1192,33 @@ impl Model {
         if let Some(session) = self.session(id) {
             self.glance_at_usage(session.engine.backend);
         }
-        let read = Command::ReadConversation { session: id };
-        if self.online()
-            && let Err(e) = self.request(read, Pending::Conversation { session: id })
-        {
-            self.fail(e);
-        }
+        self.follow_step(id, Id::chat());
         self.read_session_diff();
     }
 
-    pub fn open_subagent(&mut self, id: SessionId, subagent: String) {
+    pub fn open_subagent(&mut self, id: SessionId, subagent: Id) {
         if self.viewing || self.view != View::Session(id) {
             self.open_session(id);
         }
         if let Some(open) = &mut self.open {
             let shown = open.inside.last().is_some_and(|inside| inside.id == subagent);
             if !shown {
+                let left = open.inside.last().map(|inside| inside.id.clone());
                 open.inside.clear();
+                left.into_iter().for_each(|step| self.leave_step(id, step));
                 self.go_inside(subagent);
             }
         }
     }
 
-    pub fn go_inside(&mut self, subagent: String) {
+    pub fn go_inside(&mut self, subagent: Id) {
         let Some(open) = &self.open else { return };
         let mut listed = self.session(open.id).into_iter().flat_map(|s| &s.subagents);
         let listed = listed.rfind(|s| s.id == subagent).map(|s| &s.detail[..]);
         let told = open.talk().and_then(|talk| step(talk, &subagent)).map(|(detail, _)| detail);
         let detail = told.or(listed).unwrap_or_default().to_owned();
+        let (id, above) = (open.id, open.inside.last().map(|inside| inside.id.clone()));
+        above.into_iter().for_each(|step| self.leave_step(id, step));
         let inside = Inside { id: subagent, detail, conversation: None, offered: true };
         self.open.as_mut().expect("está abierta").inside.push(inside);
         self.changes |= Changes::TALK | Changes::VIEW;
@@ -1214,34 +1227,18 @@ impl Model {
 
     pub fn leave_subagent(&mut self) -> bool {
         let Some(open) = &mut self.open else { return false };
-        if open.inside.pop().is_none() {
-            return false;
-        }
+        let id = open.id;
+        let Some(left) = open.inside.pop() else { return false };
         self.changes |= Changes::TALK | Changes::VIEW;
-        if open.inside.is_empty() {
-            self.unwatch()
-        } else {
-            self.watch_subagent()
-        }
+        self.leave_step(id, left.id);
+        self.watch_subagent();
         true
     }
 
     fn watch_subagent(&mut self) {
         let Some(open) = &self.open else { return };
         let Some(inside) = open.inside.last() else { return };
-        let (session, subagent) = (open.id, inside.id.clone());
-        let read = Command::ReadSubagent { session, subagent: subagent.clone() };
-        if self.online()
-            && let Err(e) = self.request(read, Pending::Subagent { session, subagent })
-        {
-            self.fail(e);
-        }
-    }
-
-    fn unwatch(&mut self) {
-        if self.online() {
-            let _ = self.request(Command::LeaveSubagent, Pending::Quiet);
-        }
+        self.follow_step(open.id, inside.id.clone());
     }
 
     fn reopen(&mut self) {
@@ -1428,7 +1425,7 @@ impl Model {
         let command = Command::Order { run: session.into(), order };
         let known = self.open.as_ref().filter(|o| o.id == session);
         let after = known.and_then(|o| o.conversation.as_ref());
-        let after = after.map_or(0, |c| c.forgotten + c.entries.len() as u64);
+        let after = after.map_or(0, |talk| talk.said().next());
         let sent = self.request(command, Pending::Say { session, message, after });
         let Err(e) = sent else { return true };
         self.fail(live!(toast.not_sent, error = e));
@@ -1444,7 +1441,7 @@ impl Model {
         let command =
             Command::SetEngine { run: session.into(), step: Id::chat(), engine: engine.clone() };
         match self.request(command, Pending::Engine { session, before }) {
-            Ok(()) => drop(self.sessions[at].choose(engine)),
+            Ok(()) => self.sessions[at].choose(engine),
             Err(e) => self.fail(e),
         }
         self.changes |= Changes::SESSIONS;
@@ -1779,13 +1776,6 @@ fn clean_project(mut project: Project) -> Project {
     project
 }
 
-fn clean_session(mut session: Session) -> Session {
-    session.title = clean(&session.title, NAME_CHARS);
-    session.model.iter_mut().for_each(|m| *m = clean(m, LINE_CHARS));
-    session.subagents.iter_mut().for_each(|s| s.detail = clean(&s.detail, LINE_CHARS));
-    session
-}
-
 fn clean_commands(mut offered: AgentCommands) -> AgentCommands {
     for command in &mut offered.commands {
         command.name = clean(&command.name, NAME_CHARS);
@@ -1803,42 +1793,6 @@ fn clean_worktree(mut worktree: Worktree) -> Worktree {
         delivery.by.iter_mut().for_each(|by| *by = clean(by, NAME_CHARS));
     }
     worktree
-}
-
-fn clean_update(update: Update) -> Update {
-    match update {
-        Update::Add { mut entry } => {
-            clean_entry(&mut entry);
-            Update::Add { entry }
-        }
-        Update::Text { text } => Update::Text { text: reveal(&text) },
-        Update::TurnStarted { text, mut files, at } => {
-            clean_files(&mut files);
-            Update::TurnStarted { text: reveal(&text), files, at }
-        }
-        other => other,
-    }
-}
-
-fn clean_files(files: &mut [Attachment]) {
-    files.iter_mut().for_each(|file| file.name = clean(&file.name, LINE_CHARS));
-}
-
-fn clean_call(call: &mut ToolCall) {
-    call.tool = clean(&call.tool, NAME_CHARS);
-    call.detail = clean(&call.detail, LINE_CHARS);
-}
-
-fn clean_entry(entry: &mut Entry) {
-    match entry {
-        Entry::Person { text, files } => {
-            *text = reveal(text);
-            clean_files(files);
-        }
-        Entry::Agent { text } => *text = reveal(text),
-        Entry::Problem { .. } | Entry::Note { .. } => {}
-        Entry::Step(step) => clean_call(&mut step.call),
-    }
 }
 
 fn sanitized(mut job: Job) -> Job {
@@ -1885,9 +1839,10 @@ mod tests {
         protocol::Request,
     };
 
-    use stardust_core::{Spent, Subagent, ToolKind, ToolStep};
+    use stardust_core::{ToolCall, ToolKind};
 
     use super::*;
+    use crate::talk::Subagent;
 
     const SYSTEM: System =
         System { running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
@@ -1927,7 +1882,7 @@ mod tests {
                 jobs: vec![job],
                 events: vec![],
                 system: SYSTEM,
-                sessions: vec![],
+                runs: vec![],
                 projects: vec![],
                 worktrees: vec![],
                 commands: vec![],
@@ -2312,7 +2267,7 @@ mod tests {
             jobs: vec![],
             events: vec![],
             system: SYSTEM,
-            sessions: vec![],
+            runs: vec![],
             projects: vec![],
             worktrees: vec![],
             commands: vec![],
@@ -2330,7 +2285,6 @@ mod tests {
             status: SessionStatus::Done,
             archived: false,
             model: None,
-            spent: Spent::default(),
             created_at: 0,
             subagents: vec![],
         }
@@ -2353,6 +2307,18 @@ mod tests {
         worktree
     }
 
+    fn own(id: &str) -> Id {
+        id.try_into().unwrap()
+    }
+
+    fn transcript(entries: Vec<Content>) -> Reply {
+        let mut transcript = Transcript::default();
+        for entry in entries {
+            transcript.write(transcript.adding(entry)).unwrap();
+        }
+        Reply::Transcript { attempt: 1, transcript, offered: true }
+    }
+
     #[test]
     fn a_session_shows_its_talk_and_delivers_only_what_was_seen() {
         let (mut model, rx) = model(at_gate("aaa1"));
@@ -2361,21 +2327,31 @@ mod tests {
             let requests = rx.try_iter().map(|l| serde_json::from_slice(&l).unwrap());
             requests.collect::<Vec<Request>>()
         };
-        send(&mut model, ServerMessage::Session { session: session() });
+        send(&mut model, ServerMessage::Run { run: session().run() });
         model.open_session(SessionId(3));
         let asked = sent();
-        assert!(matches!(asked.last().unwrap().command, Command::ReadConversation { .. }));
-        let update = |text: &str| ServerMessage::Conversation {
-            session: SessionId(3),
-            updates: vec![Update::Text { text: text.into() }],
+        assert!(matches!(asked.last().unwrap().command, Command::Follow { .. }));
+        let update = |text: &str| ServerMessage::Writes {
+            run: SessionId(3).into(),
+            step: Id::chat(),
+            attempt: 1,
+            writes: Transcript::default().saying(text),
         };
         send(&mut model, update("perdido"));
-        let conversation = Conversation::default();
         let id = asked.last().unwrap().id;
-        reply(&mut model, id, Ok(Reply::Conversation { conversation }));
+        reply(&mut model, id, Ok(transcript(vec![])));
         send(&mut model, update("ho\u{202e}la"));
-        let talk = model.open.as_ref().unwrap().conversation.as_ref().unwrap();
-        assert_eq!(talk.entries, [Entry::Agent { text: "ho‹U+202E›la".into() }]);
+        let talk = model.open.as_ref().unwrap().talk().unwrap();
+        assert_eq!(talk.entries[0].content, Content::Agent { text: "ho‹U+202E›la".into() });
+        let far = Write::TurnStarted { turn: 7, at: 0 };
+        for _ in 0..2 {
+            let (run, step) = (SessionId(3).into(), Id::chat());
+            let lost = ServerMessage::Writes { run, step, attempt: 1, writes: vec![far.clone()] };
+            send(&mut model, lost);
+        }
+        let again = sent();
+        assert!(matches!(again[..], [Request { command: Command::Follow { .. }, .. }]));
+        reply(&mut model, again[0].id, Ok(transcript(vec![])));
 
         send(&mut model, ServerMessage::Worktree { worktree: worktree(8, "/r", Some("c1")) });
         let asked = sent();
@@ -2396,7 +2372,7 @@ mod tests {
         model.deliver(DeliveryKind::Merge);
         assert!(matches!(&sent()[0].command, Command::Deliver { commit, .. } if commit == "c2"));
 
-        send(&mut model, ServerMessage::SessionDeleted { session: SessionId(3) });
+        send(&mut model, ServerMessage::RunRemoved { run: SessionId(3).into() });
         assert_eq!(model.view, View::NewSession);
     }
 
@@ -2405,76 +2381,69 @@ mod tests {
         let (mut model, rx) = model(at_gate("aaa1"));
         let send = |model: &mut Model, m| model.receive(Incoming::Message(m));
         let id = SessionId(3);
-        let listed = Subagent { id: "a".into(), detail: "revisa".into() };
+        let listed = Subagent { id: own("a"), detail: "revisa".into() };
         let working = Session { subagents: vec![listed], ..session() };
-        send(&mut model, ServerMessage::Session { session: working });
-        let step = |id: &str| {
-            let (id, kind, tool) = (id.into(), ToolKind::Subagent, "Agent".into());
-            Update::Add {
-                entry: Entry::Step(ToolStep {
-                    id,
-                    call: ToolCall { kind, tool, detail: "nieta".into(), ..ToolCall::default() },
-                }),
-            }
+        send(&mut model, ServerMessage::Run { run: working.run() });
+        let news = |subagent: &str, tool: &str| {
+            let (kind, detail) = (ToolKind::Subagent, "nieta".into());
+            let call = ToolCall { kind, tool: "Agent".into(), detail, ..ToolCall::default() };
+            let writes = vec![Transcript::default().calling(tool, call)];
+            ServerMessage::Writes { run: id.into(), step: own(subagent), attempt: 1, writes }
         };
-        let news = |subagent: &str, update| ServerMessage::Subagent {
-            session: id,
-            subagent: subagent.into(),
-            updates: vec![update],
-        };
-        let answer = |model: &mut Model, offered| {
-            let asked = |p: &Pending| matches!(p, Pending::Subagent { .. });
+        let answer = |model: &mut Model| {
+            let asked = |p: &Pending| matches!(p, Pending::Talk { step, .. } if *step == own("a"));
             let asked = *model.pending.iter().find(|(_, p)| asked(p)).unwrap().0;
-            let conversation = Conversation::default();
-            reply(model, asked, Ok(Reply::Subagent { conversation, offered }));
+            reply(model, asked, Ok(transcript(vec![])));
         };
         let inside = |model: &Model| -> Vec<String> {
             let open = model.open.as_ref().unwrap();
             open.inside.iter().map(|i| format!("{} {}", i.id, i.detail)).collect()
         };
         let watched = |request: &Request| match &request.command {
-            Command::ReadSubagent { subagent, .. } => Some(subagent.clone()),
-            Command::LeaveSubagent => Some(String::new()),
+            Command::Follow { step, .. } if *step != Id::chat() => Some(step.to_string()),
+            Command::Leave { step, .. } if *step != Id::chat() => Some(format!("-{step}")),
             _ => None,
         };
         let asked = || sent(&rx).iter().filter_map(watched).collect::<Vec<_>>();
 
-        model.open_subagent(id, "a".into());
-        model.open_subagent(id, "a".into());
+        model.open_subagent(id, own("a"));
+        model.open_subagent(id, own("a"));
         assert_eq!((asked(), inside(&model)), (vec!["a".into()], vec!["a revisa".to_owned()]));
-        answer(&mut model, true);
-        send(&mut model, news("otro", step("x")));
-        send(&mut model, news("a", step("b")));
+        answer(&mut model);
+        send(&mut model, news("otro", "x"));
+        send(&mut model, news("a", "b"));
         assert_eq!(model.open.as_ref().unwrap().talk().unwrap().entries.len(), 1);
 
-        model.go_inside("b".into());
+        model.go_inside(own("b"));
         assert_eq!(inside(&model), ["a revisa", "b nieta"]);
         assert_eq!(model.open.as_ref().unwrap().ended(), None);
         model.receive(Incoming::Status(Status::Offline("corte".into())));
         model.receive(Incoming::Status(Status::Online));
         model.reopen();
-        assert_eq!((asked(), inside(&model).len()), (vec!["b".into(), "b".into()], 2));
+        assert_eq!((asked(), inside(&model).len()), (["-a", "b", "b"].map(String::from).into(), 2));
         model.back();
         model.back();
-        assert_eq!((asked(), inside(&model).len()), (vec!["a".into(), String::new()], 0));
+        assert_eq!(
+            (asked(), inside(&model).len()),
+            (["-b", "a", "-a"].map(String::from).into(), 0)
+        );
         assert!(model.on(View::Session(id)));
 
-        model.open_subagent(id, "a".into());
+        model.open_subagent(id, own("a"));
         model.show(View::Home);
-        assert_eq!(asked(), ["a", ""]);
-        model.open_subagent(id, "a".into());
+        assert_eq!(asked(), ["a", "-a"]);
+        model.open_subagent(id, own("a"));
         model.show(View::Job(Tab::Changes));
-        assert_eq!(asked(), ["a", ""], "ver los cambios de un workflow también lo deja");
+        assert_eq!(asked(), ["a", "-a"], "ver los cambios de un workflow también lo deja");
     }
 
     #[test]
     fn looking_at_files_keeps_the_talk_as_it_was() {
         let (mut model, rx) = model(at_gate("aaa1"));
-        model.receive(Incoming::Message(ServerMessage::Session { session: session() }));
+        model.receive(Incoming::Message(ServerMessage::Run { run: session().run() }));
         model.open_session(SessionId(3));
         let id = sent(&rx).last().unwrap().id;
-        let conversation = Conversation::default();
-        reply(&mut model, id, Ok(Reply::Conversation { conversation }));
+        reply(&mut model, id, Ok(transcript(vec![])));
         let talking = |model: &Model| model.open.as_ref().is_some_and(|o| o.conversation.is_some());
 
         for back in [Model::back, |m: &mut Model| m.open_session(SessionId(3))] {
@@ -2516,13 +2485,13 @@ mod tests {
         let alone = Session { id: SessionId(4), worktree: WorktreeId(9), ..session() };
         let old = Session { id: SessionId(5), archived: true, ..session() };
         for session in [session(), alone, old] {
-            send(&mut model, ServerMessage::Session { session });
+            send(&mut model, ServerMessage::Run { run: session.run() });
         }
         assert_eq!(model.archived_of(Some(id)).map(|s| s.id.0).collect::<Vec<_>>(), [5]);
         let ids = |project| model.sessions_of(project).map(|s| s.id.0).collect::<Vec<_>>();
         assert_eq!((ids(Some(id)), ids(None)), (vec![3], vec![4]));
         model.open_session(SessionId(3));
-        send(&mut model, ServerMessage::SessionDeleted { session: SessionId(3) });
+        send(&mut model, ServerMessage::RunRemoved { run: SessionId(3).into() });
         assert_eq!(model.view, View::Project(id), "al borrarla se vuelve a su proyecto");
         send(&mut model, ServerMessage::ProjectRemoved { project: id });
         assert_eq!(model.view, View::Home);
@@ -2533,7 +2502,7 @@ mod tests {
         let (mut model, _rx) = model(failed(Problem::Stopped));
         let status = |model: &mut Model, status| {
             let session = Session { status, ..session() };
-            model.receive(Incoming::Message(ServerMessage::Session { session }));
+            model.receive(Incoming::Message(ServerMessage::Run { run: session.run() }));
         };
         let pending = |model: &Model| model.pending_sessions().count();
         let id = SessionId(3);
@@ -2572,14 +2541,13 @@ mod tests {
     fn a_message_cut_by_the_connection_is_kept_until_it_is_known_to_have_arrived() {
         for arrives in [false, true] {
             let (mut model, _rx) = model(at_gate("aaa1"));
-            model.receive(Incoming::Message(ServerMessage::Session { session: session() }));
+            model.receive(Incoming::Message(ServerMessage::Run { run: session().run() }));
             let id = SessionId(3);
-            let person = |text: &str| Entry::Person { text: text.into(), files: vec![] };
-            let read = |model: &mut Model, entries: Vec<Entry>| {
-                let ask = |p: &Pending| matches!(p, Pending::Conversation { .. });
+            let person = |text: &str| Content::Person { text: text.into(), files: vec![] };
+            let read = |model: &mut Model, entries: Vec<Content>| {
+                let ask = |p: &Pending| matches!(p, Pending::Talk { .. });
                 let asked = model.pending.iter().find(|(_, p)| ask(p)).unwrap();
-                let conversation = Conversation { entries: entries.into(), ..Default::default() };
-                let result = Ok(Reply::Conversation { conversation });
+                let result = Ok(transcript(entries));
                 let reply = ServerMessage::Reply { id: *asked.0, result };
                 model.receive(Incoming::Message(reply));
             };
@@ -2604,7 +2572,7 @@ mod tests {
         let (mut model, rx) = model(at_gate("aaa1"));
         let old = session();
         let show = |model: &mut Model, session: Session| {
-            model.receive(Incoming::Message(ServerMessage::Session { session }));
+            model.receive(Incoming::Message(ServerMessage::Run { run: session.run() }));
         };
         show(&mut model, old.clone());
         rx.try_iter().for_each(drop);

@@ -1,8 +1,5 @@
 use gpui::{Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*, px};
-use stardust_core::{
-    Backend, Engine, Project, ProjectDefaults, ProjectId, Session, SessionStatus, Worktree,
-    WorktreeId,
-};
+use stardust_core::{Backend, Engine, Project, ProjectDefaults, ProjectId, Worktree, WorktreeId};
 use stardust_texts::t;
 
 use super::{
@@ -16,6 +13,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Create, Model, View},
+    talk::{Session, SessionStatus},
     text::{self, Live},
     theme::*,
 };

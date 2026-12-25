@@ -1,6 +1,6 @@
 use stardust_core::{
-    Delivery, DeliveryState, DiffStat, Entry, Origin, SessionId, Snapshot, Update, Worktree,
-    WorktreeError, WorktreeId,
+    Delivery, DeliveryState, DiffStat, Origin, SessionId, Snapshot, Worktree, WorktreeError,
+    WorktreeId,
 };
 use stardust_runtime::{
     git::{Checkout as Folder, OWN, Worktree as Checkout},
@@ -366,7 +366,7 @@ impl<B: Backend> Engine<B> {
                     self.cancel_agents_in(id);
                 }
                 self.event(id, EventKind::Merged, notice.clone());
-                self.tell_sessions_in(id, &Update::Add { entry: Entry::Note { notice } });
+                self.tell_sessions_in(id, &notice);
                 Ok(Reply::Done)
             }
             Err(e) => {

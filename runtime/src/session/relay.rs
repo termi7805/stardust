@@ -1,4 +1,7 @@
-use stardust_core::{Conversation, Entry, Notice};
+use stardust_core::{
+    Notice,
+    run::{Content, Transcript},
+};
 
 use super::{Message, SessionEvent};
 
@@ -10,30 +13,30 @@ pub(super) struct Relay {
     speaking: bool,
 }
 
-pub fn history(conversation: &Conversation) -> String {
+pub fn history(talk: &Transcript) -> String {
     let mut relay = Relay::default();
     let mut bytes = 0;
-    let recent = conversation.entries.iter().rev().take_while(|entry| {
+    let recent = talk.entries.iter().rev().take_while(|entry| {
         let fits = bytes < MAX_BYTES;
-        bytes += match entry {
-            Entry::Person { text, .. } | Entry::Agent { text } => text.len(),
+        bytes += match &entry.content {
+            Content::Person { text, .. } | Content::Agent { text } => text.len(),
             _ => 0,
         };
         fits
     });
-    let first = conversation.entries.len() - recent.count();
-    for entry in conversation.entries.iter().skip(first) {
-        match entry {
-            Entry::Person { text, files } => {
+    let first = talk.entries.len() - recent.count();
+    for entry in talk.entries.iter().skip(first) {
+        match &entry.content {
+            Content::Person { text, files } => {
                 relay.asked(&Message { text: text.clone(), files: files.clone() });
             }
-            Entry::Agent { text } => {
+            Content::Agent { text } => {
                 relay.pause();
                 relay.said(text);
             }
-            Entry::Step(step) => relay.did(&step.call.tool, &step.call.detail),
-            Entry::Note { notice } => relay.noticed(notice),
-            Entry::Problem { .. } => {}
+            Content::Tool(call) => relay.did(&call.tool, &call.detail),
+            Content::Note { notice } => relay.noticed(notice),
+            Content::Problem { .. } => {}
         }
     }
     relay.whole()
@@ -115,37 +118,43 @@ impl Relay {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::{Attachment, ToolCall, ToolStep, Update};
+    use stardust_core::{Attachment, ToolCall};
 
     use super::*;
 
-    fn told(updates: impl IntoIterator<Item = Update>) -> String {
-        let mut conversation = Conversation::default();
-        updates.into_iter().for_each(|update| conversation.apply(update));
-        history(&conversation)
+    enum Did {
+        Asked(String, Vec<Attachment>),
+        Said(&'static str),
+        Added(Content),
     }
 
-    fn step(detail: &str) -> Entry {
-        let (tool, detail) = ("Bash".into(), detail.into());
-        let call = ToolCall { tool, detail, ..ToolCall::default() };
-        Entry::Step(ToolStep { id: "a".into(), call })
-    }
-
-    fn asked(text: &str, files: Vec<Attachment>) -> Update {
-        Update::TurnStarted { text: text.into(), files, at: 0 }
+    fn told(all: impl IntoIterator<Item = Did>) -> String {
+        let mut talk = Transcript::default();
+        for did in all {
+            let writes = match did {
+                Did::Asked(text, files) => vec![talk.adding(Content::Person { text, files })],
+                Did::Said(text) => talk.saying(text),
+                Did::Added(content) => vec![talk.adding(content)],
+            };
+            for write in writes {
+                talk.write(write).unwrap();
+            }
+        }
+        history(&talk)
     }
 
     #[test]
     fn a_saved_conversation_is_told_like_the_one_in_progress() {
         let file = Attachment { name: "a.png".into(), path: "/x/a.png".into(), bytes: 1 };
-        let stopped = Entry::Note { notice: Notice::TurnStopped };
+        let stopped = Content::Note { notice: Notice::TurnStopped };
+        let call = ToolCall { tool: "Bash".into(), detail: "ls".into(), ..ToolCall::default() };
         let saved = told([
-            asked("mira", vec![file.clone()]),
-            Update::Text { text: "Voy.\n".into() },
-            Update::Add { entry: step("ls") },
-            Update::Text { text: "Hecho.".into() },
-            Update::Add { entry: stopped },
-            asked("sigue", vec![]),
+            Did::Asked("mira".into(), vec![file.clone()]),
+            Did::Said("Voy.\n"),
+            Did::Added(Content::Tool(call)),
+            Did::Said("Hecho."),
+            Did::Added(stopped),
+            Did::Asked("sigue".into(), vec![]),
         ]);
         let expected = "Persona: mira\n\nArchivos adjuntos, que puedes leer:\n- /x/a.png\n\n\
                         Agente: Voy.\n\n[Bash: ls]\nAgente: Hecho.\n\n\
@@ -170,7 +179,7 @@ mod tests {
     #[test]
     fn only_the_end_of_a_long_conversation_is_told() {
         let long = |n: usize| format!("{n} {}\n", "ñ".repeat(2000));
-        let told = told((0..200).map(|n| asked(&long(n), vec![])));
+        let told = told((0..200).map(|n| Did::Asked(long(n), vec![])));
         assert!(told.len() <= MAX_BYTES + 2 && told.len() > MAX_BYTES / 2);
         assert!(told.starts_with("Persona: ") || told.starts_with('\n'), "{}", &told[..40]);
         assert!(told.contains("Persona: 199 ") && !told.contains("Persona: 100 "));

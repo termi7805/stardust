@@ -1,167 +1,203 @@
-use stardust_core::{Conversation, Entry, SessionId, SessionStatus, Update};
+use stardust_core::{
+    SessionId,
+    run::{Outcome, RunId, Transcript},
+};
 use stardust_runtime::session::{self, SessionEvent};
 
 use super::{sessions::batches, *};
+use crate::chat::Names;
 
 const MAX_BYTES: usize = 128 * 1024;
 const MAX_OPEN: usize = 100;
+const MAX_FOLLOWED: usize = 32;
 
 #[derive(Default)]
 pub struct Subagents(BTreeMap<String, Open>);
 
 struct Open {
-    conversation: Conversation,
+    transcript: Transcript,
+    names: Names,
     unsaved: bool,
 }
 
 pub struct Watcher {
     outbox: Outbox,
-    session: SessionId,
-    subagent: String,
+    run: RunId,
+    step: Id,
 }
 
 impl Subagents {
-    pub fn unsaved(&self) -> impl Iterator<Item = (&str, &Conversation)> {
+    pub fn unsaved(&self) -> impl Iterator<Item = (&str, &Transcript)> {
         let unsaved = self.0.iter().filter(|(_, open)| open.unsaved);
-        unsaved.map(|(id, open)| (&id[..], &open.conversation))
+        unsaved.map(|(id, open)| (&id[..], &open.transcript))
     }
 
     pub fn saved(&mut self) {
-        self.0.retain(|_, open| open.conversation.is_working());
+        self.0.retain(|_, open| open.transcript.is_working());
         self.0.values_mut().for_each(|open| open.unsaved = false);
     }
 }
 
-pub fn update(event: SessionEvent) -> Option<Update> {
-    match event {
-        SessionEvent::Text(text) => Some(Update::Text { text }),
-        SessionEvent::Step { id, tool, detail } => {
-            let kind = tool_kind(&tool);
-            let call = ToolCall { kind, tool, detail, started_at: Some(now_ms()), ended: None };
-            Some(Update::Add { entry: Entry::Step(ToolStep { id, call }) })
-        }
-        SessionEvent::StepEnded { id, failed } => {
-            Some(Update::StepEnded { id, end: ToolEnd { at: Some(now_ms()), failed } })
-        }
-        _ => None,
-    }
-}
-
-fn close(status: SessionStatus, at: u64) -> Vec<Update> {
-    vec![Update::StepsStopped { at }, Update::TurnEnded { status, cost_usd: None, at }]
+pub fn call(tool: String, detail: String) -> ToolCall {
+    ToolCall { kind: tool_kind(&tool), tool, detail, started_at: Some(now_ms()), ended: None }
 }
 
 impl<B: Backend> Engine<B> {
-    pub(super) fn heard_inside(&mut self, id: SessionId, subagent: String, event: SessionEvent) {
-        let ended = match &event {
-            SessionEvent::StepEnded { id, failed } => Some((id.clone(), *failed)),
-            _ => None,
-        };
-        let asked = match &event {
-            SessionEvent::Asked(text) => Some(clip(text, MAX_PROMPT_BYTES)),
-            _ => None,
-        };
-        let update = update(event);
-        if asked.is_none() && update.is_none() {
+    pub(super) fn heard_inside(&mut self, id: SessionId, subagent: &Id, event: SessionEvent) {
+        if !matches!(
+            event,
+            SessionEvent::Text(_)
+                | SessionEvent::Asked(_)
+                | SessionEvent::Step { .. }
+                | SessionEvent::StepEnded { .. }
+        ) {
             return;
         }
-        let Some(open) = self.open_subagent(id, &subagent) else { return };
-        let mut updates = vec![];
-        if open.conversation.turns.is_empty() {
-            let text = asked.unwrap_or_default();
-            updates.push(Update::TurnStarted { text, files: vec![], at: now_ms() });
-        } else if let Some(text) = asked {
-            updates.push(Update::Add { entry: Entry::Person { text, files: vec![] } });
+        let Some(open) = self.open_subagent(id, subagent) else { return };
+        if open.transcript.turns.is_empty() {
+            self.told_inside(id, subagent, |talk| vec![talk.starting(now_ms())]);
         }
-        updates.extend(update);
-        self.told_inside(id, &subagent, updates);
-        if let Some((step, failed)) = ended {
-            self.subagent_ended(id, &step, failed);
+        match event {
+            SessionEvent::Text(text) => {
+                self.told_inside(id, subagent, |talk| talk.saying(&text));
+            }
+            SessionEvent::Asked(text) => {
+                let text = clip(&text, MAX_PROMPT_BYTES);
+                let asked = Content::Person { text, files: vec![] };
+                self.told_inside(id, subagent, |talk| vec![talk.adding(asked)]);
+            }
+            SessionEvent::Step { id: step, tool, detail } => {
+                let Some(open) = self.open_subagent(id, subagent) else { return };
+                let write = open.transcript.calling(&step, call(tool, detail));
+                open.names.keep(&step, &write);
+                self.told_inside(id, subagent, |_| vec![write]);
+            }
+            SessionEvent::StepEnded { id: step, failed } => {
+                let open = self.open_subagent(id, subagent);
+                let Some(step) = open.and_then(|open| open.names.find(&step)) else { return };
+                let end = ToolEnd { at: Some(now_ms()), failed };
+                let ended = |talk: &Transcript| talk.ending(&step, end).into_iter().collect();
+                self.told_inside(id, subagent, ended);
+                self.subagent_ended(id, &step, failed);
+            }
+            _ => {}
         }
     }
 
-    pub(super) fn subagent_ended(&mut self, id: SessionId, subagent: &str, failed: bool) {
-        let status = if failed { SessionStatus::Failed } else { SessionStatus::Done };
-        self.close_subagent(id, subagent, status);
+    pub(super) fn subagent_ended(&mut self, id: SessionId, subagent: &Id, failed: bool) {
+        self.close_subagent(id, subagent, if failed { Outcome::Failed } else { Outcome::Done });
     }
 
-    pub(super) fn close_subagents(&mut self, id: SessionId, status: SessionStatus) {
+    pub(super) fn close_subagents(&mut self, id: SessionId, outcome: Outcome) {
         let Some(open) = self.sessions.subagents(id) else { return };
-        for subagent in open.0.keys().cloned().collect::<Vec<_>>() {
-            self.close_subagent(id, &subagent, status);
+        let open: Vec<_> = open.0.keys().filter_map(|id| Id::try_from(&id[..]).ok()).collect();
+        for subagent in open {
+            self.close_subagent(id, &subagent, outcome);
         }
     }
 
-    fn close_subagent(&mut self, id: SessionId, subagent: &str, status: SessionStatus) {
-        let open = self.sessions.subagents(id).and_then(|all| all.0.get(subagent));
-        if open.is_some_and(|open| open.conversation.is_working()) {
-            self.told_inside(id, subagent, close(status, now_ms()));
+    fn close_subagent(&mut self, id: SessionId, subagent: &Id, outcome: Outcome) {
+        let open = self.sessions.subagents(id).and_then(|all| all.0.get(subagent.as_str()));
+        if open.is_some_and(|open| open.transcript.is_working()) {
+            let finish = |talk: &Transcript| talk.finishing(outcome, None, now_ms());
+            self.told_inside(id, subagent, |talk| finish(talk).into_iter().collect());
         }
     }
 
-    fn open_subagent(&mut self, id: SessionId, subagent: &str) -> Option<&mut Open> {
+    fn open_subagent(&mut self, id: SessionId, subagent: &Id) -> Option<&mut Open> {
+        let subagent = subagent.as_str();
         let all = self.sessions.subagents(id)?;
         if !all.0.contains_key(subagent) {
             if all.0.len() >= MAX_OPEN {
                 return None;
             }
-            let kept = self.store.subagent(id, subagent).ok().flatten();
-            let open = Open { conversation: kept.unwrap_or_default(), unsaved: false };
+            let transcript = self.store.subagent(id, subagent).ok().flatten().unwrap_or_default();
+            let open = Open { transcript, names: Names::default(), unsaved: false };
             self.sessions.subagents(id)?.0.insert(subagent.into(), open);
         }
         self.sessions.subagents(id)?.0.get_mut(subagent)
     }
 
-    fn told_inside(&mut self, id: SessionId, subagent: &str, updates: Vec<Update>) {
+    fn told_inside(
+        &mut self,
+        id: SessionId,
+        subagent: &Id,
+        say: impl FnOnce(&Transcript) -> Vec<Write>,
+    ) {
         let Some(open) = self.open_subagent(id, subagent) else { return };
-        for update in &updates {
-            open.conversation.apply(update.clone());
+        let mut fresh = vec![];
+        for write in say(&open.transcript) {
+            match open.transcript.write(write.clone()) {
+                Ok(true) => fresh.push(write),
+                Ok(false) => {}
+                Err(e) => eprintln!("stardustd: {id}: {subagent}: {e}"),
+            }
         }
-        open.conversation.trim(MAX_BYTES);
-        open.unsaved = true;
-        self.save_at.get_or_insert_with(|| Instant::now() + SOFT_SAVE_DELAY);
-        let here = |w: &Watcher| w.session == id && w.subagent == subagent;
-        if !self.watchers.iter().any(here) {
+        if fresh.is_empty() {
             return;
         }
-        for updates in batches(updates) {
-            let subagent = subagent.to_owned();
-            let line = encode(&ServerMessage::Subagent { session: id, subagent, updates });
+        open.transcript.trim_to(MAX_BYTES);
+        open.unsaved = true;
+        self.save_at.get_or_insert_with(|| Instant::now() + SOFT_SAVE_DELAY);
+        self.send_writes(id.into(), subagent, 1, fresh);
+    }
+
+    pub(super) fn send_writes(&mut self, run: RunId, step: &Id, attempt: u32, writes: Vec<Write>) {
+        let here = |w: &Watcher| w.run == run && w.step == *step;
+        if writes.is_empty() || !self.watchers.iter().any(here) {
+            return;
+        }
+        for writes in batches(writes) {
+            let line = encode(&ServerMessage::Writes { run, step: step.clone(), attempt, writes });
             self.watchers.retain(|w| !here(w) || w.outbox.send_line(&line));
         }
     }
 
-    pub(super) fn read_subagent(&mut self, respond: Responder, id: SessionId, subagent: String) {
-        let read = self.subagent(id, &subagent).map_err(failure);
+    pub(super) fn follow(&mut self, respond: Responder, run: RunId, step: Id) {
+        let read = match run {
+            RunId::Session(id) => self.transcript(id, &step),
+            _ => Err(anyhow!(Problem::CannotDo { run })),
+        };
         if let Some(outbox) = respond.outbox() {
             let outbox = outbox.clone();
-            self.leave_subagent(&outbox);
+            self.leave(&outbox, run, &step);
             if read.is_ok() {
-                self.watchers.push(Watcher { outbox, session: id, subagent });
+                let followed = self.watchers.iter().filter(|w| w.outbox.same(&outbox)).count();
+                if followed >= MAX_FOLLOWED
+                    && let Some(oldest) = self.watchers.iter().position(|w| w.outbox.same(&outbox))
+                {
+                    self.watchers.remove(oldest);
+                }
+                self.watchers.push(Watcher { outbox, run, step });
             }
         }
-        respond.send(read);
+        respond.send(read.map_err(failure));
     }
 
-    pub(super) fn leave_subagent(&mut self, outbox: &Outbox) {
-        self.watchers.retain(|w| w.outbox.is_open() && !w.outbox.same(outbox));
+    pub(super) fn leave(&mut self, outbox: &Outbox, run: RunId, step: &Id) {
+        let left = |w: &Watcher| w.outbox.same(outbox) && w.run == run && w.step == *step;
+        self.watchers.retain(|w| w.outbox.is_open() && !left(w));
     }
 
-    fn subagent(&mut self, id: SessionId, subagent: &str) -> Result<Reply> {
-        let session = &self.chat(id)?.record.session;
-        let offered = session::shows_subagents(session.engine.backend);
-        let working = !session.status.waiting();
-        let open = self.sessions.subagents(id).and_then(|all| all.0.get(subagent));
+    fn transcript(&mut self, id: SessionId, step: &Id) -> Result<Reply> {
+        let record = &self.chat(id)?.record;
+        let offered = session::shows_subagents(record.engine().backend);
+        let reply = |transcript| Ok(Reply::Transcript { attempt: 1, transcript, offered });
+        if *step == Id::chat() {
+            return reply(record.transcript().clone());
+        }
+        let working = record.idle().is_err();
+        let open = self.sessions.subagents(id).and_then(|all| all.0.get(step.as_str()));
         if let Some(open) = open {
-            return Ok(Reply::Subagent { conversation: open.conversation.clone(), offered });
+            return reply(open.transcript.clone());
         }
-        let mut conversation = self.store.subagent(id, subagent)?.unwrap_or_default();
-        if !working && conversation.is_working() {
-            let turns = &self.chat(id)?.record.conversation.turns;
+        let mut transcript = self.store.subagent(id, step.as_str())?.unwrap_or_default();
+        if !working && transcript.is_working() {
+            let turns = &self.chat(id)?.record.transcript().turns;
             let ended = turns.iter().rev().find_map(|turn| turn.ended).map(|end| end.at);
-            let at = ended.unwrap_or_else(now_ms);
-            close(SessionStatus::Failed, at).into_iter().for_each(|u| conversation.apply(u));
+            let end = transcript.finishing(Outcome::Failed, None, ended.unwrap_or_else(now_ms));
+            end.into_iter().for_each(|write| drop(transcript.write(write)));
         }
-        Ok(Reply::Subagent { conversation, offered })
+        reply(transcript)
     }
 }

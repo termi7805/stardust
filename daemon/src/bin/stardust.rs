@@ -581,11 +581,10 @@ fn failure_line(failure: &Failure) -> String {
 fn show_event(e: &Event) -> String {
     let about = match &e.about {
         Subject::System => String::new(),
-        Subject::Session { session } => session.to_string(),
+        Subject::Run { run, .. } => run.to_string(),
         Subject::Worktree { worktree } => worktree.to_string(),
-        Subject::Job { job, .. } => job.to_string(),
     };
-    let node = e.about.node().map_or("", NodeId::as_str);
+    let node = e.about.step().map_or("", Id::as_str);
     format!(
         "{:>6} {about:<6} {node:<14} {}: {}\n",
         e.seq,
