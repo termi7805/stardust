@@ -168,8 +168,8 @@ impl Page {
         let range = self.row(rows, row);
         let text = &self.text[range.clone()];
         let mut used = 0;
-        for (i, c) in text.char_indices() {
-            used += cells(c);
+        for (i, letter) in text.grapheme_indices(true) {
+            used += letter.chars().map(cells).sum::<usize>();
             if used > column {
                 return range.start + i;
             }
@@ -185,9 +185,9 @@ impl Page {
     pub fn hit(&self, rows: &Rows, row: usize, shown: usize) -> usize {
         let range = self.row(rows, row);
         let text = &self.text[range.clone()];
-        let (mut used, mut letter) = (0, [0; 4]);
-        for (i, c) in text.char_indices() {
-            let len = reveal(c.encode_utf8(&mut letter)).len();
+        let mut used = 0;
+        for (i, letter) in text.grapheme_indices(true) {
+            let len = reveal(letter).len();
             if shown < used + len.div_ceil(2) {
                 return range.start + i;
             }
@@ -393,6 +393,17 @@ mod tests {
         for at in [0, 1, 4, 5, 6] {
             assert_eq!(page.hit(&wrapped, 0, page.shown_at(&row, at)), at);
             assert_eq!(page.at_column(&wrapped, 0, page.column(&wrapped, at)), at);
+        }
+    }
+
+    #[test]
+    fn a_place_in_a_row_never_splits_a_letter() {
+        let page = page("e\u{301}👩‍👩‍👧x");
+        let rows = page.wrap(200);
+        let ends = [0, 3, page.text.len() - 1, page.text.len()];
+        for spot in 0..60 {
+            assert!(ends.contains(&page.at_column(&rows, 0, spot)), "columna {spot}");
+            assert!(ends.contains(&page.hit(&rows, 0, spot)), "posición {spot}");
         }
     }
 
