@@ -1,6 +1,7 @@
 mod accounts;
 mod answer;
 mod clone_form;
+mod comets;
 mod dag;
 mod diff_view;
 mod discard;

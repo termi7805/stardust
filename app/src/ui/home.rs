@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
 };
 
-use super::{NewProject, NewSession, act, watch, welcome::sky, widgets::*};
+use super::{NewProject, NewSession, act, comets::Comets, watch, welcome::sky, widgets::*};
 use crate::{
     model::{Changes, Model, View},
     text::now_ms,
@@ -16,6 +16,7 @@ const GAP: f32 = 12.;
 
 pub struct Home {
     model: Entity<Model>,
+    comets: Entity<Comets>,
     greeting: usize,
     shown: bool,
 }
@@ -52,7 +53,8 @@ impl Home {
             }
         })
         .detach();
-        Self { model, greeting: now_ms() as usize, shown: false }
+        let comets = cx.new(|cx| Comets::new(model.clone(), cx));
+        Self { model, comets, greeting: now_ms() as usize, shown: false }
     }
 
     fn project(&self, project: &Project, open: usize) -> AnyElement {
@@ -133,39 +135,45 @@ impl Render for Home {
         .on_click(|_, window, cx| window.dispatch_action(Box::new(NewSession), cx));
         let add = action("add", ("folder", COLOR_ACCENT_CERENKOV), t!(nav.new_project), Look::Soft)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewProject), cx));
-        div().relative().size_full().overflow_hidden().children(sky()).child(
-            div().id("home").size_full().overflow_y_scroll().child(
-                div()
-                    .min_h_full()
-                    .py_8()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(brand(44.))
-                    .child(
-                        div()
-                            .mt_4()
-                            .mb_6()
-                            .text_size(px(26.))
-                            .line_height(px(34.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(greeting(self.greeting)),
-                    )
-                    .child(div().flex().gap_3().child(start).child(add))
-                    .when(!tiles.is_empty(), |d| {
-                        d.child(
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .children(sky())
+            .child(self.comets.clone())
+            .child(
+                div().id("home").size_full().overflow_y_scroll().child(
+                    div()
+                        .min_h_full()
+                        .py_8()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .child(brand(44.))
+                        .child(
                             div()
-                                .mt_12()
-                                .w(px(CARD_W * 3. + GAP * 2.))
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(heading(t!(nav.projects)))
-                                .child(div().flex().flex_wrap().gap(px(GAP)).children(tiles)),
+                                .mt_4()
+                                .mb_6()
+                                .text_size(px(26.))
+                                .line_height(px(34.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(greeting(self.greeting)),
                         )
-                    }),
-            ),
-        )
+                        .child(div().flex().gap_3().child(start).child(add))
+                        .when(!tiles.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .mt_12()
+                                    .w(px(CARD_W * 3. + GAP * 2.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .child(heading(t!(nav.projects)))
+                                    .child(div().flex().flex_wrap().gap(px(GAP)).children(tiles)),
+                            )
+                        }),
+                ),
+            )
     }
 }
