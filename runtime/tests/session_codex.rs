@@ -6,12 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use stardust_core::{Backend, Engine};
+use stardust_core::{Attachment, Backend, Engine};
 use stardust_runtime::{
     Tools, accounts,
     git::Repo,
     run::Limits,
-    session::{self, Input, SessionEvent, SessionRequest},
+    session::{self, Input, Message, SessionEvent, SessionRequest},
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -21,6 +21,9 @@ const ID: &str = "01a2a8c7-4e23-78a2-bd5a-ecf84b007387";
 
 const CODEX: &str = r#"#!/bin/sh
 echo "$*" >> args
+for arg do
+  case $arg in --image=*) cat "${arg#--image=}" >> vistas || exit 6;; esac
+done
 grep -q ACCESO ~/.codex/auth.json || exit 9
 hilo=~/.codex/sessions/2026/rollout-ID.jsonl
 case "$*" in
@@ -42,6 +45,9 @@ case "$texto" in
     echo '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"sleep"}}'
     setsid sleep MARCA & sleep MARCA;;
   *muere*) kill -9 $$;;
+  *mala*)
+    echo '{"type":"turn.failed","error":{"message":"Invalid image in your last message. Please remove it and try again."}}'
+    exit 1;;
   *limite*)
     echo '{"type":"turn.failed","error":{"message":"You’ve hit your usage limit."}}'
     exit 1;;
@@ -107,7 +113,19 @@ impl Fixture {
         Self { _dir: dir, base, tools, request, mark: mark.into() }
     }
 
+    fn file(&self, name: &str, content: &[u8]) -> Attachment {
+        fs::create_dir_all(&self.request.attachments).unwrap();
+        let path = self.request.attachments.join(name);
+        fs::write(&path, content).unwrap();
+        Attachment { name: name.into(), path, bytes: content.len() as u64 }
+    }
+
     async fn talk(&self, resume: Option<&str>, history: &str, messages: &[&str]) -> Vec<String> {
+        let messages: Vec<_> = messages.iter().map(|&message| message.into()).collect();
+        self.send(resume, history, &messages).await
+    }
+
+    async fn send(&self, resume: Option<&str>, history: &str, messages: &[Message]) -> Vec<String> {
         let request = SessionRequest {
             resume: resume.map(Into::into),
             history: history.into(),
@@ -119,7 +137,7 @@ impl Fixture {
         let talk = async {
             let mut said = vec![];
             for message in messages {
-                input.send(Input::Message((*message).into())).await.unwrap();
+                input.send(Input::Message(message.clone())).await.unwrap();
                 loop {
                     let event = heard.recv().await.expect("la sesión sigue");
                     if matches!(event, SessionEvent::Step { .. }) {
@@ -283,4 +301,63 @@ async fn a_lost_conversation_is_relayed() {
     assert_eq!(heard.matches("lo de antes").count(), 1);
     assert!(heard.starts_with("Trabajas en un worktree aislado") && heard.contains("sigue"));
     f.check_kept();
+}
+
+#[tokio::test]
+async fn images_go_apart_and_the_rest_by_path() {
+    let f = Fixture::new("7307.41").await;
+    let image = f.file("a.png", b"\x89PNG\r\n\x1a\nuna\n");
+    let odd = f.file("con espacio, coma y ñ.gif", b"GIF89aotra\n");
+    let (pdf, fake) = (f.file("a.pdf", b"%PDF-1.4"), f.file("falsa.png", b"texto"));
+    let gone = Attachment { path: f.request.attachments.join("borrada.png"), ..image.clone() };
+    let say = |text: &str, files: &[&Attachment]| Message {
+        text: text.into(),
+        files: files.iter().map(|&file| file.clone()).collect(),
+    };
+    let messages = [
+        say("uno", &[&image, &odd, &pdf]),
+        say("cuelga", &[&image]),
+        say("", &[&odd]),
+        say("tres", &[&fake, &gone]),
+    ];
+    let said = f.send(None, "", &messages).await;
+    assert_eq!(said[said.len() - 2..], ["van 4", "fin 0"], "{said:?}");
+    let args = f.read("args");
+    let args: Vec<_> = args.lines().collect();
+    let shown = format!("--image={}", image.path.display());
+    assert!(args[0].ends_with(&format!(" {shown} --image=/tmp/adjunto-1 -")), "{args:?}");
+    assert!(args[1].ends_with(&format!(" {shown} resume {ID} -")), "{args:?}");
+    assert!(args[2].ends_with(&format!(" --image=/tmp/adjunto-1 resume {ID} -")), "{args:?}");
+    assert!(!args[3].contains("--image"), "{args:?}");
+    let seen = fs::read(f.request.worktree.join("vistas")).unwrap();
+    let all = [&image, &odd, &image, &odd].map(|file| fs::read(&file.path).unwrap());
+    assert_eq!(seen, all.concat());
+    let heard = f.read("entrada");
+    let path = |file: &Attachment| format!("- {}\n", file.path.display());
+    assert!(!heard.contains(&path(&image)));
+    for file in [&odd, &pdf, &fake, &gone] {
+        assert_eq!(heard.matches(&path(file)).count(), 1, "{heard}");
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_image_does_not_block_the_conversation() {
+    let f = Fixture::new("7308.41").await;
+    let said = f.talk(None, "", &["uno", "mala", "dos"]).await;
+    let bad = "mal: Invalid image in your last message. Please remove it and try again.";
+    let id = format!("id {ID}");
+    assert_eq!(said, [&id, "van 1", "fin 0", "relevo", &id, bad, "van 2", "fin 0"]);
+}
+
+#[tokio::test]
+async fn a_model_without_images_is_told() {
+    let f = Fixture::new("7309.41").await;
+    let models = r#"{"models":[{"slug":"un-modelo","input_modalities":["text"]}]}"#;
+    fs::write(f.tools.accounts.join("codex/models_cache.json"), models).unwrap();
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    let files = vec![f.file("a.png", b"\x89PNG\r\n\x1a\n")];
+    let messages = [Message { text: "uno".into(), files }, "dos".into()];
+    let said = f.send(None, "", &messages).await;
+    assert!(said[2].starts_with("un-modelo no admite imágenes"), "{said:?}");
+    assert_eq!([&said[1], &said[3], &said[4], &said[5]], ["van 1", "fin 0", "van 2", "fin 0"]);
 }

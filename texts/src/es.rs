@@ -1216,6 +1216,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         unfinished(secs) = "quedan tareas sin terminar tras {secs} s";
         stale_credentials(error) = "no se pudieron borrar credenciales temporales antiguas: {error}";
         nothing_to_compact = "Aún no hay conversación que resumir.";
+        images_unseen(model) = "{model} no admite imágenes: Codex no le ha enseñado las de tu mensaje. Elige otro modelo para que las vea.";
         compacted = "Conversación resumida.";
     }
 }
