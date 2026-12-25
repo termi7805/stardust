@@ -27,6 +27,7 @@ const GONE: &str = "session not found";
 const BAD_IMAGE: &str = "Image could not be decoded";
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "jfif", "gif", "webp"];
 const MAX_IMAGE: u64 = 10 << 20;
+const MAX_EARLY: usize = 100;
 const ORDER: &str = ".config/opencode/stardust-orden";
 const PLUGIN: &str = ".config/opencode/plugins/stardust.js";
 const WITH_ORDER: &str = r#"/bin/sh "$HOME/.config/opencode/stardust-orden" | "$0" "$@""#;
@@ -45,12 +46,15 @@ struct Subagents {
     watched: bool,
     working: Vec<Subagent>,
     done: HashMap<String, Done>,
+    steps: HashMap<String, String>,
+    early: HashMap<String, Vec<SessionEvent>>,
 }
 
 struct Subagent {
     step: String,
     child: String,
     since: u64,
+    within: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -61,14 +65,24 @@ struct Done {
 
 impl Subagents {
     fn began(&mut self, subagent: Subagent) -> Vec<SessionEvent> {
-        let child = subagent.child.clone();
+        let (child, step) = (subagent.child.clone(), subagent.step.clone());
+        self.done.retain(|known, done| *known != child || done.at >= subagent.since);
         self.working.push(subagent);
-        self.done.get(&child).copied().map_or(vec![], |done| self.end(&child, done))
+        let early = self.early.remove(&child).unwrap_or_default().into_iter();
+        let mut events: Vec<_> = early.map(|event| event.inside(&step)).collect();
+        self.steps.insert(child.clone(), step);
+        if let Some(done) = self.done.get(&child).copied() {
+            events.extend(self.end(&child, done));
+        }
+        events
     }
 
     fn told(&mut self, told: &Value) -> Vec<SessionEvent> {
         if told == "watching" {
             self.watched = true;
+        }
+        if let Some(inside) = told["inside"].as_str() {
+            return self.told_inside(inside, told);
         }
         let Some(child) = told["child"].as_str() else { return vec![] };
         let at = told["at"].as_u64().unwrap_or(u64::MAX);
@@ -77,9 +91,58 @@ impl Subagents {
         self.end(child, done)
     }
 
+    fn told_inside(&mut self, inside: &str, told: &Value) -> Vec<SessionEvent> {
+        let id = |name: &str| told[name].as_str().map(|id| text::one_line(id, 100));
+        let event = if let Some(asked) = told["asked"].as_str() {
+            if self.done.contains_key(inside) {
+                self.steps.remove(inside);
+            }
+            SessionEvent::Asked(text::reveal(asked.trim()))
+        } else if let Some(said) = told["text"].as_str().map(str::trim) {
+            if said.is_empty() {
+                return vec![];
+            }
+            SessionEvent::Text(format!("\n\n{}", text::reveal(said)))
+        } else if let Some(id) = id("step") {
+            let tool = text::one_line(told["tool"].as_str().unwrap_or("?"), 100);
+            SessionEvent::Step { id, tool, detail: engines::detail(&told["input"]) }
+        } else if let Some(id) = id("ended") {
+            SessionEvent::StepEnded { id, failed: told["failed"] == true }
+        } else if let (Some(step), Some(child)) = (id("opens"), told["child"].as_str()) {
+            let since = told["at"].as_u64().unwrap_or_default();
+            let (child, within) = (child.into(), Some(inside.into()));
+            return self.began(Subagent { step, child, since, within });
+        } else {
+            return vec![];
+        };
+        self.place(inside, event)
+    }
+
+    fn place(&mut self, child: &str, event: SessionEvent) -> Vec<SessionEvent> {
+        if let Some(step) = self.steps.get(child) {
+            return vec![event.inside(step)];
+        }
+        if self.early.contains_key(child) || self.early.len() < MAX_EARLY {
+            let early = self.early.entry(child.into()).or_default();
+            if early.len() < MAX_EARLY {
+                early.push(event);
+            }
+        }
+        vec![]
+    }
+
     fn end(&mut self, child: &str, Done { at, failed }: Done) -> Vec<SessionEvent> {
         let ended = self.working.extract_if(.., |one| one.child == child && one.since <= at);
-        ended.map(|one| SessionEvent::StepEnded { id: one.step, failed }).collect()
+        let ended: Vec<_> = ended.collect();
+        let mut events = vec![];
+        for Subagent { step, within, .. } in ended {
+            let event = SessionEvent::StepEnded { id: step, failed };
+            match within {
+                Some(parent) => events.extend(self.place(&parent, event)),
+                None => events.push(event),
+            }
+        }
+        events
     }
 }
 
@@ -230,7 +293,12 @@ impl Provider for Opencode {
                 match child.map(str::to_owned) {
                     Some(child) => {
                         let since = state["time"]["start"].as_u64().unwrap_or_default();
-                        events.extend(self.subagents.began(Subagent { step, child, since }));
+                        events.extend(self.subagents.began(Subagent {
+                            step,
+                            child,
+                            since,
+                            within: None,
+                        }));
                     }
                     None => events.push(SessionEvent::StepEnded { id: step, failed }),
                 }
@@ -253,6 +321,10 @@ impl Provider for Opencode {
             _ => {}
         }
         events
+    }
+
+    fn shows_subagents(&self) -> bool {
+        true
     }
 
     fn told(&mut self, told: &Value) -> Vec<SessionEvent> {
@@ -439,6 +511,41 @@ mod tests {
         let mut refused = delegated("e", "cuatro", 60);
         refused["part"]["state"]["status"] = "error".into();
         assert_eq!(opencode.parse(&refused)[1..], [step_ended("e", true)]);
+    }
+
+    #[test]
+    fn what_a_subagent_does_waits_for_its_step() {
+        let mut opencode = Opencode::default();
+        opencode.told(&json!("watching"));
+        let asked = |text: &str| SessionEvent::Asked(text.into());
+        let said = |text: &str| SessionEvent::Text(format!("\n\n{text}"));
+        assert_eq!(opencode.told(&json!({ "inside": "uno", "asked": "\nmira" })), []);
+        assert_eq!(opencode.told(&json!({ "inside": "uno", "text": "voy" })), []);
+        let began = opencode.parse(&delegated("a", "uno", 10));
+        assert_eq!(began[1..], [asked("mira").inside("a"), said("voy").inside("a")]);
+
+        let step =
+            json!({ "inside": "uno", "step": "s", "tool": "shell", "input": { "command": "ls" } });
+        let (id, tool, detail) = ("s".into(), "shell".into(), "ls".into());
+        let ran = SessionEvent::Step { id, tool, detail };
+        assert_eq!(opencode.told(&step), [ran.inside("a")]);
+        let ended = json!({ "inside": "uno", "ended": "s", "failed": true });
+        assert_eq!(opencode.told(&ended), [step_ended("s", true).inside("a")]);
+
+        let opens = json!({ "inside": "uno", "opens": "n", "child": "nieta", "at": 12 });
+        assert_eq!(opencode.told(&opens), []);
+        let text = json!({ "inside": "nieta", "text": "hola" });
+        assert_eq!(opencode.told(&text), [said("hola").inside("n")]);
+        let nested = step_ended("n", false).inside("a");
+        assert_eq!(opencode.told(&finished("nieta", "completed", 13)), [nested]);
+        assert_eq!(opencode.told(&finished("uno", "completed", 14)), [step_ended("a", false)]);
+        let late = json!({ "inside": "uno", "text": "tarde" });
+        assert_eq!(opencode.told(&late), [said("tarde").inside("a")]);
+
+        assert_eq!(opencode.told(&json!({ "inside": "uno", "asked": "otra" })), []);
+        let again = opencode.parse(&delegated("b", "uno", 20));
+        assert_eq!(again[1..], [asked("otra").inside("b")]);
+        assert_eq!(opencode.told(&late), [said("tarde").inside("b")]);
     }
 
     #[test]

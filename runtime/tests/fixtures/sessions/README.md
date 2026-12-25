@@ -13,4 +13,5 @@ una API simulada y con una carpeta personal temporal.
 - Antigravity 1.6.4 (`../acp/antigravity/subagents`): por ACP solo llega la llamada. Lo que hace
   queda, según pasa, en `brain/<subagente>/.system_generated/logs/transcript.jsonl`, y el mensaje con
   el que se le encarga (`messages`) dice de qué llamada viene.
-- OpenCode: sin comprobar todavía.
+- OpenCode 2.6.7: `run` no cuenta nada de lo que hace. Lo escribe el complemento
+  (`opencode/README.md`).
