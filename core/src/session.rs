@@ -239,6 +239,34 @@ impl Conversation {
         self.turns.get(next).filter(|t| t.ended.is_some())
     }
 
+    pub fn said_in(&self, turn: &Turn) -> impl Iterator<Item = (usize, &str)> {
+        let at = self.turns.iter().position(|t| t.first == turn.first);
+        let range = at.map_or(0..0, |at| self.entries_of(at));
+        range.filter_map(|i| match self.entries.get(i) {
+            Some(Entry::Agent { text }) if !text.trim().is_empty() => Some((i, text.as_str())),
+            _ => None,
+        })
+    }
+
+    pub fn reply(&self, first: u64) -> Option<String> {
+        let turn = self.turns.iter().find(|t| t.first == first)?;
+        let (mut reply, mut last) = (String::new(), None);
+        for (i, text) in self.said_in(turn) {
+            match last {
+                None => {}
+                Some((before, len)) if before + 1 == i && len >= MAX_ENTRY_BYTES / 2 => {}
+                Some(_) => {
+                    reply.truncate(reply.trim_end().len());
+                    reply.push_str("\n\n");
+                }
+            }
+            reply.push_str(text);
+            last = Some((i, text.len()));
+        }
+        reply.truncate(reply.trim_end().len());
+        (!reply.is_empty()).then_some(reply)
+    }
+
     fn trim(&mut self) {
         let mut bytes: usize = self.entries.iter().map(Entry::len).sum();
         while bytes > MAX_BYTES
@@ -376,6 +404,29 @@ mod tests {
 
         c.apply(text(&"ñ línea\n".repeat(200_000)));
         assert_eq!((c.turns.len(), c.entries_of(0)), (1, 0..c.entries.len()));
+    }
+
+    #[test]
+    fn a_reply_is_everything_the_agent_said_in_its_turn() {
+        let mut c = Conversation::default();
+        let start = |text: &str| Update::TurnStarted { text: text.into(), at: 0 };
+        c.apply(start("uno"));
+        for update in [text("**Miro**\n"), step("a"), text("- hecho\n"), step("b")] {
+            c.apply(update);
+        }
+        c.apply(Update::Add { entry: Entry::Agent { text: "Fin.\n".into() } });
+        c.apply(Update::Add { entry: Entry::Agent { text: "Otro.".into() } });
+        c.apply(start("dos"));
+        c.apply(step("c"));
+        c.apply(start("tres"));
+        let long = "ñ línea\n".repeat(MAX_ENTRY_BYTES / 5);
+        c.apply(text(&long));
+        let reply = |turn: usize| c.reply(c.turns[turn].first);
+        assert_eq!(reply(0).unwrap(), "**Miro**\n\n- hecho\n\nFin.\n\nOtro.");
+        assert_eq!(reply(1), None);
+        assert!(c.said_in(&c.turns[2]).count() > 1);
+        assert_eq!(reply(2).unwrap(), long.trim_end());
+        assert_eq!(c.reply(99), None);
     }
 
     #[test]

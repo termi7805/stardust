@@ -608,6 +608,8 @@ The agents work with it: if you do not want them to have access to your account,
         failed = "Failed";
         limit = "No usage left";
         done = "Finished";
+        copy_reply = "Copy reply";
+        reply_copied = "Reply copied";
     }
 
     tool {
