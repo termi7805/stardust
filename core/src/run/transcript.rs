@@ -109,6 +109,11 @@ impl Entry {
 }
 
 impl Transcript {
+    pub fn head(&self) -> Self {
+        let (turns, result) = (self.turns.clone(), self.result.clone());
+        Self { first: self.first, turns, entries: VecDeque::new(), result }
+    }
+
     pub fn next(&self) -> u64 {
         self.first + self.entries.len() as u64
     }

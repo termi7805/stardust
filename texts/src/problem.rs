@@ -161,6 +161,7 @@ fn problem(problem: &Problem) -> String {
         Problem::UnreadableProject => t!(problem.unreadable_project).into(),
         Problem::NewerState { format } => t!(problem.newer_state, format = format),
         Problem::CannotCopyState => t!(problem.cannot_copy_state).into(),
+        Problem::CannotUpdateState { path } => t!(problem.cannot_update_state, path = path),
         Problem::WrongId => t!(problem.wrong_id).into(),
         Problem::BadPathText => t!(problem.bad_path_text).into(),
         Problem::MissingVariable { name } => t!(problem.missing_variable, name = name),

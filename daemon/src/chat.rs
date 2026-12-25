@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde_json::{Value, json};
 use stardust_core::{
     Engine, Problem, SessionId, Spent, StillWorking, WorktreeId,
     run::{
@@ -22,22 +23,17 @@ pub struct SessionRecord {
     pub accepted: Option<Engine>,
 }
 
-#[derive(Serialize)]
-struct Saving<'a> {
-    run: &'a Run,
-    transcript: &'a Transcript,
-    resume: &'a Option<String>,
-    accepted: &'a Option<Engine>,
+#[derive(Deserialize)]
+struct Head {
+    run: Value,
+    resume: Option<String>,
+    accepted: Option<Engine>,
 }
 
 #[derive(Deserialize)]
-struct Saved {
-    run: Run,
+struct Chat {
+    step: Value,
     transcript: Transcript,
-    #[serde(default)]
-    resume: Option<String>,
-    #[serde(default)]
-    accepted: Option<Engine>,
 }
 
 impl SessionRecord {
@@ -65,23 +61,35 @@ impl SessionRecord {
         record
     }
 
-    pub fn read(json: &[u8]) -> Option<Self> {
-        let Saved { mut run, transcript, resume, accepted } = serde_json::from_slice(json).ok()?;
+    pub fn read(head: &[u8], chat: &[u8]) -> Option<(Self, Transcript)> {
+        let Head { mut run, resume, accepted } = serde_json::from_slice(head).ok()?;
+        let Chat { step, transcript } = serde_json::from_slice(chat).ok()?;
+        run["steps"] = json!([step]);
+        Some((Self::of(serde_json::from_value(run).ok()?, resume, accepted)?, transcript))
+    }
+
+    pub fn of(run: Run, resume: Option<String>, accepted: Option<Engine>) -> Option<Self> {
         let RunId::Session(id) = run.id() else { return None };
-        let inside: Vec<_> = run.steps().iter().filter(|s| s.info.parent.is_some()).collect();
-        let inside: Vec<_> = inside.into_iter().map(|s| s.info.id.clone()).collect();
-        inside.iter().for_each(|step| run.forget(step));
         let chat = run.step(&Id::chat())?;
+        chat.current().filter(|attempt| attempt.number == ONLY)?;
         if chat.info.worktree.is_none() || chat.info.engine.is_none() {
             return None;
         }
-        run.load(&Id::chat(), ONLY, transcript).ok()?;
         Some(Self { id, run, resume, accepted })
     }
 
-    pub fn json(&self) -> serde_json::Result<String> {
+    pub fn load(&mut self, transcript: Transcript) {
+        self.run.load(&Id::chat(), ONLY, transcript).expect("se comprueba al leerla");
+    }
+
+    pub fn rows(&self) -> serde_json::Result<(Value, Value)> {
         let Self { run, resume, accepted, .. } = self;
-        serde_json::to_string(&Saving { run, transcript: self.transcript(), resume, accepted })
+        let mut run = serde_json::to_value(run)?;
+        run["steps"] = json!([]);
+        let chat = json!({
+            "step": self.run.step(&Id::chat()), "transcript": self.transcript().head(),
+        });
+        Ok((json!({ "run": run, "resume": resume, "accepted": accepted }), chat))
     }
 
     pub fn info(&self) -> &StepInfo {

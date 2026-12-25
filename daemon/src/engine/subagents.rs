@@ -111,7 +111,9 @@ impl<B: Backend> Engine<B> {
             if all.0.len() >= MAX_OPEN {
                 return None;
             }
-            let transcript = self.store.subagent(id, subagent).ok().flatten().unwrap_or_default();
+            let saved = self.store.subagent(id, subagent);
+            let saved = saved.inspect_err(|e| eprintln!("stardustd: {id}: {}", explain(e)));
+            let transcript = saved.ok()?.unwrap_or_default();
             let open = Open { transcript, names: Names::default(), unsaved: false };
             self.sessions.subagents(id)?.0.insert(subagent.into(), open);
         }
