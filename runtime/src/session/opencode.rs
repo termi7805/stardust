@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
-use stardust_core::{Engine, Failure, protocol::AgentCommand};
+use stardust_core::{Attachment, Engine, Failure, protocol::AgentCommand};
 use stardust_texts::t;
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent};
@@ -100,7 +100,7 @@ impl Provider for Opencode {
         Ok(launch)
     }
 
-    fn message(&mut self, text: &str) -> String {
+    fn message(&mut self, text: &str, _files: &[Attachment]) -> String {
         self.cost_usd = 0.;
         match self.turn.get_mut() {
             Turn::Said => text.into(),
@@ -234,7 +234,7 @@ mod tests {
     }
 
     fn replay(provider: &mut Opencode, lines: &str) -> Vec<SessionEvent> {
-        provider.message("hola");
+        provider.message("hola", &[]);
         let events = lines.lines().map(|line| serde_json::from_str(line).unwrap());
         events.flat_map(|event| provider.parse(&event)).collect()
     }

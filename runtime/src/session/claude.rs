@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use stardust_core::{Engine, Failure};
+use stardust_core::{Attachment, Engine, Failure};
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, offered};
 use crate::{
@@ -79,7 +79,7 @@ impl Provider for Claude {
         Ok(launch)
     }
 
-    fn message(&mut self, text: &str) -> String {
+    fn message(&mut self, text: &str, _files: &[Attachment]) -> String {
         let message = json!({
             "type": "user",
             "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
@@ -264,9 +264,9 @@ mod tests {
         let recording = include_str!("../../tests/fixtures/sessions/claude/resumed.jsonl");
         let mut claude = Claude::default();
         claude.ask.set(true);
-        let first = claude.message("uno");
+        let first = claude.message("uno", &[]);
         assert!(first.lines().count() == 2 && first.contains("get_usage"));
-        assert_eq!(claude.message("dos").lines().count(), 1);
+        assert_eq!(claude.message("dos", &[]).lines().count(), 1);
 
         let mut events = replay(&mut claude, recording);
         let Some(SessionEvent::TurnEnded { cost_usd, error: None }) = events.pop() else {

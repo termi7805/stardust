@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Engine, Failure};
+use stardust_core::{Attachment, Engine, Failure};
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, offered};
 use crate::{
@@ -60,7 +60,7 @@ impl Provider for Antigravity {
         engines::launch(tools, engine, &place.told, "")
     }
 
-    fn message(&mut self, text: &str) -> String {
+    fn message(&mut self, text: &str, _files: &[Attachment]) -> String {
         self.shown.get_mut().asked.push_back(text.into());
         let client = self.client.get_mut();
         client.prompt(text);
@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn translates_recordings() {
         let mut agent = Antigravity::default();
-        agent.message("HERRAMIENTA");
-        agent.message("hola");
+        agent.message("HERRAMIENTA", &[]);
+        agent.message("hola", &[]);
         assert!(!agent.moving());
         let events = replay(&mut agent, recording!("two-turns.jsonl"));
         let [SessionEvent::Started { id }, SessionEvent::Model(model), rest @ ..] = &events[..]
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn subagents_work_until_the_turn_ends() {
         let mut agent = Antigravity::default();
-        agent.message("uno");
+        agent.message("uno", &[]);
         let events = replay(&mut agent, recording!("subagents.jsonl"));
         let started: Vec<_> = events
             .iter()
@@ -268,7 +268,7 @@ mod tests {
             assert!(!agent.lost(error), "{error}");
         }
         let mut agent = Antigravity::default();
-        agent.message("uno");
+        agent.message("uno", &[]);
         let events = replay(&mut agent, recording!("not-logged-in.jsonl"));
         let error = Some(Failure::other("Authentication required"));
         assert_eq!(events, [SessionEvent::TurnEnded { cost_usd: 0., error }]);
@@ -295,7 +295,7 @@ mod tests {
         for text in
             ["PRIMERO", "/usage", "/compact lo de antes", "/plan", "/goal", "/grill-me", "a"]
         {
-            agent.message(text);
+            agent.message(text, &[]);
         }
         let events = replay(&mut agent, recording!("commands-run.jsonl"));
         let events: Vec<_> = events.into_iter().skip(2).collect();

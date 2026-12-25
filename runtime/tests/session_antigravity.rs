@@ -108,6 +108,7 @@ impl Fixture {
             worktree,
             trees: None,
             state: base.join("guardado"),
+            attachments: base.join("adjuntos"),
             resume: None,
             history: String::new(),
             commands: None,

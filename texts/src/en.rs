@@ -304,6 +304,16 @@ The agents work with it: if you do not want them to have access to your account,
         unreadable(reason) = "It could not be read: {reason}";
     }
 
+    attach {
+        choose = "Choose";
+        add = "Attach files";
+        remove = "Remove";
+        capture = "screenshot";
+        to_message = "Add to message";
+        added(name) = "{name} added to the message.";
+        added_to_new(name) = "{name} added to the message of the new session.";
+        picker_failed = "The file picker could not be opened. Drag the files into the conversation or paste them.";
+    }
     explorer {
         checkout = "Project checkout";
         worktree = "Worktree";
@@ -888,6 +898,11 @@ The agents work with it: if you do not want them to have access to your account,
         not_delivered = "it could not be delivered";
         text_length(max) = "the text must be between 1 and {max} bytes long";
         message_length(max) = "the message must be between 1 and {max} bytes long";
+        too_many_attachments(max) = "at most {max} files can be attached";
+        attachment_too_big(name, max) = "{name} exceeds the limit of {max} MB";
+        not_a_file(name) = "{name} is not a file that can be attached";
+        cannot_attach(name) = "{name} cannot be read";
+        cannot_keep_attachments = "the attachments cannot be saved";
         hidden_characters(node) = "the command of {node} contains invisible characters";
         long_text(node, max) = "the text of {node} exceeds {max} bytes";
         long_job(max) = "the job exceeds {max} bytes";

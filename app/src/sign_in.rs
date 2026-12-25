@@ -528,7 +528,8 @@ mod tests {
         while rx.recv_blocking().is_ok() {}
         for pid in pids() {
             let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            assert!(stat.is_empty() || stat.contains(") Z"), "{stat}");
+            let gone = stat.is_empty() || [") Z", ") X"].iter().any(|end| stat.contains(end));
+            assert!(gone, "{stat}");
         }
     }
 }

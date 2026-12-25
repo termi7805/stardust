@@ -1,7 +1,5 @@
 use std::{
-    ffi::OsString,
     ops::Range,
-    os::unix::ffi::OsStringExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -11,6 +9,7 @@ use super::{explorer::OpenFolder, file_view::OpenFile};
 use crate::{
     files::Root,
     page::{Lines, split_lines},
+    text::unescaped,
     theme::*,
 };
 
@@ -63,17 +62,6 @@ impl Goal {
             }
         }
     }
-}
-
-fn unescaped(path: &str) -> PathBuf {
-    let (mut out, mut rest) = (vec![], path.as_bytes());
-    while let [first, tail @ ..] = rest {
-        let code = tail.get(..2).filter(|code| *first == b'%' && code.is_ascii());
-        let code = code.and_then(|code| u8::from_str_radix(str::from_utf8(code).ok()?, 16).ok());
-        out.push(code.filter(|code| *code != 0).unwrap_or(*first));
-        rest = if code.is_some_and(|code| code != 0) { &tail[2..] } else { tail };
-    }
-    OsString::from_vec(out).into()
 }
 
 pub fn parse<'a>(line: &'a str, root: Option<&Path>) -> Vec<Span<'a>> {

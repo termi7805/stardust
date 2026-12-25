@@ -1,4 +1,5 @@
 mod assets;
+mod attach;
 mod client;
 mod diff;
 pub mod files;

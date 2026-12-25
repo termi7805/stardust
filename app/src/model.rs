@@ -8,10 +8,10 @@ use std::{
 };
 
 use stardust_core::{
-    Attention, AttentionKind, Backend, Conversation, DeliveryKind, Engine, Entry, Event, Failure,
-    FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project,
-    ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update, UsageRead,
-    Worktree, WorktreeId,
+    Attachment, Attention, AttentionKind, Backend, Conversation, DeliveryKind, Engine, Entry,
+    Event, Failure, FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place,
+    Project, ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update,
+    UsageRead, Worktree, WorktreeId,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
         ServerMessage, System,
@@ -20,6 +20,7 @@ use stardust_core::{
 };
 
 use crate::{
+    attach::Message,
     client::{Incoming, Link, SUBSCRIBE_ID, Status},
     diff::DiffText,
     log::LogStore,
@@ -197,7 +198,7 @@ enum Pending {
     Models { backend: Backend },
     Usage { backend: Backend },
     Conversation { session: SessionId },
-    Say { session: SessionId, text: String, after: u64 },
+    Say { session: SessionId, message: Message, after: u64 },
     SessionDiff { session: SessionId, commit: String },
     Engine { session: SessionId, before: Engine },
     Action(Live),
@@ -219,7 +220,7 @@ pub enum Offer {
 
 struct Unsure {
     session: SessionId,
-    text: String,
+    message: Message,
     after: u64,
 }
 
@@ -252,9 +253,9 @@ pub struct Model {
     pub starting: Create,
     pub creating: Create,
     pub cloning: Option<Cloning>,
-    pub unsent: Vec<(SessionId, String)>,
+    pub unsent: Vec<(SessionId, Message)>,
     unsure: Vec<Unsure>,
-    pub arrived: Vec<(SessionId, String)>,
+    pub arrived: Vec<(SessionId, Message)>,
     pub view: View,
     pub viewing: bool,
     pub active: Option<JobId>,
@@ -532,9 +533,9 @@ impl Model {
                         self.creating = Create::Failed(live!(link.dropped));
                         self.changes |= Changes::PROJECTS;
                     }
-                    Pending::Say { session, text, after } => {
-                        self.unsent.push((session, text.clone()));
-                        self.unsure.push(Unsure { session, text, after });
+                    Pending::Say { session, message, after } => {
+                        self.unsent.push((session, message.clone()));
+                        self.unsure.push(Unsure { session, message, after });
                         self.changes |= Changes::TALK;
                         self.fail(live!(toast.dropped_while_sending));
                     }
@@ -935,18 +936,16 @@ impl Model {
                         let total = conversation.forgotten + conversation.entries.len() as u64;
                         let said = |unsure: &Unsure| {
                             let new = total.saturating_sub(unsure.after) as usize;
-                            let sent = reveal(&unsure.text);
-                            conversation
-                                .entries
-                                .iter()
-                                .rev()
-                                .take(new)
-                                .any(|e| matches!(e, Entry::Person { text } if *text == sent))
+                            let sent = reveal(&unsure.message.text);
+                            let count = unsure.message.files.all().len();
+                            conversation.entries.iter().rev().take(new).any(
+                                    |e| matches!(e, Entry::Person { text, files } if *text == sent && files.len() == count),
+                                )
                         };
                         for unsure in self.unsure.extract_if(.., |u| u.session == session) {
                             if said(&unsure) {
-                                self.unsent.retain(|u| *u != (session, unsure.text.clone()));
-                                self.arrived.push((session, unsure.text));
+                                self.unsent.retain(|u| *u != (session, unsure.message.clone()));
+                                self.arrived.push((session, unsure.message));
                             }
                         }
                         open.conversation = Some(conversation);
@@ -956,9 +955,9 @@ impl Model {
                     Err(e) => self.fail(e),
                 }
             }
-            Pending::Say { session, text, .. } => {
+            Pending::Say { session, message, .. } => {
                 if let Err(e) = result {
-                    self.unsent.push((session, text));
+                    self.unsent.push((session, message));
                     self.changes |= Changes::TALK;
                     self.fail(live!(toast.not_sent, error = e));
                 }
@@ -1241,12 +1240,13 @@ impl Model {
         base: Option<String>,
         new_worktree: bool,
         engine: Engine,
-        text: String,
+        message: Message,
     ) {
         if self.starting == Create::Sending {
             return;
         }
-        let command = Command::OpenSession { place, base, new_worktree, engine, text };
+        let (files, text) = (message.files.paths(), message.text);
+        let command = Command::OpenSession { place, base, new_worktree, engine, text, files };
         self.starting = match self.request(command, Pending::OpenSession) {
             Ok(()) => Create::Sending,
             Err(e) => Create::Failed(e),
@@ -1254,12 +1254,13 @@ impl Model {
         self.changes |= Changes::SESSIONS;
     }
 
-    pub fn say(&mut self, session: SessionId, text: String) -> bool {
-        let command = Command::Say { session, text: text.clone() };
+    pub fn say(&mut self, session: SessionId, message: Message) -> bool {
+        let (text, files) = (message.text.clone(), message.files.paths());
+        let command = Command::Say { session, text, files };
         let known = self.open.as_ref().filter(|o| o.id == session);
         let after = known.and_then(|o| o.conversation.as_ref());
         let after = after.map_or(0, |c| c.forgotten + c.entries.len() as u64);
-        let sent = self.request(command, Pending::Say { session, text, after });
+        let sent = self.request(command, Pending::Say { session, message, after });
         let Err(e) = sent else { return true };
         self.fail(live!(toast.not_sent, error = e));
         false
@@ -1629,16 +1630,25 @@ fn clean_update(update: Update) -> Update {
             Update::Add { entry }
         }
         Update::Text { text } => Update::Text { text: reveal(&text) },
-        Update::TurnStarted { text, at } => Update::TurnStarted { text: reveal(&text), at },
+        Update::TurnStarted { text, mut files, at } => {
+            clean_files(&mut files);
+            Update::TurnStarted { text: reveal(&text), files, at }
+        }
         other => other,
     }
 }
 
+fn clean_files(files: &mut [Attachment]) {
+    files.iter_mut().for_each(|file| file.name = clean(&file.name, LINE_CHARS));
+}
+
 fn clean_entry(entry: &mut Entry) {
     match entry {
-        Entry::Person { text } | Entry::Agent { text } => {
+        Entry::Person { text, files } => {
             *text = reveal(text);
+            clean_files(files);
         }
+        Entry::Agent { text } => *text = reveal(text),
         Entry::Problem { .. } | Entry::Note { .. } => {}
         Entry::Step { tool, detail, .. } => {
             *tool = clean(tool, NAME_CHARS);
@@ -2278,7 +2288,7 @@ mod tests {
             let (mut model, _rx) = model(at_gate("aaa1"));
             model.receive(Incoming::Message(ServerMessage::Session { session: session() }));
             let id = SessionId(3);
-            let person = |text: &str| Entry::Person { text: text.into() };
+            let person = |text: &str| Entry::Person { text: text.into(), files: vec![] };
             let read = |model: &mut Model, entries: Vec<Entry>| {
                 let ask = |p: &Pending| matches!(p, Pending::Conversation { .. });
                 let asked = model.pending.iter().find(|(_, p)| ask(p)).unwrap();
@@ -2289,9 +2299,10 @@ mod tests {
             };
             model.open_session(id);
             read(&mut model, vec![person("sigue")]);
-            assert!(model.say(id, "sigue".into()));
+            let message = Message { text: "sigue".into(), files: Default::default() };
+            assert!(model.say(id, message.clone()));
             model.receive(Incoming::Status(Status::Offline("corte".into())));
-            assert_eq!(model.unsent, [(id, "sigue".into())]);
+            assert_eq!(model.unsent, [(id, message)]);
             assert!(model.notice.as_ref().unwrap().error);
 
             model.receive(Incoming::Status(Status::Online));

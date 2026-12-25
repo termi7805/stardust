@@ -1,9 +1,14 @@
-use std::{borrow::Cow, cell::RefCell, ops::Range, path::Path};
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, FontWeight,
-    ListAlignment, ListOffset, ListState, Stateful, Window, actions, deferred, div, font, list,
-    prelude::*, px, uniform_list,
+    ListAlignment, ListOffset, ListState, Stateful, Window, actions, deferred, div, font,
+    image_cache, list, prelude::*, px, retain_all, uniform_list,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Engine, Entry, Failure, Notice, Problem, Session, SessionId,
@@ -19,10 +24,12 @@ use super::{
     input::{Copy, Hint, TextInput},
     select::{Piece, Pieces, Selection, copied, surface},
     shell::center_width,
+    tray::{self, Tray, drops},
     watch,
     widgets::*,
 };
 use crate::{
+    attach::{Files, Message},
     diff::{DiffText, LineKind},
     files::Root,
     model::{Changes, Model, Shown, github_url},
@@ -36,6 +43,7 @@ actions!(session, [Send]);
 const DIFF_W: f32 = 520.;
 const GUTTER: f32 = 48.;
 pub const TEXT_W: f32 = 760.;
+const ICON_IN: f32 = -7.;
 
 pub struct SessionView {
     model: Entity<Model>,
@@ -45,7 +53,8 @@ pub struct SessionView {
     commands: Entity<CommandMenu>,
     engine: Entity<EnginePicker>,
     shown: Option<(SessionId, u64, usize)>,
-    drafts: Vec<(SessionId, String)>,
+    tray: Entity<Tray>,
+    drafts: Vec<(SessionId, Message)>,
     menu: bool,
     changes_hidden: bool,
     asking: Option<Ask>,
@@ -60,7 +69,10 @@ enum Ask {
 impl SessionView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::SESSIONS | Changes::TALK | Changes::STATUS, cx);
-        let input = cx.new(|cx| TextInput::new(|| t!(session.placeholder), 10, cx).bare());
+        let input =
+            cx.new(|cx| TextInput::new(|| t!(session.placeholder), 10, cx).bare().with_files());
+        let tray = cx.new(|cx| Tray::new(model.clone(), &input, cx));
+        cx.observe(&tray, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&model, window, |this, model, changes, window, cx| {
             if changes.intersects(Changes::TALK) {
                 this.sync(&model.clone(), window, cx);
@@ -102,11 +114,16 @@ impl SessionView {
             commands,
             engine,
             shown: None,
+            tray,
             drafts: vec![],
             menu: false,
             changes_hidden: Settings::load().changes_hidden,
             asking: None,
         }
+    }
+
+    pub fn attach(&self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        self.tray.update(cx, |tray, cx| tray.add(vec![path], cx))
     }
 
     pub fn toggle_changes(&mut self, cx: &mut Context<Self>) {
@@ -186,12 +203,14 @@ impl SessionView {
         if old.is_none_or(|(shown, ..)| shown != id) {
             if let Some((old, ..)) = old {
                 let text = self.input.read(cx).text().to_owned();
+                let files = self.tray.update(cx, |tray, cx| tray.set(Files::default(), cx));
                 self.drafts.retain(|(id, _)| *id != old);
-                self.drafts.push((old, text));
+                self.drafts.push((old, Message { text, files }));
             }
             let draft = self.drafts.iter().position(|(d, _)| *d == id);
             let draft = draft.map(|ix| self.drafts.remove(ix).1).unwrap_or_default();
-            self.input.update(cx, |input, cx| input.set_text(draft, cx));
+            self.input.update(cx, |input, cx| input.set_text(draft.text, cx));
+            self.tray.update(cx, |tray, cx| tray.set(draft.files, cx));
             (self.menu, self.asking) = (false, None);
             self.selection.update(cx, |selection, cx| selection.clear(cx));
             self.focus_input(window, cx);
@@ -206,21 +225,29 @@ impl SessionView {
             self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
         }
         let (unsent, arrived) = model.update(cx, |m, _| {
-            let mine = |all: &mut Vec<(SessionId, String)>| {
-                all.extract_if(.., |(s, _)| *s == id).map(|(_, text)| text).collect::<Vec<_>>()
+            let mine = |all: &mut Vec<(SessionId, Message)>| {
+                all.extract_if(.., |(s, _)| *s == id)
+                    .map(|(_, message)| message)
+                    .collect::<Vec<_>>()
             };
             (mine(&mut m.unsent), mine(&mut m.arrived))
         });
         if unsent.is_empty() && arrived.is_empty() {
             return;
         }
-        let mut text = self.input.read(cx).text().to_owned();
-        if arrived.contains(&text) {
-            text.clear();
+        let text = self.input.read(cx).text().to_owned();
+        let mut now = Message { text, files: self.tray.read(cx).files().clone() };
+        if arrived.contains(&now) {
+            now = Message::default();
         }
-        let parts = unsent.into_iter().chain([text]).filter(|t| !t.is_empty());
-        let text = parts.collect::<Vec<_>>().join("\n\n");
-        self.input.update(cx, |input, cx| input.set_text(text, cx));
+        let (mut texts, mut files) = (vec![], Files::default());
+        for message in unsent.into_iter().chain([now]) {
+            texts.push(message.text);
+            files.join(message.files);
+        }
+        texts.retain(|text| !text.is_empty());
+        self.input.update(cx, |input, cx| input.set_text(texts.join("\n\n"), cx));
+        self.tray.update(cx, |tray, cx| tray.set(files, cx));
     }
 
     fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -256,11 +283,13 @@ impl SessionView {
         }
         let model = self.model.read(cx);
         let Some((session, _)) = model.open_one() else { return };
-        if text.is_empty() || !can_write(model, session) {
+        let files = self.tray.read(cx).files().clone();
+        if (text.is_empty() && files.is_empty()) || !can_write(model, session) {
             return;
         }
         let id = session.id;
-        if act(&self.model, cx, |m| m.say(id, text)) {
+        if act(&self.model, cx, |m| m.say(id, Message { text, files })) {
+            self.tray.update(cx, |tray, cx| tray.set(Files::default(), cx));
             self.input.update(cx, |input, cx| input.set_text("", cx));
             self.list.scroll_to_end();
         }
@@ -595,7 +624,7 @@ impl SessionView {
                 d.child(deliver("merge", merge, look, DeliveryKind::Merge))
             });
         let warnings = diff.borrow().warnings.clone();
-        let width = (center_width(window) * 0.46).min(DIFF_W);
+        let width = changes_width(window);
         let font = window.text_system().resolve_font(&font(mono()));
         let char_w = window.text_system().ch_advance(font, SMALL).unwrap_or(px(8.));
         let room = width - GUTTER - 24.;
@@ -636,7 +665,13 @@ impl SessionView {
         )
     }
 
-    fn composer(&self, session: &Session, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn composer(
+        &self,
+        session: &Session,
+        talk: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let model = self.model.read(cx);
         let (online, ready) = (model.online(), can_write(model, session));
         let id = session.id;
@@ -654,23 +689,37 @@ impl SessionView {
                     this.send(window, cx);
                 }))
         };
-        let several = self.input.read(cx).text().contains('\n');
-        let write =
-            div().flex_grow(1.).flex_shrink(1.).min_w_0().py_1().when(several, |d| d.w_full());
-        let side = div().max_w_full().ml_auto().flex().items_center().gap_2();
-        let composer = bar(composing()
-            .py_2()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .gap_y_1()
-            .child(write.child(self.input.clone()))
-            .child(side.child(div().min_w_0().child(self.engine.clone())).child(action)))
-        .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)));
+        let attached = !self.tray.read(cx).files().is_empty();
+        let engine = self.engine.clone();
+        let controls = 30. * 2. + 60. + self.engine.read(cx).width(window, cx);
+        let room = (talk - 48.).min(TEXT_W) - controls;
+        let text = self.input.read(cx).text();
+        let composer = if attached || text.contains('\n') || text_width(text, window) > room {
+            let side = div().flex_1().min_w_0().flex().justify_end().child(engine);
+            composer((self.input.clone(), &self.tray), side.into_any_element(), action, cx)
+        } else {
+            let write = div().flex_1().min_w_0().child(self.input.clone());
+            let add = Tray::button(&self.tray).ml(px(ICON_IN));
+            let engine = div().min_w_0().child(engine);
+            bar(composing()
+                .py_2()
+                .items_center()
+                .gap_2()
+                .child(add)
+                .child(write)
+                .child(engine)
+                .child(action))
+        };
+        let composer =
+            composer.on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)));
         let worktree = self.model.read(cx).worktree(session.worktree);
         let repo = worktree.map(|w| w.repo.clone()).unwrap_or_default();
         commands::attach(&self.commands, (session.engine.backend, &repo), composer, window, cx)
     }
+}
+
+fn changes_width(window: &Window) -> f32 {
+    (center_width(window) * 0.46).min(DIFF_W)
 }
 
 fn can_write(model: &Model, session: &Session) -> bool {
@@ -739,9 +788,17 @@ fn composing() -> Div {
         .shadow_md()
 }
 
-pub fn composer(input: Entity<TextInput>, under: AnyElement, action: impl IntoElement) -> Div {
-    let foot = div().flex().items_center().gap_2().child(under).child(action);
-    bar(composing().pt_3p5().pb_2().flex_col().gap_2().child(input).child(foot))
+pub fn composer(
+    (input, tray): (Entity<TextInput>, &Entity<Tray>),
+    under: AnyElement,
+    action: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let add = Tray::button(tray).ml(px(ICON_IN));
+    let foot = div().flex().items_center().gap_2().child(add).child(under).child(action);
+    let attached = !tray.read(cx).files().is_empty();
+    let body = composing().pt_3p5().pb_2().flex_col().gap_2();
+    bar(body.when(attached, |d| d.child(tray.clone())).child(input).child(foot))
 }
 
 fn bar(body: Div) -> Div {
@@ -750,7 +807,7 @@ fn bar(body: Div) -> Div {
 
 fn pieces(entry: &Entry, root: Option<&Path>) -> Vec<Piece> {
     match entry {
-        Entry::Person { text } => {
+        Entry::Person { text, .. } => {
             vec![Piece { lead: String::new(), text: text.clone(), gap: false }]
         }
         Entry::Agent { text } => blocks(text).into_iter().map(|block| block.piece(root)).collect(),
@@ -767,15 +824,20 @@ fn entry(
 ) -> AnyElement {
     let body = div().w_full().max_w(px(TEXT_W)).flex().flex_col().gap_2();
     let body = match entry {
-        Entry::Person { text } => body.items_end().child(
-            div()
-                .max_w(px(600.))
-                .px_4()
-                .py_2p5()
-                .rounded(px(RADIUS_MATRIX_CARD))
-                .bg(COLOR_SURFACE_ELEVATED)
-                .child(pieces.add(text.clone(), vec![])),
-        ),
+        Entry::Person { text, files } => body
+            .items_end()
+            .when(!files.is_empty(), |d| d.child(tray::sent(files, pieces.entry())))
+            .when(!text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .max_w(px(600.))
+                        .px_4()
+                        .py_2p5()
+                        .rounded(px(RADIUS_MATRIX_CARD))
+                        .bg(COLOR_SURFACE_ELEVATED)
+                        .child(pieces.add(text.clone(), vec![])),
+                )
+            }),
         Entry::Agent { text } => body.children(markdown(text, pieces, root)),
         Entry::Step { tool, detail, failed, .. } => {
             let (name, color) = match failed {
@@ -1042,7 +1104,10 @@ impl Render for SessionView {
             }
         });
         let rows = surface(&self.selection, rows.size_full(), cx);
-        let conversation = div()
+        let changes = self.changes(worktree.as_ref(), diff.as_ref(), window, cx);
+        let taken = changes.as_ref().map_or(0., |_| changes_width(window) + 12.);
+        let talk = center_width(window) - taken;
+        let conversation = drops(&self.tray, div())
             .key_context("Talk")
             .on_action(cx.listener(Self::copy_selection))
             .flex_1()
@@ -1051,7 +1116,13 @@ impl Render for SessionView {
             .flex()
             .flex_col()
             .child(rows.flex_1().min_h_0())
-            .child(self.composer(&session, window, cx));
+            .child(self.composer(&session, talk, window, cx));
+        let conversation = image_cache(retain_all(("talk", id.0 as u64)))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .child(conversation);
         engine::closing(&self.engine, div(), cx)
             .size_full()
             .when(self.menu, |d| {
@@ -1069,12 +1140,7 @@ impl Render for SessionView {
             .line_height(px(22.))
             .child(self.header(&session, cx))
             .children(self.confirmation(&session, cx))
-            .child(div().flex_1().min_h_0().flex().child(conversation).children(self.changes(
-                worktree.as_ref(),
-                diff.as_ref(),
-                window,
-                cx,
-            )))
+            .child(div().flex_1().min_h_0().flex().child(conversation).children(changes))
     }
 }
 

@@ -4,11 +4,15 @@ use stardust_core::{
 };
 use stardust_runtime::{
     git::{Checkout as Folder, OWN, Worktree as Checkout},
-    session::{Input, SessionEvent, SessionRequest},
+    session::{Input, Message, SessionEvent, SessionRequest},
 };
 
 use super::{projects::open_repo, worktrees::worktree_target, *};
-use crate::{store::SessionRecord, text::visible};
+use crate::{
+    attachments::{self, Attached},
+    store::SessionRecord,
+    text::visible,
+};
 
 const MAX_SESSIONS: usize = 100;
 const MAX_ARCHIVED: usize = 300;
@@ -19,10 +23,12 @@ const MAX_BATCH_TEXT: usize = 128 * 1024;
 pub enum Opening {
     Apart((PathBuf, String, String)),
     InPlace(PathBuf, Folder),
+    Inside(WorktreeId),
 }
 
 pub enum SessionMsg {
-    Opened { respond: Responder, engine: Tool, text: String, result: Result<Opening> },
+    Opened { respond: Responder, engine: Tool, text: String, result: Result<(Opening, Attached)> },
+    Attached { respond: Responder, session: SessionId, text: String, result: Result<Attached> },
     Events { session: SessionId, run: u32, events: Vec<SessionEvent> },
     Ended { session: SessionId, run: u32, result: Result<()> },
     Deleted { session: SessionId },
@@ -188,11 +194,15 @@ pub(super) fn shown(error: &Failure) -> Failure {
     map_text(error, &|s| clip(&visible(s), MAX_TEXT_BYTES))
 }
 
-fn check_message(text: &str) -> Result<()> {
-    if text.trim().is_empty() || text.len() > MAX_PROMPT_BYTES {
+fn check_message(text: &str, files: usize) -> Result<()> {
+    if (text.trim().is_empty() && files == 0) || text.len() > MAX_PROMPT_BYTES {
         bail!(Problem::MessageLength { max: MAX_PROMPT_BYTES as u32 });
     }
     Ok(())
+}
+
+async fn attach(files: Vec<PathBuf>, project: Option<PathBuf>, store: PathBuf) -> Result<Attached> {
+    spawn_blocking(move || attachments::attach(&files, project.as_deref(), &store)).await?
 }
 
 impl<B: Backend> Engine<B> {
@@ -201,9 +211,11 @@ impl<B: Backend> Engine<B> {
         respond: Responder,
         (place, base, new_worktree): (Place, Option<String>, bool),
         engine: Tool,
-        text: String,
+        (text, files): (String, Vec<PathBuf>),
     ) {
-        let allowed = self.can_open(&engine, &text).and_then(|()| match place {
+        let checked = attachments::check(&files);
+        let checked = checked.and_then(|()| self.can_open(&engine, &text, files.len()));
+        let allowed = checked.and_then(|()| match place {
             Place::Worktree { worktree } => {
                 self.find_folder(worktree);
                 self.worktree(worktree)?.can_enter()?;
@@ -211,37 +223,58 @@ impl<B: Backend> Engine<B> {
             }
             place => Ok((Some(self.repo_of(place)?), None)),
         });
+        let store = self.attachments();
+        let (tx, attached) = (self.tx.clone(), Attached::default());
         let repo = match allowed {
             Ok((Some(repo), _)) => repo,
             Ok((None, worktree)) => {
                 let worktree = worktree.expect("sin repositorio hay worktree");
-                let session = self.add_session(worktree, engine, text);
-                return respond.send(Ok(Reply::SessionOpened { session }));
+                if files.is_empty() {
+                    let session = self.add_session(worktree, engine, text, attached);
+                    return respond.send(Ok(Reply::SessionOpened { session }));
+                }
+                let project = self.worktrees.get(worktree).map(|w| w.path.clone());
+                spawn_local(async move {
+                    let result = guard(attach(files, project, store)).await;
+                    let result = result.map(|attached| (Opening::Inside(worktree), attached));
+                    let msg = SessionMsg::Opened { respond, engine, text, result };
+                    let _ = tx.send(Msg::Session(msg)).await;
+                });
+                return;
             }
             Err(e) => return respond.send(Err(failure(e))),
         };
         let free = self.checkout_free(&repo);
-        let (backend, tx) = (self.backend.clone(), self.tx.clone());
+        let backend = self.backend.clone();
         spawn_local(async move {
             let work = async move {
                 if new_worktree {
-                    return Ok(Opening::Apart(open_repo(&*backend, &repo, base).await?));
+                    let opening = Opening::Apart(open_repo(&*backend, &repo, base).await?);
+                    return Ok((opening, None));
                 }
                 if let Some(branch) = base.clone().filter(|base| base.starts_with(OWN)) {
                     bail!(Problem::WorkBranch { branch });
                 }
                 let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
                 let folder = backend.checkout(&repo, base.as_deref(), free).await?;
-                Ok(Opening::InPlace(repo, folder))
+                Ok((Opening::InPlace(repo.clone(), folder), Some(repo)))
             };
-            let result = guard(limited(READ_LIMIT, Action::OpenRepository, work)).await;
+            let opened = guard(limited(READ_LIMIT, Action::OpenRepository, work)).await;
+            let result = match opened {
+                Ok((opening, _)) if files.is_empty() => Ok((opening, attached)),
+                Ok((opening, project)) => {
+                    let attached = guard(attach(files, project, store)).await;
+                    attached.map(|attached| (opening, attached))
+                }
+                Err(e) => Err(e),
+            };
             let msg = SessionMsg::Opened { respond, engine, text, result };
             let _ = tx.send(Msg::Session(msg)).await;
         });
     }
 
-    fn can_open(&self, engine: &Tool, text: &str) -> Result<()> {
-        check_message(text)?;
+    fn can_open(&self, engine: &Tool, text: &str, files: usize) -> Result<()> {
+        check_message(text, files)?;
         self.room_for_agent()?;
         self.room_for_session()?;
         engine.check().map_err(Problem::Spec)?;
@@ -279,16 +312,24 @@ impl<B: Backend> Engine<B> {
     pub(super) fn session_msg(&mut self, msg: SessionMsg) {
         match msg {
             SessionMsg::Opened { respond, engine, text, result } => {
-                let opened = result.and_then(|from| {
-                    self.can_open(&engine, &text)?;
+                let opened = result.and_then(|(from, attached)| {
+                    self.can_open(&engine, &text, attached.files().len())?;
                     let worktree = match from {
                         Opening::Apart(from) => self.add_worktree(from),
                         Opening::InPlace(repo, folder) => self.use_checkout(repo, folder),
+                        Opening::Inside(worktree) => {
+                            self.worktree(worktree)?.can_enter()?;
+                            worktree
+                        }
                     };
-                    Ok(self.add_session(worktree, engine, text))
+                    Ok(self.add_session(worktree, engine, text, attached))
                 });
                 let reply = opened.map(|session| Reply::SessionOpened { session });
                 respond.send(reply.map_err(failure));
+            }
+            SessionMsg::Attached { respond, session, text, result } => {
+                let said = result.and_then(|attached| self.say(session, text, attached));
+                respond.send(said.map(|()| Reply::Done).map_err(failure));
             }
             SessionMsg::Events { session, run, events } => self.heard(session, run, events),
             SessionMsg::Ended { session, run, result } => self.agent_ended(session, run, result),
@@ -296,15 +337,58 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    fn add_session(&mut self, worktree: WorktreeId, engine: Tool, text: String) -> SessionId {
-        while self.session_state(SessionId(self.sessions.next)).exists() {
-            self.sessions.next += 1;
-        }
-        let id = SessionId(self.sessions.next);
+    pub(super) fn attach_and_say(
+        &mut self,
+        respond: Responder,
+        id: SessionId,
+        (text, files): (String, Vec<PathBuf>),
+    ) {
+        let checked = attachments::check(&files).and_then(|()| {
+            check_message(&text, files.len())?;
+            let session = &self.chat(id)?.record.session;
+            session.idle()?;
+            Ok(session.worktree)
+        });
+        let worktree = match checked {
+            Ok(worktree) => worktree,
+            Err(e) => return respond.send(Err(failure(e))),
+        };
+        let project = self.worktrees.get(worktree).map(|w| w.path.clone());
+        let (store, tx) = (self.attachments(), self.tx.clone());
+        spawn_local(async move {
+            let result = guard(attach(files, project, store)).await;
+            let msg = SessionMsg::Attached { respond, session: id, text, result };
+            let _ = tx.send(Msg::Session(msg)).await;
+        });
+    }
+
+    pub(super) fn attachments(&self) -> PathBuf {
+        self.config.data_dir.join("adjuntos")
+    }
+
+    fn attachments_of(&self, id: SessionId) -> PathBuf {
+        self.attachments().join(id.0.to_string())
+    }
+
+    fn add_session(
+        &mut self,
+        worktree: WorktreeId,
+        engine: Tool,
+        text: String,
+        attached: Attached,
+    ) -> SessionId {
+        let used = |id| self.session_state(id).exists() || self.attachments_of(id).exists();
+        let id = (self.sessions.next..).map(SessionId).find(|id| !used(*id));
+        let id = id.expect("hay números de sobra");
+        self.sessions.next = id.0;
         self.sessions.next += 1;
+        let title = match attached.files() {
+            [first, ..] if text.trim().is_empty() => title(&first.name),
+            _ => title(&text),
+        };
         let session = Session {
             id,
-            title: title(&text),
+            title: title.clone(),
             worktree,
             engine,
             status: SessionStatus::Failed,
@@ -329,8 +413,8 @@ impl<B: Backend> Engine<B> {
             deleting: false,
         };
         self.sessions.chats.insert(id, chat);
-        self.event(id, EventKind::Spawn, Notice::SessionOpened { title: title(&text) });
-        if let Err(e) = self.say(id, text) {
+        self.event(id, EventKind::Spawn, Notice::SessionOpened { title });
+        if let Err(e) = self.say(id, text, attached) {
             let failure = shown(&failure(e));
             self.told(id, vec![Update::Add { entry: Entry::Problem { failure } }]);
             self.session_changed(id);
@@ -338,8 +422,13 @@ impl<B: Backend> Engine<B> {
         id
     }
 
-    pub(super) fn say(&mut self, id: SessionId, text: String) -> Result<()> {
-        check_message(&text)?;
+    pub(super) fn say(
+        &mut self,
+        id: SessionId,
+        text: String,
+        mut attached: Attached,
+    ) -> Result<()> {
+        check_message(&text, attached.files().len())?;
         let session = &self.chat(id)?.record.session;
         session.idle()?;
         let (worktree, archived) = (session.worktree, session.archived);
@@ -350,9 +439,13 @@ impl<B: Backend> Engine<B> {
         let place = self.worktree(worktree)?;
         place.can_enter()?;
         let ready = place.ready;
+        attached.move_into(&self.attachments_of(id))?;
+        let files = attached.files().to_vec();
+        let message = Message { text: text.clone(), files: files.clone() };
         let chat = self.chat(id)?;
         let running = chat.live.is_some();
-        let messages = [Input::Engine(chat.session().engine.clone()), Input::Message(text.clone())];
+        let messages =
+            [Input::Engine(chat.session().engine.clone()), Input::Message(message.clone())];
         let send = |live: &Live| messages.into_iter().all(|m| live.input.try_send(m).is_ok());
         let sent = ready && chat.live.as_ref().is_some_and(send);
         if running && !sent {
@@ -364,23 +457,24 @@ impl<B: Backend> Engine<B> {
         let entry = self.worktree(worktree)?.enter(id)?;
         self.worktree_changed(worktree);
         if !sent {
-            self.start_agent(id, &text, entry);
+            self.start_agent(id, message, entry);
         }
         let chat = self.chat(id)?;
         chat.session().start()?;
         chat.stopping = false;
         chat.using = chat.record.session.engine.clone();
         chat.turn_from_usd = chat.record.session.cost_usd;
-        self.told(id, vec![Update::TurnStarted { text: visible(&text), at: now_ms() }]);
+        attached.keep();
+        self.told(id, vec![Update::TurnStarted { text: visible(&text), files, at: now_ms() }]);
         self.session_changed(id);
         Ok(())
     }
 
-    fn start_agent(&mut self, id: SessionId, text: &str, entry: WorktreeEntry) {
+    fn start_agent(&mut self, id: SessionId, message: Message, entry: WorktreeEntry) {
         self.sessions.next_run += 1;
         let run = self.sessions.next_run;
         let limits = self.config.limits;
-        let state = self.session_state(id);
+        let (state, attachments) = (self.session_state(id), self.attachments_of(id));
         let worktree = self.sessions.chats[&id].record.session.worktree;
         let worktree = self.worktrees.get(worktree).expect("acaba de entrar en él").clone();
         let trees = self.trees_of(&worktree);
@@ -392,7 +486,7 @@ impl<B: Backend> Engine<B> {
         let (input, inputs) = mpsc::channel(8);
         let engine = chat.record.session.engine.clone();
         let _ = input.try_send(Input::Engine(engine.clone()));
-        let _ = input.try_send(Input::Message(text.to_owned()));
+        let _ = input.try_send(Input::Message(message));
         let cancel = CancellationToken::new();
         chat.live = Some(Live { run, started_at: now_ms(), input, cancel: cancel.clone() });
         chat.past_cost_usd = chat.record.session.cost_usd;
@@ -403,6 +497,7 @@ impl<B: Backend> Engine<B> {
             worktree: worktree.path.clone(),
             trees,
             state,
+            attachments,
             resume: chat.record.resume.clone(),
             history,
             commands,
@@ -744,16 +839,18 @@ impl<B: Backend> Engine<B> {
 
     fn remove_session(&mut self, id: SessionId) {
         self.sessions.chats.get_mut(&id).expect("existe").deleting = true;
-        let (state, tx) = (self.session_state(id), self.tx.clone());
+        let (folders, tx) = ([self.session_state(id), self.attachments_of(id)], self.tx.clone());
         spawn_local(async move {
-            let folder = state.clone();
-            let removed = spawn_blocking(move || fs::remove_dir_all(folder)).await;
-            if let Ok(Err(e)) = removed
-                && e.kind() != ErrorKind::NotFound
-            {
-                let problem = Problem::CannotDelete { path: (&state).into() };
-                let failure = failure(e.into()).under(problem);
-                eprintln!("stardustd: {id}: {}", stardust_texts::failure(&failure));
+            for path in folders {
+                let folder = path.clone();
+                let removed = spawn_blocking(move || fs::remove_dir_all(folder)).await;
+                if let Ok(Err(e)) = removed
+                    && e.kind() != ErrorKind::NotFound
+                {
+                    let problem = Problem::CannotDelete { path: (&path).into() };
+                    let failure = failure(e.into()).under(problem);
+                    eprintln!("stardustd: {id}: {}", stardust_texts::failure(&failure));
+                }
             }
             let _ = tx.send(Msg::Session(SessionMsg::Deleted { session: id })).await;
         });

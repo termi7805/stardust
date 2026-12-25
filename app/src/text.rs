@@ -1,6 +1,7 @@
 use std::{
     fmt::{self, Debug, Display, Formatter, Write},
     ops::Range,
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -277,6 +278,27 @@ pub fn now_ms() -> u64 {
 
 pub fn short_commit(commit: &str) -> &str {
     commit.get(..10).unwrap_or(commit)
+}
+
+#[cfg(unix)]
+fn raw_path(bytes: Vec<u8>) -> PathBuf {
+    <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into()
+}
+
+#[cfg(not(unix))]
+fn raw_path(bytes: Vec<u8>) -> PathBuf {
+    String::from_utf8_lossy(&bytes).into_owned().into()
+}
+
+pub fn unescaped(path: &str) -> PathBuf {
+    let (mut out, mut rest) = (vec![], path.as_bytes());
+    while let [first, tail @ ..] = rest {
+        let code = tail.get(..2).filter(|code| *first == b'%' && code.is_ascii());
+        let code = code.and_then(|code| u8::from_str_radix(str::from_utf8(code).ok()?, 16).ok());
+        out.push(code.filter(|code| *code != 0).unwrap_or(*first));
+        rest = if code.is_some_and(|code| code != 0) { &tail[2..] } else { tail };
+    }
+    raw_path(out)
 }
 
 #[cfg(test)]

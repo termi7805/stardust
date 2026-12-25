@@ -14,10 +14,12 @@ use super::{
     folder_picker::{FolderPicker, Picked},
     input::TextInput,
     session::{Send, TEXT_W, composer},
+    tray::{Tray, drops},
     watch,
     widgets::*,
 };
 use crate::{
+    attach::{Files, Message},
     model::{Changes, Create, Model},
     settings::Settings,
     text::{Live, live},
@@ -35,6 +37,7 @@ enum Menu {
 pub struct SessionStart {
     model: Entity<Model>,
     input: Entity<TextInput>,
+    tray: Entity<Tray>,
     commands: Entity<CommandMenu>,
     project: Option<ProjectId>,
     worktree: Option<WorktreeId>,
@@ -67,6 +70,7 @@ impl SessionStart {
             match starting {
                 Create::Created => {
                     this.input.update(cx, |input, cx| input.set_text("", cx));
+                    this.tray.update(cx, |tray, cx| tray.set(Files::default(), cx));
                     act(&model, cx, |m| m.starting = Create::Idle);
                 }
                 Create::Failed(e) => {
@@ -87,7 +91,10 @@ impl SessionStart {
             this.confirm(window, cx)
         })
         .detach();
-        let input = cx.new(|cx| TextInput::new(|| t!(start.placeholder), 10, cx).bare());
+        let input =
+            cx.new(|cx| TextInput::new(|| t!(start.placeholder), 10, cx).bare().with_files());
+        let tray = cx.new(|cx| Tray::new(model.clone(), &input, cx));
+        cx.observe(&tray, |_, _, cx| cx.notify()).detach();
         let owned = &[Own::Model, Own::Effort];
         let commands = cx.new(|cx| CommandMenu::new(model.clone(), input.clone(), owned, cx));
         cx.subscribe_in(&commands, window, |this, _, asked: &Asked, window, cx| {
@@ -108,6 +115,7 @@ impl SessionStart {
         Self {
             model,
             input,
+            tray,
             commands,
             project,
             worktree: None,
@@ -122,6 +130,10 @@ impl SessionStart {
             menu: None,
             error: None,
         }
+    }
+
+    pub fn attach(&self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        self.tray.update(cx, |tray, cx| tray.add(vec![path], cx))
     }
 
     fn project<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Project> {
@@ -251,7 +263,11 @@ impl SessionStart {
             return self.run(own, rest, window, cx);
         }
         let model = self.model.read(cx);
-        if text.is_empty() || !model.online() || model.starting == Create::Sending {
+        let files = self.tray.read(cx).files().clone();
+        if (text.is_empty() && files.is_empty())
+            || !model.online()
+            || model.starting == Create::Sending
+        {
             return;
         }
         let project = self.project(cx).cloned();
@@ -294,7 +310,7 @@ impl SessionStart {
                 if let Err(e) = settings.save() {
                     m.fail(live!(start.not_remembered, error = e));
                 }
-                m.start_session(place, base, new_worktree, engine, text)
+                m.start_session(place, base, new_worktree, engine, Message { text, files })
             });
         }
         cx.notify();
@@ -527,12 +543,12 @@ impl Render for SessionStart {
             icon_button("start", "send", t!(start.start), Look::Solid(COLOR_ACCENT_CERENKOV), ready)
         };
         let send = send.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
-        let composer = composer(self.input.clone(), self.pickers(cx), send)
+        let composer = composer((self.input.clone(), &self.tray), self.pickers(cx), send, cx)
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)));
         let repo = self.project(cx).map_or_else(|| PathBuf::from(&self.repo), |p| p.repo.clone());
         let backend = self.engine.read(cx).engine().backend;
         let composer = commands::attach(&self.commands, (backend, &repo), composer, window, cx);
-        engine::closing(&self.engine, div(), cx)
+        engine::closing(&self.engine, drops(&self.tray, div()), cx)
             .size_full()
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| match this.menu {
                 Some(_) => this.close(window, cx),

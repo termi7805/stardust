@@ -17,6 +17,7 @@ use super::{
     Confirm, Dismiss, FindFile, SelectDown, SelectUp, act,
     file_view::{FileView, OpenFile, Shown, folder},
     input::{Changed, SelectAll, TextInput},
+    tray::AttachFile,
     widgets::*,
 };
 use crate::{
@@ -589,10 +590,23 @@ impl Explorer {
                     .when(gone, |d| d.line_through())
                     .child(name(&row.path)),
             )
+            .when(*kind == Kind::File && !gone, |d| d.children(self.add(ix, &row.path)))
             .children(change.map(mark))
             .when(change.is_none() && *touched, |d| {
                 d.child(dot(COLOR_SEMANTIC_CHECKPOINT).size(px(6.)).mr_1())
             })
+    }
+
+    fn add(&self, ix: usize, path: &Path) -> Option<impl IntoElement + use<>> {
+        let path = self.root.as_ref()?.join(path);
+        let add = icon_button(("attach", ix), "plus", t!(attach.to_message), Look::Ghost, true)
+            .size(px(20.))
+            .flex_none()
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(AttachFile(path.clone())), cx);
+            });
+        Some(div().flex_none().invisible().group_hover("file", |s| s.visible()).child(add))
     }
 
     fn hit(&self, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -649,6 +663,7 @@ fn name(path: &Path) -> String {
 fn line(ix: usize, selected: bool, focused: bool) -> Stateful<Div> {
     div()
         .id(ix)
+        .group("file")
         .h(px(ROW_H))
         .w_full()
         .pr_2()

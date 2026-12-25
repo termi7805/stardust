@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Engine, Failure};
+use stardust_core::{Attachment, Engine, Failure};
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, offered};
 use crate::{
@@ -52,7 +52,7 @@ impl Provider for Codex {
         Ok(launch)
     }
 
-    fn message(&mut self, text: &str) -> String {
+    fn message(&mut self, text: &str, _files: &[Attachment]) -> String {
         text.into()
     }
 

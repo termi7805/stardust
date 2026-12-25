@@ -108,6 +108,10 @@ impl Fixture {
         f
     }
 
+    fn own(&self, name: &str) -> std::path::PathBuf {
+        self.request.log_path.parent().unwrap().with_file_name(name)
+    }
+
     fn account(&self, path: &str) -> std::path::PathBuf {
         self.tools.accounts.join(path)
     }
@@ -823,18 +827,22 @@ async fn a_session_keeps_one_process_and_leaves_none() {
         r#"n=0
 while read -r line; do
   case "$line" in *control_request*) error=true;; *) error=false; n=$((n+1)); echo $n >> turnos;; esac
+  a=$(cat donde); cat $a/1/nota >> leido; echo no > $a/1/nota; touch $a/2
   echo "{\"type\":\"stream_event\",\"event\":{\"delta\":{\"text\":\"$n-$$\"}}}"
   echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":$error,\"result\":\"x\",\"total_cost_usd\":0.1}"
 done"#,
     )
     .await;
+    let folder = f.own("adjuntos");
+    fs::write(f.request.worktree.join("donde"), folder.to_str().unwrap()).unwrap();
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
         trees: None,
-        state: f.tools.home.join("sesion"),
+        state: f.own("sesion"),
+        attachments: f.own("adjuntos"),
         resume: None,
         history: String::new(),
         commands: None,
@@ -849,6 +857,10 @@ done"#,
         for message in
             [Input::Message("uno".into()), Input::Message("dos".into()), Input::Interrupt]
         {
+            if texts.len() == 1 {
+                fs::create_dir(f.own("adjuntos/1")).unwrap();
+                fs::write(f.own("adjuntos/1/nota"), "uno\n").unwrap();
+            }
             input.send(message).await.unwrap();
             let Some(SessionEvent::Text(text)) = heard.recv().await else { panic!() };
             texts.push(text);
@@ -862,6 +874,9 @@ done"#,
     let (result, ()) = tokio::join!(run, talk);
     result.unwrap();
     assert_eq!(fs::read_to_string(f.request.worktree.join("turnos")).unwrap(), "1\n2\n");
+    assert_eq!(fs::read_to_string(f.request.worktree.join("leido")).unwrap(), "uno\nuno\n");
+    assert_eq!(fs::read_to_string(f.own("adjuntos/1/nota")).unwrap(), "uno\n");
+    assert!(!f.own("adjuntos/2").exists());
 
     let (_input, inputs) = mpsc::channel(8);
     let (events, _heard) = mpsc::channel(8);
@@ -954,7 +969,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x","total_
         repo: repo.clone(),
         worktree: repo.clone(),
         trees: Some(trees.clone()),
-        state: f.tools.home.join("sesion"),
+        state: f.own("sesion"),
+        attachments: f.own("adjuntos"),
         resume: None,
         history: String::new(),
         commands: None,

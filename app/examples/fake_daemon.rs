@@ -7,17 +7,17 @@ use std::{
         fs::PermissionsExt,
         net::{UnixListener, UnixStream},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, UNIX_EPOCH},
 };
 
 use stardust_core::{
-    Backend, Billing, Conversation, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines, Entry,
-    Event, EventKind, Failure, Job, JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus, Notice,
-    Problem, Project, ProjectId, Role, Session, SessionId, SessionStatus, StepStatus, Subagent,
-    ToolStep, Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin, Worktree,
+    Attachment, Backend, Billing, Conversation, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
+    Entry, Event, EventKind, Failure, Job, JobId, JobSpec, NodeId, NodeKind, NodeSpec, NodeStatus,
+    Notice, Problem, Project, ProjectId, Role, Session, SessionId, SessionStatus, StepStatus,
+    Subagent, ToolStep, Update, Usage, UsageRead, UsageWindow, Workflow, WorkflowOrigin, Worktree,
     WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
@@ -357,8 +357,11 @@ impl State {
                 };
                 let mut conversation = Conversation::default();
                 if !talk.subagents.is_empty() {
-                    conversation
-                        .apply(Update::TurnStarted { text: talk.title, at: talk.created_at });
+                    conversation.apply(Update::TurnStarted {
+                        text: talk.title,
+                        files: vec![],
+                        at: talk.created_at,
+                    });
                     for subagent in talk.subagents {
                         conversation.apply(Update::Text { text: ANSWER.repeat(4) });
                         let (id, tool) = (subagent.id, "Agent".into());
@@ -375,7 +378,7 @@ impl State {
                     return Ok(Reply::Conversation { conversation });
                 }
                 for update in [
-                    Update::TurnStarted { text: talk.title, at: talk.created_at },
+                    Update::TurnStarted { text: talk.title, files: samples(), at: talk.created_at },
                     Update::Text { text: ANSWER.into() },
                     Update::TurnEnded {
                         status: SessionStatus::Done,
@@ -831,6 +834,19 @@ index 1b2c3d4..5e6f7a8 100644\n\
 
 fn id(s: &str) -> NodeId {
     s.try_into().unwrap()
+}
+
+fn samples() -> Vec<Attachment> {
+    let icons = Path::new(env!("CARGO_MANIFEST_DIR")).join("icons");
+    let sample = |name: &str| {
+        let path = icons.join(name);
+        let bytes = path.metadata().map_or(0, |m| m.len());
+        Attachment { name: name.into(), path, bytes }
+    };
+    vec![
+        sample("logo-codex.svg"),
+        Attachment { name: "notas.md".into(), ..sample("../Cargo.toml") },
+    ]
 }
 
 fn now() -> u64 {

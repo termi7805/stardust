@@ -65,6 +65,13 @@ fn problem(problem: &Problem) -> String {
         Problem::NotDelivered => t!(problem.not_delivered).into(),
         Problem::TextLength { max } => t!(problem.text_length, max = max),
         Problem::MessageLength { max } => t!(problem.message_length, max = max),
+        Problem::TooManyAttachments { max } => t!(problem.too_many_attachments, max = max),
+        Problem::AttachmentTooBig { name, max_mb } => {
+            t!(problem.attachment_too_big, name = name, max = max_mb)
+        }
+        Problem::NotAFile { name } => t!(problem.not_a_file, name = name),
+        Problem::CannotAttach { name } => t!(problem.cannot_attach, name = name),
+        Problem::CannotKeepAttachments => t!(problem.cannot_keep_attachments).into(),
         Problem::HiddenCharacters { node } => t!(problem.hidden_characters, node = node),
         Problem::LongText { node, max } => t!(problem.long_text, node = node, max = max),
         Problem::LongJob { max } => t!(problem.long_job, max = max),

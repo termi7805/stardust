@@ -508,6 +508,10 @@ impl EnginePicker {
             .child(side(div()).flex_1().min_w_0().child(right))
     }
 
+    pub fn width(&self, window: &Window, cx: &App) -> f32 {
+        text_width(&self.label(cx).0, window) + 70.
+    }
+
     fn label(&self, cx: &App) -> (String, String) {
         let used = self.used.as_deref().filter(|_| self.model_name.is_empty());
         let (name, level) = match used {
