@@ -4967,6 +4967,7 @@ dependencies = [
  "serde",
  "serde_json",
  "stardust-core",
+ "stardust-system",
  "stardust-texts",
  "tempfile",
  "unicode-segmentation",
@@ -4997,10 +4998,18 @@ dependencies = [
  "serde",
  "serde_json",
  "stardust-core",
+ "stardust-system",
  "stardust-texts",
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "stardust-system"
+version = "0.1.0"
+dependencies = [
+ "stardust-core",
 ]
 
 [[package]]
@@ -5021,6 +5030,7 @@ dependencies = [
  "serde_json",
  "stardust-core",
  "stardust-runtime",
+ "stardust-system",
  "stardust-texts",
  "tempfile",
  "tokio",

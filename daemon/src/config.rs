@@ -40,11 +40,7 @@ impl Config {
     }
 
     pub fn from_env() -> Result<Self> {
-        let runtime_dir = absolute_var("XDG_RUNTIME_DIR").because(Problem::NoRuntimeDir)?;
-        let data_home = absolute_var("XDG_DATA_HOME")
-            .or_else(|| Some(absolute_var("HOME")?.join(".local/share")))
-            .because(Problem::NoDataDir)?;
-        let mut config = Self::new(runtime_dir, data_home.join("stardust"));
+        let mut config = Self::new(stardust_system::runtime()?, stardust_system::data()?);
         set(&mut config.max_running, "STARDUST_MAX_RUNNING")?;
         set(&mut config.reserve_mb, "STARDUST_RESERVE_MB")?;
         set(&mut config.per_node_mb, "STARDUST_NODE_MB")?;
@@ -54,10 +50,6 @@ impl Config {
         set(&mut config.limits.max_log_bytes, "STARDUST_MAX_LOG_BYTES")?;
         Ok(config)
     }
-}
-
-fn absolute_var(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 fn set<T: FromStr + PartialEq + Default>(target: &mut T, name: &str) -> Result<()> {

@@ -158,8 +158,6 @@ fn problem(problem: &Problem) -> String {
         Problem::CannotCopyState => t!(problem.cannot_copy_state).into(),
         Problem::WrongId => t!(problem.wrong_id).into(),
         Problem::BadPathText => t!(problem.bad_path_text).into(),
-        Problem::NoRuntimeDir => t!(problem.no_runtime_dir).into(),
-        Problem::NoDataDir => t!(problem.no_data_dir).into(),
         Problem::MissingVariable { name } => t!(problem.missing_variable, name = name),
         Problem::PositiveInteger { name } => t!(problem.positive_integer, name = name),
         Problem::MissingPath { path } => t!(problem.missing_path, path = path),

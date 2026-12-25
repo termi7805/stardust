@@ -68,7 +68,6 @@ Uso: stardust <orden>
         disconnected = "stardustd cerró la conexión";
         cannot_connect(path) = "no se puede conectar con stardustd en {path}";
         foreign_socket = "el socket pertenece a otro usuario";
-        no_runtime_dir = "XDG_RUNTIME_DIR no está definido";
         other_protocol(theirs, ours) = "stardustd usa el protocolo {theirs} y este cliente el {ours}: apágalo con «stardust shutdown» y vuelve a abrirlo";
         diff_cut = "el diff es demasiado grande y se ha cortado";
     }
@@ -870,8 +869,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     app {
-        no_runtime_dir = "falta XDG_RUNTIME_DIR";
-        relative_runtime_dir = "XDG_RUNTIME_DIR debe ser una ruta absoluta";
         no_window = "no se puede abrir la ventana";
     }
 
@@ -977,9 +974,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         cannot_copy_state = "no se pudo copiar el estado guardado";
         wrong_id = "el identificador no coincide";
         bad_path_text = "la ruta de la carpeta no es texto válido";
-        no_runtime_dir = "XDG_RUNTIME_DIR no está definido o no es absoluto; no hay ruta alternativa segura";
-        no_data_dir = "ni XDG_DATA_HOME ni HOME están definidos";
-        missing_variable(name) = "falta la variable {name}";
+        missing_variable(name) = "falta la variable {name} o no es una ruta absoluta";
         positive_integer(name) = "{name} debe ser un entero mayor que 0";
         missing_path(path) = "no existe {path}";
         not_a_directory(path) = "{path} no es un directorio";

@@ -28,6 +28,7 @@ Requiere `git`, `bwrap`, `pasta` (paquete `passt`), `iproute2`, `util-linux` y s
 | `daemon/` | `stardustd`, que guarda el estado y dirige el trabajo, y la terminal `stardust` |
 | `runtime/` | Git, sandbox, GitHub y las herramientas de agente |
 | `core/` | Dominio y protocolo, sin E/S |
+| `system/` | Lo propio de cada sistema: Linux, macOS y Windows |
 | `texts/` | Los textos visibles, con un catálogo por idioma (`es.rs` y `en.rs`) |
 
 ## Visual Identity & Design Prototype

@@ -22,16 +22,16 @@ mod tree;
 mod ui;
 mod usage;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, anyhow};
 use async_channel::Receiver;
 use gpui::{
     App, AppContext as _, AsyncApp, Entity, QuitMode, TitlebarOptions, Window, WindowDecorations,
     WindowOptions,
 };
 use stardust_core::protocol::socket_path;
-use stardust_texts::t;
+use stardust_texts::{failure, t};
 
 use crate::{client::Incoming, launch::Launcher, model::Model, ui::act};
 
@@ -42,9 +42,7 @@ pub fn run() -> Result<()> {
 pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result<()> {
     let settings = settings::Settings::load();
     settings.language.apply();
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context(t!(app.no_runtime_dir))?;
-    let runtime = PathBuf::from(runtime);
-    ensure!(runtime.is_absolute(), t!(app.relative_runtime_dir));
+    let runtime = stardust_system::runtime().map_err(|e| anyhow!(failure(&e.into())))?;
     let mut launcher = Launcher::default();
     let (link, incoming) = client::start(socket_path(&runtime), move || launcher.launch());
 

@@ -45,13 +45,7 @@ pub struct Program {
 
 impl Tools {
     pub fn detect() -> Result<Self> {
-        let dir = |key: &str| {
-            std::env::var_os(key)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .because(Problem::MissingVariable { name: key.into() })
-        };
-        let home = dir("HOME")?.canonicalize()?;
+        let home = stardust_system::home()?.canonicalize()?;
         let mut places = vec![home.join(".local/bin"), "/usr/local/bin".into(), "/usr/bin".into()];
         places.extend([home.join(".opencode/bin"), home.join(".bun/bin")]);
         let inherited = std::env::var_os("PATH").unwrap_or_default();
@@ -63,19 +57,19 @@ impl Tools {
                 .find(|p| p.exists())
                 .unwrap_or_else(|| Path::new("/usr/bin").join(name)),
         };
-        let data = dir("XDG_DATA_HOME").unwrap_or_else(|_| home.join(".local/share"));
         Ok(Self {
             claude: program("claude"),
             codex: program("codex"),
             opencode: program("opencode"),
             antigravity: program("agy"),
-            accounts: data.join("stardust/cuentas"),
-            opencode_keys: data.join("opencode/auth.json"),
+            accounts: stardust_system::data()?.join("cuentas"),
+            opencode_keys: stardust_system::xdg("XDG_DATA_HOME", &home, ".local/share")
+                .join("opencode/auth.json"),
             bwrap: "/usr/bin/bwrap".into(),
             pasta: "/usr/bin/pasta".into(),
             systemd_run: "/usr/bin/systemd-run".into(),
             home,
-            runtime_dir: dir("XDG_RUNTIME_DIR")?,
+            runtime_dir: stardust_system::runtime()?,
         })
     }
 

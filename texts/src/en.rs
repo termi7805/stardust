@@ -68,7 +68,6 @@ Usage: stardust <command>
         disconnected = "stardustd closed the connection";
         cannot_connect(path) = "cannot connect to stardustd at {path}";
         foreign_socket = "the socket belongs to another user";
-        no_runtime_dir = "XDG_RUNTIME_DIR is not set";
         other_protocol(theirs, ours) = "stardustd uses protocol {theirs} and this client uses {ours}: shut it down with “stardust shutdown” and open it again";
         diff_cut = "the diff is too large and has been cut short";
     }
@@ -870,8 +869,6 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     app {
-        no_runtime_dir = "XDG_RUNTIME_DIR is not set";
-        relative_runtime_dir = "XDG_RUNTIME_DIR must be an absolute path";
         no_window = "cannot open the window";
     }
 
@@ -977,9 +974,7 @@ The agents work with it: if you do not want them to have access to your account,
         cannot_copy_state = "the saved state could not be copied";
         wrong_id = "the identifier does not match";
         bad_path_text = "the folder path is not valid text";
-        no_runtime_dir = "XDG_RUNTIME_DIR is not set or is not absolute; there is no safe alternative path";
-        no_data_dir = "neither XDG_DATA_HOME nor HOME is set";
-        missing_variable(name) = "the variable {name} is missing";
+        missing_variable(name) = "the variable {name} is missing or is not an absolute path";
         positive_integer(name) = "{name} must be an integer greater than 0";
         missing_path(path) = "{path} does not exist";
         not_a_directory(path) = "{path} is not a directory";
