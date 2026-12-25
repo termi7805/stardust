@@ -17,7 +17,8 @@ use stardust_core::{
     ProjectDefaults, Role, Session, SessionId, SessionStatus, Snapshot, Usage, Workflow,
     WorkflowOrigin, Worktree as Tree, WorktreeId, WorktreeStatus,
     protocol::{
-        self, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, Request, ServerMessage,
+        self, AgentCommand, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, Request,
+        ServerMessage,
     },
 };
 use stardust_runtime::{
@@ -57,6 +58,11 @@ fn told(event: &Event) -> String {
     stardust_texts::notice(&event.notice)
 }
 
+fn offered(names: &str) -> Vec<AgentCommand> {
+    let command = |name: &str| AgentCommand { name: name.into(), description: None };
+    names.split(' ').map(command).collect()
+}
+
 #[derive(Default)]
 struct Fake {
     looks: Cell<u32>,
@@ -94,6 +100,7 @@ struct Fake {
     cloned: RefCell<Vec<String>>,
     said: RefCell<Vec<(String, String)>>,
     resumed: RefCell<Vec<(Option<String>, String)>>,
+    knew: RefCell<Vec<Option<Vec<AgentCommand>>>>,
     talking: Cell<u32>,
     retired: RefCell<Vec<String>>,
     pull_state: Cell<Option<DeliveryState>>,
@@ -255,6 +262,7 @@ impl Backend for Fake {
     ) -> Result<()> {
         self.talking.set(self.talking.get() + 1);
         self.placed.borrow_mut().push(request.trees.clone());
+        self.knew.borrow_mut().push(request.commands.clone());
         self.resumed.borrow_mut().push((request.resume.clone(), request.history.clone()));
         std::fs::create_dir_all(&request.state)?;
         let talk = async {
@@ -264,6 +272,9 @@ impl Backend for Fake {
             while let Some(input) = inputs.recv().await {
                 let Input::Message(text) = input else { continue };
                 self.said.borrow_mut().push((request.name.clone(), text.clone()));
+                if let Some(names) = text.strip_prefix("ofrece ") {
+                    events.send(SessionEvent::Commands(offered(names))).await?;
+                }
                 events.send(SessionEvent::Text("Va".into())).await?;
                 let (id, tool) = ("s1".to_owned(), "Bash".to_owned());
                 events.send(SessionEvent::Step { id, tool, detail: "ls".into() }).await?;
@@ -613,6 +624,13 @@ impl Client {
     async fn sessions(&mut self) -> Vec<Session> {
         match self.call(Command::Subscribe).await {
             Ok(Reply::State { sessions, .. }) => sessions,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn commands(&mut self) -> HashMap<Tool, Vec<AgentCommand>> {
+        match self.call(Command::Subscribe).await {
+            Ok(Reply::State { commands, .. }) => commands,
             other => panic!("{other:?}"),
         }
     }
@@ -1853,6 +1871,36 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             let mut client = daemon.client().await;
             assert!(client.sessions().await.is_empty());
             assert_eq!(client.open(&daemon, "otra").await, SessionId(2), "no repite el número");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn the_commands_of_an_agent_are_remembered_and_only_sent_when_they_change() {
+    LocalSet::new()
+        .run_until(async {
+            let mut daemon = Daemon::new(Fake::default()).await;
+            let mut client = daemon.client().await;
+            assert!(client.commands().await.is_empty());
+            let id = client.open(&daemon, "ofrece /a /b").await;
+            client.turn(id).await;
+            for text in ["ofrece /a /b", "ofrece /a", "ofrece /a"] {
+                client.call(say(id, text)).await.unwrap();
+                client.turn(id).await;
+            }
+            let sent = client.seen.iter().filter_map(|message| match message {
+                ServerMessage::Commands { backend: Tool::Claude, commands } => Some(commands),
+                _ => None,
+            });
+            assert_eq!(sent.collect::<Vec<_>>(), [&offered("/a /b"), &offered("/a")]);
+
+            daemon.restart().await;
+            let mut client = daemon.client().await;
+            let known = HashMap::from([(Tool::Claude, offered("/a"))]);
+            assert_eq!(client.commands().await, known);
+            let id = client.open(&daemon, "hola").await;
+            client.turn(id).await;
+            assert_eq!(*daemon.fake.knew.borrow(), [None, Some(offered("/a"))]);
         })
         .await;
 }

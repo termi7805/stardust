@@ -149,6 +149,7 @@ async fn each_message_continues_the_saved_conversation() {
         state: state.clone(),
         resume: None,
         history: String::new(),
+        commands: None,
         limits: Limits { memory_mb: 300, max_tasks: 64, timeout_secs: 30, max_log_bytes: 1 << 20 },
     };
     let open = |request: &SessionRequest| {

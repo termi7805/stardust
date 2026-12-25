@@ -41,7 +41,7 @@ use crate::{
     execute::{Batch, Finish, Task, Work, execute, limited},
     prompt,
     server::{Outbox, Responder, encode},
-    store::{Record, Saved, Segment, Store},
+    store::{Commands, Record, Saved, Segment, Store},
     text::{clip, map_text, visible_line},
 };
 
@@ -132,6 +132,7 @@ pub struct Engine<B> {
     clones: clones::Clones,
     sessions: Sessions,
     worktrees: Worktrees,
+    commands: Commands,
     next_job: u32,
     next_event: u64,
     recent: VecDeque<Event>,
@@ -173,6 +174,7 @@ impl<B: Backend> Engine<B> {
             worktrees,
             projects,
             events,
+            commands,
             next_job,
             next_session,
             next_worktree,
@@ -200,6 +202,7 @@ impl<B: Backend> Engine<B> {
             clones: HashMap::new(),
             sessions: Sessions::new(sessions, next_session),
             worktrees: Worktrees::new(worktrees, next_worktree),
+            commands,
             next_job,
             next_event,
             recent: events.into(),
@@ -1344,8 +1347,12 @@ impl<B: Backend> Engine<B> {
         let sessions = self.sessions.list();
         let worktrees = self.worktrees.list();
         let projects: Vec<_> = self.projects.values().cloned().collect();
-        let fixed =
-            json_len(&events) + json_len(&sessions) + json_len(&worktrees) + json_len(&projects);
+        let commands = self.commands.clone();
+        let fixed = json_len(&events)
+            + json_len(&sessions)
+            + json_len(&worktrees)
+            + json_len(&projects)
+            + json_len(&commands);
         let mut left = MAX_STATE_BYTES.saturating_sub(fixed);
         let mut jobs = vec![];
         for wf in order {
@@ -1357,7 +1364,8 @@ impl<B: Backend> Engine<B> {
             jobs.push(wf);
         }
         jobs.sort_by_key(|w| w.id);
-        Reply::State { jobs, events, system: self.system(), sessions, projects, worktrees }
+        let system = self.system();
+        Reply::State { jobs, events, system, sessions, projects, worktrees, commands }
     }
 }
 

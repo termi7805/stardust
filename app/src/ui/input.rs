@@ -64,6 +64,8 @@ pub type Hint = fn() -> &'static str;
 
 pub struct Changed;
 
+pub struct Typed;
+
 pub struct TextInput {
     focus: FocusHandle,
     content: SharedString,
@@ -79,6 +81,7 @@ pub struct TextInput {
 }
 
 impl EventEmitter<Changed> for TextInput {}
+impl EventEmitter<Typed> for TextInput {}
 
 impl TextInput {
     pub fn new(placeholder: Hint, rows: usize, cx: &mut Context<Self>) -> Self {
@@ -104,6 +107,10 @@ impl TextInput {
 
     pub fn text(&self) -> &str {
         &self.content
+    }
+
+    pub fn before_cursor(&self) -> &str {
+        &self.content[..self.cursor()]
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -349,6 +356,7 @@ impl EntityInputHandler for TextInput {
         self.selection = new.end..new.end;
         self.reversed = false;
         self.marked = None;
+        cx.emit(Typed);
         self.changed(cx);
     }
 
@@ -372,6 +380,7 @@ impl EntityInputHandler for TextInput {
         };
         self.reversed = false;
         self.marked = (!new.is_empty()).then_some(new);
+        cx.emit(Typed);
         self.changed(cx);
     }
 

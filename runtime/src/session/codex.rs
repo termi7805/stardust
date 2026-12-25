@@ -1,4 +1,4 @@
-use std::{cell::Cell, collections::HashSet};
+use std::collections::HashSet;
 
 use anyhow::Result;
 use serde_json::Value;
@@ -15,7 +15,6 @@ pub const READY: bool = true;
 
 #[derive(Default)]
 pub struct Codex {
-    place: Cell<String>,
     open: HashSet<String>,
 }
 
@@ -37,19 +36,15 @@ impl Provider for Codex {
     ) -> Result<Launch> {
         let mut launch = engines::launch(tools, engine, &place.told, "")?;
         launch.args.retain(|arg| arg != "--ephemeral");
-        self.place.set(match resume {
-            Some(id) => {
-                let stdin = launch.args.len() - 1;
-                launch.args.splice(stdin..stdin, ["resume".into(), id.into()]);
-                String::new()
-            }
-            None => std::mem::take(&mut launch.input),
-        });
+        if let Some(id) = resume {
+            let stdin = launch.args.len() - 1;
+            launch.args.splice(stdin..stdin, ["resume".into(), id.into()]);
+        }
         Ok(launch)
     }
 
     fn message(&mut self, text: &str) -> String {
-        self.place.take() + text
+        text.into()
     }
 
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {

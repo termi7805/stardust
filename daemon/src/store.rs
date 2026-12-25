@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -8,8 +8,8 @@ use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stardust_core::{
-    Conversation, Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults, ProjectId,
-    Session, SessionId, Worktree, WorktreeId,
+    Backend, Conversation, Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults,
+    ProjectId, Session, SessionId, Worktree, WorktreeId, protocol::AgentCommand,
 };
 
 use stardust_runtime::problem::{Because, failure};
@@ -54,12 +54,15 @@ pub struct Store {
     _lock: std::fs::File,
 }
 
+pub type Commands = HashMap<Backend, Vec<AgentCommand>>;
+
 pub struct Saved {
     pub records: Vec<Record>,
     pub sessions: Vec<SessionRecord>,
     pub worktrees: Vec<Worktree>,
     pub projects: Vec<Project>,
     pub events: Vec<Event>,
+    pub commands: Commands,
     pub next_job: u32,
     pub next_session: u32,
     pub next_worktree: u32,
@@ -136,6 +139,14 @@ impl Store {
 
     pub fn remove_project(&mut self, id: ProjectId) -> Result<()> {
         self.db.execute("DELETE FROM projects WHERE id = ?", [id.0])?;
+        Ok(())
+    }
+
+    pub fn save_commands(&mut self, commands: &Commands) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO settings VALUES ('commands', ?)",
+            [serde_json::to_string(commands)?],
+        )?;
         Ok(())
     }
 
@@ -309,6 +320,11 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
         .filter_map(|(_, data)| serde_json::from_slice(&data).ok())
         .collect();
     events.reverse();
+    let commands = "SELECT 0, value FROM settings WHERE key = 'commands'";
+    let commands = rows(&tx, commands)?
+        .first()
+        .and_then(|(_, data)| serde_json::from_slice(data).ok())
+        .unwrap_or_default();
     let next = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
     let next_job = next(
         "SELECT 1 + coalesce(max(id), 0) FROM
@@ -334,6 +350,7 @@ fn open_db(path: &Path, recent_events: usize) -> Result<(Connection, Saved)> {
         worktrees,
         projects,
         events,
+        commands,
         next_job: next_job as u32,
         next_session: next_session as u32,
         next_worktree: next_worktree as u32,
@@ -395,7 +412,7 @@ fn parse_record(id: i64, data: &[u8], version: u32) -> Result<Record> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stardust_core::{Backend, Engine, Entry, Notice};
+    use stardust_core::{Engine, Entry, Notice};
 
     fn open(dir: &Path) -> (Store, Saved) {
         Store::open(dir, usize::MAX >> 1).unwrap()

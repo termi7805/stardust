@@ -12,7 +12,10 @@ use stardust_core::{
     FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project,
     ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update, UsageRead,
     Worktree, WorktreeId,
-    protocol::{BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, ServerMessage, System},
+    protocol::{
+        AgentCommand, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, ServerMessage,
+        System,
+    },
     valid_effort,
 };
 
@@ -240,6 +243,7 @@ pub struct Model {
     pub place: Option<WorktreeId>,
     pub backends: Option<Vec<BackendInfo>>,
     pub models: HashMap<Backend, Offer>,
+    pub commands: HashMap<Backend, Vec<AgentCommand>>,
     pub usage: HashMap<Backend, Meter>,
     pub branches: Option<Branches>,
     pub open: Option<Open>,
@@ -285,6 +289,7 @@ impl Model {
             cloning: None,
             backends: None,
             models: HashMap::new(),
+            commands: HashMap::new(),
             usage: HashMap::new(),
             branches: None,
             unsent: vec![],
@@ -543,7 +548,17 @@ impl Model {
         match message {
             ServerMessage::Hello { .. } => {}
             ServerMessage::Reply { id: SUBSCRIBE_ID, result } => match result {
-                Ok(Reply::State { jobs, events, system, sessions, projects, worktrees }) => {
+                Ok(Reply::State {
+                    jobs,
+                    events,
+                    system,
+                    sessions,
+                    projects,
+                    worktrees,
+                    commands,
+                }) => {
+                    let commands = commands.into_iter();
+                    self.commands = commands.map(|(b, all)| (b, clean_commands(all))).collect();
                     self.projects = projects.into_iter().map(clean_project).collect();
                     self.changes |= Changes::PROJECTS;
                     if let View::Project(id) = self.view
@@ -653,6 +668,10 @@ impl Model {
                     conversation.apply(clean_update(update));
                 }
                 self.changes |= Changes::TALK;
+            }
+            ServerMessage::Commands { backend, commands } => {
+                self.commands.insert(backend, clean_commands(commands));
+                self.changes |= Changes::SESSIONS;
             }
             ServerMessage::Cloning { dest, stage, percent } => {
                 self.clone_progress(&dest, stage, percent);
@@ -1492,6 +1511,14 @@ fn clean_session(mut session: Session) -> Session {
     session
 }
 
+fn clean_commands(mut commands: Vec<AgentCommand>) -> Vec<AgentCommand> {
+    for command in &mut commands {
+        command.name = clean(&command.name, NAME_CHARS);
+        command.description.iter_mut().for_each(|d| *d = clean(d, LINE_CHARS));
+    }
+    commands
+}
+
 fn clean_worktree(mut worktree: Worktree) -> Worktree {
     for branch in [&mut worktree.branch, &mut worktree.base_branch] {
         *branch = clean(branch, NAME_CHARS);
@@ -1617,6 +1644,7 @@ mod tests {
                 sessions: vec![],
                 projects: vec![],
                 worktrees: vec![],
+                commands: HashMap::new(),
             }),
         );
         model.open_job(JobId(1));
@@ -1928,6 +1956,26 @@ mod tests {
     }
 
     #[test]
+    fn each_agent_keeps_the_last_commands_it_offered() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        let mut offer = |backend, name: &str| {
+            let commands = vec![AgentCommand { name: name.into(), description: None }];
+            model.take_changes();
+            model.receive(Incoming::Message(ServerMessage::Commands { backend, commands }));
+            assert!(model.take_changes().intersects(Changes::SESSIONS));
+        };
+        offer(Backend::Claude, "/a");
+        offer(Backend::Antigravity, "/b");
+        offer(Backend::Claude, "/c\u{202e}");
+        let name = |backend| model.commands[&backend][0].name.as_str();
+        assert_eq!(name(Backend::Antigravity), "/b");
+        assert!(
+            name(Backend::Claude).starts_with("/c") && !name(Backend::Claude).contains('\u{202e}')
+        );
+        assert!(!model.commands.contains_key(&Backend::Codex));
+    }
+
+    #[test]
     fn a_job_the_daemon_forgets_returns_home() {
         let (mut model, _rx) = model(at_gate("aaa1"));
         let state = Reply::State {
@@ -1937,6 +1985,7 @@ mod tests {
             sessions: vec![],
             projects: vec![],
             worktrees: vec![],
+            commands: HashMap::new(),
         };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));
         assert_eq!((model.view, &model.selected), (View::Work, &None));

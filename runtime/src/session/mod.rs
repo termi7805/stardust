@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs::DirBuilder,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -8,7 +9,9 @@ use std::{
 
 use anyhow::{Result, bail};
 use serde_json::Value;
-use stardust_core::{Backend, Engine, Failure, Problem, Usage};
+use stardust_core::{
+    Backend, Engine, Failure, Problem, Usage, is_deceptive, protocol::AgentCommand,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
@@ -32,6 +35,10 @@ mod opencode;
 const MAX_JSON_LINE: usize = 1024 * 1024;
 const MAX_ERROR: usize = 2000;
 const MAX_HISTORY: usize = 48 * 1024;
+const MAX_COMMANDS: usize = 200;
+const MAX_COMMAND_NAME: usize = 64;
+const MAX_COMMAND_DESCRIPTION: usize = 200;
+const OWED: &str = "contexto-pendiente";
 const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug)]
@@ -44,6 +51,7 @@ pub struct SessionRequest {
     pub state: PathBuf,
     pub resume: Option<String>,
     pub history: String,
+    pub commands: Option<Vec<AgentCommand>>,
     pub limits: Limits,
 }
 
@@ -58,6 +66,7 @@ pub enum SessionEvent {
     Started { id: String },
     Relayed,
     Model(String),
+    Commands(Vec<AgentCommand>),
     Text(String),
     Step { id: String, tool: String, detail: String },
     StepEnded { id: String, failed: bool },
@@ -85,6 +94,14 @@ trait Provider: Send {
     ) -> Result<Launch>;
 
     fn message(&mut self, text: &str) -> String;
+
+    fn knows_place(&self) -> bool {
+        false
+    }
+
+    fn hidden(&self) -> &'static [&'static str] {
+        &[]
+    }
 
     fn interrupt(&mut self) -> Option<String> {
         None
@@ -137,6 +154,37 @@ pub fn supports(backend: Backend) -> bool {
     }
 }
 
+fn offered<'a>(
+    prefix: char,
+    all: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> Vec<AgentCommand> {
+    let mut names = HashSet::new();
+    let allowed = |c: char| (c.is_alphanumeric() || "-_:./".contains(c)) && !is_deceptive(c);
+    let valid =
+        |name: &str| (1..=MAX_COMMAND_NAME).contains(&name.len()) && name.chars().all(allowed);
+    all.into_iter()
+        .map(|(name, description)| (name.trim_start_matches(prefix), description))
+        .filter(|(name, _)| valid(name) && names.insert(*name))
+        .take(MAX_COMMANDS)
+        .map(|(name, description)| AgentCommand {
+            name: format!("{prefix}{name}"),
+            description: description
+                .map(|text| text::one_line(text, MAX_COMMAND_DESCRIPTION))
+                .filter(|text| !text.is_empty()),
+        })
+        .collect()
+}
+
+fn is_command(text: &str, known: Option<&[AgentCommand]>, hidden: &[&str]) -> bool {
+    let name = text.split(char::is_whitespace).next().unwrap_or_default();
+    match known {
+        Some(known) => known.iter().any(|c| c.name == name) || hidden.contains(&name),
+        None => text.trim_end().strip_prefix('/').is_some_and(|name| {
+            !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || "-_:".contains(c))
+        }),
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=100).contains(&id.len())
         && !id.starts_with('-')
@@ -163,8 +211,10 @@ pub async fn run_with(
         bail!(Problem::NoSessions { tool: request.engine.backend });
     }
     let provider = provider(request.engine.backend);
-    let speaking = false;
-    Talk { tools, request, provider, input, events, cancel, cost_usd: 0., speaking }.run().await
+    let (speaking, owed) = (false, String::new());
+    Talk { tools, request, provider, input, events, cancel, cost_usd: 0., speaking, owed }
+        .run()
+        .await
 }
 
 enum End {
@@ -183,6 +233,7 @@ struct Talk<'a> {
     cancel: CancellationToken,
     cost_usd: f64,
     speaking: bool,
+    owed: String,
 }
 
 impl Talk<'_> {
@@ -194,6 +245,9 @@ impl Talk<'_> {
             self.forget()?;
             let _ = self.events.send(SessionEvent::Relayed).await;
         }
+        if resume.is_some() {
+            self.owed = std::fs::read_to_string(self.request.state.join(OWED)).unwrap_or_default();
+        }
         let mut again = None;
         for process in 1.. {
             let text = match again.take() {
@@ -203,16 +257,10 @@ impl Talk<'_> {
                     None => return Ok(()),
                 },
             };
-            let history = &self.request.history;
-            let prompt = if resume.is_some() || history.is_empty() {
-                text.clone()
-            } else {
-                format!(
-                    "Continúas una conversación empezada con otro agente. Sus cambios siguen en \
-                     este directorio. Esto es lo hablado hasta ahora:\n\n<conversacion>\n\
-                     {history}</conversacion>\n\nMensaje nuevo:\n\n{text}"
-                )
-            };
+            if resume.is_none() {
+                self.owed = self.introduction();
+            }
+            let prompt = self.compose(&text)?;
             let before = self.request.history.clone();
             self.asked(&text);
             let mut running = self.spawn(process, resume.as_deref()).await?;
@@ -244,6 +292,47 @@ impl Talk<'_> {
             }
         }
         Ok(())
+    }
+
+    fn told(&self) -> String {
+        match &self.request.trees {
+            Some(trees) => engines::in_checkout(trees),
+            None => engines::ISOLATED.into(),
+        }
+    }
+
+    fn introduction(&self) -> String {
+        let history = match &self.request.history {
+            history if history.is_empty() => String::new(),
+            history => format!(
+                "Continúas una conversación empezada con otro agente. Sus cambios siguen en este \
+                 directorio. Esto es lo hablado hasta ahora:\n\n<conversacion>\n\
+                 {history}</conversacion>\n\nMensaje nuevo:\n\n"
+            ),
+        };
+        match self.provider.knows_place() {
+            true => history,
+            false => engines::with_place(&self.told(), &history),
+        }
+    }
+
+    fn compose(&mut self, text: &str) -> Result<String> {
+        if self.owed.is_empty() {
+            return Ok(text.into());
+        }
+        let kept = self.request.state.join(OWED);
+        if is_command(text, self.request.commands.as_deref(), self.provider.hidden()) {
+            private_folder(&self.request.state)?;
+            std::fs::write(kept, &self.owed).because(Problem::CannotPrepareSession)?;
+            return Ok(text.into());
+        }
+        match std::fs::remove_file(kept) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).because(Problem::CannotPrepareSession);
+            }
+            _ => {}
+        }
+        Ok(std::mem::take(&mut self.owed) + text)
     }
 
     fn notice(&self, error: &Failure) {
@@ -303,21 +392,13 @@ impl Talk<'_> {
         let quota = Quota { memory_mb, max_tasks, timeout_secs: MAX_LIFE.as_secs() };
         let mut sandbox = Sandbox::new(tools, &format!("{}-{process}", request.name), quota)?;
         sandbox.developer()?;
-        let told = match &request.trees {
-            Some(trees) => engines::in_checkout(trees),
-            None => engines::ISOLATED.into(),
-        };
-        let place = Place { path: request.worktree.canonicalize()?, told };
+        let place = Place { path: request.worktree.canonicalize()?, told: self.told() };
         let launch = provider.launch(tools, &request.engine, &place, resume)?;
         let path = tools.program(request.engine.backend).path.canonicalize()?;
         sandbox.agent(&path, &launch)?;
         for (folder, target) in provider.kept() {
             let own = request.state.join(folder);
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&own)
-                .because(Problem::CannotPrepareSession)?;
+            private_folder(&own)?;
             sandbox.keep(&own, &tools.home.join(target));
         }
         match &request.trees {
@@ -401,7 +482,8 @@ impl Talk<'_> {
                     match input {
                         Some(Input::Message(text)) => {
                             if let Some(say) = &say {
-                                let _ = say.send(self.provider.message(&text));
+                                let prompt = self.compose(&text)?;
+                                let _ = say.send(self.provider.message(&prompt));
                                 self.asked(&text);
                             }
                         }
@@ -439,6 +521,11 @@ impl Talk<'_> {
                             }
                             *resume = Some(id.clone());
                             SessionEvent::Started { id }
+                        }
+                        SessionEvent::Commands(mut commands) => {
+                            commands.retain(|c| !self.provider.hidden().contains(&&c.name[..]));
+                            self.request.commands = Some(commands.clone());
+                            SessionEvent::Commands(commands)
                         }
                         SessionEvent::TurnEnded { error: Some(error), .. }
                             if resuming && self.provider.lost(&error.raw()) =>
@@ -499,6 +586,11 @@ impl Talk<'_> {
     }
 }
 
+fn private_folder(path: &Path) -> Result<()> {
+    let mut folder = DirBuilder::new();
+    folder.recursive(true).mode(0o700).create(path).because(Problem::CannotPrepareSession)
+}
+
 fn size(path: &Path) -> u64 {
     let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
     entries
@@ -513,6 +605,63 @@ fn size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command(name: &str, description: Option<&str>) -> AgentCommand {
+        AgentCommand { name: name.into(), description: description.map(Into::into) }
+    }
+
+    #[test]
+    fn offered_commands_are_clean_and_bounded() {
+        let long = "x".repeat(MAX_COMMAND_NAME + 1);
+        let all = [
+            ("compact", Some("\u{1b}[31mResume\u{202e}\nmás")),
+            ("/init", None),
+            ("compact", Some("otra vez")),
+            ("git/commit", Some(" ")),
+            ("", None),
+            ("dos palabras", None),
+            ("in\u{3164}visible", None),
+            (&long, None),
+        ];
+        let expected = [
+            command("/compact", Some("Resume⟨U+202E⟩")),
+            command("/init", None),
+            command("/git/commit", None),
+        ];
+        assert_eq!(offered('/', all), expected);
+        assert_eq!(offered('$', [("revisar", None)]), [command("$revisar", None)]);
+
+        let names: Vec<_> = (0..MAX_COMMANDS + 5).map(|n| n.to_string()).collect();
+        let about = "ñ".repeat(MAX_COMMAND_DESCRIPTION);
+        let many = offered('/', names.iter().map(|n| (&n[..], Some(&about[..]))));
+        assert_eq!(many.len(), MAX_COMMANDS);
+        let about = many[0].description.as_ref().unwrap();
+        assert!(about.len() <= MAX_COMMAND_DESCRIPTION);
+    }
+
+    #[test]
+    fn only_what_the_agent_offers_is_a_command() {
+        let known = [command("/compact", None), command("$revisar", None)];
+        let is = |text: &str| is_command(text, Some(&known), &["/clear"]);
+        for text in ["/compact", "/compact lo de ayer", "/compact\nahora", "$revisar", "/clear"] {
+            assert!(is(text), "{text}");
+        }
+        for text in ["/home/x/a.rs está roto", "/compacta", "/tmp", "usa /compact", " /compact", ""]
+        {
+            assert!(!is(text), "{text}");
+        }
+        assert!(!is_command("/compact", Some(&[]), &[]));
+    }
+
+    #[test]
+    fn without_a_list_only_a_lone_name_is_a_command() {
+        for text in ["/compact", "/plugin:revisar\n"] {
+            assert!(is_command(text, None, &[]), "{text}");
+        }
+        for text in ["/usuarios devuelve 404", "/home/x/a.rs", "/", "$revisar", "hola"] {
+            assert!(!is_command(text, None, &[]), "{text}");
+        }
+    }
 
     #[test]
     fn ids_cannot_become_options() {

@@ -102,6 +102,10 @@ impl Provider for Claude {
         error.lines().any(|line| LOST.iter().any(|lost| line.starts_with(lost)))
     }
 
+    fn knows_place(&self) -> bool {
+        true
+    }
+
     fn max_kept_mb(&self) -> u64 {
         64
     }

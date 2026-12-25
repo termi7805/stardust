@@ -2,6 +2,7 @@ mod accounts;
 mod answer;
 mod clone_form;
 mod comets;
+mod commands;
 mod dag;
 mod diff_view;
 mod discard;
@@ -109,5 +110,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-c", input::Copy, Some("Talk")),
         KeyBinding::new("enter", session::Send, Some("Composer > TextArea")),
         KeyBinding::new("shift-enter", input::Newline, Some("Composer > TextArea")),
+        KeyBinding::new("up", SelectUp, Some("Commands > TextArea")),
+        KeyBinding::new("down", SelectDown, Some("Commands > TextArea")),
+        KeyBinding::new("enter", Confirm, Some("Commands > TextArea")),
+        KeyBinding::new("tab", Confirm, Some("Commands > TextArea")),
     ]);
 }

@@ -19,7 +19,6 @@ const NOT_STARTED: &str = "Standalone server exited before reporting readiness";
 #[derive(Default)]
 pub struct Opencode {
     resume: RefCell<Option<String>>,
-    place: RefCell<String>,
     cost_usd: f64,
 }
 
@@ -49,16 +48,12 @@ impl Provider for Opencode {
         launch.files.push((".config/opencode/opencode.json", config(&keys)?));
         launch.env.push(("OPENCODE_DB", "stardust/opencode.db".into()));
         *self.resume.borrow_mut() = resume.map(Into::into);
-        *self.place.borrow_mut() = std::mem::take(&mut launch.input);
         Ok(launch)
     }
 
     fn message(&mut self, text: &str) -> String {
         self.cost_usd = 0.;
-        match self.resume.get_mut() {
-            Some(_) => text.into(),
-            None => format!("{}{text}", self.place.get_mut()),
-        }
+        text.into()
     }
 
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {

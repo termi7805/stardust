@@ -95,6 +95,7 @@ impl Fixture {
             state: base.join("estado"),
             resume: None,
             history: String::new(),
+            commands: None,
             limits: Limits {
                 memory_mb: 300,
                 max_tasks: 64,
@@ -197,6 +198,16 @@ async fn each_message_continues_the_conversation() {
     assert!(args[1..].iter().all(|a| a.ends_with(&format!("resume {ID} -"))), "{args:?}");
     assert!(!args.iter().any(|a| a.contains("effort")), "{args:?}");
     assert_eq!(f.read("entrada").matches("worktree aislado").count(), 1);
+    f.check_kept();
+}
+
+#[tokio::test]
+async fn a_command_goes_alone_and_the_next_message_brings_the_place() {
+    let f = Fixture::new("7305.41").await;
+    f.talk(None, "", &["/revisar", "dos", "tres"]).await;
+    let heard = f.read("entrada");
+    assert!(heard.starts_with("/revisar\nTrabajas en un worktree aislado"), "{heard}");
+    assert!(heard.ends_with("\n\ndos\ntres\n"), "{heard}");
     f.check_kept();
 }
 
