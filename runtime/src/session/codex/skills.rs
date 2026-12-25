@@ -1,11 +1,11 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
-    fs::{File, OpenOptions},
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
+
+use stardust_system::files::peek;
 
 const FOLDERS: &[&str] = &[".agents/skills", ".codex/skills"];
 const MAX_DEPTH: usize = 6;
@@ -73,11 +73,7 @@ fn callable(name: &str) -> bool {
 }
 
 fn skill(folder: &Path) -> Option<Skill> {
-    let file: File = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(folder.join("SKILL.md"))
-        .ok()?;
+    let file = peek(&folder.join("SKILL.md"), false).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
@@ -120,7 +116,7 @@ fn field(head: &[&str], key: &str) -> Option<String> {
     Some(text[..end.unwrap_or(text.len())].trim_end().into())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 

@@ -1,3 +1,4 @@
+use anyhow::ensure;
 use stardust_core::{
     Conversation, Engine as Tool, Entry, Place, Session, SessionId, SessionStatus, Update,
     WorktreeEntry, WorktreeId, protocol::AgentCommand, split_text,
@@ -285,6 +286,7 @@ impl<B: Backend> Engine<B> {
     }
 
     fn room_for_session(&self) -> Result<()> {
+        ensure!(self.backend.isolates(), Problem::NoIsolation);
         let active = self.sessions.chats.values().filter(|c| !c.record.session.archived);
         if active.count() >= MAX_SESSIONS {
             bail!(Problem::TooManySessions);
@@ -293,6 +295,7 @@ impl<B: Backend> Engine<B> {
     }
 
     fn room_for_agent(&self) -> Result<()> {
+        ensure!(self.backend.isolates(), Problem::NoIsolation);
         let needed = self.config.reserve_mb + self.config.per_node_mb;
         let free = self.free_mb();
         if free < needed {

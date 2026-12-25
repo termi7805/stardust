@@ -1,8 +1,6 @@
 use std::{
     collections::{HashSet, VecDeque},
-    fs::OpenOptions,
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -22,6 +20,7 @@ use agent_client_protocol_schema::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use stardust_system::files::peek;
 
 use crate::session::Message as Prompt;
 
@@ -392,9 +391,7 @@ fn blocks(prompt: &Prompt, takes: &PromptCapabilities) -> Vec<ContentBlock> {
 }
 
 fn content(path: &Path, max: u64) -> Option<Vec<u8>> {
-    let mut open = OpenOptions::new();
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
-    let file = open.read(true).custom_flags(flags).open(path).ok()?;
+    let file = peek(path, false).ok()?;
     let moved = path.canonicalize().ok()? != path;
     file.metadata().ok().filter(|meta| !moved && meta.is_file() && meta.len() <= max)?;
     let mut content = vec![];
@@ -613,6 +610,7 @@ mod tests {
         assert!(again.is_empty() && !client.broken());
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_a_plain_file_that_stays_in_place_is_read() {
         let dir = tempfile::tempdir().unwrap();

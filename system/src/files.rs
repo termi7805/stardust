@@ -2,5 +2,7 @@
 #[cfg_attr(not(target_os = "linux"), path = "files/other.rs")]
 mod found;
 
-pub use crate::shared::{private_file, stamp};
-pub use found::{Found, open, real};
+pub use crate::shared::{
+    is_private, new_private_folder, peek, place, private_file, private_folder, read_only, stamp,
+};
+pub use found::{Found, inside, open, real};

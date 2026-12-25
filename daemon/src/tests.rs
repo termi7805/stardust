@@ -3,11 +3,13 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     future::{Future, pending},
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
@@ -27,7 +29,10 @@ use stardust_runtime::{
     run::{self, Outcome, RunEvent, RunRequest},
     session::{Input, SessionEvent, SessionRequest},
 };
-use stardust_system::link::waiting::{self as link, ReadHalf, WriteHalf};
+use stardust_system::{
+    link::waiting::{self as link, ReadHalf, WriteHalf},
+    meter::Memory,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
     sync::{Notify, mpsc},
@@ -37,7 +42,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    backend::{Backend, Memory, Target},
+    backend::{Backend, Target},
     config::Config,
     server::read_line,
 };
@@ -104,6 +109,7 @@ struct Fake {
     pull_state: Cell<Option<DeliveryState>>,
     commit_fails: Cell<bool>,
     unchanged: Cell<bool>,
+    exposed: Cell<bool>,
 }
 
 impl Fake {
@@ -459,6 +465,10 @@ impl Backend for Fake {
         Ok(())
     }
 
+    fn isolates(&self) -> bool {
+        !self.exposed.get()
+    }
+
     fn memory(&self) -> Memory {
         let available_mb = match self.memory_mb.get() {
             _ if self.no_memory.get() => 100,
@@ -487,7 +497,7 @@ impl Daemon {
     async fn new(fake: Fake) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("run")).unwrap();
-        fs::set_permissions(dir.path().join("run"), fs::Permissions::from_mode(0o700)).unwrap();
+        stardust_system::private_dir(&dir.path().join("run")).unwrap();
         fs::create_dir(dir.path().join("repo")).unwrap();
         let fake = Rc::new(fake);
         let (stop, task) = start(dir.path(), &fake);
@@ -1101,6 +1111,7 @@ fn create_enforces_limits() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn socket_is_private_and_stale_one_is_replaced() {
     local(async {
@@ -1123,6 +1134,7 @@ fn socket_is_private_and_stale_one_is_replaced() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn unsafe_runtime_dir_is_refused() {
     local(async {
@@ -1134,6 +1146,28 @@ fn unsafe_runtime_dir_is_refused() {
         fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(dir.path(), run.join("stardust")).unwrap();
         assert!(start(dir.path(), &Rc::default()).1.await.unwrap().is_err(), "enlace simbólico");
+    });
+}
+
+#[test]
+fn nothing_starts_where_agents_cannot_be_isolated() {
+    local(async {
+        let d = Daemon::new(Fake { exposed: Cell::new(true), ..Fake::default() }).await;
+        let mut c = d.client().await;
+        let place = Place::Folder { repo: d.dir.path().join("repo") };
+        let open = Command::OpenSession {
+            place,
+            base: None,
+            new_worktree: true,
+            engine: Engine::default(),
+            text: "hola".into(),
+            files: vec![],
+        };
+        for command in [Command::Create { spec: d.spec() }, open] {
+            let refused = c.call(command).await.unwrap_err();
+            assert!(refused.contains("aislar"), "{refused}");
+        }
+        assert!(d.fake.runs().is_empty() && d.fake.worktrees.borrow().is_empty());
     });
 }
 

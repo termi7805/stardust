@@ -455,7 +455,8 @@ impl<B: Backend> Engine<B> {
     }
 
     fn check(&self, respond: Responder, spec: JobSpec) {
-        if let Err(e) = check_limits(&spec) {
+        let isolated = self.backend.isolates().then_some(()).because(Problem::NoIsolation);
+        if let Err(e) = isolated.and_then(|()| check_limits(&spec)) {
             return respond.send(Err(failure(e)));
         }
         let (backend, tx) = (self.backend.clone(), self.tx.clone());

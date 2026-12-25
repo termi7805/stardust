@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
@@ -200,7 +199,7 @@ fn special_files(root: &Path) -> Result<Vec<PathBuf>> {
         for entry in entries {
             let entry = entry?;
             let (path, kind) = (entry.path(), entry.file_type()?);
-            let special = if entry.file_name().as_bytes().eq_ignore_ascii_case(b".git") {
+            let special = if entry.file_name().as_encoded_bytes().eq_ignore_ascii_case(b".git") {
                 !(dir == root && entry.file_name() == ".git" && kind.is_file())
             } else if kind.is_dir() {
                 pending.push(path.clone());
@@ -356,7 +355,7 @@ impl Repo {
             base_branch: base_branch.into(),
             empty_tree: String::new(),
         };
-        repo.empty_tree = repo.git(&["hash-object", "-t", "tree", "/dev/null"]).await?;
+        repo.empty_tree = repo.git(&["hash-object", "-t", "tree", "--stdin"]).await?;
         ensure!(!repo.common.join("objects/info/alternates").exists(), Problem::SharedObjects);
         repo.head_of(base_branch).await?;
         Ok(repo)
@@ -397,7 +396,7 @@ impl Repo {
 
     pub async fn look(root: &Path) -> Result<Snapshot> {
         let mut repo = Self::at(root).await?;
-        repo.empty_tree = repo.git(&["hash-object", "-t", "tree", "/dev/null"]).await?;
+        repo.empty_tree = repo.git(&["hash-object", "-t", "tree", "--stdin"]).await?;
         let head = repo.git_at(&repo.git_dir, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
         let branch = repo.current().await.unwrap_or_else(|| head.chars().take(8).collect());
         let tree = repo.import_tree(&repo.root, &repo.git_dir, &head).await?;
@@ -522,7 +521,8 @@ impl Repo {
         let owner = path.parent().because(Problem::BadWorktreePath { path: path.into() })?;
         let mut cmd = self.command_in(&self.common, None);
         cmd.args(["hash-object", "--stdin"]);
-        let hash = feed(&mut cmd, owner.as_os_str().as_bytes()).await?.ok(run("hash-object"))?;
+        let hash =
+            feed(&mut cmd, owner.as_os_str().as_encoded_bytes()).await?.ok(run("hash-object"))?;
         Ok(format!("refs/stardust/{hash}/{branch}"))
     }
 
@@ -644,7 +644,7 @@ impl Repo {
         }
         let mut input = vec![];
         for file in &found {
-            input.extend_from_slice(file.as_os_str().as_bytes());
+            input.extend_from_slice(file.as_os_str().as_encoded_bytes());
             input.push(0);
         }
         let mut running =
@@ -659,7 +659,9 @@ impl Repo {
         let (ignored, code) = result.because(Problem::GitSlow)??;
         ensure!(code == Some(0), Problem::IgnoredUnknown);
         let ignored: HashSet<&[u8]> = ignored.split(|b| *b == 0).collect();
-        if let Some(file) = found.iter().find(|f| !ignored.contains(f.as_os_str().as_bytes())) {
+        if let Some(file) =
+            found.iter().find(|f| !ignored.contains(f.as_os_str().as_encoded_bytes()))
+        {
             let is_git = file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git"));
             let problem = match file.parent() {
                 Some(dir) if is_git => Problem::NestedRepository { path: dir.into() },

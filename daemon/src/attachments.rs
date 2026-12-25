@@ -1,17 +1,15 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
 };
 
 use anyhow::{Result, bail};
-use nix::libc;
 use stardust_core::{Attachment, MAX_ATTACHED_MB, MAX_ATTACHMENTS, Problem, is_deceptive};
 use stardust_runtime::problem::Because;
 
-use stardust_system::private_dir;
+use stardust_system::{files, private_dir};
 
 const MAX_BYTES: u64 = (MAX_ATTACHED_MB as u64) << 20;
 const MAX_NAME_BYTES: usize = 120;
@@ -65,21 +63,19 @@ pub fn check(files: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-pub fn attach(files: &[PathBuf], project: Option<&Path>, folder: &Path) -> Result<Attached> {
-    check(files)?;
+pub fn attach(chosen: &[PathBuf], project: Option<&Path>, folder: &Path) -> Result<Attached> {
+    check(chosen)?;
     let mut attached = Attached::default();
     let project = project.and_then(|project| project.canonicalize().ok());
-    for path in files {
+    for path in chosen {
         let name = name(path);
         let unreadable = || Problem::CannotAttach { name: name.clone() };
         let real = path.canonicalize().because(unreadable())?;
-        let mut open = OpenOptions::new();
-        open.read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
         let meta = fs::metadata(&real).because(unreadable())?;
         if !meta.is_file() {
             bail!(Problem::NotAFile { name });
         }
-        let source = open.open(&real).because(unreadable())?;
+        let source = files::peek(&real, true).because(unreadable())?;
         let meta = source.metadata().because(unreadable())?;
         if !meta.is_file() {
             bail!(Problem::NotAFile { name });
@@ -102,8 +98,7 @@ pub fn attach(files: &[PathBuf], project: Option<&Path>, folder: &Path) -> Resul
         if bytes > MAX_BYTES {
             bail!(big());
         }
-        copy.set_permissions(fs::Permissions::from_mode(0o400))
-            .because(Problem::CannotKeepAttachments)?;
+        files::read_only(&copy).because(Problem::CannotKeepAttachments)?;
         attached.files.push(Attachment { name, path: target, bytes });
     }
     Ok(attached)
@@ -153,7 +148,7 @@ fn create(folder: &Path, name: &str) -> Result<(PathBuf, File)> {
             1 => folder.join(name),
             n => folder.join(format!("{n}-{name}")),
         };
-        let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path);
+        let file = files::private_file(OpenOptions::new().write(true).create_new(true)).open(&path);
         match file {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             file => return Ok((path, file.because(Problem::CannotKeepAttachments)?)),
@@ -162,7 +157,7 @@ fn create(folder: &Path, name: &str) -> Result<(PathBuf, File)> {
     unreachable!()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use stardust_runtime::problem::failure;
     use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};

@@ -120,7 +120,7 @@ fn login(backend: Backend, extra: &[&str]) -> Result<()> {
     let _lock = accounts::lock(&tools, backend)?;
     let mut official = accounts::login(&tools, backend, extra)?;
     if std::env::var_os(SIGN_IN).is_some() {
-        accounts::adopt_orphans();
+        stardust_system::process::adopt_orphans();
         let signed_in = official.status()?.success() && accounts::confirm_login(&tools, backend)?;
         std::process::exit(if signed_in { 0 } else { 1 });
     }

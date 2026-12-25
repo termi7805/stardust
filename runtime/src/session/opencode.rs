@@ -1,8 +1,9 @@
-use std::{cell::RefCell, fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{cell::RefCell, io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 use stardust_core::{Attachment, Engine, Failure, protocol::AgentCommand};
+use stardust_system::files::peek;
 use stardust_texts::t;
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, with_paths};
@@ -212,7 +213,7 @@ fn is_image(path: &Path) -> bool {
         return false;
     }
     let mut start = vec![];
-    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);
+    let file = peek(path, true);
     let file = file
         .ok()
         .filter(|file| file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_IMAGE));
@@ -345,6 +346,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_real_images_go_apart() {
         let dir = tempfile::tempdir().unwrap();
@@ -371,14 +373,7 @@ mod tests {
             assert!(!takes(name, content), "{name}");
         }
         let fifo = dir.path().join("cola.png");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::RUSR,
-            0,
-        )
-        .unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let others = [fifo.as_path(), dir.path(), &dir.path().join("no.png")];
         assert!(!others.into_iter().any(is_image));
     }

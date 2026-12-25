@@ -1,14 +1,12 @@
 use std::{
-    fs::File,
     io::Read,
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
 
 use regex::{Captures, Regex};
-use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use stardust_core::{Engine, protocol::AgentCommand};
+use stardust_system::files::inside;
 
 use crate::session::offered;
 
@@ -229,19 +227,11 @@ fn value<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str> {
     Some(value).filter(|v| !v.is_empty())
 }
 
-fn open(root: &Path, path: &Path, flags: OFlags) -> Option<File> {
-    let flags = flags | OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let root =
-        openat2(CWD, root, OFlags::PATH | OFlags::CLOEXEC, Mode::empty(), ResolveFlags::empty());
-    let inside = ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS;
-    openat2(root.ok()?, path, flags, Mode::empty(), inside).ok().map(File::from)
-}
-
 fn read(root: &Path, path: &Path) -> Option<String> {
-    let file = open(root, path, OFlags::empty())?;
-    file.metadata().ok().filter(|meta| meta.is_file() && meta.len() <= MAX_FILE)?;
+    let found = inside(root, path).ok()?;
+    found.metadata().ok().filter(|meta| meta.is_file() && meta.len() <= MAX_FILE)?;
     let mut text = String::new();
-    file.take(MAX_FILE).read_to_string(&mut text).ok()?;
+    found.file().ok()?.take(MAX_FILE).read_to_string(&mut text).ok()?;
     (!text.contains('\0')).then_some(text)
 }
 
@@ -252,16 +242,19 @@ fn files(root: &Path, folder: &Path) -> Vec<PathBuf> {
     found
 }
 
+fn is_folder(root: &Path, path: &Path) -> bool {
+    inside(root, path).and_then(|found| found.metadata()).is_ok_and(|meta| meta.is_dir())
+}
+
 fn walk(root: &Path, folder: &Path, depth: usize, left: &mut usize, found: &mut Vec<PathBuf>) {
-    let Some(opened) = open(root, folder, OFlags::DIRECTORY) else { return };
-    let entries = std::fs::read_dir(format!("/proc/self/fd/{}", opened.as_raw_fd()));
+    let entries = inside(root, folder).and_then(|found| found.entries());
     for entry in entries.into_iter().flatten().flatten() {
         if *left == 0 {
             return;
         }
         *left -= 1;
         let path = folder.join(entry.file_name());
-        if open(root, &path, OFlags::DIRECTORY).is_none() {
+        if !is_folder(root, &path) {
             found.push(path);
         } else if depth > 0 && entry.file_name() != ".git" && entry.file_name() != "node_modules" {
             walk(root, &path, depth - 1, left, found);
@@ -269,7 +262,7 @@ fn walk(root: &Path, folder: &Path, depth: usize, left: &mut usize, found: &mut 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 

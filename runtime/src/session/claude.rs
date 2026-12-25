@@ -1,8 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    fs::OpenOptions,
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -10,6 +8,7 @@ use anyhow::Result;
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use stardust_core::{Attachment, Engine, Failure};
+use stardust_system::files::peek;
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, offered, with_paths};
 use crate::{
@@ -186,8 +185,7 @@ fn kind(bytes: &[u8]) -> Option<&'static str> {
 }
 
 fn read(path: &Path, room: u64, worktree: &Path) -> Option<(&'static str, Vec<u8>)> {
-    let flags = libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW;
-    let mut file = OpenOptions::new().read(true).custom_flags(flags).open(path).ok()?;
+    let mut file = peek(path, false).ok()?;
     let moved = path.starts_with(worktree) && path.canonicalize().ok()? != path;
     if moved || !file.metadata().ok()?.is_file() {
         return None;
@@ -322,6 +320,7 @@ mod tests {
         assert_eq!(parse(&limit), [SessionEvent::TurnEnded { cost_usd: 0.5, error }]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn images_and_small_pdfs_are_sent_and_the_rest_goes_by_path() {
         let dir = tempfile::tempdir().unwrap();
@@ -334,7 +333,7 @@ mod tests {
         let write = |name: &str, head: &[u8], size: u64| {
             let path = tree.join(name);
             std::fs::write(&path, head).unwrap();
-            let whole = OpenOptions::new().write(true).open(&path).unwrap();
+            let whole = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
             whole.set_len(size.max(head.len() as u64)).unwrap();
             file(path)
         };

@@ -976,6 +976,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         missing_path(path) = "no existe {path}";
         not_a_directory(path) = "{path} no es un directorio";
         foreign_owner(path) = "{path} pertenece a otro usuario";
+        no_isolation = "Stardust todavía no sabe aislar a los agentes en este sistema, así que no los pone en marcha";
         not_private(path) = "{path} no es un directorio privado del usuario";
         open_to_others(path) = "{path} debe ser un directorio del usuario en el que nadie más pueda escribir";
         must_be_private(path) = "{path} debe ser un directorio privado";

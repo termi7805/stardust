@@ -6,8 +6,7 @@ use stardust_runtime::{
     git::{Checkout as Folder, OWN, Worktree as Checkout},
     problem::describe,
 };
-
-use std::os::unix::fs::MetadataExt;
+use stardust_system::files;
 
 use super::{sessions::shown, *};
 
@@ -316,7 +315,7 @@ impl<B: Backend> Engine<B> {
                 if kind == DeliveryKind::PullRequest {
                     return Ok(Shipped { what, by, after: AfterDelivery::Same });
                 }
-                let place = |path: &Path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+                let place = |path: &Path| fs::metadata(path).ok().map(|m| files::place(&m));
                 let Worktree { path, branch, .. } = worktree;
                 let before = place(&path);
                 let moved = backend.reuse(&target, &path, &branch, &what);

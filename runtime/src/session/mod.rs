@@ -1,7 +1,5 @@
 use std::{
     collections::HashSet,
-    fs::DirBuilder,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -747,8 +745,7 @@ impl Talk<'_> {
 }
 
 fn private_folder(path: &Path) -> Result<()> {
-    let mut folder = DirBuilder::new();
-    folder.recursive(true).mode(0o700).create(path).because(Problem::CannotPrepareSession)
+    stardust_system::files::private_folder(path).because(Problem::CannotPrepareSession)
 }
 
 fn size(path: &Path) -> u64 {

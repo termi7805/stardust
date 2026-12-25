@@ -976,6 +976,7 @@ The agents work with it: if you do not want them to have access to your account,
         missing_path(path) = "{path} does not exist";
         not_a_directory(path) = "{path} is not a directory";
         foreign_owner(path) = "{path} belongs to another user";
+        no_isolation = "Stardust cannot isolate agents on this system yet, so it does not start them";
         not_private(path) = "{path} is not a private folder of the user";
         open_to_others(path) = "{path} must be a directory of the user that nobody else can write to";
         must_be_private(path) = "{path} must be a private directory";

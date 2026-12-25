@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
-use rustix::process::{Pid, Signal, kill_process_group};
 use stardust_core::{GithubRepo, Problem, protocol::CloneStage};
+use stardust_system::process::{Group, own_group};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -118,9 +118,10 @@ impl Cloner {
         cmd.env("GIT_SSH_COMMAND", format!("{ssh} {SSH_OPTIONS}")).env("GIT_SSH_VARIANT", "ssh");
         cmd.args(["clone", "--progress", "--template=", "--origin=origin", "--no-local"]);
         cmd.args(["--no-recurse-submodules", "--", &repo.url()]).arg(copy);
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).process_group(0);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        own_group(cmd.as_std_mut());
         let mut child = cmd.spawn().because(Problem::NoGit)?;
-        let mut group = Group(child.id().and_then(|id| Pid::from_raw(id as i32)));
+        let group = Group::of(child.id());
         let mut stderr = child.stderr.take().context("git")?;
         let mut messages = Messages { line: vec![], errors: String::new(), progress };
         let status = {
@@ -134,19 +135,9 @@ impl Cloner {
                 () = &mut reading => child.wait().await,
             }
         }?;
-        group.0 = None;
+        group.ended();
         messages.end_line();
         if status.success() { Ok(()) } else { Err(explain(&messages.errors, repo)) }
-    }
-}
-
-struct Group(Option<Pid>);
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        if let Some(pid) = self.0 {
-            let _ = kill_process_group(pid, Signal::KILL);
-        }
     }
 }
 
@@ -242,7 +233,8 @@ struct Site {
 
 impl Site {
     fn new(dest: &Path) -> Result<Self> {
-        let plain = |c| matches!(c, Component::RootDir | Component::Normal(_));
+        let plain =
+            |c| matches!(c, Component::Prefix(_) | Component::RootDir | Component::Normal(_));
         ensure!(dest.is_absolute() && dest.components().all(plain), Problem::BadDestination);
         let parent = dest.parent().because(Problem::BadDestination)?;
         ensure_free(dest)?;
@@ -304,7 +296,7 @@ fn ensure_free(dest: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::{cell::RefCell, process};
 

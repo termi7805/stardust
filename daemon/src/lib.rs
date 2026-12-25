@@ -21,7 +21,7 @@ use stardust_texts::t;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub use config::{Config, close_inherited_fds};
+pub use config::Config;
 pub use server::read_line;
 
 pub async fn run(config: Config, stop: CancellationToken) -> Result<()> {

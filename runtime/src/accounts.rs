@@ -1,9 +1,8 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    fs::{self, DirBuilder, OpenOptions},
+    fs::{self, OpenOptions},
     io::{ErrorKind, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{LazyLock, Mutex, PoisonError},
@@ -13,6 +12,7 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{Backend, Engine, Problem};
+use stardust_system::{files, process::unblock};
 
 use crate::{
     Tools,
@@ -179,7 +179,7 @@ pub fn name(backend: Backend) -> &'static str {
 
 fn prepare(source: &Path, layout: &Layout) -> Result<()> {
     let folder = |path: &Path| -> Result<()> {
-        match DirBuilder::new().mode(0o700).create(path) {
+        match files::new_private_folder(path) {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => {
                 Err(e).because(Problem::CannotCreate { path: path.into() })
             }
@@ -202,7 +202,7 @@ fn prepare(source: &Path, layout: &Layout) -> Result<()> {
     }
     for (path, content) in layout.fixed {
         let path = parents(path)?;
-        match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+        match files::private_file(OpenOptions::new().write(true).create_new(true)).open(&path) {
             Ok(mut file) => file.write_all(content.as_bytes())?,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 ensure!(path.symlink_metadata()?.is_file(), altered(&path));
@@ -230,20 +230,15 @@ fn folder_of(tools: &Tools, backend: Backend) -> Result<(&'static Layout, PathBu
     let path = &tools.program(backend).path;
     ensure!(path.exists(), Problem::NotInstalled { tool: backend });
     let folder = tools.accounts.join(layout.folder);
-    DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
-    let meta = folder.symlink_metadata()?;
+    files::private_folder(&folder)?;
     ensure!(
-        meta.is_dir() && meta.mode() & 0o077 == 0,
+        files::is_private(&folder.symlink_metadata()?),
         Problem::MustBePrivate { path: folder.into() }
     );
     let mounted = folder.join(layout.mounted);
-    DirBuilder::new().recursive(true).mode(0o700).create(&mounted)?;
+    files::private_folder(&mounted)?;
     prepare(&mounted, layout)?;
     Ok((layout, folder))
-}
-
-pub fn adopt_orphans() {
-    let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
 }
 
 fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
@@ -283,8 +278,8 @@ pub fn login(tools: &Tools, backend: Backend, extra: &[&str]) -> Result<Command>
 pub fn lock(tools: &Tools, backend: Backend) -> Result<fs::File> {
     folder_of(tools, backend)?;
     let path = tools.accounts.join(format!(".{}.lock", name(backend)));
-    let file =
-        OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    let file = files::private_file(OpenOptions::new().write(true).create(true).truncate(false))
+        .open(path)?;
     let started = Instant::now();
     while file.try_lock().is_err() {
         ensure!(started.elapsed() < LOCK_LIMIT, Problem::AccountBusy { tool: backend });
@@ -310,8 +305,8 @@ fn ask_status(mut command: Command, limit: Duration) -> Result<Option<bool>> {
     let mut child = command.spawn()?;
     let mut stdout = child.stdout.take().expect("stdout es una tubería");
     let mut stderr = child.stderr.take().expect("stderr es una tubería");
-    rustix::io::ioctl_fionbio(&stdout, true)?;
-    rustix::io::ioctl_fionbio(&stderr, true)?;
+    unblock(&stdout)?;
+    unblock(&stderr)?;
     let (mut output, mut errors) = (vec![], vec![]);
     let started = Instant::now();
     let status = loop {
@@ -462,9 +457,9 @@ fn remove_key(folder: &Path) -> Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 
     use super::*;
     use crate::problem::said;
