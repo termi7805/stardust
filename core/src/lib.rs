@@ -1,0 +1,66 @@
+mod delivery;
+mod github;
+mod job;
+mod notice;
+mod problem;
+mod project;
+pub mod protocol;
+mod schedule;
+mod session;
+mod spec;
+mod text;
+mod usage;
+mod workflow;
+mod worktree;
+
+pub use delivery::{Delivery, DeliveryKind, DeliveryState};
+pub use github::GithubRepo;
+pub use job::{
+    Attention, AttentionKind, DiffStat, Event, EventKind, Job, JobId, JobStatus, Node, NodeStatus,
+    StepStatus, Subject, ToolStep, TransitionError, Verb,
+};
+pub use notice::Notice;
+pub use problem::{Action, Failure, PathText, Problem};
+pub use project::{Place, Project, ProjectDefaults, ProjectId};
+pub use schedule::{Capacity, ready_nodes};
+pub use session::{
+    Conversation, Entry, Session, SessionId, SessionStatus, StillWorking, Turn, TurnEnd, Update,
+    split_text,
+};
+pub use spec::{
+    Backend, EdgeSpec, Engine, FixLoop, JobSpec, NodeId, NodeKind, NodeSpec, Role, SpecError,
+    valid_effort,
+};
+pub use text::is_deceptive;
+pub use usage::{Access, Billing, Usage, UsageNote, UsageRead, UsageWindow};
+pub use workflow::{Engines, Workflow, WorkflowOrigin};
+pub use worktree::{
+    Entry as WorktreeEntry, Origin, Snapshot, Worktree, WorktreeError, WorktreeId, WorktreeStatus,
+};
+
+#[cfg(test)]
+fn test_spec() -> JobSpec {
+    let id = |s: &str| NodeId::try_from(s).unwrap();
+    let agent =
+        || NodeKind::Agent { prompt: "haz algo".into(), engine: Engine::default(), may_ask: true };
+    let node = |s: &str, role, kind| NodeSpec { id: id(s), name: s.into(), role, kind };
+    let edge = |a: &str, b: &str| EdgeSpec { from: id(a), to: id(b), label: String::new() };
+    JobSpec {
+        name: "Demo".into(),
+        repo: "/repo".into(),
+        base_branch: "main".into(),
+        delivery: DeliveryKind::Merge,
+        task: "la tarea".into(),
+        workflow: Workflow {
+            name: "Prueba".into(),
+            origin: WorkflowOrigin::Custom,
+            nodes: vec![
+                node("plan", Role::Planner, agent()),
+                node("work", Role::Backend, agent()),
+                node("verify", Role::Verifier, NodeKind::Command { run: "true".into(), fix: None }),
+                node("gate", Role::Gate, NodeKind::Gate),
+            ],
+            edges: vec![edge("plan", "work"), edge("work", "verify"), edge("verify", "gate")],
+        },
+    }
+}

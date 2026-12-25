@@ -1,0 +1,2166 @@
+use std::{
+    cell::RefCell,
+    cmp::Reverse,
+    collections::{BTreeSet, HashMap, VecDeque},
+    ops::{BitOr, BitOrAssign, Range},
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use stardust_core::{
+    Attention, AttentionKind, Backend, Conversation, DeliveryKind, Engine, Entry, Event, Failure,
+    FixLoop, Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project,
+    ProjectDefaults, ProjectId, Session, SessionId, SessionStatus, Subject, Update, UsageRead,
+    Worktree, WorktreeId,
+    protocol::{BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply, ServerMessage, System},
+    valid_effort,
+};
+
+use crate::{
+    client::{Incoming, Link, SUBSCRIBE_ID, Status},
+    diff::DiffText,
+    log::LogStore,
+    text::{BLOCK_CHARS, LINE_CHARS, Live, clean, clean_block, live, now_ms, reveal},
+};
+
+mod clone;
+
+pub use clone::Cloning;
+
+pub const MAX_EVENTS: usize = 1000;
+const USAGE_GLANCE_MS: u64 = 5 * 60 * 1000;
+const USAGE_LOOK_MS: u64 = 60 * 1000;
+const NAME_CHARS: usize = 200;
+
+pub type NodeKey = (JobId, NodeId);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes(u16);
+
+impl Changes {
+    pub const JOBS: Self = Self(1);
+    pub const EVENTS: Self = Self(1 << 1);
+    pub const SYSTEM: Self = Self(1 << 2);
+    pub const STATUS: Self = Self(1 << 3);
+    pub const VIEW: Self = Self(1 << 4);
+    pub const DIFF: Self = Self(1 << 5);
+    pub const LOG: Self = Self(1 << 6);
+    pub const NOTICE: Self = Self(1 << 7);
+    pub const CLOCK: Self = Self(1 << 9);
+
+    pub const USAGE: Self = Self(1 << 10);
+    pub const SESSIONS: Self = Self(1 << 11);
+    pub const PROJECTS: Self = Self(1 << 13);
+    pub const TALK: Self = Self(1 << 12);
+    pub const ATTENDED: Self = Self(1 << 14);
+    pub const ALERTS: Self = Self(1 << 15);
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl BitOr for Changes {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl BitOrAssign for Changes {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Welcome,
+    Home,
+    Work,
+    Job(Tab),
+    Graph,
+    Session(SessionId),
+    NewSession,
+    Project(ProjectId),
+    NewProject,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Summary,
+    Activity,
+    Log,
+    Changes,
+}
+
+pub struct Groups<'a> {
+    pub needs: Vec<(&'a Job, Attention)>,
+    pub running: Vec<&'a Job>,
+    pub done: Vec<&'a Job>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Session(SessionId),
+    Job(JobId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Turn,
+    Failed,
+    Limit,
+    Decide,
+    Review,
+    Finished,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alert {
+    pub target: Target,
+    pub title: String,
+    pub reason: Reason,
+}
+
+pub enum DiffState {
+    Loading,
+    Ready { text: Rc<RefCell<DiffText>>, truncated: bool },
+    Failed(Live),
+    Outdated,
+}
+
+pub struct Diff {
+    pub node: NodeKey,
+    pub commit: String,
+    pub state: DiffState,
+    pub accept_truncated: bool,
+}
+
+pub type Shown = (String, Rc<RefCell<DiffText>>, bool);
+
+pub struct Open {
+    pub id: SessionId,
+    pub conversation: Option<Conversation>,
+    pub diff: Option<Shown>,
+    reading: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Approval {
+    None,
+    NeedsDiff,
+    NeedsAccept,
+    Offline,
+    Sent,
+    Ready { node: NodeKey, commit: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Create {
+    #[default]
+    Idle,
+    Sending,
+    Failed(Live),
+    Created,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub error: bool,
+    pub text: Live,
+}
+
+enum Pending {
+    Approve { node: NodeKey },
+    Diff { node: NodeKey, commit: String },
+    Log { source: (NodeKey, u32), start: u64 },
+    Answer { node: NodeKey },
+    Discard { job: JobId },
+    Quiet,
+    CreateProject,
+    CloneProject,
+    CancelClone,
+    Branches { place: Place },
+    OpenSession,
+    Backends,
+    Models { backend: Backend },
+    Usage { backend: Backend },
+    Conversation { session: SessionId },
+    Say { session: SessionId, text: String, after: u64 },
+    SessionDiff { session: SessionId, commit: String },
+    Action(Live),
+}
+
+#[derive(Default)]
+pub struct Meter {
+    pub read: Option<UsageRead>,
+    pub reading: bool,
+    pub error: Option<Live>,
+    tried_at: u64,
+}
+
+pub enum Offer {
+    Reading,
+    Ready(Vec<ModelInfo>),
+    Failed(Live),
+}
+
+struct Unsure {
+    session: SessionId,
+    text: String,
+    after: u64,
+}
+
+pub struct Branches {
+    pub place: Place,
+    pub current: Option<String>,
+    pub list: Vec<Branch>,
+    pub note: Option<Live>,
+}
+
+pub struct Model {
+    link: Link,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    changes: Changes,
+    pub status: Status,
+    pub jobs: Vec<Job>,
+    pub events: VecDeque<Event>,
+    pub system: Option<System>,
+    pub projects: Vec<Project>,
+    pub sessions: Vec<Session>,
+    pub worktrees: Vec<Worktree>,
+    pub place: Option<WorktreeId>,
+    pub backends: Option<Vec<BackendInfo>>,
+    pub models: HashMap<Backend, Offer>,
+    pub usage: HashMap<Backend, Meter>,
+    pub branches: Option<Branches>,
+    pub open: Option<Open>,
+    pub starting: Create,
+    pub creating: Create,
+    pub cloning: Option<Cloning>,
+    pub unsent: Vec<(SessionId, String)>,
+    unsure: Vec<Unsure>,
+    pub arrived: Vec<(SessionId, String)>,
+    pub view: View,
+    pub active: Option<JobId>,
+    pub selected: Option<NodeKey>,
+    follow: bool,
+    pub diff: Option<Diff>,
+    approving: Vec<(NodeKey, String)>,
+    pub log: LogStore,
+    answering: Vec<NodeKey>,
+    pub notice: Option<Notice>,
+    pub confirming: Option<JobId>,
+    discarding: Vec<JobId>,
+    pub attended: BTreeSet<SessionId>,
+    pub alerts: Vec<Alert>,
+}
+
+impl Model {
+    pub fn new(link: Link) -> Self {
+        Self {
+            link,
+            next_id: SUBSCRIBE_ID + 1,
+            pending: HashMap::new(),
+            changes: Changes::default(),
+            status: Status::Connecting,
+            jobs: vec![],
+            events: VecDeque::new(),
+            system: None,
+            projects: vec![],
+            sessions: vec![],
+            worktrees: vec![],
+            place: None,
+            open: None,
+            starting: Create::Idle,
+            creating: Create::Idle,
+            cloning: None,
+            backends: None,
+            models: HashMap::new(),
+            usage: HashMap::new(),
+            branches: None,
+            unsent: vec![],
+            unsure: vec![],
+            arrived: vec![],
+            view: View::Welcome,
+            active: None,
+            selected: None,
+            follow: true,
+            diff: None,
+            approving: vec![],
+            log: LogStore::default(),
+            answering: vec![],
+            notice: None,
+            confirming: None,
+            discarding: vec![],
+            attended: BTreeSet::new(),
+            alerts: vec![],
+        }
+    }
+
+    pub fn take_changes(&mut self) -> Changes {
+        std::mem::take(&mut self.changes)
+    }
+
+    pub fn job(&self, id: JobId) -> Option<&Job> {
+        self.jobs.iter().find(|w| w.id == id)
+    }
+
+    pub fn node(&self, key: &NodeKey) -> Option<&Node> {
+        self.job(key.0)?.node(&key.1).ok()
+    }
+
+    pub fn active_job(&self) -> Option<&Job> {
+        self.job(self.active?)
+    }
+
+    pub fn selection(&self) -> Option<(&Job, &Node)> {
+        let (id, node) = self.selected.as_ref()?;
+        let job = self.job(*id)?;
+        Some((job, job.node(node).ok()?))
+    }
+
+    pub fn session(&self, id: SessionId) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn project(&self, id: ProjectId) -> Option<&Project> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
+    pub fn worktree(&self, id: WorktreeId) -> Option<&Worktree> {
+        self.worktrees.iter().find(|w| w.id == id)
+    }
+
+    pub fn project_of(&self, repo: &Path) -> Option<ProjectId> {
+        self.projects.iter().find(|p| p.owns(repo)).map(|p| p.id)
+    }
+
+    fn sessions_in(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Session> {
+        self.sessions.iter().rev().filter(move |s| {
+            let worktree = self.worktree(s.worktree);
+            worktree.and_then(|w| self.project_of(&w.repo)) == project
+        })
+    }
+
+    pub fn sessions_of(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Session> {
+        self.sessions_in(project).filter(|s| !s.archived)
+    }
+
+    pub fn archived_of(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Session> {
+        self.sessions_in(project).filter(|s| s.archived)
+    }
+
+    pub fn pending_sessions(&self) -> impl Iterator<Item = &Session> {
+        let pending =
+            |s: &&Session| s.status.waiting() && !s.archived && !self.attended.contains(&s.id);
+        self.sessions.iter().rev().filter(pending)
+    }
+
+    pub fn pending(&self) -> usize {
+        self.groups().needs.len() + self.pending_sessions().count()
+    }
+
+    pub fn attend(&mut self, session: SessionId) {
+        if self.attended.insert(session) {
+            self.changes |= Changes::ATTENDED | Changes::SESSIONS;
+        }
+    }
+
+    fn unattend(&mut self, gone: impl Fn(&Self, SessionId) -> bool) {
+        let old = self.attended.len();
+        let mut attended = std::mem::take(&mut self.attended);
+        attended.retain(|id| !gone(self, *id));
+        self.attended = attended;
+        if self.attended.len() != old {
+            self.changes |= Changes::ATTENDED | Changes::SESSIONS;
+        }
+    }
+
+    fn alert(&mut self, target: Target, title: &str, reason: Reason) {
+        self.alerts.push(Alert { target, title: title.to_owned(), reason });
+        self.changes |= Changes::ALERTS;
+    }
+
+    fn session_alert(&mut self, new: &Session) {
+        let worked = |s: &Session| s.status == SessionStatus::Working;
+        if !self.session(new.id).is_some_and(worked) {
+            return;
+        }
+        let reason = match new.status {
+            SessionStatus::Working | SessionStatus::Stopped => return,
+            SessionStatus::Done => Reason::Turn,
+            SessionStatus::Failed => Reason::Failed,
+            SessionStatus::Limit => Reason::Limit,
+        };
+        self.alert(Target::Session(new.id), &new.title, reason);
+    }
+
+    fn job_alert(&mut self, new: &Job) {
+        let Some(old) = self.job(new.id) else { return };
+        let asks = |job: &Job| job.attention().map(|a| (a.node, a.kind));
+        let (before, now) = (asks(old), asks(new));
+        let finished = |job: &Job| job.status() == JobStatus::Completed;
+        let reason = match &now {
+            Some(_) if now == before => return,
+            Some((node, _)) if new.node(node).is_ok_and(|n| stopped(n) || rejected(n)) => return,
+            Some((_, AttentionKind::Decide)) => Reason::Decide,
+            Some((_, AttentionKind::Review)) => Reason::Review,
+            Some((_, AttentionKind::Repair)) => Reason::Failed,
+            None if finished(new) && !finished(old) => Reason::Finished,
+            None => return,
+        };
+        self.alert(Target::Job(new.id), &new.spec.name, reason);
+    }
+
+    pub fn worktrees_of(&self, repo: &Path) -> impl Iterator<Item = &Worktree> {
+        self.worktrees.iter().rev().filter(move |w| w.repo == repo)
+    }
+
+    pub fn subject(&self, subject: &Subject) -> Option<String> {
+        match subject {
+            Subject::System => None,
+            Subject::Session { session } => {
+                let title = self.session(*session).map(|s| s.title.clone());
+                Some(title.unwrap_or_else(|| session.to_string()))
+            }
+            Subject::Worktree { worktree } => {
+                let branch = self.worktree(*worktree).map(|w| w.branch.clone());
+                Some(branch.unwrap_or_else(|| worktree.to_string()))
+            }
+            Subject::Job { job, .. } => {
+                let name = self.job(*job).map(|j| j.spec.name.clone());
+                Some(name.unwrap_or_else(|| job.to_string()))
+            }
+        }
+    }
+
+    pub fn open_one(&self) -> Option<(&Session, &Open)> {
+        let open = self.open.as_ref()?;
+        Some((self.session(open.id)?, open))
+    }
+
+    pub fn online(&self) -> bool {
+        self.status == Status::Online
+    }
+
+    pub fn anything_running(&self) -> bool {
+        self.jobs.iter().flat_map(|w| &w.nodes).any(|n| n.status == NodeStatus::Running)
+    }
+
+    pub fn agents_working(&self) -> usize {
+        let talking = self.sessions.iter().filter(|s| s.status == SessionStatus::Working).count();
+        self.system.map_or(0, |s| s.running_nodes as usize) + talking
+    }
+
+    pub fn problem(&self, backend: Backend) -> Option<&Failure> {
+        let backends = self.backends.as_ref()?;
+        backends.iter().find(|b| b.backend == backend)?.session_problem.as_ref()
+    }
+
+    pub fn groups(&self) -> Groups<'_> {
+        let mut groups = Groups { needs: vec![], running: vec![], done: vec![] };
+        for wf in &self.jobs {
+            match wf.attention() {
+                Some(attention) => groups.needs.push((wf, attention)),
+                None if wf.status() == JobStatus::Completed => groups.done.push(wf),
+                None => groups.running.push(wf),
+            }
+        }
+        let stopped = |w: &Job, a: &Attention| w.node(&a.node).is_ok_and(stopped);
+        groups.needs.sort_by_key(|(w, a)| (a.kind, stopped(w, a), a.since));
+        groups.done.sort_by_key(|w| Reverse(ended_at(w)));
+        groups
+    }
+
+    pub fn answering(&self, key: &NodeKey) -> bool {
+        self.answering.contains(key)
+    }
+
+    pub fn discarding(&self, id: JobId) -> bool {
+        self.discarding.contains(&id)
+    }
+
+    pub fn receive(&mut self, incoming: Incoming) {
+        match incoming {
+            Incoming::Status(status) => self.set_status(status),
+            Incoming::Message(message) => self.message(message),
+        }
+    }
+
+    fn set_status(&mut self, status: Status) {
+        if self.status == status {
+            return;
+        }
+        if self.online() {
+            for (_, pending) in std::mem::take(&mut self.pending) {
+                match pending {
+                    Pending::OpenSession => {
+                        self.starting = Create::Failed(live!(link.dropped));
+                    }
+                    Pending::CreateProject => {
+                        self.creating = Create::Failed(live!(link.dropped));
+                        self.changes |= Changes::PROJECTS;
+                    }
+                    Pending::Say { session, text, after } => {
+                        self.unsent.push((session, text.clone()));
+                        self.unsure.push(Unsure { session, text, after });
+                        self.changes |= Changes::TALK;
+                        self.fail(live!(toast.dropped_while_sending));
+                    }
+                    Pending::CloneProject => self.clone_lost(),
+                    Pending::Usage { backend } => {
+                        self.usage.entry(backend).or_default().reading = false;
+                        self.changes |= Changes::USAGE;
+                    }
+                    _ => continue,
+                }
+                self.changes |= Changes::SESSIONS;
+            }
+            self.approving.clear();
+            self.answering.clear();
+            self.discarding.clear();
+            self.log.disconnected();
+            if let Some(diff) = &mut self.diff
+                && let DiffState::Loading = diff.state
+            {
+                diff.state = DiffState::Failed(live!(link.dropped));
+            }
+        }
+        self.status = status;
+        self.changes |= Changes::STATUS | Changes::DIFF | Changes::LOG;
+    }
+
+    fn message(&mut self, message: ServerMessage) {
+        match message {
+            ServerMessage::Hello { .. } => {}
+            ServerMessage::Reply { id: SUBSCRIBE_ID, result } => match result {
+                Ok(Reply::State { jobs, events, system, sessions, projects, worktrees }) => {
+                    self.projects = projects.into_iter().map(clean_project).collect();
+                    self.changes |= Changes::PROJECTS;
+                    if let View::Project(id) = self.view
+                        && self.project(id).is_none()
+                    {
+                        self.show(View::Home);
+                    }
+                    self.worktrees = worktrees.into_iter().map(clean_worktree).collect();
+                    self.worktrees.sort_by_key(|w| w.id);
+                    self.sessions = sessions.into_iter().map(clean_session).collect();
+                    self.changes |= Changes::SESSIONS;
+                    self.unattend(|m, id| m.session(id).is_none_or(|s| !s.status.waiting()));
+                    self.reopen();
+                    self.jobs = jobs.into_iter().map(sanitized).collect();
+                    self.jobs.sort_by_key(|w| w.id);
+                    self.events.clear();
+                    events.into_iter().for_each(|e| self.push_event(e));
+                    self.system = Some(system);
+                    self.changes |= Changes::JOBS | Changes::EVENTS;
+                    self.changes |= Changes::SYSTEM;
+                    self.reconcile();
+                }
+                Ok(_) => self.fail(live!(link.unexpected_reply)),
+                Err(e) => self.fail(e.into()),
+            },
+            ServerMessage::Reply { id, result } => {
+                if let Some(pending) = self.pending.remove(&id) {
+                    self.reply(pending, result.map_err(Live::from));
+                }
+            }
+            ServerMessage::Job { job } => {
+                let job = sanitized(job);
+                self.job_alert(&job);
+                self.put_job(job);
+                self.reconcile();
+            }
+            ServerMessage::Discarded { job } => {
+                self.jobs.retain(|w| w.id != job);
+                self.changes |= Changes::JOBS;
+                self.reconcile();
+            }
+            ServerMessage::Project { project } => {
+                let project = clean_project(project);
+                match self.projects.binary_search_by_key(&project.id, |p| p.id) {
+                    Ok(ix) => self.projects[ix] = project,
+                    Err(ix) => self.projects.insert(ix, project),
+                }
+                self.changes |= Changes::PROJECTS;
+            }
+            ServerMessage::ProjectRemoved { project } => {
+                self.projects.retain(|p| p.id != project);
+                self.changes |= Changes::PROJECTS;
+                if self.view == View::Project(project) {
+                    self.show(View::Home);
+                }
+            }
+            ServerMessage::Session { session } => {
+                let session = clean_session(session);
+                self.session_alert(&session);
+                let worked = |s: &Session| s.status == SessionStatus::Working;
+                if !worked(&session) && self.session(session.id).is_some_and(worked) {
+                    self.glance_at_usage(session.engine.backend);
+                }
+                if !session.status.waiting() {
+                    self.unattend(|_, id| id == session.id);
+                }
+                match self.sessions.binary_search_by_key(&session.id, |s| s.id) {
+                    Ok(ix) => self.sessions[ix] = session,
+                    Err(ix) => self.sessions.insert(ix, session),
+                }
+                self.changes |= Changes::SESSIONS;
+                self.read_session_diff();
+            }
+            ServerMessage::SessionDeleted { session } => {
+                let worktree = self.session(session).and_then(|s| self.worktree(s.worktree));
+                let project = worktree.and_then(|w| self.project_of(&w.repo));
+                self.sessions.retain(|s| s.id != session);
+                self.unattend(|_, id| id == session);
+                self.changes |= Changes::SESSIONS;
+                if self.view == View::Session(session) {
+                    self.show(project.map_or(View::NewSession, View::Project));
+                }
+            }
+            ServerMessage::Worktree { worktree } => {
+                let worktree = clean_worktree(worktree);
+                let known = self.worktree(worktree.id).map(|w| w.deliveries.len());
+                if known.is_some_and(|n| n < worktree.deliveries.len()) {
+                    let here = |s: &&Session| s.worktree == worktree.id && s.status.waiting();
+                    let done: Vec<_> = self.sessions.iter().filter(here).map(|s| s.id).collect();
+                    done.into_iter().for_each(|id| self.attend(id));
+                }
+                match self.worktrees.binary_search_by_key(&worktree.id, |w| w.id) {
+                    Ok(ix) => self.worktrees[ix] = worktree,
+                    Err(ix) => self.worktrees.insert(ix, worktree),
+                }
+                self.changes |= Changes::SESSIONS;
+                self.read_session_diff();
+            }
+            ServerMessage::WorktreeRemoved { worktree } => {
+                self.worktrees.retain(|w| w.id != worktree);
+                self.changes |= Changes::SESSIONS;
+            }
+            ServerMessage::Conversation { session, updates } => {
+                let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
+                let Some(conversation) = &mut open.conversation else { return };
+                for update in updates {
+                    conversation.apply(clean_update(update));
+                }
+                self.changes |= Changes::TALK;
+            }
+            ServerMessage::Cloning { dest, stage, percent } => {
+                self.clone_progress(&dest, stage, percent);
+            }
+            ServerMessage::Event { event } => {
+                self.push_event(event);
+                self.changes |= Changes::EVENTS;
+            }
+            ServerMessage::System { system } => {
+                let old = self.system.replace(system).unwrap_or(system);
+                if (System { available_mb: system.available_mb, ..old }) != system {
+                    self.changes |= Changes::SYSTEM;
+                }
+            }
+        }
+    }
+
+    fn put_job(&mut self, new: Job) {
+        match self.jobs.binary_search_by_key(&new.id, |w| w.id) {
+            Ok(ix) => {
+                let old = &mut self.jobs[ix];
+                for (old, new) in old.nodes.iter_mut().zip(&new.nodes) {
+                    old.log_lines = new.log_lines;
+                }
+                if *old == new {
+                    return;
+                }
+                *old = new;
+            }
+            Err(ix) => self.jobs.insert(ix, new),
+        }
+        self.changes |= Changes::JOBS;
+    }
+
+    fn push_event(&mut self, event: Event) {
+        if self.events.len() == MAX_EVENTS {
+            self.events.pop_front();
+        }
+        self.events.push_back(event);
+    }
+
+    fn reconcile(&mut self) {
+        if let Some(diff) = &mut self.diff {
+            let node = self
+                .jobs
+                .iter()
+                .find(|w| w.id == diff.node.0)
+                .and_then(|w| w.node(&diff.node.1).ok());
+            let current = node.and_then(|n| n.commit.as_ref());
+            if current != Some(&diff.commit) && !matches!(diff.state, DiffState::Outdated) {
+                diff.state = DiffState::Outdated;
+                diff.accept_truncated = false;
+                self.changes |= Changes::DIFF;
+            }
+        }
+        let mut approving = std::mem::take(&mut self.approving);
+        approving.retain(|(key, commit)| {
+            self.node(key).is_some_and(|n| {
+                n.status == NodeStatus::Checkpoint && n.commit.as_ref() == Some(commit)
+            })
+        });
+        self.approving = approving;
+        let mut answering = std::mem::take(&mut self.answering);
+        answering.retain(|key| self.node(key).is_some_and(|n| !n.questions.is_empty()));
+        self.answering = answering;
+
+        let mut discarding = std::mem::take(&mut self.discarding);
+        discarding.retain(|id| self.job(*id).is_some());
+        self.discarding = discarding;
+        let asked = self.confirming.and_then(|id| self.job(id));
+        if asked.is_none_or(|w| w.delivered.is_some()) {
+            self.confirming = None;
+        }
+
+        if self.active.is_some_and(|id| self.job(id).is_none()) {
+            self.active = None;
+            if matches!(self.view, View::Job(_) | View::Graph) {
+                self.show(View::Work);
+            }
+        }
+        let follow = self.follow && self.view != View::Job(Tab::Changes);
+        let valid = |key: &NodeKey| Some(key.0) == self.active && self.node(key).is_some();
+        if follow || !self.selected.as_ref().is_some_and(valid) {
+            let current = self.active_job().map(|w| (w.id, current(w).spec.id.clone()));
+            if self.selected != current {
+                self.selected = current;
+                self.changes |= Changes::VIEW;
+            }
+        }
+        self.follow_log();
+    }
+
+    fn follow_log(&mut self) {
+        let node = self.selection().map(|(w, n)| ((w.id, n.spec.id.clone()), n));
+        let (source, total) = match node {
+            Some((key, node)) => (Some((key, node.attempt)), node.log_lines),
+            None => (None, 0),
+        };
+        if self.log.follow(source, total) {
+            self.changes |= Changes::LOG;
+        }
+    }
+
+    fn reply(&mut self, pending: Pending, result: Result<Reply, Live>) {
+        match pending {
+            Pending::Approve { node } => match result {
+                Ok(_) => self.inform(live!(toast.approved)),
+                Err(e) => {
+                    self.approving.retain(|(key, _)| *key != node);
+                    self.changes |= Changes::DIFF;
+                    self.fail(live!(toast.not_approved, error = e));
+                }
+            },
+            Pending::Diff { node, commit } => {
+                let Some(diff) = &mut self.diff else { return };
+                let expected = diff.node == node && diff.commit == commit;
+                if !expected || !matches!(diff.state, DiffState::Loading) {
+                    return;
+                }
+                diff.state = match result {
+                    Ok(Reply::Diff { commit: compared, .. }) if compared != commit => {
+                        DiffState::Outdated
+                    }
+                    Ok(Reply::Diff { text, truncated, .. }) => DiffState::Ready {
+                        text: Rc::new(RefCell::new(DiffText::parse(&text))),
+                        truncated,
+                    },
+                    Ok(_) => DiffState::Failed(live!(link.unexpected_reply)),
+                    Err(e) => DiffState::Failed(e),
+                };
+                self.changes |= Changes::DIFF;
+            }
+            Pending::Log { source, start } => {
+                let lines = match result {
+                    Ok(Reply::Log { start, total, lines }) => Ok((start, total, lines)),
+                    Ok(_) => Err(live!(link.unexpected_reply)),
+                    Err(e) => Err(e),
+                };
+                if self.log.receive(&source, start, lines) {
+                    self.changes |= Changes::LOG;
+                }
+            }
+            Pending::Answer { node } => match result {
+                Ok(_) => self.inform(live!(toast.answered)),
+                Err(e) => {
+                    self.answering.retain(|key| *key != node);
+                    self.changes |= Changes::JOBS;
+                    self.fail(live!(toast.not_answered, error = e));
+                }
+            },
+            Pending::Discard { job } => match result {
+                Ok(_) => self.inform(live!(toast.discarded)),
+                Err(e) => {
+                    self.discarding.retain(|id| *id != job);
+                    self.changes |= Changes::JOBS;
+                    self.fail(live!(toast.not_discarded, error = e));
+                }
+            },
+            Pending::OpenSession => {
+                self.starting = match result {
+                    Ok(Reply::SessionOpened { session }) => {
+                        self.open_session(session);
+                        Create::Created
+                    }
+                    Ok(_) => Create::Failed(live!(link.unexpected_reply)),
+                    Err(e) => Create::Failed(e),
+                };
+                self.changes |= Changes::SESSIONS;
+            }
+            Pending::CreateProject => {
+                self.creating = match result {
+                    Ok(Reply::ProjectCreated { project }) => {
+                        self.show(View::Project(project));
+                        Create::Created
+                    }
+                    Ok(_) => Create::Failed(live!(link.unexpected_reply)),
+                    Err(e) => Create::Failed(e),
+                };
+                self.changes |= Changes::PROJECTS;
+            }
+            Pending::CloneProject => self.cloned(result),
+            Pending::CancelClone => {}
+            Pending::Branches { place } => {
+                let Some(shown) = self.branches.as_mut().filter(|b| b.place == place) else {
+                    return;
+                };
+                match result {
+                    Ok(Reply::Branches { current, branches }) => {
+                        (shown.current, shown.list, shown.note) = (current, branches, None);
+                    }
+                    Ok(_) => shown.note = Some(live!(link.unexpected_reply)),
+                    Err(e) => shown.note = Some(e),
+                }
+                self.changes |= Changes::SESSIONS;
+            }
+            Pending::Backends => match result {
+                Ok(Reply::Backends { backends }) => {
+                    self.backends = Some(backends);
+                    self.changes |= Changes::SESSIONS;
+                }
+                Ok(_) => self.fail(live!(link.unexpected_reply)),
+                Err(e) => self.fail(live!(toast.unknown_agents, error = e)),
+            },
+            Pending::Models { backend } => {
+                let offer = match result {
+                    Ok(Reply::Models { mut models }) => {
+                        for model in &mut models {
+                            model.label = clean(&model.label, LINE_CHARS);
+                            model.efforts.retain(|effort| valid_effort(effort));
+                        }
+                        Offer::Ready(models)
+                    }
+                    Ok(_) => Offer::Failed(live!(link.unexpected_reply)),
+                    Err(e) => Offer::Failed(e),
+                };
+                self.models.insert(backend, offer);
+                self.changes |= Changes::SESSIONS;
+            }
+            Pending::Usage { backend } => {
+                let meter = self.usage.entry(backend).or_default();
+                meter.reading = false;
+                meter.error = None;
+                match result {
+                    Ok(Reply::Usage { mut read }) => {
+                        let line = |text: &mut String| *text = clean(text, LINE_CHARS);
+                        read.usage.plan.iter_mut().for_each(line);
+                        read.usage.windows.iter_mut().flat_map(|w| &mut w.scope).for_each(line);
+                        meter.read = Some(read);
+                    }
+                    Ok(_) => meter.error = Some(live!(link.unexpected_reply)),
+                    Err(e) => meter.error = Some(e),
+                }
+                self.changes |= Changes::USAGE;
+            }
+            Pending::Conversation { session } => {
+                let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
+                match result {
+                    Ok(Reply::Conversation { mut conversation }) => {
+                        conversation.entries.iter_mut().for_each(clean_entry);
+                        let total = conversation.forgotten + conversation.entries.len() as u64;
+                        let said = |unsure: &Unsure| {
+                            let new = total.saturating_sub(unsure.after) as usize;
+                            let sent = reveal(&unsure.text);
+                            conversation
+                                .entries
+                                .iter()
+                                .rev()
+                                .take(new)
+                                .any(|e| matches!(e, Entry::Person { text } if *text == sent))
+                        };
+                        for unsure in self.unsure.extract_if(.., |u| u.session == session) {
+                            if said(&unsure) {
+                                self.unsent.retain(|u| *u != (session, unsure.text.clone()));
+                                self.arrived.push((session, unsure.text));
+                            }
+                        }
+                        open.conversation = Some(conversation);
+                        self.changes |= Changes::TALK;
+                    }
+                    Ok(_) => self.fail(live!(link.unexpected_reply)),
+                    Err(e) => self.fail(e),
+                }
+            }
+            Pending::Say { session, text, .. } => {
+                if let Err(e) = result {
+                    self.unsent.push((session, text));
+                    self.changes |= Changes::TALK;
+                    self.fail(live!(toast.not_sent, error = e));
+                }
+            }
+            Pending::SessionDiff { session, commit } => {
+                let Some(open) = self.open.as_mut().filter(|o| o.id == session) else { return };
+                if open.reading.as_ref() != Some(&commit) {
+                    return;
+                }
+                open.reading = None;
+                match result {
+                    Ok(Reply::Diff { commit: compared, text, truncated }) => {
+                        let text = Rc::new(RefCell::new(DiffText::parse(&text)));
+                        open.diff = Some((compared, text, truncated));
+                        self.changes |= Changes::TALK;
+                        self.read_session_diff();
+                    }
+                    Ok(_) => self.fail(live!(link.unexpected_reply)),
+                    Err(e) => self.fail(live!(toast.unreadable_changes, error = e)),
+                }
+            }
+            Pending::Quiet => {
+                if let Err(e) = result {
+                    self.fail(e);
+                }
+            }
+            Pending::Action(done) => match result {
+                Ok(_) => self.inform(done),
+                Err(e) => self.fail(e),
+            },
+        }
+    }
+
+    fn request(&mut self, command: Command, pending: Pending) -> Result<(), Live> {
+        let id = self.next_id;
+        self.link.send(id, command)?;
+        self.next_id += 1;
+        self.pending.insert(id, pending);
+        Ok(())
+    }
+
+    fn action(&mut self, command: Command, done: Live) {
+        if let Err(e) = self.request(command, Pending::Action(done)) {
+            self.fail(e);
+        }
+    }
+
+    pub fn inform(&mut self, text: Live) {
+        self.notice = Some(Notice { error: false, text });
+        self.changes |= Changes::NOTICE;
+    }
+
+    pub fn fail(&mut self, text: Live) {
+        self.notice = Some(Notice { error: true, text });
+        self.changes |= Changes::NOTICE;
+    }
+
+    pub fn dismiss_notice(&mut self) {
+        self.notice = None;
+        self.changes |= Changes::NOTICE;
+    }
+
+    pub fn show(&mut self, view: View) {
+        if view == View::Job(Tab::Changes) {
+            return self.open_diff();
+        }
+        if matches!(view, View::Job(_) | View::Graph) && self.active_job().is_none() {
+            return;
+        }
+        self.diff = None;
+        self.confirming = None;
+        self.open = None;
+        self.view = view;
+        self.changes |= Changes::VIEW | Changes::DIFF;
+    }
+
+    pub fn open_session(&mut self, id: SessionId) {
+        self.show(View::Session(id));
+        self.open = Some(Open { id, conversation: None, diff: None, reading: None });
+        self.changes |= Changes::TALK;
+        if let Some(session) = self.session(id) {
+            self.glance_at_usage(session.engine.backend);
+        }
+        let read = Command::ReadConversation { session: id };
+        if self.online()
+            && let Err(e) = self.request(read, Pending::Conversation { session: id })
+        {
+            self.fail(e);
+        }
+        self.read_session_diff();
+    }
+
+    fn reopen(&mut self) {
+        if let View::Session(id) = self.view {
+            match self.session(id) {
+                Some(_) => self.open_session(id),
+                None => self.show(View::NewSession),
+            }
+        }
+    }
+
+    fn read_session_diff(&mut self) {
+        let Some((session, open)) = self.open_one() else { return };
+        let (id, worktree) = (session.id, session.worktree);
+        let commit = self.worktree(worktree).and_then(|w| w.commit().map(str::to_owned));
+        let shown = open.diff.as_ref().map(|(commit, ..)| commit);
+        if shown == commit.as_ref() || open.reading.is_some() {
+            return;
+        }
+        let Some(commit) = commit else {
+            self.open.as_mut().expect("está abierta").diff = None;
+            self.changes |= Changes::TALK;
+            return;
+        };
+        let pending = Pending::SessionDiff { session: id, commit: commit.clone() };
+        if self.request(Command::ReadWorktreeDiff { worktree }, pending).is_ok() {
+            self.open.as_mut().expect("está abierta").reading = Some(commit);
+        }
+    }
+
+    pub fn read_backends(&mut self) {
+        if self.online()
+            && let Err(e) = self.request(Command::Backends, Pending::Backends)
+        {
+            self.fail(e);
+        }
+    }
+
+    pub fn read_models(&mut self, backend: Backend) {
+        let asked = |p: &Pending| matches!(p, Pending::Models { backend: b } if *b == backend);
+        if !self.online() || self.pending.values().any(asked) {
+            return;
+        }
+        let offer = match self.request(Command::Models { backend }, Pending::Models { backend }) {
+            Ok(_) if matches!(self.models.get(&backend), Some(Offer::Ready(_))) => return,
+            Ok(_) => Offer::Reading,
+            Err(e) => Offer::Failed(e),
+        };
+        self.models.insert(backend, offer);
+        self.changes |= Changes::SESSIONS;
+    }
+
+    fn read_usage(&mut self, backend: Backend, fresh_ms: u64) {
+        let meter = self.usage.entry(backend).or_default();
+        let age = meter.read.as_ref().map(|read| now_ms().saturating_sub(read.at));
+        if meter.reading || age.is_some_and(|age| age < fresh_ms) || !self.online() {
+            return;
+        }
+        let sent = self.request(Command::Usage { backend }, Pending::Usage { backend });
+        let meter = self.usage.entry(backend).or_default();
+        meter.tried_at = now_ms();
+        meter.reading = sent.is_ok();
+        meter.error = sent.err();
+        self.changes |= Changes::USAGE;
+    }
+
+    fn glance_at_usage(&mut self, backend: Backend) {
+        let tried = self.usage.get(&backend).map_or(0, |meter| meter.tried_at);
+        if matches!(backend, Backend::Claude | Backend::Codex)
+            && self.problem(backend).is_none()
+            && now_ms().saturating_sub(tried) >= USAGE_GLANCE_MS
+        {
+            self.read_usage(backend, USAGE_GLANCE_MS);
+        }
+    }
+
+    pub fn look_at_usage(&mut self) {
+        self.read_backends();
+        for backend in self.ready_backends() {
+            let slow = backend == Backend::Antigravity;
+            self.read_usage(backend, if slow { USAGE_GLANCE_MS } else { USAGE_LOOK_MS });
+        }
+    }
+
+    pub fn refresh_usage(&mut self) {
+        self.read_backends();
+        self.ready_backends().into_iter().for_each(|backend| self.read_usage(backend, 0));
+    }
+
+    pub fn forget_usage(&mut self, backend: Backend) {
+        self.usage.remove(&backend);
+        self.changes |= Changes::USAGE;
+    }
+
+    pub fn remember_usage(&mut self, reads: HashMap<Backend, UsageRead>) {
+        for (backend, read) in reads {
+            self.usage.entry(backend).or_default().read.get_or_insert(read);
+        }
+    }
+
+    pub fn usage_reads(&self) -> HashMap<Backend, UsageRead> {
+        let read = |(backend, meter): (&Backend, &Meter)| Some((*backend, meter.read.clone()?));
+        self.usage.iter().filter_map(read).collect()
+    }
+
+    fn ready_backends(&self) -> Vec<Backend> {
+        let known = self.backends.iter().flatten();
+        known.filter(|b| b.session_problem.is_none()).map(|b| b.backend).collect()
+    }
+
+    pub fn read_branches(&mut self, place: Place) {
+        if !self.online() {
+            return;
+        }
+        if self.branches.as_ref().is_none_or(|b| b.place != place) {
+            let note = Some(live!(toast.reading_branches));
+            self.branches =
+                Some(Branches { place: place.clone(), current: None, list: vec![], note });
+        }
+        let command = Command::Branches { place: place.clone() };
+        if let Err(e) = self.request(command, Pending::Branches { place }) {
+            self.fail(e);
+        }
+        self.changes |= Changes::SESSIONS;
+    }
+
+    pub fn create_project(&mut self, name: String, repo: PathBuf) {
+        if self.creating == Create::Sending {
+            return;
+        }
+        let command = Command::CreateProject { name, repo };
+        self.creating = match self.request(command, Pending::CreateProject) {
+            Ok(()) => Create::Sending,
+            Err(e) => Create::Failed(e),
+        };
+        self.changes |= Changes::PROJECTS;
+    }
+
+    pub fn update_project(&mut self, project: ProjectId, name: String, defaults: ProjectDefaults) {
+        self.action(Command::UpdateProject { project, name, defaults }, live!(toast.project_saved));
+    }
+
+    pub fn remove_project(&mut self, project: ProjectId) {
+        let done = match self.sessions_of(Some(project)).next() {
+            Some(_) => live!(toast.project_removed_keeping_sessions),
+            None => live!(toast.project_removed),
+        };
+        self.action(Command::RemoveProject { project }, done);
+    }
+
+    pub fn start_session(
+        &mut self,
+        place: Place,
+        base: Option<String>,
+        new_worktree: bool,
+        engine: Engine,
+        text: String,
+    ) {
+        if self.starting == Create::Sending {
+            return;
+        }
+        let command = Command::OpenSession { place, base, new_worktree, engine, text };
+        self.starting = match self.request(command, Pending::OpenSession) {
+            Ok(()) => Create::Sending,
+            Err(e) => Create::Failed(e),
+        };
+        self.changes |= Changes::SESSIONS;
+    }
+
+    pub fn say(&mut self, session: SessionId, text: String) -> bool {
+        let command = Command::Say { session, text: text.clone() };
+        let known = self.open.as_ref().filter(|o| o.id == session);
+        let after = known.and_then(|o| o.conversation.as_ref());
+        let after = after.map_or(0, |c| c.forgotten + c.entries.len() as u64);
+        let sent = self.request(command, Pending::Say { session, text, after });
+        let Err(e) = sent else { return true };
+        self.fail(live!(toast.not_sent, error = e));
+        false
+    }
+
+    pub fn interrupt(&mut self, session: SessionId) {
+        if let Err(e) = self.request(Command::Interrupt { session }, Pending::Quiet) {
+            self.fail(e);
+        }
+    }
+
+    pub fn deliver(&mut self, kind: DeliveryKind) {
+        let Some((session, open)) = self.open_one() else { return };
+        let Some((commit, _, false)) = &open.diff else { return };
+        let Some(worktree) = self.worktree(session.worktree) else { return };
+        if worktree.clone().deliver(commit).is_err() {
+            return;
+        }
+        let command = Command::Deliver { worktree: worktree.id, commit: commit.clone(), kind };
+        let done = match kind {
+            DeliveryKind::Merge => live!(toast.merged),
+            DeliveryKind::PullRequest => live!(toast.pull_request_open),
+        };
+        self.action(command, done);
+    }
+
+    pub fn archive_session(&mut self, session: SessionId, archived: bool) {
+        let done =
+            if archived { live!(toast.session_archived) } else { live!(toast.session_restored) };
+        self.action(Command::ArchiveSession { session, archived }, done);
+    }
+
+    pub fn delete_session(&mut self, session: SessionId) {
+        self.action(Command::DeleteSession { session }, live!(toast.conversation_deleted));
+    }
+
+    pub fn retire_worktree(&mut self, worktree: WorktreeId) {
+        let keeps = self.worktree(worktree).is_some_and(Worktree::keeps_work);
+        let done = match keeps {
+            true => live!(toast.retired_keeping_branch),
+            false => live!(toast.retired),
+        };
+        self.action(Command::RetireWorktree { worktree }, done);
+    }
+
+    pub fn discard_worktree(&mut self, worktree: WorktreeId) {
+        self.action(Command::DiscardWorktree { worktree }, live!(toast.changes_discarded));
+    }
+
+    pub fn open_job(&mut self, id: JobId) {
+        let Some(node) = self.job(id).map(|w| current(w).spec.id.clone()) else { return };
+        self.active = Some(id);
+        self.show(View::Job(Tab::Summary));
+        self.select((id, node));
+        self.follow = true;
+    }
+
+    pub fn open_node(&mut self, key: NodeKey, tab: Tab) {
+        if self.node(&key).is_none() {
+            return;
+        }
+        self.open_job(key.0);
+        self.select(key);
+        self.show(View::Job(tab));
+    }
+
+    pub fn back(&mut self) {
+        match self.view {
+            View::Welcome
+            | View::Home
+            | View::Work
+            | View::Session(_)
+            | View::NewSession
+            | View::Project(_)
+            | View::Settings => {}
+            View::NewProject => self.show(View::Home),
+            View::Graph => self.show(View::Job(Tab::Summary)),
+            View::Job(_) => self.show(View::Work),
+        }
+    }
+
+    pub fn hold(&mut self) {
+        self.follow = false;
+    }
+
+    pub fn select(&mut self, key: NodeKey) {
+        self.follow = false;
+        if self.selected.as_ref() == Some(&key) {
+            return;
+        }
+        self.active = Some(key.0);
+        self.selected = Some(key);
+        self.changes |= Changes::VIEW;
+        self.follow_log();
+        if self.view == View::Job(Tab::Changes) {
+            self.open_diff();
+        }
+    }
+
+    pub fn open_diff(&mut self) {
+        self.open = None;
+        self.view = View::Job(Tab::Changes);
+        self.changes |= Changes::VIEW | Changes::DIFF;
+        let Some((key, commit)) = self
+            .selection()
+            .and_then(|(w, n)| Some(((w.id, n.spec.id.clone()), n.commit.clone()?)))
+        else {
+            self.diff = None;
+            return;
+        };
+        let current = self.diff.as_ref().is_some_and(|d| {
+            d.node == key
+                && d.commit == commit
+                && matches!(d.state, DiffState::Loading | DiffState::Ready { .. })
+        });
+        if current {
+            return;
+        }
+        let command = Command::ReadDiff { job: key.0, node: key.1.clone() };
+        let pending = Pending::Diff { node: key.clone(), commit: commit.clone() };
+        let state = match self.request(command, pending) {
+            Ok(()) => DiffState::Loading,
+            Err(e) => DiffState::Failed(e),
+        };
+        self.diff = Some(Diff { node: key, commit, state, accept_truncated: false });
+    }
+
+    pub fn accept_truncated(&mut self, accept: bool) {
+        if let Some(diff) = &mut self.diff {
+            diff.accept_truncated = accept;
+            self.changes |= Changes::DIFF;
+        }
+    }
+
+    pub fn approval(&self) -> Approval {
+        let Some((job, node)) = self.selection() else { return Approval::None };
+        if node.spec.kind != NodeKind::Gate || node.status != NodeStatus::Checkpoint {
+            return Approval::None;
+        }
+        let key = (job.id, node.spec.id.clone());
+        if self.approving.iter().any(|(sent, _)| *sent == key) {
+            return Approval::Sent;
+        }
+        match &self.diff {
+            _ if !self.online() => Approval::Offline,
+            Some(Diff {
+                node: shown,
+                commit,
+                state: DiffState::Ready { truncated, .. },
+                accept_truncated,
+            }) if *shown == key && node.commit.as_ref() == Some(commit) => {
+                if *truncated && !accept_truncated {
+                    Approval::NeedsAccept
+                } else {
+                    Approval::Ready { node: key, commit: commit.clone() }
+                }
+            }
+            _ => Approval::NeedsDiff,
+        }
+    }
+
+    pub fn approve(&mut self) {
+        let Approval::Ready { node, commit } = self.approval() else { return };
+        let command =
+            Command::Approve { job: node.0, node: node.1.clone(), commit: commit.clone() };
+        match self.request(command, Pending::Approve { node: node.clone() }) {
+            Ok(()) => self.approving.push((node, commit)),
+            Err(e) => self.fail(e),
+        }
+        self.changes |= Changes::DIFF;
+    }
+
+    pub fn reject(&mut self, (job, node): NodeKey, reason: String) {
+        let done = live!(toast.rejected);
+        self.action(Command::Reject { job, node, reason }, done);
+    }
+
+    pub fn retry(&mut self, (job, node): NodeKey) {
+        let done = live!(toast.requeued);
+        self.action(Command::Retry { job, node }, done);
+    }
+
+    pub fn cancel(&mut self, job: JobId) {
+        self.action(Command::Cancel { job }, live!(toast.job_stopped));
+    }
+
+    pub fn resume(&mut self, job: JobId) {
+        let Some(wf) = self.job(job) else { return };
+        let nodes = wf.nodes.iter().filter(|n| stopped(n)).map(|n| n.spec.id.clone());
+        for node in nodes.collect::<Vec<_>>() {
+            self.retry((job, node));
+        }
+    }
+
+    pub fn confirm_discard(&mut self, job: JobId) {
+        self.confirming = Some(job);
+        if self.notice.as_ref().is_some_and(|n| !n.error) {
+            self.dismiss_notice();
+        }
+        self.changes |= Changes::JOBS;
+    }
+
+    pub fn keep(&mut self) {
+        self.confirming = None;
+        self.changes |= Changes::JOBS;
+    }
+
+    pub fn discard(&mut self, job: JobId) {
+        if self.discarding(job) {
+            return;
+        }
+        match self.request(Command::Discard { job }, Pending::Discard { job }) {
+            Ok(()) => self.discarding.push(job),
+            Err(e) => self.fail(e),
+        }
+        self.keep();
+    }
+
+    pub fn directive(&mut self, (job, node): NodeKey, text: String) {
+        let done = live!(toast.directive_saved);
+        self.action(Command::Directive { job, node, text }, done);
+    }
+
+    pub fn answer(&mut self, key: NodeKey, text: String) {
+        if self.answering(&key) {
+            return;
+        }
+        let (job, node) = key.clone();
+        let command = Command::Answer { job, node, text };
+        match self.request(command, Pending::Answer { node: key.clone() }) {
+            Ok(()) => self.answering.push(key),
+            Err(e) => self.fail(e),
+        }
+        self.changes |= Changes::JOBS;
+    }
+
+    pub fn restart_service(&mut self) {
+        match self.status {
+            Status::Online => {
+                if let Err(e) = self.request(Command::Shutdown, Pending::Quiet) {
+                    self.fail(e);
+                }
+            }
+            _ => self.link.restart(),
+        }
+    }
+
+    pub fn read_log(&mut self, visible: Range<u64>) {
+        if !self.online() {
+            return;
+        }
+        let Some(source) = self.log.source().cloned() else { return };
+        for (start, count) in self.log.want(visible) {
+            let ((job, node), _) = source.clone();
+            let command = Command::ReadLog { job, node, start, count };
+            let pending = Pending::Log { source: source.clone(), start };
+            if let Err(e) = self.request(command, pending) {
+                self.log.receive(&source, start, Err(e));
+            }
+        }
+    }
+
+    pub fn tick(&mut self) {
+        self.changes |= Changes::CLOCK;
+    }
+}
+
+pub fn current(job: &Job) -> &Node {
+    let nodes = &job.nodes;
+    let first = |s| nodes.iter().find(|n| n.status == s);
+    job.attention()
+        .and_then(|a| nodes.iter().find(|n| n.spec.id == a.node))
+        .or_else(|| first(NodeStatus::Running))
+        .or_else(|| first(NodeStatus::Queued))
+        .unwrap_or(&nodes[nodes.len() - 1])
+}
+
+pub fn rejected(node: &Node) -> bool {
+    node.spec.kind == NodeKind::Gate && node.status == NodeStatus::Failed && node.commit.is_some()
+}
+
+pub fn stopped(node: &Node) -> bool {
+    node.status == NodeStatus::Failed
+        && node.questions.is_empty()
+        && !rejected(node)
+        && node.error.as_ref().is_some_and(Failure::is_stop)
+}
+
+pub fn ended_at(job: &Job) -> u64 {
+    job.nodes.iter().filter_map(|n| n.ended_at).max().unwrap_or(job.created_at)
+}
+
+pub fn github_url(url: &str) -> bool {
+    url.strip_prefix("https://github.com/")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_graphic()))
+}
+
+fn clean_project(mut project: Project) -> Project {
+    project.name = clean(&project.name, NAME_CHARS);
+    project
+}
+
+fn clean_session(mut session: Session) -> Session {
+    session.title = clean(&session.title, NAME_CHARS);
+    session.model.iter_mut().for_each(|m| *m = clean(m, LINE_CHARS));
+    session
+}
+
+fn clean_worktree(mut worktree: Worktree) -> Worktree {
+    for branch in [&mut worktree.branch, &mut worktree.base_branch] {
+        *branch = clean(branch, NAME_CHARS);
+    }
+    for delivery in &mut worktree.deliveries {
+        delivery.result = clean(&delivery.result, LINE_CHARS);
+        delivery.by.iter_mut().for_each(|by| *by = clean(by, NAME_CHARS));
+    }
+    worktree
+}
+
+fn clean_update(update: Update) -> Update {
+    match update {
+        Update::Add { mut entry } => {
+            clean_entry(&mut entry);
+            Update::Add { entry }
+        }
+        Update::Text { text } => Update::Text { text: reveal(&text) },
+        Update::TurnStarted { text, at } => Update::TurnStarted { text: reveal(&text), at },
+        other => other,
+    }
+}
+
+fn clean_entry(entry: &mut Entry) {
+    match entry {
+        Entry::Person { text } | Entry::Agent { text } => {
+            *text = reveal(text);
+        }
+        Entry::Problem { .. } | Entry::Note { .. } => {}
+        Entry::Step { tool, detail, .. } => {
+            *tool = clean(tool, NAME_CHARS);
+            *detail = clean(detail, LINE_CHARS);
+        }
+    }
+}
+
+fn sanitized(mut job: Job) -> Job {
+    let line = |s: &mut String, max| *s = clean(s, max);
+    let block = |s: &mut String| *s = clean_block(s, BLOCK_CHARS);
+    line(&mut job.spec.name, NAME_CHARS);
+    line(&mut job.spec.base_branch, NAME_CHARS);
+    job.spec.repo = clean(&job.spec.repo.to_string_lossy(), LINE_CHARS).into();
+    job.delivered.iter_mut().for_each(|d| line(d, LINE_CHARS));
+    for edge in &mut job.spec.edges {
+        line(&mut edge.label, 40);
+    }
+    for node in &mut job.nodes {
+        line(&mut node.spec.name, NAME_CHARS);
+        match &mut node.spec.kind {
+            NodeKind::Agent { prompt, engine: Engine { model, .. }, .. } => {
+                block(prompt);
+                model.iter_mut().for_each(|m| line(m, NAME_CHARS));
+            }
+            NodeKind::Command { run, fix } => {
+                block(run);
+                if let Some(FixLoop { engine: Engine { model: Some(model), .. }, .. }) = fix {
+                    line(model, NAME_CHARS);
+                }
+            }
+            NodeKind::Gate => {}
+        }
+        for step in &mut node.steps {
+            line(&mut step.tool, NAME_CHARS);
+            line(&mut step.detail, LINE_CHARS);
+        }
+        block(&mut node.summary);
+        node.questions.iter_mut().for_each(block);
+        node.directives.iter_mut().for_each(block);
+        node.commit.take_if(|c| c.len() > 64 || !c.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    job
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::Receiver;
+
+    use stardust_core::{
+        AttentionKind, DiffStat, Engines, EventKind, JobSpec, Notice, Origin, Problem, Workflow,
+        protocol::Request,
+    };
+
+    use super::*;
+
+    const SYSTEM: System =
+        System { running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
+
+    fn gate() -> NodeKey {
+        (JobId(1), "aprobacion".try_into().unwrap())
+    }
+
+    fn job(repo: &str) -> JobSpec {
+        JobSpec {
+            name: "Demo".into(),
+            repo: repo.into(),
+            base_branch: "main".into(),
+            task: "x".into(),
+            delivery: DeliveryKind::Merge,
+            workflow: Workflow::standard("", "true", &Engines::default()),
+        }
+    }
+
+    pub(super) fn at_gate(commit: &str) -> Job {
+        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
+        for id in wf.nodes.iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>() {
+            let attempt = wf.start(&id, 1).unwrap();
+            wf.finish(&id, attempt, commit.into(), DiffStat::default(), String::new(), 2).unwrap();
+        }
+        wf
+    }
+
+    pub(super) fn model(job: Job) -> (Model, Receiver<Vec<u8>>) {
+        let (link, rx) = Link::for_test();
+        let mut model = Model::new(link);
+        model.receive(Incoming::Status(Status::Online));
+        reply(
+            &mut model,
+            SUBSCRIBE_ID,
+            Ok(Reply::State {
+                jobs: vec![job],
+                events: vec![],
+                system: SYSTEM,
+                sessions: vec![],
+                projects: vec![],
+                worktrees: vec![],
+            }),
+        );
+        model.open_job(JobId(1));
+        (model, rx)
+    }
+
+    pub(super) fn reply(model: &mut Model, id: u64, result: Result<Reply, Failure>) {
+        model.receive(Incoming::Message(ServerMessage::Reply { id, result }));
+    }
+
+    fn update(model: &mut Model, job: Job) {
+        model.receive(Incoming::Message(ServerMessage::Job { job }));
+    }
+
+    pub(super) fn sent(rx: &Receiver<Vec<u8>>) -> Vec<Request> {
+        rx.try_iter().map(|l| serde_json::from_slice(&l).unwrap()).collect()
+    }
+
+    fn review(model: &mut Model, rx: &Receiver<Vec<u8>>, truncated: bool) {
+        model.open_diff();
+        let [request] = &sent(rx)[..] else { panic!("se esperaba una petición") };
+        assert!(matches!(request.command, Command::ReadDiff { .. }));
+        let commit = model.diff.as_ref().unwrap().commit.clone();
+        reply(model, request.id, Ok(Reply::Diff { commit, text: "+x".into(), truncated }));
+    }
+
+    #[test]
+    fn approval_needs_the_diff_and_sends_the_commit_shown() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        assert_eq!(model.selected, Some(gate()), "se abre por lo que espera a la persona");
+        assert_eq!(model.approval(), Approval::NeedsDiff);
+        model.approve();
+        assert!(sent(&rx).is_empty());
+
+        review(&mut model, &rx, false);
+        assert_eq!(model.approval(), Approval::Ready { node: gate(), commit: "aaa1".into() });
+        model.approve();
+        model.approve();
+        let [request] = &sent(&rx)[..] else { panic!("debe salir una sola aprobación") };
+        assert!(matches!(&request.command, Command::Approve { commit, .. } if commit == "aaa1"));
+        assert_eq!(model.approval(), Approval::Sent);
+
+        reply(&mut model, request.id, Ok(Reply::Done));
+        assert_eq!(model.approval(), Approval::Sent, "bloqueado hasta ver el nuevo estado");
+        let mut merged = at_gate("aaa1");
+        merged.approve(&gate().1, 3).unwrap();
+        update(&mut model, merged);
+        assert_eq!(model.approval(), Approval::None);
+    }
+
+    #[test]
+    fn a_new_commit_invalidates_the_review() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        review(&mut model, &rx, false);
+        update(&mut model, at_gate("bbb2"));
+        assert!(matches!(model.diff.as_ref().unwrap().state, DiffState::Outdated));
+        assert_eq!(model.approval(), Approval::NeedsDiff);
+        model.approve();
+        assert!(sent(&rx).is_empty());
+
+        update(&mut model, at_gate("aaa1"));
+        assert_eq!(model.approval(), Approval::NeedsDiff);
+        review(&mut model, &rx, false);
+        assert!(matches!(model.approval(), Approval::Ready { .. }));
+    }
+
+    #[test]
+    fn a_late_diff_does_not_count_for_the_new_commit() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        model.open_diff();
+        let old = sent(&rx)[0].id;
+        update(&mut model, at_gate("bbb2"));
+        model.open_diff();
+        let diff =
+            |text: &str| Reply::Diff { commit: "aaa1".into(), text: text.into(), truncated: false };
+        reply(&mut model, old, Ok(diff("+viejo")));
+        assert!(matches!(model.diff.as_ref().unwrap().state, DiffState::Loading));
+        assert_eq!(model.approval(), Approval::NeedsDiff);
+    }
+
+    #[test]
+    fn a_diff_of_another_commit_cannot_be_approved() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        model.open_diff();
+        let id = sent(&rx)[0].id;
+        let diff = Reply::Diff { commit: "bbb2".into(), text: "+x".into(), truncated: false };
+        reply(&mut model, id, Ok(diff));
+        assert!(matches!(model.diff.as_ref().unwrap().state, DiffState::Outdated));
+        assert_eq!(model.approval(), Approval::NeedsDiff);
+    }
+
+    #[test]
+    fn a_truncated_diff_needs_explicit_acceptance() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        review(&mut model, &rx, true);
+        assert_eq!(model.approval(), Approval::NeedsAccept);
+        model.approve();
+        assert!(sent(&rx).is_empty());
+        model.accept_truncated(true);
+        assert!(matches!(model.approval(), Approval::Ready { .. }));
+        update(&mut model, at_gate("bbb2"));
+        assert!(!model.diff.as_ref().unwrap().accept_truncated);
+    }
+
+    #[test]
+    fn a_failed_approval_can_be_repeated() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        review(&mut model, &rx, false);
+        model.approve();
+        reply(&mut model, sent(&rx)[0].id, Err(Failure::other("checkout con cambios")));
+        assert!(model.notice.as_ref().unwrap().error);
+        assert!(matches!(model.approval(), Approval::Ready { .. }));
+
+        model.approve();
+        model.receive(Incoming::Status(Status::Offline("x".into())));
+        assert_eq!(model.approval(), Approval::Offline);
+    }
+
+    #[test]
+    fn log_growth_only_repaints_the_log() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        model.take_changes();
+        update(&mut model, at_gate("aaa1"));
+        assert!(model.take_changes().is_empty(), "sin cambios no se repinta");
+        let mut wf = at_gate("aaa1");
+        wf.nodes.last_mut().unwrap().log_lines = 5;
+        update(&mut model, wf);
+        assert_eq!(model.take_changes(), Changes::LOG);
+        model.read_log(0..5);
+        assert!(matches!(sent(&rx)[0].command, Command::ReadLog { start: 0, count: 5, .. }));
+    }
+
+    #[test]
+    fn free_memory_repaints_nothing() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        let system = |system, model: &mut Model| {
+            model.take_changes();
+            model.receive(Incoming::Message(ServerMessage::System { system }));
+            model.take_changes()
+        };
+        assert!(system(System { available_mb: 2000, ..SYSTEM }, &mut model).is_empty());
+        assert_eq!(system(System { running_nodes: 1, ..SYSTEM }, &mut model), Changes::SYSTEM);
+    }
+
+    #[test]
+    fn hostile_text_is_neutralized_on_arrival() {
+        let mut wf = at_gate("no-es-hash");
+        wf.spec.name = "\u{1b}[31mDemo\u{202e}".into();
+        wf.nodes[0].summary = format!("a\u{7}\n{}", "x".repeat(99_999));
+        let (mut model, _rx) = model(wf);
+        let wf = &model.jobs[0];
+        assert_eq!(wf.spec.name, "Demo‹U+202E›");
+        assert!(wf.nodes[0].summary.starts_with("a‹U+0007›\nx"));
+        assert!(wf.nodes[0].summary.chars().count() < BLOCK_CHARS + 50);
+        assert_eq!(wf.nodes.last().unwrap().commit, None);
+        model.open_diff();
+        assert!(model.diff.is_none(), "sin commit fiable no hay diff que aprobar");
+    }
+
+    #[test]
+    fn events_are_bounded() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        for seq in 0..MAX_EVENTS as u64 + 10 {
+            let event = Event {
+                seq,
+                at: 0,
+                about: Subject::System,
+                kind: EventKind::System,
+                notice: Notice::Finished,
+            };
+            model.receive(Incoming::Message(ServerMessage::Event { event }));
+        }
+        assert_eq!((model.events.len(), model.events[0].seq), (MAX_EVENTS, 10));
+    }
+
+    fn failed(error: impl Into<Failure>) -> Job {
+        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
+        let id = wf.nodes[0].spec.id.clone();
+        let attempt = wf.start(&id, 1).unwrap();
+        wf.fail(&id, attempt, error.into(), 2).unwrap();
+        wf
+    }
+
+    #[test]
+    fn a_discard_is_confirmed_sent_once_and_leaves_the_job() {
+        let id = JobId(1);
+        let (mut model, rx) = model(failed(Failure::other("código 1")));
+        model.confirm_discard(id);
+        assert!(sent(&rx).is_empty(), "preguntar no descarta");
+        model.keep();
+        assert_eq!(model.confirming, None);
+
+        model.confirm_discard(id);
+        model.discard(id);
+        model.discard(id);
+        let [request] = &sent(&rx)[..] else { panic!("debe salir un solo descarte") };
+        assert!(matches!(request.command, Command::Discard { job } if job == id));
+        assert_eq!(model.confirming, None);
+
+        reply(&mut model, request.id, Err(Failure::other("ocupado")));
+        assert!(model.job(id).is_some() && !model.discarding(id));
+        model.discard(id);
+        assert_eq!(sent(&rx).len(), 1);
+
+        model.receive(Incoming::Message(ServerMessage::Discarded { job: id }));
+        assert!(model.jobs.is_empty() && !model.discarding(id));
+        assert_eq!((model.view, model.active, &model.selected), (View::Work, None, &None));
+    }
+
+    #[test]
+    fn discarding_another_job_does_not_move_the_view() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        let other = Job::new(JobId(2), job("/r"), 0).unwrap();
+        update(&mut model, other);
+        model.receive(Incoming::Message(ServerMessage::Discarded { job: JobId(2) }));
+        assert_eq!((model.view, &model.selected), (View::Job(Tab::Summary), &Some(gate())));
+    }
+
+    #[test]
+    fn a_stopped_job_is_not_a_failure() {
+        let is_stopped = |error: Failure| stopped(&failed(error).nodes[0]);
+        assert!(is_stopped(Problem::Stopped.into()) && is_stopped(Problem::Cancelled.into()));
+        assert!(!is_stopped(Failure::other("cancelado")), "un fallo no se disfraza de parada");
+        let mut refused = at_gate("aaa1");
+        refused.reject(&gate().1, "cancelado".into(), 3).unwrap();
+        let node = refused.node(&gate().1).unwrap();
+        assert!(rejected(node) && !stopped(node), "un rechazo es un rechazo, diga lo que diga");
+
+        let (mut model, rx) = model(failed(Problem::Stopped));
+        model.resume(JobId(1));
+        let [request] = &sent(&rx)[..] else { panic!("se repite solo la fase detenida") };
+        assert!(matches!(request.command, Command::Retry { .. }));
+    }
+
+    fn asking() -> Job {
+        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
+        let id = wf.nodes[0].spec.id.clone();
+        let attempt = wf.start(&id, 1).unwrap();
+        wf.ask(&id, attempt, vec!["¿A o\u{202e} B?".into()], 2).unwrap();
+        wf
+    }
+
+    #[test]
+    fn answers_are_sent_once_and_can_be_repeated_if_rejected() {
+        let (mut model, rx) = model(asking());
+        let key = model.selected.clone().unwrap();
+        assert_eq!(model.node(&key).unwrap().questions, ["¿A o‹U+202E› B?"]);
+        model.answer(key.clone(), "A".into());
+        model.answer(key.clone(), "A".into());
+        let [request] = &sent(&rx)[..] else { panic!("debe salir una sola respuesta") };
+        assert!(matches!(&request.command, Command::Answer { text, .. } if text == "A"));
+        assert!(model.answering(&key));
+        reply(&mut model, request.id, Err(Failure::other("entrega en curso")));
+        assert!(!model.answering(&key) && model.notice.as_ref().unwrap().error);
+
+        model.answer(key.clone(), "A".into());
+        let mut wf = asking();
+        wf.retry(&key.1).unwrap();
+        update(&mut model, wf);
+        assert!(!model.answering(&key), "ya no hay nada que contestar");
+    }
+
+    #[test]
+    fn groups_put_first_what_needs_a_person() {
+        let with_id = |mut wf: Job, id| {
+            wf.id = JobId(id);
+            wf
+        };
+        let mut done = at_gate("aaa1");
+        done.approve(&gate().1, 3).unwrap();
+        let fresh = Job::new(JobId(4), job("/r"), 0).unwrap();
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        for wf in [with_id(done, 2), with_id(asking(), 3), fresh] {
+            update(&mut model, wf);
+        }
+        let groups = model.groups();
+        let needs: Vec<_> = groups.needs.iter().map(|(w, a)| (w.id.0, a.kind)).collect();
+        assert_eq!(needs, [(3, AttentionKind::Decide), (1, AttentionKind::Review)]);
+        assert_eq!((groups.running[0].id.0, groups.done[0].id.0), (4, 2));
+    }
+
+    #[test]
+    fn selection_follows_the_current_phase_until_someone_chooses() {
+        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
+        let ids: Vec<_> = wf.nodes.iter().map(|n| n.spec.id.clone()).collect();
+        let (mut model, _rx) = model(wf.clone());
+        let mut advance = |model: &mut Model, id: &NodeId| {
+            let attempt = wf.start(id, 1).unwrap();
+            let diff = DiffStat::default();
+            wf.finish(id, attempt, "aaa1".into(), diff, String::new(), 2).unwrap();
+            update(model, wf.clone());
+            model.selected.clone().unwrap().1
+        };
+        assert_eq!(advance(&mut model, &ids[0]), ids[1]);
+        model.select((JobId(1), ids[0].clone()));
+        assert_eq!(advance(&mut model, &ids[1]), ids[0]);
+    }
+
+    #[test]
+    fn back_goes_up_one_level_at_a_time() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        model.show(View::Graph);
+        let mut views = vec![];
+        for _ in 0..4 {
+            model.back();
+            views.push(model.view);
+        }
+        assert_eq!(views, [View::Job(Tab::Summary), View::Work, View::Work, View::Work]);
+    }
+
+    #[test]
+    fn a_job_the_daemon_forgets_returns_home() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        let state = Reply::State {
+            jobs: vec![],
+            events: vec![],
+            system: SYSTEM,
+            sessions: vec![],
+            projects: vec![],
+            worktrees: vec![],
+        };
+        reply(&mut model, SUBSCRIBE_ID, Ok(state));
+        assert_eq!((model.view, &model.selected), (View::Work, &None));
+    }
+
+    fn session() -> Session {
+        Session {
+            id: SessionId(3),
+            title: "Resta".into(),
+            worktree: WorktreeId(8),
+            engine: Engine::default(),
+            status: SessionStatus::Done,
+            archived: false,
+            model: None,
+            cost_usd: 0.,
+            created_at: 0,
+        }
+    }
+
+    fn worktree(id: u32, repo: &str, commit: Option<&str>) -> Worktree {
+        let origin = Origin {
+            repo: repo.into(),
+            path: "/w".into(),
+            branch: "stardust/wt-8".into(),
+            base_branch: "main".into(),
+            base: "c0".into(),
+        };
+        let mut worktree = Worktree::new(WorktreeId(id), origin, 0);
+        worktree.enter(SessionId(3)).unwrap();
+        worktree.created();
+        worktree.leave(SessionId(3));
+        let diff = DiffStat { files: commit.is_some() as u32, ..DiffStat::default() };
+        worktree.saved(Some((commit.unwrap_or("c0").into(), diff)));
+        worktree
+    }
+
+    #[test]
+    fn a_session_shows_its_talk_and_delivers_only_what_was_seen() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        let send = |model: &mut Model, m| model.receive(Incoming::Message(m));
+        let sent = || {
+            let requests = rx.try_iter().map(|l| serde_json::from_slice(&l).unwrap());
+            requests.collect::<Vec<Request>>()
+        };
+        send(&mut model, ServerMessage::Session { session: session() });
+        model.open_session(SessionId(3));
+        let asked = sent();
+        assert!(matches!(asked.last().unwrap().command, Command::ReadConversation { .. }));
+        let update = |text: &str| ServerMessage::Conversation {
+            session: SessionId(3),
+            updates: vec![Update::Text { text: text.into() }],
+        };
+        send(&mut model, update("perdido"));
+        let conversation = Conversation::default();
+        let id = asked.last().unwrap().id;
+        reply(&mut model, id, Ok(Reply::Conversation { conversation }));
+        send(&mut model, update("ho\u{202e}la"));
+        let talk = model.open.as_ref().unwrap().conversation.as_ref().unwrap();
+        assert_eq!(talk.entries, [Entry::Agent { text: "ho‹U+202E›la".into() }]);
+
+        send(&mut model, ServerMessage::Worktree { worktree: worktree(8, "/r", Some("c1")) });
+        let asked = sent();
+        assert!(matches!(asked[0].command, Command::ReadWorktreeDiff { .. }));
+        model.deliver(DeliveryKind::Merge);
+        assert!(sent().is_empty(), "aún no se han visto los cambios");
+        let diff = |commit: &str| Reply::Diff {
+            commit: commit.into(),
+            text: "+a".into(),
+            truncated: false,
+        };
+        reply(&mut model, asked[0].id, Ok(diff("c1")));
+        send(&mut model, ServerMessage::Worktree { worktree: worktree(8, "/r", Some("c2")) });
+        let asked = sent();
+        model.deliver(DeliveryKind::Merge);
+        assert!(sent().is_empty(), "lo visto ya no es lo que hay");
+        reply(&mut model, asked[0].id, Ok(diff("c2")));
+        model.deliver(DeliveryKind::Merge);
+        assert!(matches!(&sent()[0].command, Command::Deliver { commit, .. } if commit == "c2"));
+
+        send(&mut model, ServerMessage::SessionDeleted { session: SessionId(3) });
+        assert_eq!(model.view, View::NewSession);
+    }
+
+    #[test]
+    fn a_session_belongs_to_a_project_or_stands_alone() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        let send = |model: &mut Model, m| model.receive(Incoming::Message(m));
+        let id = ProjectId(7);
+        let project = Project {
+            id,
+            name: "Pa\u{202e}gos".into(),
+            repo: "/r".into(),
+            created_at: 0,
+            defaults: Default::default(),
+        };
+        rx.try_iter().for_each(drop);
+        model.show(View::NewProject);
+        model.create_project("Pagos".into(), "/r".into());
+        let asked = sent(&rx);
+        send(&mut model, ServerMessage::Project { project });
+        reply(&mut model, asked[0].id, Ok(Reply::ProjectCreated { project: id }));
+        assert_eq!((model.view, &model.creating), (View::Project(id), &Create::Created));
+        assert_eq!(model.project(id).unwrap().name, "Pa‹U+202E›gos");
+
+        for worktree in [worktree(8, "/r", None), worktree(9, "/otro", None)] {
+            send(&mut model, ServerMessage::Worktree { worktree });
+        }
+        let alone = Session { id: SessionId(4), worktree: WorktreeId(9), ..session() };
+        let old = Session { id: SessionId(5), archived: true, ..session() };
+        for session in [session(), alone, old] {
+            send(&mut model, ServerMessage::Session { session });
+        }
+        assert_eq!(model.archived_of(Some(id)).map(|s| s.id.0).collect::<Vec<_>>(), [5]);
+        let ids = |project| model.sessions_of(project).map(|s| s.id.0).collect::<Vec<_>>();
+        assert_eq!((ids(Some(id)), ids(None)), (vec![3], vec![4]));
+        model.open_session(SessionId(3));
+        send(&mut model, ServerMessage::SessionDeleted { session: SessionId(3) });
+        assert_eq!(model.view, View::Project(id), "al borrarla se vuelve a su proyecto");
+        send(&mut model, ServerMessage::ProjectRemoved { project: id });
+        assert_eq!(model.view, View::Home);
+    }
+
+    #[test]
+    fn a_session_is_pending_until_it_is_answered_delivered_or_set_aside() {
+        let (mut model, _rx) = model(failed(Problem::Stopped));
+        let status = |model: &mut Model, status| {
+            let session = Session { status, ..session() };
+            model.receive(Incoming::Message(ServerMessage::Session { session }));
+        };
+        let pending = |model: &Model| model.pending_sessions().count();
+        let id = SessionId(3);
+        status(&mut model, SessionStatus::Done);
+        assert!(model.alerts.is_empty(), "lo que ya estaba no avisa");
+        assert_eq!((pending(&model), model.pending()), (1, 2));
+
+        model.take_changes();
+        model.attend(id);
+        assert!(model.take_changes().intersects(Changes::ATTENDED));
+        assert_eq!(pending(&model), 0);
+        status(&mut model, SessionStatus::Working);
+        assert!(model.attended.is_empty() && pending(&model) == 0);
+        status(&mut model, SessionStatus::Failed);
+        assert_eq!(pending(&model), 1);
+        let [alert] = &model.alerts[..] else { panic!("un solo aviso") };
+        assert_eq!((alert.target, alert.reason), (Target::Session(id), Reason::Failed));
+
+        status(&mut model, SessionStatus::Working);
+        status(&mut model, SessionStatus::Stopped);
+        assert_eq!(model.alerts.len(), 1, "si lo detienes tú, no te avisa");
+    }
+
+    #[test]
+    fn a_job_alerts_once_when_it_starts_needing_a_person() {
+        let (mut model, _rx) = model(Job::new(JobId(1), job("/r"), 0).unwrap());
+        update(&mut model, asking());
+        update(&mut model, asking());
+        let reasons = |model: &Model| model.alerts.iter().map(|a| a.reason).collect::<Vec<_>>();
+        assert_eq!(reasons(&model), [Reason::Decide]);
+        update(&mut model, failed(Problem::Stopped));
+        assert_eq!(model.alerts.len(), 1, "detenerlo no avisa");
+    }
+
+    #[test]
+    fn a_message_cut_by_the_connection_is_kept_until_it_is_known_to_have_arrived() {
+        for arrives in [false, true] {
+            let (mut model, _rx) = model(at_gate("aaa1"));
+            model.receive(Incoming::Message(ServerMessage::Session { session: session() }));
+            let id = SessionId(3);
+            let person = |text: &str| Entry::Person { text: text.into() };
+            let read = |model: &mut Model, entries: Vec<Entry>| {
+                let ask = |p: &Pending| matches!(p, Pending::Conversation { .. });
+                let asked = model.pending.iter().find(|(_, p)| ask(p)).unwrap();
+                let conversation = Conversation { entries: entries.into(), ..Default::default() };
+                let result = Ok(Reply::Conversation { conversation });
+                let reply = ServerMessage::Reply { id: *asked.0, result };
+                model.receive(Incoming::Message(reply));
+            };
+            model.open_session(id);
+            read(&mut model, vec![person("sigue")]);
+            assert!(model.say(id, "sigue".into()));
+            model.receive(Incoming::Status(Status::Offline("corte".into())));
+            assert_eq!(model.unsent, [(id, "sigue".into())]);
+            assert!(model.notice.as_ref().unwrap().error);
+
+            model.receive(Incoming::Status(Status::Online));
+            model.open_session(id);
+            let after = if arrives { vec![person("sigue"); 2] } else { vec![person("sigue")] };
+            read(&mut model, after);
+            assert_eq!((model.unsent.is_empty(), model.arrived.len()), (arrives, arrives as usize));
+        }
+    }
+
+    #[test]
+    fn late_branches_of_another_place_are_ignored() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        let place = |path: &str| Place::Folder { repo: path.into() };
+        let reply = |name: &str| {
+            let branch = Branch { name: name.into(), worktree: None };
+            Ok(Reply::Branches { current: Some(name.into()), branches: vec![branch] })
+        };
+        model.read_branches(place("/uno"));
+        model.read_branches(place("/dos"));
+        let ids: Vec<_> = {
+            let mut ids: Vec<_> = model.pending.keys().copied().collect();
+            ids.sort();
+            ids[ids.len() - 2..].to_vec()
+        };
+        model.receive(Incoming::Message(ServerMessage::Reply { id: ids[1], result: reply("dos") }));
+        model.receive(Incoming::Message(ServerMessage::Reply { id: ids[0], result: reply("uno") }));
+        let found = model.branches.as_ref().unwrap();
+        assert_eq!((found.current.as_deref(), &found.note), (Some("dos"), &None));
+    }
+
+    #[test]
+    fn only_github_links_open() {
+        assert!(github_url("https://github.com/a/b/pull/1"));
+        for bad in [
+            "http://github.com/a",
+            "https://github.com.evil.io/",
+            "https://github.com/",
+            "https://github.com/a b",
+            "file:///etc/passwd",
+        ] {
+            assert!(!github_url(bad), "{bad}");
+        }
+    }
+}

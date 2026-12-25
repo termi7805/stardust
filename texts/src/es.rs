@@ -1,0 +1,1125 @@
+crate::catalog::catalog! {
+    job {
+        queued = "Pendiente";
+        running = "En marcha";
+        checkpoint = "Por revisar";
+        completed = "Terminado";
+        asks = "Pregunta";
+        failed = "Fallido";
+        stopped = "Detenido";
+        decide = "Decidir";
+        review = "Revisar";
+        repair = "Reparar";
+    }
+
+    phase {
+        queued = "Pendiente";
+        running = "En marcha";
+        checkpoint = "Por revisar";
+        verified = "Hecha";
+        asks = "Pregunta";
+        rejected = "Rechazada";
+        failed = "Fallida";
+        stopped = "Detenida";
+    }
+
+    cli {
+        usage = "\
+Uso: stardust <orden>
+
+  list                               lo que te necesita, y todos los jobs
+  run --repo R --base B --name N (--task T | --issue N) [--check CMD]
+      [--setup CMD] [--engine claude|codex|opencode|agy] [--model M]
+      [--effort NIVEL] [--pr]
+                                     lanza un job: contexto → implementar → gate →
+                                     revisión → ajustes → gate final → aprobación
+                                     (con --issue, --name es opcional; con --pr, al
+                                     aprobar se abre un pull request en borrador)
+  new <spec.json>                    crea un job a medida
+  answer JOB NODO TEXTO               responde a las preguntas de un agente
+  approve JOB NODO [--yes]            revisa y aprueba (si es la salida, entrega)
+  reject JOB NODO MOTIVO
+  retry JOB NODO
+  cancel JOB                          detiene lo que esté en marcha; se puede reintentar
+  discard JOB [--yes]                olvida el job y borra su trabajo sin entregar
+  log JOB NODO
+  diff JOB NODO
+  clone REPO [CARPETA] [--name N]    clona de GitHub (dueño/repo o su dirección) y crea
+                                     el proyecto; por defecto, en ./repo
+  backends                           herramientas de agente disponibles
+  login claude|codex|agy [opciones]  inicia sesión con el programa oficial; las opciones son
+                                     las suyas (con --api-key, usa una clave de API)
+  logout claude|codex|agy            la borra
+  events                             últimos eventos y los que vayan llegando
+  shutdown                           apaga el daemon
+";
+        done = "hecho";
+        ready = "lista";
+        confirm(question) = "{question} [s/N] ";
+        yes = "s S si sí";
+        bad_command = "orden no válida";
+        bad_job(job) = "job no válido: {job}";
+        no_job(job) = "no existe {job}";
+        bad_spec = "spec no válido";
+        cannot_read(file) = "no se puede leer {file}";
+        unexpected_command = "orden inesperada";
+        unexpected_reply = "respuesta inesperada";
+        unexpected_greeting = "saludo inesperado de stardustd";
+        disconnected = "stardustd cerró la conexión";
+        cannot_connect(path) = "no se puede conectar con stardustd en {path}";
+        foreign_socket = "el socket pertenece a otro usuario";
+        no_runtime_dir = "XDG_RUNTIME_DIR no está definido";
+        other_protocol(theirs, ours) = "stardustd usa el protocolo {theirs} y este cliente el {ours}: apágalo con «stardust shutdown» y vuelve a abrirlo";
+        diff_cut = "el diff es demasiado grande y se ha cortado";
+    }
+
+    cli_run {
+        unknown_flag(flag) = "opción desconocida: {flag}";
+        no_value(flag) = "falta el valor de {flag}";
+        missing(flag) = "falta {flag}";
+        bad_issue = "--issue debe ser un número";
+        task_or_issue = "indica --task o --issue, uno de los dos";
+        no_check = "falta --check, y el proyecto no tiene comprobación";
+        no_task = "falta la tarea";
+        cannot_open_repo = "no se puede abrir --repo";
+        unknown_tool(tool) = "herramienta desconocida: {tool} (usa claude, codex, opencode o agy)";
+    }
+
+    cli_login {
+        unknown_tool(tool) = "no conozco {tool}: usa claude, codex o agy";
+        key_prompt = "Clave de API: ";
+        key_saved = "Guardada.";
+        key_rejected = "Codex no ha aceptado la clave";
+        no_input = "sin entrada";
+        notice(tool) = "\
+Inicias sesión en {tool} para los agentes de Stardust, aparte de la que ya uses. La guarda {tool}: Stardust no la lee.
+Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa una clave de API con límite de gasto.";
+        done = "Listo: ya puedes volver a Stardust.";
+        failed = "no se ha iniciado sesión";
+        logout_failed = "no se ha cerrado la sesión";
+    }
+
+    cli_clone {
+        usage = "uso: stardust clone REPO [CARPETA] [--name N]";
+        unknown_flag = "opción desconocida";
+        downloading = "descargando";
+        unpacking = "desempaquetando";
+        writing = "escribiendo archivos";
+        done(project, folder) = "{project} en {folder}";
+    }
+
+    cli_list {
+        summary(running, max, free, total) = "{running}/{max} nodos · {free} de {total} MB libres";
+        delivered(what) = "entregado: {what}";
+        needs_you = "Te necesitan:";
+        decide = "decidir";
+        review = "revisar";
+        repair = "reparar";
+        diff(files, added, removed) = "{files} fich. +{added} -{removed}";
+        usage(tokens, cost) = "{tokens} tokens, {cost:.2} $";
+    }
+
+    cli_event {
+        spawn = "creado";
+        started = "inicio";
+        tool = "acción";
+        handoff = "relevo";
+        gate = "revisión";
+        merged = "entregado";
+        fault = "fallo";
+        retry = "reintento";
+        directive = "instrucción";
+        cancelled = "cancelado";
+        system = "sistema";
+    }
+
+    cli_approve {
+        not_waiting(node) = "{node} no está esperando aprobación";
+        no_commit = "el gate no tiene commit";
+        changed = "el gate ha cambiado mientras se leía; repite la orden";
+        diff(files, added, removed) = match files { 1 => "{files} fichero, +{added} -{removed}", _ => "{files} ficheros, +{added} -{removed}" };
+        files_missing = "el diff es demasiado grande: faltan ficheros en esta lista y puede haber entre ellos binarios, enlaces o ejecutables; revísalos con git";
+        full_diff(command) = "Diff completo: {command}";
+        merges(branch) = "Aprobar fusiona en {branch}, en este equipo.";
+        opens_pull_request(branch) = "Aprobar sube la rama a GitHub y abre un pull request en borrador contra {branch}, con los resúmenes de los agentes.";
+        question = "¿Aprobar?";
+        done = "aprobado";
+        declined = "no se ha aprobado";
+        symlink = "enlace simbólico: comprueba a dónde apunta";
+        submodule = "submódulo: su contenido no aparece en el diff";
+        new_executable = "fichero ejecutable nuevo";
+        mode_change = "cambia los permisos o el tipo del fichero";
+        binary = "binario: su contenido no aparece en el diff";
+    }
+
+    cli_discard {
+        stops(nodes) = "Se detiene lo que está en marcha: {nodes}.";
+        deletes(branches) = "Se borran para siempre sus worktrees, sus ramas locales {branches}, sus logs y su ficha.";
+        keeps_delivered(what) = "Lo ya entregado no se toca: {what}";
+        loses_work = "Su trabajo no se ha entregado: se pierde.";
+        question = "¿Descartar?";
+        done = "descartado";
+        declined = "no se ha descartado";
+    }
+
+    launch {
+        cannot_link(error) = "no se ha podido añadir el comando stardust: {error}";
+        linked_outside = "Se ha añadido en ~/.local/bin, pero esa carpeta no está en tu PATH";
+        closed_early(status, reason) = "stardustd se ha cerrado al arrancar ({status}): {reason}";
+        cannot_watch(error) = "no se puede vigilar stardustd: {error}";
+        cannot_start(path, error) = "no se puede arrancar {path}: {error}";
+        no_terminal = "no se encuentra ninguna terminal: copia la orden y ejecútala en la tuya";
+        no_executable(error) = "no se localiza el ejecutable: {error}";
+        missing(path) = "no se encuentra {path}";
+        no_details = "sin más detalles";
+        press_enter = "Pulsa Intro para cerrar. ";
+    }
+
+    link {
+        too_large = "la petición es demasiado grande";
+        offline = "sin conexión con stardustd";
+        silent = "stardustd no responde";
+        window_closed = "la ventana se ha cerrado";
+        not_running = "stardustd no está en marcha";
+        bad_socket(error) = "no se puede usar el socket: {error}";
+        open_folder(path) = "{path} no es un directorio privado del usuario";
+        not_a_socket(path) = "{path} no es un socket del usuario";
+        foreign_socket = "el socket lo atiende otro usuario";
+        no_greeting = "stardustd no ha saludado al conectar";
+        closed = "stardustd ha cerrado la conexión";
+        lost(error) = "conexión con stardustd perdida: {error}";
+        too_long = "mensaje demasiado largo";
+        unexpected_reply = "respuesta inesperada de stardustd";
+        dropped = "se perdió la conexión";
+    }
+
+    warning {
+        binary = "archivo binario, su contenido no se puede revisar aquí";
+        symlink = "enlace simbólico";
+        submodule = "submódulo: apunta a código de otro repositorio";
+        new_executable = "archivo nuevo ejecutable";
+        now_executable = "cambian los permisos: ahora es ejecutable";
+        permissions = "cambian los permisos";
+    }
+
+    answer {
+        placeholder = "Tu respuesta…";
+        sending = "Enviando…";
+        send = "Responder y continuar";
+        incomplete = "Falta alguna respuesta.";
+    }
+
+    clone {
+        source_hint = "dueño/repositorio, o su dirección";
+        dest = "Carpeta de destino";
+        name_hint = "Si lo dejas vacío, el del repositorio";
+        source = "Repositorio";
+        note = "Los privados usan tu sesión de git, SSH o gh. Stardust no pide ni guarda contraseñas.";
+        start = "Clonar y crear";
+        cancelling = "Cancelando…";
+        connecting = "Conectando con GitHub…";
+        downloading = "Descargando…";
+        unpacking = "Desempaquetando…";
+        writing = "Escribiendo los archivos…";
+        title(name) = "Clonando {name}";
+        background = "Puedes seguir con otra cosa: te avisaremos al terminar.";
+    }
+
+    folder {
+        example = "~/proyectos/mi-repo";
+        not_absolute = "escribe la ruta completa, desde / o ~/";
+        projects = "~/proyectos";
+        choose = "Elegir";
+        choose_folder = "Elegir carpeta";
+        browse = "Elegir…";
+        picker_failed = "No se ha podido abrir el selector de carpetas. Escribe la ruta a mano.";
+        missing = "esta carpeta no existe";
+        not_a_repository = "no es la raíz de un repositorio git";
+    }
+
+    common {
+        name = "Nombre";
+        cancel = "Cancelar";
+        keep = "Conservar";
+        close = "Cerrar";
+        retry = "Reintentar";
+        sessions(n) = match n { 1 => "{n} sesión", _ => "{n} sesiones" };
+        files(n) = match n { 1 => "{n} archivo", _ => "{n} archivos" };
+    }
+
+    discard {
+        sending = "Descartando…";
+        remove = "Quitar";
+        ask = "Descartar…";
+        stops = "Se detendrá y se perderán los cambios no entregados.";
+        loses = "Se perderán los cambios no entregados.";
+        confirm = "Descartar el job";
+    }
+
+    events {
+        title = "Eventos";
+        shrink = "Reducir";
+        grow = "Ampliar";
+        none = "Sin eventos todavía.";
+    }
+
+    nav {
+        fold = "Plegar sus sesiones";
+        unfold = "Desplegar sus sesiones";
+        new_project = "Nuevo proyecto";
+        new_session = "Nueva sesión";
+        projects = "Proyectos";
+        search_hint = "Buscar un proyecto, una sesión o una acción…";
+        settings = "Ajustes";
+        needs_you = "Te necesita";
+        finished = "Terminados";
+        home = "Home";
+        work = "Pendientes";
+        sessions = "Sesiones";
+        search = "Buscar";
+        search_label = "Buscar un proyecto, una sesión o una acción";
+    }
+
+    window {
+        minimize = "Minimizar";
+        maximize = "Maximizar";
+        restore = "Restaurar";
+        close = "Cerrar";
+    }
+
+    home {
+        greeting_1 = "¿Qué construimos hoy?";
+        greeting_2 = "¿Por dónde empezamos?";
+        greeting_3 = "¿Qué tienes en mente?";
+        greeting_4 = "¿Qué idea ponemos en órbita?";
+        greeting_5 = "Cuéntame qué toca hoy";
+        greeting_6 = "¿Qué bug perseguimos hoy?";
+        greeting_7 = "Todo gran proyecto empezó con un commit";
+        greeting_8 = "¿Qué dejamos mejor de lo que estaba?";
+        greeting_9 = "Tú pones la idea, ellos las manos";
+        greeting_10 = "¿Seguimos donde lo dejaste?";
+        greeting_11 = "¿Qué te apetece crear?";
+        greeting_12 = "Las estrellas también empezaron siendo polvo";
+    }
+
+    job_view {
+        your_decision = "Tu decisión";
+        will_merge(branch) = "se fusionará en {branch}";
+        will_open_pull_request(branch) = "se abrirá un PR en borrador contra {branch}";
+        directive_hint = "Qué debe tener en cuenta…";
+        answer = "Responder";
+        review = "Revisar los cambios";
+        choose_phase = "Elegir la fase";
+        continue_job = "Continuar";
+        retry_phase(phase) = "Reintentar «{phase}»";
+        stop_ask = "Detener…";
+        stop_loses = "La fase en marcha se perderá.";
+        keep_going = "Seguir";
+        stop = "Detener el job";
+        see_phases = "Ver las fases";
+        graph = "Grafo";
+        back = "Volver a Pendientes";
+        summary = "Resumen";
+        activity = "Actividad";
+        log = "Log";
+        attempt_took(n, time) = "intento {n} · {time}";
+        now = "Ahora";
+        result = "Resultado";
+        agent = "Agente";
+        command = "Orden";
+        fixes(agent, n) = "Si falla, {agent} lo corrige y se repite, hasta {n} veces.";
+        not_started = "Aún no ha empezado.";
+        decide_delivery = "Mira los cambios y decide si se entregan.";
+        no_summary = "No dejó ningún resumen.";
+        needs_answers = "Para seguir, el agente necesita que decidas:";
+        why_rejected = "Por qué lo rechazaste";
+        what_failed = "Qué ha fallado";
+        stopped_by_you = "La detuviste tú";
+        stopped_note = "Lo que llevaba este intento no se conserva. Al continuar, la fase empieza de nuevo.";
+        fix_note = "Para corregirlo, elige la fase que debe cambiar, dale una instrucción y repítela.";
+        tokens = "Tokens";
+        commit = "Commit";
+        directives = "Instrucciones para el siguiente intento";
+        save_directive = "Guardar instrucción";
+        directive_note = "No interrumpe el intento en marcha.";
+        no_tools_yet = "El agente aún no ha usado ninguna herramienta.";
+        no_tools = "Esta fase no usa herramientas: mira su log.";
+        gone = "Este job ya no existe.";
+        repeat = "Repetir esta fase";
+        repeat_with_next(n) = match n { 1 => "Repetir esta fase y la siguiente", _ => "Repetir esta fase y las {n} siguientes" };
+        hidden_steps(n) = "{n} pasos anteriores no se muestran";
+        commit_copied = "Commit copiado";
+    }
+
+    log {
+        failed(error) = "No se pudo leer el log: {error}";
+        none = "Esta fase aún no tiene log.";
+    }
+
+    palette {
+        home = "Ir a Home";
+        work = "Ir a Pendientes";
+        events = "Mostrar u ocultar los eventos";
+        graph = "Ver el grafo del job";
+        project = "Proyecto";
+        session = "Sesión";
+        job = "Job";
+        none = "Nada coincide.";
+        help = "↑ ↓ para moverte · Intro para elegir · Esc para cerrar";
+    }
+
+    account {
+        checking = "Comprobando…";
+        ready_with_key = "Lista, con clave de API";
+        ready = "Lista";
+        signed_out = "Sin iniciar sesión";
+        login = "Iniciar sesión";
+        logout = "Cerrar sesión";
+    }
+
+    sign_in {
+        ask(tool) = "Inicia sesión en {tool} para continuar";
+        needed = "Inicia sesión una vez para que sus agentes trabajen en Stardust.";
+        title(tool) = "Iniciar sesión en {tool}";
+        preparing = "Preparando el inicio de sesión…";
+        slow = "Está tardando más de lo normal. Puedes seguir esperando o hacerlo en una terminal.";
+        untrusted = "Esta dirección no es de las que usa el proveedor, así que no se abre desde aquí.";
+        enter(host) = "Entra con tu cuenta en {host}";
+        open = "Abrir el navegador";
+        open_again = "Volver a abrir el navegador";
+        copy_link = "Copiar la dirección";
+        copy_code = "Copiar el código";
+        come_back = "Vuelve aquí cuando termines: se detecta solo";
+        write_code = "Escribe este código en la página. No lo compartas con nadie";
+        paste_code = "Pega el código que te dé la página";
+        code_hint = "Código";
+        send = "Continuar";
+        refused = "Ese código no vale. Cópialo entero y prueba otra vez.";
+        waiting = "Esperando a que termines en el navegador…";
+        checking = "Comprobando el código…";
+        saving = "Terminando…";
+        done = "Sesión iniciada";
+        ready(tool) = "{tool} ya puede trabajar en Stardust.";
+        finish = "Listo";
+        retry = "Reintentar";
+        terminal = "Abrir en una terminal";
+        with_code = "Usar un código";
+        without_code = "Usar el navegador";
+        have_code = "Tengo un código";
+        note(tool) = "Es una sesión aparte, solo para los agentes de Stardust. La guarda {tool}: Stardust no lee tus credenciales.";
+        failed = "No se ha iniciado la sesión";
+        failed_because(reason) = "No se ha iniciado la sesión\n{reason}";
+        code_failed = "No se ha iniciado la sesión\nEl código no vale o ha caducado. Al reintentar tendrás uno nuevo.";
+        not_saved = "No se ha iniciado la sesión\nEl programa ha terminado, pero la sesión no aparece guardada.";
+        timed_out = "No se ha iniciado la sesión\nHa pasado demasiado tiempo. Al reintentar se empieza de nuevo.";
+        cannot_start(error) = "no se puede abrir el programa oficial: {error}";
+        confirm_logout(tool) = "Los agentes de {tool} dejarán de funcionar hasta que vuelvas a iniciar sesión";
+        leaving = "Cerrando…";
+        logged_out(tool) = "Sesión de {tool} cerrada";
+        logout_failed(tool) = "No se ha podido cerrar la sesión de {tool}";
+    }
+
+    service {
+        connecting = "Conectando…";
+        outdated = "Es de una versión anterior a la app. Al reiniciarlo se detienen los agentes que estén trabajando";
+        offline_because(reason) = "Sin conexión: {reason}";
+        name = "Servicio";
+        stop_and_restart = "Detener y reiniciar";
+        restart = "Reiniciar servicio";
+        outdated_banner = "La app se ha actualizado, pero el servicio sigue siendo el anterior. Al reiniciarlo se detienen los agentes que estén trabajando; las conversaciones se conservan.";
+        connecting_banner = "Conectando con stardustd…";
+        offline_banner(reason) = "Sin conexión: {reason}. Reintentando; lo que ves puede estar anticuado.";
+        online = "Conectado";
+        connecting_short = "Conectando";
+        needs_restart = "Falta reiniciar";
+        offline = "Sin conexión";
+        idle = "En marcha, sin agentes trabajando";
+        busy(n) = match n { 1 => "En marcha, con {n} agente trabajando", _ => "En marcha, con {n} agentes trabajando" };
+    }
+
+    usage {
+        title = "Uso";
+        refresh = "Actualizar el uso";
+        reading = "Leyendo…";
+        nobody = "No hay ningún agente listo";
+        key = "clave de API";
+        signed_out = "Hay que iniciar sesión para ver el uso";
+        not_told = "No dice cuánto queda";
+        outdated = "Actualiza Antigravity para ver cuánto queda";
+        unread = "No se han podido consultar los límites";
+        blocked = "Se ha alcanzado un tope de tu espacio de trabajo";
+        credits = "Se ha agotado lo incluido en el plan: ahora se gastan créditos";
+        key_pays = "Cada uso se cobra a tu clave de API";
+        resets(left) = "se reinicia en {left}";
+        used(used) = "Uso: {used} %";
+        spoken(tool, used) = "Uso de {tool}: {used} %";
+        limit = "Límite";
+        week = "Semana";
+        month = "Mes";
+        day = "Día";
+        span_days(n) = "{n} días";
+        span_hours(n) = match n { 1 => "{n} hora", _ => "{n} horas" };
+        span_minutes(n) = "{n} minutos";
+        minutes(n) = "{n} min";
+        hours(h, m) = "{h} h {m} min";
+        days(d, h) = "{d} d {h} h";
+    }
+
+    monitor {
+        title = "Monitor";
+        cpu = "CPU";
+        ram = "RAM";
+        agents = "Agentes";
+        of(used, total) = "{used} de {total}";
+    }
+
+    notify {
+        turn = "Ha terminado: te toca";
+        failed = "Ha fallado";
+        limit = "Ha llegado al límite de uso";
+        decide = "Necesita que decidas algo";
+        review = "Está listo para que lo revises";
+        finished = "Ha terminado";
+    }
+
+    settings {
+        notifications = "Notificaciones";
+        notifications_note = "Te avisa en el escritorio cuando un agente termina o te necesita y no estás en la app.";
+        notify_on = "Activadas";
+        notify_off = "Desactivadas";
+        off_path = "El comando stardust no está en tu PATH";
+        off_path_note = "Añádelo para usar Stardust desde cualquier terminal.";
+        add_path = "Añadir";
+        accounts = "Cuentas de los agentes";
+        accounts_note = "El programa oficial de cada agente inicia la sesión y la guarda: Stardust no la lee. Para usar una clave de API, ejecuta stardust login claude --api-key (o codex, o agy).";
+        service = "Servicio en segundo plano";
+        service_note = "Mantiene las sesiones y los agentes en marcha aunque cierres la ventana. Al reiniciarlo, las conversaciones se conservan.";
+        language = "Idioma";
+        language_note = "Automático usa el idioma del sistema. Los agentes reciben sus instrucciones en español y responden en el idioma en que les escribas.";
+        automatic = "Automático";
+        not_saved(error) = "No se han podido guardar los ajustes: {error}";
+    }
+
+    changes {
+        title = "Cambios";
+        too_many = "Son demasiados para verlos enteros: aquí no se pueden entregar.";
+        choose_phase = "Elige una fase para ver sus cambios.";
+        delivered = "Todo lo que se entregó";
+        to_deliver = "Todo lo que se entregaría";
+        of_phase = "Lo que ha cambiado esta fase";
+        none_yet = "Esta fase aún no ha entregado cambios.";
+        loading = "Cargando los cambios…";
+        failed(error) = "No se han podido leer los cambios: {error}";
+        outdated = "El trabajo ha cambiado: lo que viste ya no vale para aprobar.";
+        load_current = "Cargar los cambios actuales";
+        none = "Sin cambios respecto a la base.";
+        missing = "… aquí faltan cambios …";
+    }
+
+    project {
+        folder = "Carpeta del repositorio";
+        name_hint = "Si lo dejas vacío, el de la carpeta";
+        from_folder = "Carpeta de este equipo";
+        from_github = "Clonar de GitHub";
+        name = "Nombre del proyecto";
+        setup_hint = "Por ejemplo, pnpm install";
+        check_hint = "Por ejemplo, pnpm check";
+        model_hint = "Modelo: vacío para el predeterminado";
+        effort_hint = "Esfuerzo, por ejemplo high: vacío para el predeterminado";
+        needs_name = "El proyecto necesita un nombre";
+        bad_defaults = "El modelo, el esfuerzo o alguna de las órdenes no son válidos";
+        last_used = "El último usado";
+        agent = "Agente por defecto";
+        setup = "Preparación";
+        setup_note = "Orden que deja listo el worktree de un job antes de empezar.";
+        check = "Comprobación";
+        check_note = "Orden que debe pasar un job para poder entregarse.";
+        save = "Guardar";
+        creating = "Creando…";
+        create = "Crear proyecto";
+        preferences = "Preferencias";
+        remove = "Quitar";
+        no_sessions = "Este proyecto aún no tiene sesiones abiertas.";
+        worktrees = "Worktrees";
+        archived(n) = "Archivadas · {n}";
+    }
+
+    worktree {
+        new_session = "Nueva sesión aquí";
+        retire = "Retirar";
+        discard = "Descartar los cambios";
+        discard_warning(branch) = "Se borrarán la carpeta y la rama {branch}, con lo que no hayas entregado.";
+        discard_confirm = "Descartar";
+        pending = "Sin crear";
+        unsaved = "Sin guardar";
+        free = "Libre";
+        busy = "En uso";
+        saving = "Guardando";
+        delivering = "Entregando";
+        retiring = "Retirando";
+        retired = "Retirado";
+    }
+
+    session {
+        placeholder = "Escribe un mensaje…";
+        more = "Más opciones";
+        same_worktree = "Nueva sesión en este worktree";
+        same_folder = "Nueva sesión aquí";
+        unarchive = "Recuperar del archivo";
+        archive = "Archivar la sesión";
+        retire = "Retirar el worktree y conservar la rama";
+        discard = "Descartar los cambios…";
+        delete = "Borrar la conversación…";
+        delete_keeps(branch) = "Se borrará la conversación. Los cambios siguen en la rama {branch}.";
+        delete_confirm = "Borrar";
+        delete_warning = "Se borrará la conversación.";
+        pull_request_merged = "Pull request fusionado";
+        see_pull_request = "Ver el pull request";
+        merge(branch) = "Fusionar en {branch}";
+        open_pull_request = "Abrir pull request";
+        stop = "Parar";
+        send = "Enviar";
+        reading = "Leyendo la sesión…";
+        archived = "Archivada";
+        working = "Trabajando";
+        your_turn = "Te toca";
+        stopped = "Parada";
+        shared(n) = match n { 1 => "Lo comparte otra sesión", _ => "Lo comparten otras {n} sesiones" };
+        branch_copied = "Rama copiada";
+        path_copied = "Ruta copiada";
+        merged_into(branch) = "Cambios fusionados en {branch}.";
+        opened_pull_request(url) = "Pull request abierto: {url}";
+    }
+
+    turn {
+        stopped = "Parado";
+        failed = "Ha fallado";
+        limit = "Sin uso disponible";
+        done = "Terminado";
+    }
+
+    tool {
+        read = "Lee";
+        edit = "Edita";
+        write = "Escribe";
+        run = "Ejecuta";
+        search = "Busca";
+        fetch = "Consulta";
+    }
+
+    effort {
+        faster = "Más rápido";
+        smarter = "Más listo";
+        usual = "predeterminado";
+        title = "Esfuerzo";
+        none = "Sin razonar";
+        minimal = "Mínimo";
+        low = "Bajo";
+        medium = "Medio";
+        high = "Alto";
+        xhigh = "Muy alto";
+        max = "Máximo";
+        ultra = "Ultra";
+        persistent = "Persistente";
+    }
+
+    start {
+        other_folder = "Otra carpeta: ~/proyectos/mi-repo";
+        placeholder = "¿Qué quieres hacer?";
+        model_name = "Nombre del modelo";
+        default_model = "Predeterminado";
+        copy = "Copiar";
+        no_project = "Sin proyecto, en una carpeta";
+        from_branch = "Rama";
+        in_worktree = "O seguir en un worktree";
+        branch_note = "El agente trabaja en tu carpeta. Si eliges otra rama, tu carpeta cambia a ella.";
+        new_worktree = "En un worktree nuevo";
+        worktree_note = "El agente trabaja en una copia aparte que parte de la rama elegida.";
+        branch_apart(branch) = "{branch} · worktree nuevo";
+        not_ready(tool) = "{tool} aún no está listo";
+        check_again = "Comprobar de nuevo";
+        reading_models = "Buscando sus modelos…";
+        models_failed(error) = "No se han podido leer sus modelos: {error}";
+        show_less = "Mostrar menos";
+        show_more = "Mostrar más";
+        other_model = "Otro…";
+        use_model = "Usar este modelo";
+        choose_project = "Elige un proyecto";
+        branch = "Rama";
+        opening = "Abriendo…";
+        start = "Empezar";
+        repository(error) = "Repositorio: {error}";
+        bad_model = "Modelo: el nombre no es válido";
+        not_remembered(error) = "No se ha podido recordar el repositorio: {error}";
+        order_copied = "Orden copiada";
+    }
+
+    work {
+        set_aside = "Quitar de Pendientes";
+        needs_decision(phase) = "«{phase}» no puede seguir sin que decidas.";
+        see_context = "Ver el contexto";
+        ready(files, delivery) = "Listo, con {files}. Si lo apruebas, {delivery}.";
+        waits_approval(phase, files) = "«{phase}» espera tu visto bueno, con {files}.";
+        rejected = "Lo rechazaste. Elige qué fase debe repetirse y con qué instrucción.";
+        stopped(phase) = "Lo detuviste en «{phase}». Al continuar, esa fase empieza de nuevo.";
+        see_detail = "Ver el detalle";
+        failed(phase) = "«{phase}» ha fallado.";
+        failed_attempt(phase, n) = "«{phase}» ha fallado en el intento {n}.";
+        queued = "espera su turno";
+        phases_done(done, total) = "{done} de {total} fases hechas";
+        offline_note = "Puede que algo te necesite y no se vea hasta que vuelva la conexión.";
+        nothing = "Nada te necesita";
+        nothing_note = "Aquí aparecerá lo que tengas que decidir, revisar o reparar.";
+        first_title = "Empieza tu primera sesión";
+        first_note = "Una sesión es una conversación con un agente sobre un repositorio. Trabaja en tu carpeta y tu rama; si prefieres una copia aparte, elige un worktree nuevo.";
+        say = "Di qué quieres";
+        say_note = "Con tus palabras, y corrige sobre la marcha.";
+        watch = "El agente trabaja a la vista";
+        watch_note = "Ves lo que lee, edita y ejecuta, y puedes pararlo cuando quieras.";
+        decide = "Tú decides";
+        decide_note = "Ves todos los cambios antes de fusionarlos o de abrir un PR en borrador.";
+        start = "Empezar una sesión";
+        pull_request_open(n, branch) = "PR #{n} abierto contra {branch}";
+        open_github = "Abrir en GitHub";
+        merged(branch, commit) = "Fusionado en {branch} · {commit}";
+        changed_files(n) = match n { 1 => "{n} archivo cambiado", _ => "{n} archivos cambiados" };
+        pull_request(n) = "PR #{n}";
+    }
+
+    review {
+        reason_hint = "Qué hay que corregir…";
+        will_merge(branch, repo) = "Se fusionará en la rama «{branch}» de {repo}.";
+        will_open_pull_request(branch) = "Se subirá una rama a GitHub y se abrirá un PR en borrador contra «{branch}».";
+        will_continue = "El job continuará con la fase siguiente; todavía no se entrega nada.";
+        needs_diff = "Hay que cargar los cambios de este commit para poder aprobarlo.";
+        offline = "Sin conexión: no se puede aprobar.";
+        sent = "Aprobación enviada; esperando a stardustd…";
+        approving = "Aprobando…";
+        approve_merge(branch) = "Aprobar y fusionar en {branch}";
+        approve_pull_request = "Aprobar y abrir PR en borrador";
+        approve = "Aprobar y continuar";
+        commit = "Vas a aprobar el commit";
+        reject_ask = "Rechazar…";
+        back = "Volver";
+        reject = "Rechazar";
+        warnings = "⚠ Hay cambios que no se ven leyendo las líneas:";
+        more_warnings(n) = "…y {n} más, marcados en la lista.";
+        truncated = "Los cambios no caben enteros: aquí no se ve todo lo que se aprobaría. Revisa el commit completo con git.";
+        accept = "Lo he revisado completo";
+        accepted = "Lo he revisado completo: marcado";
+        not_accepted = "Lo he revisado completo: sin marcar";
+    }
+
+    graph {
+        not_started = "sin iniciar";
+        attempt(n) = "intento {n}";
+        choose_job = "Elige un job para ver su grafo.";
+        reset = "Restablecer";
+        help = "Doble clic en una fase para abrirla";
+    }
+
+    event {
+        spawn = "Creado";
+        started = "Inicio";
+        tool = "Acción";
+        handoff = "Relevo";
+        gate = "Revisión";
+        merged = "Entregado";
+        fault = "Fallo";
+        retry = "Reintento";
+        directive = "Instrucción";
+        cancelled = "Detenido";
+        system = "Sistema";
+    }
+
+    step {
+        context = "Contexto";
+        preflight = "Preflight";
+        implement = "Implementar";
+        gate = "Gate";
+        review = "Revisión";
+        fixes = "Ajustes";
+        final_gate = "Gate final";
+        approval = "Aprobación";
+    }
+
+    time {
+        now = "ahora mismo";
+        minutes(n) = "hace {n} min";
+        hours(n) = "hace {n} h";
+        days(n) = match n { 1 => "hace {n} día", _ => "hace {n} días" };
+    }
+
+    toast {
+        dropped_while_sending = "Se cortó la conexión al enviar. Conservo tu mensaje en la caja y, al volver, compruebo si llegó.";
+        approved = "Aprobado";
+        not_approved(error) = "No se ha aprobado: {error}";
+        answered = "Respuesta enviada: la fase vuelve a la cola";
+        not_answered(error) = "No se ha enviado la respuesta: {error}";
+        discarded = "Job descartado";
+        not_discarded(error) = "No se ha descartado: {error}";
+        unknown_agents(error) = "No se sabe qué agentes están listos: {error}";
+        not_sent(error) = "No se ha enviado: {error}";
+        unreadable_changes(error) = "No se pueden leer los cambios: {error}";
+        reading_branches = "Buscando las ramas…";
+        project_saved = "Proyecto guardado";
+        project_removed_keeping_sessions = "Proyecto quitado. Sus sesiones siguen, sin proyecto";
+        project_removed = "Proyecto quitado. Su carpeta no se ha tocado";
+        merged = "Cambios fusionados";
+        pull_request_open = "Pull request abierto";
+        session_archived = "Sesión archivada";
+        session_restored = "Sesión recuperada";
+        conversation_deleted = "Conversación borrada";
+        retired_keeping_branch = "Worktree retirado. Sus cambios siguen en la rama";
+        retired = "Worktree retirado";
+        changes_discarded = "Cambios descartados";
+        rejected = "Trabajo rechazado";
+        requeued = "La fase vuelve a la cola";
+        job_stopped = "Job detenido";
+        directive_saved = "Instrucción guardada para el siguiente intento";
+        cloned(project) = "Repositorio clonado: ya tienes el proyecto «{project}»";
+        clone_cancelled = "Clonación cancelada";
+        not_cloned(error) = "No se ha clonado el repositorio: {error}";
+        clone_dropped = "se perdió la conexión mientras se clonaba\nSi stardustd sigue en marcha, terminará solo y el proyecto aparecerá en la lista.";
+    }
+
+    app {
+        no_runtime_dir = "falta XDG_RUNTIME_DIR";
+        relative_runtime_dir = "XDG_RUNTIME_DIR debe ser una ruta absoluta";
+        no_window = "no se puede abrir la ventana";
+    }
+
+    problem {
+        shutting_down = "el daemon se está apagando";
+        no_reply = "error interno o daemon apagándose";
+        bad_request(detail) = "petición no válida: {detail}";
+        internal(detail) = "fallo interno: {detail}";
+        no_answer(action, secs) = "no se pudo {action}: sin respuesta tras {secs} s";
+        cannot_open_repository = "no se puede abrir el repositorio";
+        too_many_jobs = "hay demasiados jobs sin terminar";
+        unknown_job(job) = "no existe {job}";
+        discarding(job) = "{job} se está descartando";
+        delivery_running(job) = "ya hay una entrega de {job} en curso";
+        not_waiting(node) = "{node} no está esperando aprobación";
+        content_changed(node) = "el contenido de {node} ha cambiado desde que lo revisaste; vuelve a revisarlo";
+        no_start_commit = "falta el commit de partida";
+        no_questions(node) = "{node} no tiene preguntas pendientes";
+        nothing_running(job) = "no hay nada en marcha en {job}";
+        too_many_directives = "el job ya tiene demasiadas instrucciones";
+        not_an_agent(node) = "{node} no es un agente";
+        node_directives(node, max) = "{node} ya tiene {max} instrucciones";
+        no_result = "el nodo aún no tiene resultado";
+        not_delivered = "no se pudo entregar";
+        text_length(max) = "el texto debe tener entre 1 y {max} bytes";
+        message_length(max) = "el mensaje debe tener entre 1 y {max} bytes";
+        hidden_characters(node) = "la orden de {node} contiene caracteres invisibles";
+        long_text(node, max) = "el texto de {node} supera {max} bytes";
+        long_job(max) = "el job supera {max} bytes";
+        stopped = "detenido por ti";
+        cancelled = "cancelado";
+        interrupted = "interrumpido al detenerse el daemon";
+        needs_decision = "necesita que decidas para continuar";
+        rejected(reason) = "{reason}";
+        timed_out(secs) = "tiempo máximo agotado ({secs} s)";
+        unexpected_questions = "el agente hizo preguntas en una fase que no lo admite";
+        no_questions_asked = "el agente se detuvo a preguntar, pero sin preguntas";
+        question_format = "el agente quiso preguntar algo, pero no con el formato pedido";
+        question_count(count, max) = "el agente hizo {count} preguntas; el máximo es {max}";
+        cannot_reuse = "no se pudo reutilizar el worktree; reintenta desde la primera fase";
+        fix_failed(round) = "la corrección {round} no terminó";
+        fix_empty(round) = "la corrección {round} terminó sin resultado";
+        already_cloning = "ya se está clonando en esa carpeta";
+        too_many_clones = "hay demasiadas clonaciones en marcha: espera a que acabe alguna";
+        no_clone = "no hay ninguna clonación en marcha ahí";
+        cloned_unusable(path) = "se ha clonado en {path}, pero no se puede usar";
+        not_cloned(path) = "no se pudo clonar en {path}";
+        clone_cancelled = "clonación cancelada";
+        clone_slow(minutes) = "la clonación ha tardado más de {minutes} minutos";
+        clone_failed(repo, detail) = "git no pudo clonar {repo}\n{detail}";
+        empty_repository(repo) = "{repo} está vacío: súbele antes un primer commit";
+        bad_destination = "la carpeta de destino debe ser una ruta completa, sin «..»";
+        taken_destination(path) = "{path} ya existe y no está vacía\nElige otra carpeta.";
+        cannot_use(path) = "no puedes usar {path}";
+        cannot_write(path) = "no se puede escribir en {path}";
+        cannot_create(path) = "no se puede crear {path}";
+        cannot_read(path) = "no se puede leer {path}";
+        cannot_delete(path) = "no se pudo borrar {path}";
+        unknown_ssh_host = "SSH aún no conoce a github.com en este equipo\nEjecuta `ssh -T git@github.com` en una terminal, comprueba la huella y acéptala.";
+        ssh_refused = "GitHub no acepta tu clave SSH\nCompruébalo con `ssh -T git@github.com`. Si la clave tiene contraseña, cárgala antes con `ssh-add`.";
+        no_ssh_access(repo) = "{repo} no existe o no tienes acceso\nSi es privado, comprueba que tu clave SSH es de una cuenta con acceso (`ssh -T git@github.com`).";
+        no_access(repo, ssh) = "{repo} no existe o no tienes acceso\nSi es privado, comprueba que has iniciado sesión con `gh auth login`, o usa {ssh}.";
+        no_connection = "no se puede conectar con GitHub\nComprueba la conexión y vuelve a intentarlo.";
+        disk_full = "no queda sitio en el disco";
+        not_a_repository = "escribe dueño/repositorio o su dirección de github.com";
+        address_with_token = "quita el usuario o el token de la dirección: no hacen falta";
+        only_github = "solo se puede clonar de github.com, por https o SSH";
+        project_name(max) = "el nombre del proyecto debe tener entre 1 y {max} caracteres";
+        same_project(name) = "esa carpeta ya es del proyecto «{name}»";
+        too_many_projects = "hay demasiados proyectos: quita alguno";
+        bad_defaults = "la preparación, la comprobación o el modelo no son válidos";
+        unknown_project(project) = "no existe el proyecto {project}";
+        unknown_worktree(worktree) = "no existe el worktree {worktree}";
+        unknown_session(session) = "no existe la sesión {session}";
+        work_branch(branch) = "{branch} es una rama de trabajo de Stardust";
+        no_sessions(tool) = "las sesiones con {tool} aún no están disponibles";
+        too_many_sessions = "hay demasiadas sesiones abiertas: archiva alguna";
+        too_many_archived = "hay demasiadas sesiones archivadas: borra alguna";
+        no_memory(free, needed) = "no hay memoria para otro agente: quedan {free} MB libres y hacen falta {needed}. Cierra alguna sesión u otro programa";
+        agent_closing = "el agente se está cerrando: inténtalo de nuevo en un momento";
+        agent_starting = "el agente aún está arrancando";
+        not_working = "el agente no está trabajando";
+        agent_closed = "El agente se ha cerrado a mitad.";
+        stardust_closed = "Stardust se cerró a mitad. Escribe para seguir donde estaba.";
+        cannot_prepare_session = "no se puede preparar la carpeta de la sesión";
+        cannot_empty_session = "no se puede vaciar la carpeta de la sesión";
+        not_saved = "No se han podido guardar los cambios";
+        not_retired(path) = "no se ha podido retirar el worktree {path}";
+        branches_left(branches, path) = "ramas {branches} en {path}";
+        state_set_aside(path, cause) = "no se pudo abrir el estado guardado ({cause}); se empieza de cero y el anterior queda en {path}";
+        unreadable_job(job, path, cause) = "{job} no se pudo leer ({cause}); sus datos quedan en la tabla «unreadable» de {path} y su trabajo, en los worktrees";
+        unreadable_worktree(worktree) = "el worktree {worktree} no se pudo leer y no se muestra";
+        unreadable_session(session) = "la sesión {session} no se pudo leer y no se muestra";
+        unreadable_project = "un proyecto no se pudo leer y no se muestra";
+        newer_state(format) = "es de una versión más nueva de Stardust, formato {format}";
+        cannot_copy_state = "no se pudo copiar el estado guardado";
+        wrong_id = "el identificador no coincide";
+        bad_path_text = "la ruta de la carpeta no es texto válido";
+        no_runtime_dir = "XDG_RUNTIME_DIR no está definido o no es absoluto; no hay ruta alternativa segura";
+        no_data_dir = "ni XDG_DATA_HOME ni HOME están definidos";
+        missing_variable(name) = "falta la variable {name}";
+        positive_integer(name) = "{name} debe ser un entero mayor que 0";
+        missing_path(path) = "no existe {path}";
+        not_a_directory(path) = "{path} no es un directorio";
+        foreign_owner(path) = "{path} pertenece a otro usuario";
+        open_to_others(path) = "{path} debe ser un directorio del usuario en el que nadie más pueda escribir";
+        must_be_private(path) = "{path} debe ser un directorio privado";
+        not_a_socket(path) = "{path} no es un socket";
+        already_running = "ya hay otro stardustd en marcha";
+        no_account = "esta herramienta no usa una cuenta propia";
+        signed_out(tool, command) = "inicia sesión en {tool}: `{command}`";
+        opencode_signed_out = "falta iniciar sesión en OpenCode: `opencode auth login`";
+        opencode_keys = "OpenCode usa las claves de API que le pongas con `opencode auth login`";
+        session_expired(tool) = "la sesión de {tool} falta o ha caducado: vuelve a iniciarla desde Stardust, en el menú de agentes";
+        cannot_prepare_account = "no se puede preparar la carpeta de la cuenta";
+        account_busy(tool) = "ya hay un inicio o cierre de sesión de {tool} en marcha en otra ventana: termínalo o ciérralo antes";
+        account_altered(path) = "{path} no es lo que debería: puede haberlo cambiado un agente. Revísalo, borra esa carpeta de cuenta y vuelve a iniciar sesión";
+        cannot_read_key = "no se puede leer la clave de API guardada";
+        cannot_save_key = "no se puede guardar la clave";
+        cannot_remove_key = "no se puede quitar la clave";
+        own_key(tool) = "{tool} guarda él mismo la clave: usa su propia opción";
+        bad_key = "eso no parece una clave de API";
+        not_installed(tool) = "{tool} no está instalado";
+        opencode_needs_key = "las sesiones con OpenCode necesitan un proveedor con clave de API: las cuentas conectadas de otra forma solo sirven para jobs";
+        damaged_account(path) = "la sesión guardada en {path} está dañada";
+        bad_opencode_account = "la sesión de OpenCode no es válida";
+        model_needs_provider = "escribe el modelo como proveedor/modelo";
+        several_providers = "OpenCode tiene varios proveedores: elige un modelo como proveedor/modelo";
+        no_provider_key(provider) = "OpenCode no tiene clave del proveedor {provider}";
+        unknown_model(tool) = "{tool} no reconoce el modelo elegido";
+        usage_limit(tool) = "{tool} ha llegado a su límite de uso";
+        no_reply_in_time(tool) = "{tool} no ha contestado a tiempo";
+        too_much_output = "ha escrito demasiado";
+        no_usage(tool) = "{tool} no ha dicho cuánto llevas usado";
+        no_models(tool) = "{tool} no ofrece ningún modelo";
+        unreadable_models(tool) = "la lista de {tool} no se entiende";
+        check_timed_out = "no se pudo comprobar a tiempo";
+        not_an_issue(number) = "#{number} es un pull request, no una issue";
+        not_a_pull_request = "no es la dirección de un pull request";
+        unexpected_github = "respuesta inesperada de GitHub";
+        same_branch = "la rama del pull request no puede ser la base";
+        no_title = "el pull request necesita un título";
+        no_github_branch(branch) = "la rama {branch} no existe en GitHub";
+        behind_github(branch) = "la rama {branch} de GitHub no contiene el commit del que partió el workflow: súbelo antes o empieza de nuevo desde lo publicado";
+        not_from_base = "el commit no parte de la base del workflow";
+        github_branch_taken(branch) = "la rama {branch} ya existe en GitHub con otro contenido";
+        no_origin = "el repositorio no tiene un remoto `origin`";
+        origin_not_github = "`origin` no es un repositorio de github.com";
+        github_silent = "GitHub no responde";
+        no_github_cli = "no se pudo ejecutar `gh`: instala GitHub CLI y ejecuta `gh auth login`";
+        github_refused(detail) = "GitHub rechazó la petición: {detail}";
+        git(action, detail) = "git no pudo {action}: {detail}";
+        no_git = "no se pudo ejecutar git";
+        git_slow = "git tardó demasiado";
+        git_output = "la salida de git es demasiado grande";
+        not_git = "no es un repositorio de git";
+        no_active_branch = "el repositorio no tiene una rama activa";
+        too_many_nested = "hay demasiados repositorios anidados o tuberías";
+        squash_mismatch = "el commit compactado no coincide con el aprobado";
+        bad_ref(name) = "rama o commit no válido: «{name}»";
+        bad_worktree_path(path) = "ruta de worktree no válida: {path}";
+        shared_objects = "el repositorio toma objetos de otro (clone --shared o --reference): no se admite; ejecuta `git repack -ad` y borra .git/objects/info/alternates";
+        foreign_branch(branch) = "la rama {branch} ya existe y no es de este Stardust, o tiene commits ajenos: renómbrala o bórrala";
+        no_branch(branch) = "no existe la rama {branch}";
+        node_is_base = "la rama de un nodo no puede ser la rama base";
+        branch_in_use(branch, path) = "la rama {branch} está en uso en {path}";
+        no_worktree = "no hay worktree que reutilizar";
+        ignored_unknown = "git no pudo comprobar qué archivos se ignoran";
+        nested_repository(path) = "{path} es un repositorio de git anidado y no se puede guardar: bórralo o, si es una dependencia, ignóralo en el .gitignore de la rama base";
+        special_file(path) = "{path} es una tubería, un socket o un dispositivo y no se puede guardar: bórralo o, si es una dependencia, ignóralo en el .gitignore de la rama base";
+        submodule = "los cambios incluyen un repositorio anidado o un submódulo: no se puede guardar";
+        cannot_clean = "no se pudo limpiar el worktree";
+        foreign_worktree = "el worktree no pertenece al repositorio";
+        big_files(file_mb, total_mb) = "hay archivos nuevos de más de {file_mb} MiB, o más de {total_mb} MiB en total: bórralos o añádelos a .gitignore";
+        bad_tree = "git devolvió un árbol no válido";
+        base_rewritten(branch, commit) = "la rama {branch} ya no contiene el commit del que partió el workflow ({commit}): fusionar recuperaría commits retirados";
+        base_moved(branch) = "la rama {branch} cambió durante la fusión; revísala";
+        holds_repository(path) = "el worktree {path} contiene el repositorio";
+        not_our_worktree(path) = "{path} ya existe y no es un worktree de este repositorio";
+        rebase_running(branch) = "hay un rebase de {branch} en curso; termínalo antes de fusionar";
+        no_checkout(branch) = "no se puede localizar el checkout de {branch}";
+        git_busy(path, state) = "hay una operación de git en curso en {path} ({state}); termínala antes de fusionar";
+        dirty_checkout(path, files) = "hay cambios sin guardar en {path}; guárdalos o descártalos antes de fusionar:\n{files}";
+        merge_conflict(commit, files) = "conflicto al fusionar {commit} en: {files}";
+        folder_replaced(path) = "el worktree {path} ya no es un directorio";
+        missing_program(program, package) = "falta {program}: instala el paquete `{package}`";
+        no_networks = "no se ven las redes";
+        bad_run_name(name) = "nombre de intento no válido: «{name}»";
+        sandbox_files = "no se pudieron preparar los ficheros privados del sandbox";
+        cannot_open_worktree = "no se puede abrir el worktree";
+        bad_git_file = "el archivo .git del worktree no es válido";
+        linked_git_file(path) = "{path} no es un archivo propio del repositorio, y así un agente podría hacer que git ejecutara algo fuera del sandbox. Usa un worktree nuevo";
+        holds_home = "ni el repositorio ni el worktree pueden contener la carpeta personal";
+        holds_runtime_dir = "ni el repositorio ni el worktree pueden contener XDG_RUNTIME_DIR";
+        sandbox_failed = "no se pudo arrancar el sandbox";
+        sandbox_died = "el hilo del sandbox terminó de forma inesperada";
+        cannot_stop = "no se pudo detener el proceso";
+        no_systemctl = "no se pudo ejecutar systemctl";
+        still_alive(unit) = "no se pudo confirmar que {unit} haya terminado";
+        opencode_account_only(provider) = "OpenCode está conectado a {provider} con una cuenta. En Stardust solo se usa con claves de API: elige otro proveedor o añade una con `opencode auth login`";
+        command_ended(exit, tail) = "la orden terminó {exit}\n{tail}";
+        command_ended_after(exit, fixes, tail) = "la orden terminó {exit} tras {fixes} correcciones\n{tail}";
+        tool_ended(tool, exit, tail) = "{tool} terminó {exit}\n{tail}";
+        tool_silent(tool, exit, tail) = "{tool} terminó {exit} sin dar un resultado\n{tail}";
+        tool_failed(tool, exit, reason) = "{tool} no ha contestado: terminó {exit} {reason}";
+        still_working = "el agente aún está trabajando";
+        exit_code(code) = "con código {code}";
+        exit_killed(code) = "a la fuerza (código {code}): seguramente superó el límite de memoria";
+        exit_gone = "a la fuerza: seguramente superó el límite de memoria";
+    }
+
+    spec {
+        bad_node_id(id) = "id de nodo no válido: «{id}» (usa a-z, 0-9 y -)";
+        bad_name = "el nombre está vacío, es muy largo o tiene controles";
+        bad_branch(branch) = "rama base no válida: «{branch}»";
+        relative_repo = "la ruta del repositorio debe ser absoluta";
+        node_count(count) = "un workflow admite de 1 a 64 nodos, no {count}";
+        duplicate_node(node) = "nodo repetido: {node}";
+        unknown_node(node) = "un enlace apunta a un nodo inexistente: {node}";
+        duplicate_edge(from, to) = "enlace repetido: {from} → {to}";
+        cycle = "el grafo tiene un ciclo";
+        empty_work(node) = "el nodo {node} no tiene prompt ni orden";
+        too_many_fixes(node, max) = "{node}: como mucho {max} correcciones";
+        effort_needs_model(tool) = "{tool} necesita un modelo para poder elegir el esfuerzo";
+        bad_effort(effort) = "nivel de esfuerzo no válido: «{effort}»";
+        bad_model(model) = "modelo no válido: «{model}»";
+    }
+
+    transition {
+        unknown_node(node) = "no existe el nodo {node}";
+        cannot_start(node, status) = "no se puede iniciar {node}: está en «{status}»";
+        cannot_approve(node, status) = "no se puede aprobar {node}: está en «{status}»";
+        cannot_reject(node, status) = "no se puede rechazar {node}: está en «{status}»";
+        cannot_retry(node, status) = "no se puede reintentar {node}: está en «{status}»";
+        stale_attempt = "resultado de un intento anterior";
+        downstream_running(node) = "{node} depende de este nodo y está en marcha";
+        already_delivered = "el job ya está entregado";
+    }
+
+    tree {
+        creating = "el worktree se está creando: inténtalo en un momento";
+        busy = "espera a que terminen los agentes que lo usan";
+        saving = "se están guardando los cambios: inténtalo en un momento";
+        delivering = "se están entregando los cambios";
+        retiring = "el worktree se está retirando";
+        no_folder = "el worktree está retirado: abre una sesión en él para retomarlo";
+        no_changes = "no hay cambios que entregar";
+        changed = "los cambios ya no son los que has visto: revísalos otra vez";
+        unsaved = "hay cambios que no se llegaron a guardar: envía otro mensaje al agente para guardarlos";
+        in_place = "esta sesión trabaja en tu carpeta: no hay worktree que entregar ni retirar";
+        gone = "la carpeta del proyecto ya no existe";
+        of_job(job) = "este worktree es de {job}";
+    }
+
+    action {
+        open_repository = "abrir el repositorio";
+        check_tools = "comprobar las herramientas";
+        read_usage = "leer el uso";
+        read_models = "leer los modelos";
+        read_issue = "leer la issue";
+        read_base_branch = "leer la rama base";
+        read_branches = "leer las ramas";
+        read_diff = "leer el diff";
+        read_commit = "leer el commit";
+        read_settings = "leer la configuración";
+        read_origin = "leer `origin`";
+        prepare_worktree = "preparar el worktree";
+        update_worktree = "poner al día el worktree";
+        remove_worktree = "eliminar el worktree";
+        retire_worktree = "retirar el worktree";
+        compare_commits = "comparar los commits";
+        save_changes = "guardar los cambios";
+        merge = "fusionar los cambios";
+        squash = "compactar los commits";
+        create_commit = "crear el commit";
+        check_checkout = "comprobar el checkout";
+        open_pull_request = "abrir el pull request";
+        push_branch = "subir la rama a GitHub";
+        ask_github = "consultar GitHub";
+        update_branch(branch) = "actualizar la rama {branch}";
+        find_commit(commit) = "encontrar el commit {commit}";
+        update_checkout(branch) = "actualizar el checkout de {branch}";
+        run(command) = "ejecutar `git {command}`";
+    }
+
+    notice {
+        job_created(name) = "job creado: {name}";
+        job_discarded(job, name) = "{job} descartado: {name}";
+        approved = "aprobado";
+        rejected(reason) = "rechazado: {reason}";
+        answered(text) = "respuesta: {text}";
+        requeued = "de nuevo en cola";
+        tool(tool, detail) = "{tool}: {detail}";
+        tools_skipped = "demasiadas llamadas seguidas: algunas no se muestran";
+        tools_hidden = "demasiadas llamadas: las siguientes solo salen en el nodo";
+        awaiting_approval = "esperando aprobación";
+        finished = "terminado";
+        stopped = "detenido por ti";
+        running = "ejecución reanudada";
+        paused = "ejecución en pausa";
+        cloned(path) = "repositorio clonado en {path}";
+        session_opened(title) = "sesión abierta: {title}";
+        session_archived = "sesión archivada";
+        session_restored = "sesión recuperada";
+        conversation_deleted(title) = "conversación borrada: {title}";
+        turn_failed = "el turno ha fallado";
+        limit_reached = "se ha agotado el uso de la cuenta";
+        turn_stopped = "Has parado aquí.";
+        agent_replaced = "No se ha podido recuperar la conversación del agente: sigue otro, que ha recibido lo hablado.";
+        merged(base, commit) = "fusionado en {base}: {commit}";
+        pull_request(url) = "pull request abierto: {url}";
+        pull_request_merged(url) = "pull request fusionado: {url}";
+        pull_request_closed(url) = "pull request cerrado sin fusionar: {url}";
+        pull_request_reopened(url) = "pull request abierto de nuevo: {url}";
+        retired = "retirado";
+        retired_keeping_branch = "retirado: sus cambios siguen en la rama";
+        job_leftovers(job, left) = "{job} descartado, pero queda sin borrar: {left}";
+        started(tool, model, attempt) = "iniciado con {tool} {model} ({attempt})";
+        default_model = "(modelo predeterminado)";
+        command_started(attempt) = "iniciado ({attempt})";
+        preparing(attempt) = "preparando la revisión ({attempt})";
+        asks(question) = "necesita que decidas: {question}";
+        asks_more(question, more) = "necesita que decidas: {question} (y {more} más)";
+    }
+
+    attempt {
+        title(name, round) = "{name}, intento {round}";
+        fix(round) = "Corrección {round}";
+    }
+
+    daemon {
+        unsaved(error) = "no se pudo guardar el estado: {error}";
+        unsaved_sessions(error) = "no se pudieron guardar las sesiones: {error}";
+        unfinished(secs) = "quedan tareas sin terminar tras {secs} s";
+        stale_credentials(error) = "no se pudieron borrar credenciales temporales antiguas: {error}";
+    }
+}

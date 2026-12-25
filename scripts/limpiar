@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Borra compilaciones y worktrees de desarrollo que ya no se usan. Con --ver solo dice qué borraría."""
+import fcntl
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DAYS = 2
+MAX_GB = 8
+LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+REBUILT = {"target/", ".toolchain", ".toolchain/"}
+DRY = "--ver" in sys.argv[1:]
+
+
+def git(where, *args):
+    return subprocess.run(["git", "-C", where, *args], capture_output=True, text=True)
+
+
+def scan(top, skip=()):
+    size, newest = 0, top.lstat().st_mtime
+    for folder, dirs, files in os.walk(top):
+        dirs[:] = [d for d in dirs if d not in skip]
+        for name in files:
+            try:
+                info = os.lstat(os.path.join(folder, name))
+            except FileNotFoundError:
+                continue
+            size, newest = size + info.st_blocks * 512, max(newest, info.st_mtime)
+    return size, newest
+
+
+def in_use(path):
+    for process in Path("/proc").glob("[0-9]*"):
+        for link in ("cwd", "exe"):
+            try:
+                if Path(os.readlink(process / link)).is_relative_to(path):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def old(newest):
+    return time.time() - newest > DAYS * 86400
+
+
+def say(what, path, size):
+    print(f"{'Borraría' if DRY else 'Borro'} {what}: {path} ({size / 1e9:.1f} GB)")
+
+
+def clean_build(profile):
+    size, newest = scan(profile)
+    if size < 1e6 or not (old(newest) or size > MAX_GB * 1e9) or in_use(profile):
+        return False
+    held = []
+    try:
+        for name in LOCKS:
+            if (profile / name).exists():
+                held.append(open(profile / name))
+                fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+        say("compilación", profile, size)
+        if not DRY:
+            for child in profile.iterdir():
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                elif child.name not in LOCKS:
+                    child.unlink()
+        return False
+    except BlockingIOError:
+        print(f"Se está compilando en {profile}: lo dejo")
+        return True
+    finally:
+        for lock in held:
+            lock.close()
+
+
+def clean_worktree(main, path, branch):
+    changes = git(path, "status", "--porcelain", "--ignored")
+    lines = changes.stdout.splitlines()
+    if changes.returncode or any(l[:3] != "!! " or l[3:] not in REBUILT for l in lines):
+        return
+    if git(main, "merge-base", "--is-ancestor", branch, "HEAD").returncode:
+        return
+    folder = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    size, newest = scan(path)
+    marks = [f for f in (folder / "HEAD", folder / "logs/HEAD") if f.exists()]
+    newest = max([newest] + [f.stat().st_mtime for f in marks])
+    if not old(newest) or in_use(path):
+        return
+    say("worktree integrado", path, size)
+    if not DRY:
+        removed = git(main, "worktree", "remove", str(path))
+        if removed.returncode:
+            print(removed.stderr.strip(), file=sys.stderr)
+
+
+def main():
+    here = Path(__file__).resolve().parent
+    common = git(here, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    if not common:
+        sys.exit("no estoy en el repositorio")
+    root = Path(common).parent
+    found = git(root, "worktree", "list", "--porcelain").stdout.strip().split("\n\n")
+    trees = [dict(l.partition(" ")[::2] for l in t.splitlines()) for t in found]
+    for tree in trees:
+        locks = list(Path(tree["worktree"], "target").glob("**/.cargo-lock"))
+        building = any([clean_build(lock.parent) for lock in locks])
+        path = Path(tree["worktree"])
+        ours = path.parent == root / ".worktrees" and "branch" in tree and "locked" not in tree
+        if ours and not building:
+            clean_worktree(root, path, tree["branch"])
+
+
+main()

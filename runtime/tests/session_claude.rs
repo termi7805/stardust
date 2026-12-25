@@ -1,0 +1,225 @@
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+use stardust_core::{Backend, Engine};
+use stardust_runtime::{
+    Program, Tools, accounts,
+    git::Repo,
+    run::Limits,
+    session::{self, Input, SessionEvent, SessionRequest},
+};
+use tempfile::TempDir;
+use tokio::{sync::mpsc, time::timeout};
+use tokio_util::sync::CancellationToken;
+
+fn said(error: anyhow::Error) -> String {
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    stardust_runtime::problem::explain(&error)
+}
+
+const ID: &str = "20ae039a-cb6a-409e-9d70-ef825d042228";
+const OTHER: &str = "11111111-2222-3333-4444-555555555555";
+
+const FAKE: &str = r#"#!/bin/sh
+id=NUEVO; resume=
+for arg; do case "$arg" in
+  --resume=*) id=${arg#--resume=}; resume=1;;
+  --no-session-persistence) echo 'no guarda nada' >&2; exit 1;;
+esac; done
+grep -q SESION "$CLAUDE_CONFIG_DIR/.credentials.json" || exit 1
+dir=$CLAUDE_CONFIG_DIR/projects/-w; mkdir -p "$dir"; file=$dir/$id.jsonl
+if [ "$resume" ] && ! [ -s "$file" ]; then
+  error="No conversation found with session ID: $id"
+  echo "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"errors\":[\"$error\"],\"total_cost_usd\":0}"
+  echo "$error" >&2; exit 1
+fi
+cost=$(cat "$dir/coste" 2>/dev/null || echo 0)
+while read -r line; do
+  case "$line" in *get_usage*)
+    echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"stardust-gastado\",\"response\":{\"session\":{\"total_cost_usd\":$cost}}}}"
+    continue;;
+  esac
+  printf '%s\n' "$line" >> "$file"
+  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\",\"model\":\"falso\"}"
+  case "$line" in *caducado*)
+    echo '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate. API Error: 401","total_cost_usd":0}'
+    continue;;
+  esac
+  relay=; case "$line" in *'<conversacion>'*) relay=-relevo;; esac
+  echo "{\"type\":\"stream_event\",\"event\":{\"delta\":{\"text\":\"$(wc -l < "$file")$relay\"}}}"
+  case "$line" in *muere*) sleep MARCA & kill -9 $$;; esac
+  cost=$((cost + 1))
+  echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"x\",\"total_cost_usd\":$cost}"
+done
+echo "$cost" > "$dir/coste"
+"#;
+
+struct Fixture {
+    _dir: TempDir,
+    tools: Tools,
+    request: SessionRequest,
+    mark: String,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let repo = base.join("repo");
+        fs::create_dir(&repo).unwrap();
+        let commit =
+            "-c user.name=x -c user.email=x -c commit.gpgSign=false commit -q --allow-empty -m x";
+        for args in ["init -q -b main", commit] {
+            let mut git = Command::new("git");
+            assert!(git.args(args.split(' ')).current_dir(&repo).status().unwrap().success());
+        }
+        let git = Repo::open(&repo, "main").await.unwrap();
+        let head = git.head_of("main").await.unwrap();
+        let worktree = git.prepare(&base.join("wt"), "sd/n", &[head]).await.unwrap().path;
+        let name = base.file_name().unwrap().to_str().unwrap().to_lowercase();
+        let name = format!("test-claude-{}", name.trim_start_matches('.'));
+
+        let mut tools = Tools::detect().unwrap();
+        let fake = |name: &str| Program { path: base.join(name) };
+        tools.claude = fake("claude-falso");
+        (tools.codex, tools.opencode, tools.antigravity) = (fake("no"), fake("no"), fake("no"));
+        tools.runtime_dir = base.join("run");
+        fs::create_dir(&tools.runtime_dir).unwrap();
+        let mark = format!("98{}.{}", std::process::id(), base.as_os_str().len());
+        fs::write(&tools.claude.path, FAKE.replace("NUEVO", ID).replace("MARCA", &mark)).unwrap();
+        fs::set_permissions(&tools.claude.path, fs::Permissions::from_mode(0o755)).unwrap();
+        tools.accounts = base.join("cuentas");
+        accounts::login(&tools, Backend::Claude, &[]).unwrap();
+        let session = tools.accounts.join("claude/.claude/.credentials.json");
+        fs::write(session, "SESION").unwrap();
+
+        let request = SessionRequest {
+            name,
+            engine: Engine::default(),
+            repo,
+            worktree,
+            trees: None,
+            state: base.join("guardado"),
+            resume: None,
+            history: String::new(),
+            limits: Limits {
+                memory_mb: 300,
+                max_tasks: 64,
+                timeout_secs: 30,
+                max_log_bytes: 1 << 20,
+            },
+        };
+        Self { _dir: dir, tools, request, mark }
+    }
+
+    fn resuming(&self, id: &str) -> SessionRequest {
+        let history = "Persona: antes\n".into();
+        SessionRequest { resume: Some(id.into()), history, ..self.request.clone() }
+    }
+
+    async fn talk(
+        &self,
+        request: SessionRequest,
+        messages: &[&str],
+    ) -> (Result<(), String>, Vec<SessionEvent>) {
+        let (input, inputs) = mpsc::channel(8);
+        let (events, mut heard) = mpsc::channel(8);
+        let run = session::run_with(&self.tools, request, inputs, events, CancellationToken::new());
+        let talk = async {
+            let (mut input, mut all) = (Some(input), vec![]);
+            let mut messages = messages.iter();
+            let mut say = true;
+            loop {
+                if std::mem::take(&mut say) {
+                    match messages.next() {
+                        Some(text) => {
+                            let message = Input::Message((*text).into());
+                            input.as_ref().unwrap().send(message).await.unwrap();
+                        }
+                        None => input = None,
+                    }
+                }
+                let Some(event) = heard.recv().await else { return all };
+                say = matches!(event, SessionEvent::TurnEnded { .. });
+                all.push(event);
+            }
+        };
+        let both = async { tokio::join!(run, talk) };
+        let (result, events) = timeout(Duration::from_secs(30), both).await.unwrap();
+        assert!(!alive(&self.mark), "queda un proceso del agente");
+        for file in files(&self.request.state) {
+            let content = fs::read_to_string(&file).unwrap();
+            assert!(!content.contains("FALSO") && !content.contains("RENOVAR"), "{file:?}");
+            assert!(file.starts_with(self.request.state.join(".claude/projects")), "{file:?}");
+        }
+        (result.map_err(said), events)
+    }
+}
+
+fn alive(mark: &str) -> bool {
+    let commands = fs::read_dir("/proc").unwrap();
+    commands
+        .filter_map(|e| fs::read(e.ok()?.path().join("cmdline")).ok())
+        .any(|cmd| String::from_utf8_lossy(&cmd).contains(mark))
+}
+
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().map(|e| e.unwrap().path());
+    entries.flat_map(|p| if p.is_dir() { files(&p) } else { vec![p] }).collect()
+}
+
+fn texts(events: &[SessionEvent]) -> Vec<&str> {
+    let texts = events.iter().filter_map(|e| match e {
+        SessionEvent::Text(text) => Some(text.as_str()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+fn costs(events: &[SessionEvent]) -> Vec<f64> {
+    let cost = |e: &_| match e {
+        SessionEvent::TurnEnded { cost_usd, .. } => Some(*cost_usd),
+        _ => None,
+    };
+    events.iter().filter_map(cost).collect()
+}
+
+#[tokio::test]
+async fn a_dead_agent_continues_its_conversation() {
+    let f = Fixture::new().await;
+    let (result, events) = f.talk(f.request.clone(), &["uno", "dos", "muere"]).await;
+    assert!(result.unwrap_err().contains("terminó"));
+    assert_eq!(events[0], SessionEvent::Started { id: ID.into() });
+    assert_eq!(texts(&events), ["1", "2", "3"]);
+    assert_eq!(costs(&events), [1., 2.]);
+
+    let (result, events) = f.talk(f.resuming(ID), &["cuatro"]).await;
+    result.unwrap();
+    assert_eq!((texts(&events), costs(&events)), (vec!["4"], vec![1.]));
+    assert!(!events.contains(&SessionEvent::Relayed));
+
+    let (result, events) = f.talk(f.resuming(ID), &["cinco", "seis"]).await;
+    result.unwrap();
+    assert_eq!((texts(&events), costs(&events)), (vec!["5", "6"], vec![1., 2.]));
+}
+
+#[tokio::test]
+async fn a_lost_conversation_is_relayed_but_an_expired_login_is_not() {
+    let f = Fixture::new().await;
+    f.talk(f.request.clone(), &["uno"]).await.0.unwrap();
+
+    let (result, events) = f.talk(f.resuming(ID), &["caducado", "tres"]).await;
+    result.unwrap();
+    assert!(!events.contains(&SessionEvent::Relayed));
+    assert_eq!(texts(&events), ["3"]);
+
+    let (result, events) = f.talk(f.resuming(OTHER), &["hola", "sigue"]).await;
+    result.unwrap();
+    assert_eq!(events[..2], [SessionEvent::Relayed, SessionEvent::Started { id: ID.into() }]);
+    assert_eq!((texts(&events), costs(&events)), (vec!["1-relevo", "2"], vec![1., 2.]));
+}

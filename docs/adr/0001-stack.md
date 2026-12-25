@@ -59,7 +59,7 @@ La interacción fue simulada. No se midieron logs en vivo de varios agentes, Way
 - GPUI es pre-1.0: habrá cambios incompatibles al actualizar. Su uso queda limitado a `stardust-app`.
 - Compilar desde cero tarda unos 10 minutos en el equipo de referencia.
 - GPUI es Apache-2.0, pero otros crates de Zed son GPL: hay que revisar la licencia antes de reutilizar cualquiera.
-- El HTML y el CSS del prototipo no se reutilizan. `stardust.tokens.json` sigue siendo la fuente y generará constantes de Rust, por lo que hay que cambiar el criterio de la issue #1 que pide variables CSS.
+- El HTML y el CSS del prototipo no se reutilizan. Los tokens del prototipo están ahora en `app/tokens.json`, que es la fuente y genera constantes de Rust, por lo que hay que cambiar el criterio de la issue #1 que pide variables CSS.
 
 ## Cuándo revisarla
 

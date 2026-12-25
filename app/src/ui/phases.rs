@@ -1,0 +1,163 @@
+use gpui::{Div, FontWeight, Stateful, div, prelude::*, px};
+use stardust_core::{DeliveryKind, Engine, Job, Node, NodeKind, NodeStatus};
+use stardust_texts::t;
+
+use super::widgets::*;
+use crate::{
+    model::stopped,
+    text::{self, effort_label, explain, first_line, model_label, split_model},
+    theme::*,
+};
+
+pub fn strip(wf: &Job) -> Div {
+    div().flex().gap_1().children(
+        wf.nodes.iter().map(|n| div().h(px(4.)).flex_1().rounded_full().bg(node_color(n))),
+    )
+}
+
+pub fn mark(node: &Node) -> impl IntoElement + use<> {
+    let name = match node.status {
+        NodeStatus::Queued => "queued",
+        NodeStatus::Running => "running",
+        NodeStatus::Checkpoint => "question",
+        NodeStatus::Verified => "check",
+        NodeStatus::Failed if !node.questions.is_empty() => "question",
+        NodeStatus::Failed if stopped(node) => "stop",
+        NodeStatus::Failed => "close",
+    };
+    glyph(name, 15., node_color(node))
+}
+
+pub fn phase(ix: usize, node: &Node, selected: bool) -> Stateful<Div> {
+    let queued = node.status == NodeStatus::Queued;
+    div()
+        .id(("phase", ix))
+        .tab_index(0)
+        .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
+        .max_w(px(240.))
+        .h(px(34.))
+        .px_2p5()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(RADIUS_PANEL_CONTROL))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .bg(veil(if selected { 0.1 } else { 0.03 }))
+        .when(!selected, |d| d.hover(|s| s.bg(veil(0.07))))
+        .cursor_pointer()
+        .child(mark(node))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .when(queued, |d| d.text_color(COLOR_TEXT_MUTED))
+                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                .child(phase_name(node)),
+        )
+}
+
+pub fn activity(node: &Node) -> String {
+    if let (NodeStatus::Failed, Some(error)) = (node.status, &node.error) {
+        return first_line(&explain(error));
+    }
+    if let Some(step) = node.steps.last() {
+        return format!("{} · {}", step.tool, step.detail);
+    }
+    match &node.spec.kind {
+        NodeKind::Command { run, .. } => format!("$ {}", first_line(run)),
+        NodeKind::Agent { engine, .. } => engine_label(engine),
+        NodeKind::Gate => t!(job_view.your_decision).into(),
+    }
+}
+
+pub fn phase_name(node: &Node) -> String {
+    let standard = match (node.spec.id.as_str(), node.spec.name.as_str()) {
+        ("contexto", "Contexto") => t!(step.context),
+        ("preflight", "Preflight") => t!(step.preflight),
+        ("implementar", "Implementar") => t!(step.implement),
+        ("gate", "Gate") => t!(step.gate),
+        ("revision", "Revisión") => t!(step.review),
+        ("ajustes", "Ajustes") => t!(step.fixes),
+        ("gate-final", "Gate final") => t!(step.final_gate),
+        ("aprobacion", "Aprobación") => t!(step.approval),
+        (_, name) => name,
+    };
+    standard.to_owned()
+}
+
+pub fn engine_label(engine: &Engine) -> String {
+    let split = engine.model.as_deref().map(|model| split_model(engine.backend, model));
+    let effort = split.and_then(|(_, effort)| effort).or(engine.effort.as_deref());
+    let parts = [split.map(|(name, _)| model_label(name)), effort.map(effort_label)];
+    let parts = parts.into_iter().flatten();
+    std::iter::once(engine.backend.label().to_owned()).chain(parts).collect::<Vec<_>>().join(" · ")
+}
+
+pub fn engines(wf: &Job) -> String {
+    let mut found: Vec<(&str, Vec<String>)> = vec![];
+    for node in &wf.nodes {
+        let engine = match &node.spec.kind {
+            NodeKind::Agent { engine, .. } => engine,
+            NodeKind::Command { fix: Some(fix), .. } => &fix.engine,
+            _ => continue,
+        };
+        let backend = engine.backend;
+        let label = backend.label();
+        let ix = found.iter().position(|(l, _)| *l == label).unwrap_or_else(|| {
+            found.push((label, vec![]));
+            found.len() - 1
+        });
+        let model = engine.model.as_deref().map(|model| model_label(split_model(backend, model).0));
+        if let Some(model) = model
+            && !found[ix].1.contains(&model)
+        {
+            found[ix].1.push(model);
+        }
+    }
+    let label = |(name, models): &(&str, Vec<String>)| match models[..] {
+        [] => (*name).to_owned(),
+        _ => format!("{name} ({})", models.join(", ")),
+    };
+    found.iter().map(label).collect::<Vec<_>>().join(" + ")
+}
+
+pub fn target(wf: &Job) -> String {
+    let repo = wf.spec.repo.file_name().map_or("/".into(), |n| n.to_string_lossy());
+    format!("{repo} → {}", wf.spec.base_branch)
+}
+
+pub fn delivery(wf: &Job) -> String {
+    let branch = &wf.spec.base_branch;
+    match wf.spec.delivery {
+        DeliveryKind::Merge => t!(job_view.will_merge, branch = branch),
+        DeliveryKind::PullRequest => t!(job_view.will_open_pull_request, branch = branch),
+    }
+}
+
+pub fn elapsed(wf: &Job) -> String {
+    let Some(start) = wf.nodes.iter().filter_map(|n| n.started_at).min() else {
+        return "—".into();
+    };
+    let running = wf.nodes.iter().any(|n| n.status == NodeStatus::Running);
+    let last = wf.nodes.iter().filter_map(|n| n.ended_at).max();
+    let end = if running { text::now_ms() } else { last.unwrap_or(start) };
+    text::duration(end.saturating_sub(start))
+}
+
+pub fn node_elapsed(node: &Node) -> String {
+    let Some(start) = node.started_at else { return "—".into() };
+    let end = match node.status {
+        NodeStatus::Running => text::now_ms(),
+        _ => node.ended_at.unwrap_or(start),
+    };
+    text::duration(end.saturating_sub(start))
+}
+
+pub fn diff_stat(node: &Node) -> Div {
+    let diff = node.diff;
+    div().flex().gap_1().when(diff.files > 0, |d| {
+        d.child(div().text_color(COLOR_SEMANTIC_VERIFIED).child(format!("+{}", diff.added)))
+            .child(div().text_color(COLOR_SEMANTIC_FAULT).child(format!("−{}", diff.removed)))
+    })
+}

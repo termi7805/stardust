@@ -1,0 +1,30 @@
+[package]
+name = "stardust-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+close_fds = "0.3"
+gpui = { version = "=0.3.0", default-features = false, features = ["x11", "wayland"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+jiff = "0.2"
+rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "pty", "termios"] }
+serde.workspace = true
+serde_json.workspace = true
+stardust-core.workspace = true
+stardust-texts.workspace = true
+unicode-segmentation = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true

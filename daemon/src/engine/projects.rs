@@ -1,0 +1,130 @@
+use stardust_core::{Place, Project, ProjectDefaults, ProjectId};
+use stardust_runtime::git::OWN;
+
+use super::*;
+
+const MAX_PROJECTS: usize = 200;
+const MAX_NAME_CHARS: usize = 80;
+
+pub(super) fn project_name(name: &str) -> Result<String> {
+    let name = visible_line(name.trim());
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        bail!(Problem::ProjectName { max: MAX_NAME_CHARS as u32 });
+    }
+    Ok(name)
+}
+
+impl<B: Backend> Engine<B> {
+    pub(super) fn create_project(&self, respond: Responder, name: String, repo: PathBuf) {
+        let name = match project_name(&name) {
+            Ok(name) => name,
+            Err(e) => return respond.send(Err(failure(e))),
+        };
+        let (backend, tx) = (self.backend.clone(), self.tx.clone());
+        spawn_local(async move {
+            let work = async move { Ok(open_repo(&*backend, &repo, None).await?.0) };
+            let result = guard(limited(READ_LIMIT, Action::OpenRepository, work)).await;
+            let _ = tx.send(Msg::ProjectChecked { respond, name, result }).await;
+        });
+    }
+
+    pub(super) fn project_checked(
+        &mut self,
+        respond: Responder,
+        name: String,
+        repo: Result<PathBuf>,
+    ) {
+        let created = repo.and_then(|repo| {
+            self.ensure_new_project(&repo)?;
+            let project = self.store.add_project(name, repo, now_ms())?;
+            let id = project.id;
+            self.projects.insert(id, project.clone());
+            self.broadcast(|| ServerMessage::Project { project });
+            Ok(Reply::ProjectCreated { project: id })
+        });
+        respond.send(created.map_err(failure));
+    }
+
+    pub(super) fn ensure_new_project(&self, repo: &Path) -> Result<()> {
+        if let Some(same) = self.projects.values().find(|p| p.owns(repo)) {
+            bail!(Problem::SameProject { name: same.name.clone() });
+        }
+        if self.projects.len() >= MAX_PROJECTS {
+            bail!(Problem::TooManyProjects);
+        }
+        Ok(())
+    }
+
+    pub(super) fn update_project(
+        &mut self,
+        id: ProjectId,
+        name: &str,
+        defaults: ProjectDefaults,
+    ) -> Result<()> {
+        let mut project = self.project(id)?.clone();
+        project.name = project_name(name)?;
+        if !defaults.valid() {
+            bail!(Problem::BadDefaults);
+        }
+        project.defaults = defaults;
+        self.store.update_project(&project)?;
+        self.projects.insert(id, project.clone());
+        self.broadcast(|| ServerMessage::Project { project });
+        Ok(())
+    }
+
+    pub(super) fn remove_project(&mut self, id: ProjectId) -> Result<()> {
+        self.project(id)?;
+        self.store.remove_project(id)?;
+        self.projects.remove(&id);
+        self.broadcast(|| ServerMessage::ProjectRemoved { project: id });
+        Ok(())
+    }
+
+    pub(super) fn project(&self, id: ProjectId) -> Result<&Project> {
+        self.projects.get(&id).because(Problem::UnknownProject { project: id })
+    }
+
+    pub(super) fn read_branches(&self, respond: Responder, place: Place) {
+        let repo = match self.repo_of(place) {
+            Ok(repo) => repo,
+            Err(e) => return respond.send(Err(failure(e))),
+        };
+        let backend = self.backend.clone();
+        spawn_local(async move {
+            let work = async {
+                let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
+                let branches = backend.branches(&repo).await?;
+                Ok(Reply::Branches { current: backend.current_branch(&repo).ok(), branches })
+            };
+            let reply = limited(READ_LIMIT, Action::ReadBranches, work).await;
+            respond.send(reply.map_err(failure));
+        });
+    }
+
+    pub(super) fn repo_of(&self, place: Place) -> Result<PathBuf> {
+        Ok(match place {
+            Place::Project { project } => self.project(project)?.repo.clone(),
+            Place::Folder { repo } => repo,
+            Place::Worktree { worktree } => {
+                let found = self.worktrees.get(worktree);
+                found.because(Problem::UnknownWorktree { worktree })?.repo.clone()
+            }
+        })
+    }
+}
+
+pub(super) async fn open_repo<B: Backend>(
+    backend: &B,
+    repo: &Path,
+    base: Option<String>,
+) -> Result<(PathBuf, String, String)> {
+    let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
+    let branch = match base {
+        Some(base) if base.starts_with(OWN) => bail!(Problem::WorkBranch { branch: base }),
+        Some(base) => base,
+        None => backend.current_branch(&repo)?,
+    };
+    let head = backend.head(&Target { repo: repo.clone(), base: branch.clone() }).await?;
+    Ok((repo, branch, head))
+}

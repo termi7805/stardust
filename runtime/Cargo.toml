@@ -1,0 +1,30 @@
+[package]
+name = "stardust-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+agent-client-protocol-schema.workspace = true
+anyhow.workspace = true
+close_fds = "0.3.2"
+jiff = "0.2"
+libc = "0.2"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustix = { version = "1", features = ["process"] }
+seccompiler = "0.5"
+serde.workspace = true
+serde_json.workspace = true
+stardust-core.workspace = true
+stardust-texts.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

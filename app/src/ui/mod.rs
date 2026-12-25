@@ -1,0 +1,110 @@
+mod accounts;
+mod answer;
+mod clone_form;
+mod comets;
+mod dag;
+mod diff_view;
+mod discard;
+mod dock;
+mod effort;
+mod folder_picker;
+mod galaxy;
+mod home;
+mod input;
+mod job;
+mod limits;
+mod log_view;
+mod monitor;
+mod notify;
+mod palette;
+mod phases;
+mod project;
+mod session;
+mod session_start;
+mod settings;
+mod shell;
+mod sidebar;
+mod sign_in;
+mod titlebar;
+mod welcome;
+mod widgets;
+mod work;
+
+use gpui::{Action, App, Context, Entity, EventEmitter, KeyBinding, actions};
+use stardust_core::Backend;
+
+use crate::model::{Changes, Model};
+
+pub use notify::{answer as answer_alerts, watch as watch_alerts};
+pub use shell::Root;
+
+impl EventEmitter<Changes> for Model {}
+
+pub fn act<R>(model: &Entity<Model>, cx: &mut App, f: impl FnOnce(&mut Model) -> R) -> R {
+    model.update(cx, |model, cx| {
+        let result = f(model);
+        let changes = model.take_changes();
+        if !changes.is_empty() {
+            cx.emit(changes);
+        }
+        result
+    })
+}
+
+fn watch<V: 'static>(model: &Entity<Model>, mask: Changes, cx: &mut Context<V>) {
+    cx.subscribe(model, move |_, _, changes, cx| {
+        if changes.intersects(mask) {
+            cx.notify();
+        }
+    })
+    .detach();
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = stardust, no_json)]
+struct OpenSignIn(Backend);
+
+actions!(
+    stardust,
+    [
+        OpenPalette,
+        NewSession,
+        NewProject,
+        ShowHome,
+        ShowWork,
+        ShowGraph,
+        ShowSettings,
+        ToggleEvents,
+        FocusNext,
+        FocusPrevious,
+        Dismiss,
+        SelectUp,
+        SelectDown,
+        Confirm,
+    ]
+);
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-k", OpenPalette, None),
+        KeyBinding::new("ctrl-n", NewSession, None),
+        KeyBinding::new("ctrl-h", ShowHome, None),
+        KeyBinding::new("ctrl-t", ShowWork, None),
+        KeyBinding::new("ctrl-,", ShowSettings, None),
+        KeyBinding::new("ctrl-g", ShowGraph, None),
+        KeyBinding::new("ctrl-j", ToggleEvents, None),
+        KeyBinding::new("tab", FocusNext, None),
+        KeyBinding::new("shift-tab", FocusPrevious, None),
+        KeyBinding::new("escape", Dismiss, None),
+        KeyBinding::new("up", SelectUp, Some("Palette")),
+        KeyBinding::new("down", SelectDown, Some("Palette")),
+        KeyBinding::new("enter", Confirm, Some("Palette")),
+        KeyBinding::new("ctrl-enter", Confirm, Some("Form")),
+        KeyBinding::new("enter", Confirm, Some("Menu > TextInput")),
+    ]);
+    input::init(cx);
+    cx.bind_keys([
+        KeyBinding::new("enter", session::Send, Some("Composer > TextArea")),
+        KeyBinding::new("shift-enter", input::Newline, Some("Composer > TextArea")),
+    ]);
+}

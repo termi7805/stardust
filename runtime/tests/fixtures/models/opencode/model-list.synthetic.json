@@ -1,0 +1,434 @@
+{
+ "location": {
+  "directory": "/tmp/oc-probe",
+  "project": {
+   "id": "global",
+   "directory": "/"
+  }
+ },
+ "data": [
+  {
+   "id": "gpt-x",
+   "modelID": "gpt-x",
+   "providerID": "openai",
+   "type": "chat",
+   "family": "gpt",
+   "name": "GPT X",
+   "package": "@opencode/ai/providers/openai",
+   "settings": {},
+   "capabilities": {
+    "tools": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "output": [
+     "text"
+    ],
+    "temperature": false
+   },
+   "variants": [
+    {
+     "id": "high",
+     "settings": {
+      "reasoningEffort": "high",
+      "reasoningSummary": "auto",
+      "include": [
+       "reasoning.encrypted_content"
+      ]
+     }
+    },
+    {
+     "id": "none",
+     "settings": {
+      "reasoningEffort": "none",
+      "reasoningSummary": "auto",
+      "include": [
+       "reasoning.encrypted_content"
+      ]
+     }
+    },
+    {
+     "id": "turbo",
+     "settings": {
+      "reasoningEffort": "turbo",
+      "reasoningSummary": "auto",
+      "include": [
+       "reasoning.encrypted_content"
+      ]
+     }
+    },
+    {
+     "id": "low",
+     "settings": {
+      "reasoningEffort": "low",
+      "reasoningSummary": "auto",
+      "include": [
+       "reasoning.encrypted_content"
+      ]
+     }
+    },
+    {
+     "id": "medium",
+     "settings": {
+      "reasoningEffort": "medium",
+      "reasoningSummary": "auto",
+      "include": [
+       "reasoning.encrypted_content"
+      ]
+     }
+    },
+    {
+     "id": "persistent",
+     "settings": {
+      "reasoningEffort": "disabled",
+      "reasoningSummary": "auto",
+      "include": [
+       "reasoning.encrypted_content"
+      ]
+     }
+    }
+   ],
+   "experimental": {
+    "defaultVariant": "medium"
+   },
+   "time": {
+    "released": 1790035200000
+   },
+   "cost": [
+    {
+     "input": 1,
+     "output": 5,
+     "cache": {
+      "read": 0.1,
+      "write": 0
+     }
+    }
+   ],
+   "status": "active",
+   "enabled": true,
+   "limit": {
+    "context": 400000,
+    "output": 64000
+   }
+  },
+  {
+   "id": "claude-x",
+   "modelID": "claude-x",
+   "providerID": "anthropic",
+   "type": "chat",
+   "family": "claude",
+   "name": "Claude X",
+   "package": "@opencode/ai/providers/anthropic",
+   "settings": {},
+   "capabilities": {
+    "tools": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "output": [
+     "text"
+    ],
+    "temperature": false
+   },
+   "variants": [
+    {
+     "id": "low",
+     "settings": {
+      "thinking": {
+       "type": "adaptive",
+       "display": "summarized"
+      },
+      "effort": "low"
+     }
+    },
+    {
+     "id": "medium",
+     "settings": {
+      "thinking": {
+       "type": "adaptive",
+       "display": "summarized"
+      },
+      "effort": "medium"
+     }
+    },
+    {
+     "id": "high",
+     "settings": {
+      "thinking": {
+       "type": "adaptive",
+       "display": "summarized"
+      },
+      "effort": "high"
+     }
+    },
+    {
+     "id": "xhigh",
+     "settings": {
+      "thinking": {
+       "type": "adaptive",
+       "display": "summarized"
+      },
+      "effort": "xhigh"
+     }
+    },
+    {
+     "id": "max",
+     "settings": {
+      "thinking": {
+       "type": "adaptive",
+       "display": "summarized"
+      },
+      "effort": "max"
+     }
+    }
+   ],
+   "experimental": {
+    "defaultVariant": "high"
+   },
+   "time": {
+    "released": 1785542400000
+   },
+   "cost": [
+    {
+     "input": 1,
+     "output": 5,
+     "cache": {
+      "read": 0.1,
+      "write": 0
+     }
+    }
+   ],
+   "status": "active",
+   "enabled": true,
+   "limit": {
+    "context": 400000,
+    "output": 64000
+   }
+  },
+  {
+   "id": "glm-x",
+   "modelID": "glm-x",
+   "providerID": "zai",
+   "type": "chat",
+   "family": "glm",
+   "name": "GLM X",
+   "package": "@opencode/ai/providers/zai",
+   "settings": {},
+   "capabilities": {
+    "tools": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "output": [
+     "text"
+    ],
+    "temperature": false
+   },
+   "variants": [
+    {
+     "id": "none",
+     "settings": {
+      "thinking": {
+       "type": "disabled"
+      }
+     }
+    },
+    {
+     "id": "thinking",
+     "settings": {
+      "thinking": {
+       "type": "enabled",
+       "clear_thinking": false
+      }
+     }
+    }
+   ],
+   "time": {
+    "released": 1782864000000
+   },
+   "cost": [
+    {
+     "input": 1,
+     "output": 5,
+     "cache": {
+      "read": 0.1,
+      "write": 0
+     }
+    }
+   ],
+   "status": "active",
+   "enabled": true,
+   "limit": {
+    "context": 400000,
+    "output": 64000
+   }
+  },
+  {
+   "id": "gpt-x-old",
+   "modelID": "gpt-x-old",
+   "providerID": "openai",
+   "type": "chat",
+   "family": "gpt-old",
+   "name": "GPT X Old",
+   "package": "@opencode/ai/providers/openai",
+   "settings": {},
+   "capabilities": {
+    "tools": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "output": [
+     "text"
+    ],
+    "temperature": false
+   },
+   "variants": [],
+   "time": {
+    "released": 1754524800000
+   },
+   "cost": [
+    {
+     "input": 1,
+     "output": 5,
+     "cache": {
+      "read": 0.1,
+      "write": 0
+     }
+    }
+   ],
+   "status": "active",
+   "enabled": true,
+   "limit": {
+    "context": 400000,
+    "output": 64000
+   }
+  },
+  {
+   "id": "gpt-sin-herramientas",
+   "modelID": "gpt-sin-herramientas",
+   "providerID": "openai",
+   "type": "chat",
+   "family": "gpt-chat",
+   "name": "GPT sin herramientas",
+   "package": "@opencode/ai/providers/openai",
+   "settings": {},
+   "capabilities": {
+    "tools": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "output": [
+     "text"
+    ],
+    "temperature": false
+   },
+   "variants": [],
+   "time": {
+    "released": 1788220800000
+   },
+   "cost": [
+    {
+     "input": 1,
+     "output": 5,
+     "cache": {
+      "read": 0.1,
+      "write": 0
+     }
+    }
+   ],
+   "status": "active",
+   "enabled": true,
+   "limit": {
+    "context": 400000,
+    "output": 64000
+   }
+  },
+  {
+   "id": "gpt-voz",
+   "modelID": "gpt-voz",
+   "providerID": "openai",
+   "type": "chat",
+   "family": "gpt-voz",
+   "name": "GPT voz",
+   "package": "@opencode/ai/providers/openai",
+   "settings": {},
+   "capabilities": {
+    "tools": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "output": [
+     "audio"
+    ],
+    "temperature": false
+   },
+   "variants": [],
+   "time": {
+    "released": 1788220800000
+   },
+   "cost": [
+    {
+     "input": 1,
+     "output": 5,
+     "cache": {
+      "read": 0.1,
+      "write": 0
+     }
+    }
+   ],
+   "status": "active",
+   "enabled": true,
+   "limit": {
+    "context": 400000,
+    "output": 64000
+   }
+  },
+  {
+   "id": "gpt-retirado",
+   "modelID": "gpt-retirado",
+   "providerID": "openai",
+   "type": "chat",
+   "family": "gpt-retirado",
+   "name": "GPT retirado",
+   "package": "@opencode/ai/providers/openai",
+   "settings": {},
+   "capabilities": {
+    "tools": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "output": [
+     "text"
+    ],
+    "temperature": false
+   },
+   "variants": [],
+   "time": {
+    "released": 1788220800000
+   },
+   "cost": [
+    {
+     "input": 1,
+     "output": 5,
+     "cache": {
+      "read": 0.1,
+      "write": 0
+     }
+    }
+   ],
+   "status": "deprecated",
+   "enabled": true,
+   "limit": {
+    "context": 400000,
+    "output": 64000
+   }
+  }
+ ]
+}

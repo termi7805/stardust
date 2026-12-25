@@ -1,0 +1,556 @@
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+};
+
+use agent_client_protocol_schema::{
+    ProtocolVersion,
+    v1::{
+        CLIENT_METHOD_NAMES, ClientRequest, Content, ContentBlock, ContentChunk, Error,
+        Implementation, InitializeRequest, InitializeResponse, JsonRpcMessage, MessageId,
+        NewSessionRequest, NewSessionResponse, PermissionOptionId, PermissionOptionKind,
+        PromptRequest, PromptResponse, Request, RequestId, RequestPermissionOutcome,
+        RequestPermissionResponse, Response, ResumeSessionRequest, SelectedPermissionOutcome,
+        SessionId, SessionUpdate, SetSessionConfigOptionRequest, StopReason, ToolCallContent,
+        ToolCallId, ToolCallStatus, ToolCallUpdate,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const MODEL_OPTION: &str = "model";
+const WARNING: &str = "\n⚠ ";
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Update {
+    Started(String),
+    Model(String),
+    Text { text: String, new: bool },
+    Tool { id: String, name: String, input: Value },
+    ToolEnded { id: String, output: String, failed: bool },
+    Usage(u64),
+    Ended(Result<String, String>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Call {
+    Initialize,
+    Open,
+    Model,
+    Prompt,
+}
+
+#[derive(Default)]
+pub(crate) struct Client {
+    pub cwd: PathBuf,
+    model: Option<String>,
+    resume: Option<String>,
+    session: Option<SessionId>,
+    prompts: VecDeque<String>,
+    asked: Option<(i64, Call)>,
+    calls: i64,
+    ready: bool,
+    broken: bool,
+    working: bool,
+    output: String,
+    tools: HashSet<ToolCallId>,
+    message: Option<Message>,
+}
+
+struct Message {
+    id: Option<MessageId>,
+    text: String,
+    warning: bool,
+}
+
+impl Client {
+    pub fn new(model: Option<&str>, resume: Option<&str>) -> Self {
+        let own = |text: Option<&str>| text.map(str::to_owned);
+        Self { model: own(model), resume: own(resume), ..Self::default() }
+    }
+
+    pub fn prompt(&mut self, text: &str) {
+        self.prompts.push_back(text.into());
+        self.advance();
+    }
+
+    pub fn output(&mut self) -> String {
+        std::mem::take(&mut self.output)
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.broken && (self.asked.is_some() || !self.prompts.is_empty())
+    }
+
+    pub fn broken(&self) -> bool {
+        self.broken
+    }
+
+    pub fn working(&self) -> bool {
+        self.working
+    }
+
+    pub fn receive(&mut self, message: &Value) -> Vec<Update> {
+        match message["method"].as_str() {
+            Some(method) if !message["id"].is_null() => {
+                self.answer(method, message);
+                vec![]
+            }
+            Some(method) if method == CLIENT_METHOD_NAMES.session_update => {
+                self.update(&message["params"]["update"])
+            }
+            Some(_) => vec![],
+            None => match self.asked {
+                Some((id, call)) if message["id"] == id => {
+                    self.asked = None;
+                    let updates = self.answered(call, message);
+                    self.advance();
+                    updates
+                }
+                _ => vec![],
+            },
+        }
+    }
+
+    fn advance(&mut self) {
+        if self.broken || self.asked.is_some() {
+            return;
+        }
+        if !self.ready {
+            let client = Implementation::new("stardust", env!("CARGO_PKG_VERSION"));
+            let request = InitializeRequest::new(ProtocolVersion::V1)
+                .client_info(client.title("Stardust".to_owned()));
+            self.call(Call::Initialize, ClientRequest::InitializeRequest(request));
+        } else if let Some(session) = self.session.clone()
+            && let Some(text) = self.prompts.pop_front()
+        {
+            let request = PromptRequest::new(session, vec![text.into()]);
+            self.message = None;
+            self.call(Call::Prompt, ClientRequest::PromptRequest(request));
+        }
+    }
+
+    fn call(&mut self, call: Call, request: ClientRequest) {
+        self.calls += 1;
+        self.asked = Some((self.calls, call));
+        let method = request.method().into();
+        self.send(Request { id: self.calls.into(), method, params: Some(request) });
+    }
+
+    fn send(&mut self, message: impl Serialize) {
+        let message = serde_json::to_string(&JsonRpcMessage::wrap(message));
+        self.output.push_str(&message.expect("ACP messages are valid JSON"));
+        self.output.push('\n');
+    }
+
+    fn answer(&mut self, method: &str, request: &Value) {
+        let Ok(id) = RequestId::deserialize(&request["id"]) else { return };
+        self.send(if method == CLIENT_METHOD_NAMES.session_request_permission {
+            let result = RequestPermissionResponse::new(permission(&request["params"]));
+            Response::Result { id, result }
+        } else {
+            Response::Error { id, error: Error::method_not_found() }
+        });
+    }
+
+    fn answered(&mut self, call: Call, message: &Value) -> Vec<Update> {
+        if let Some(error) = message.get("error") {
+            self.broken |= call != Call::Prompt;
+            self.working |= call == Call::Prompt;
+            let mut reason = error["message"].as_str().unwrap_or("?").to_owned();
+            if let Some(detail) = error["data"].as_str() {
+                reason.push_str(&format!(": {detail}"));
+            }
+            return self.ended(Err(reason));
+        }
+        let result = &message["result"];
+        match call {
+            Call::Initialize => {
+                let version = InitializeResponse::deserialize(result).map(|r| r.protocol_version);
+                if !version.is_ok_and(|version| version == ProtocolVersion::V1) {
+                    self.broken = true;
+                    let version = &result["protocolVersion"];
+                    return self.ended(Err(format!("unsupported ACP protocol version: {version}")));
+                }
+                let cwd = self.cwd.clone();
+                let request = match self.resume.clone() {
+                    Some(id) => {
+                        ClientRequest::ResumeSessionRequest(ResumeSessionRequest::new(id, cwd))
+                    }
+                    None => ClientRequest::NewSessionRequest(NewSessionRequest::new(cwd)),
+                };
+                self.call(Call::Open, request);
+                vec![]
+            }
+            Call::Open => {
+                let opened = NewSessionResponse::deserialize(result).map(|r| r.session_id);
+                let Some(id) = opened.ok().or(self.resume.take().map(SessionId::from)) else {
+                    self.broken = true;
+                    return self.ended(Err("session without an id".into()));
+                };
+                self.session = Some(id.clone());
+                let mut updates = vec![Update::Started(id.to_string())];
+                if let Some(model) = self.model.as_deref() {
+                    let request = SetSessionConfigOptionRequest::new(id, MODEL_OPTION, model);
+                    self.call(Call::Model, ClientRequest::SetSessionConfigOptionRequest(request));
+                } else {
+                    self.ready = true;
+                    let model = result["models"]["currentModelId"].as_str();
+                    updates.extend(model.map(|model| Update::Model(model.into())));
+                }
+                updates
+            }
+            Call::Model => {
+                self.ready = true;
+                self.model.clone().map(Update::Model).into_iter().collect()
+            }
+            Call::Prompt => {
+                self.working = true;
+                let mut updates = vec![];
+                let used = tokens(&result["usage"]);
+                updates.extend((used > 0).then_some(Update::Usage(used)));
+                let last = self.message.take();
+                let text = last.as_ref().map(|m| m.text.trim().to_owned()).unwrap_or_default();
+                let outcome = match PromptResponse::deserialize(result).map(|r| r.stop_reason) {
+                    Ok(StopReason::EndTurn) if last.as_ref().is_some_and(|m| m.warning) => {
+                        Err(text.trim_start_matches('⚠').trim().to_owned())
+                    }
+                    Ok(StopReason::EndTurn) => Ok(text),
+                    Ok(StopReason::Refusal) => {
+                        updates.extend(self.release(last));
+                        Err("quota exhausted or request refused (refusal)".into())
+                    }
+                    _ => {
+                        updates.extend(self.release(last));
+                        Err(result["stopReason"].as_str().unwrap_or("?").to_owned())
+                    }
+                };
+                updates.extend(self.ended(outcome));
+                updates
+            }
+        }
+    }
+
+    fn ended(&mut self, outcome: Result<String, String>) -> Vec<Update> {
+        self.tools.clear();
+        vec![Update::Ended(outcome)]
+    }
+
+    fn release(&self, message: Option<Message>) -> Option<Update> {
+        let message = message.filter(|message| message.warning)?;
+        Some(Update::Text { text: message.text, new: true })
+    }
+
+    fn update(&mut self, update: &Value) -> Vec<Update> {
+        if update["sessionUpdate"] == "tool_call" {
+            let call = ToolCallUpdate::deserialize(update);
+            return call.map(|call| self.tool(call, true)).unwrap_or_default();
+        }
+        match SessionUpdate::deserialize(update) {
+            Ok(SessionUpdate::AgentMessageChunk(chunk)) => self.chunk(chunk),
+            Ok(SessionUpdate::ToolCallUpdate(call)) => self.tool(call, false),
+            Ok(SessionUpdate::AgentThoughtChunk(_)) => {
+                self.working = true;
+                vec![]
+            }
+            Ok(SessionUpdate::UsageUpdate(usage)) => {
+                let own = usage.meta.as_ref().and_then(|meta| meta.get("antigravity"));
+                let used = own.map_or(0, |own| tokens(&own["turnUsage"]));
+                (used > 0).then_some(Update::Usage(used)).into_iter().collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    fn chunk(&mut self, chunk: ContentChunk) -> Vec<Update> {
+        let ContentBlock::Text(content) = chunk.content else { return vec![] };
+        let (id, text) = (chunk.message_id, content.text);
+        self.working = true;
+        if let Some(message) = &mut self.message
+            && id.is_some()
+            && message.id == id
+        {
+            message.text.push_str(&text);
+            return if message.warning { vec![] } else { vec![Update::Text { text, new: false }] };
+        }
+        let warning = text.starts_with(WARNING);
+        let before = self.message.replace(Message { id, text: text.clone(), warning });
+        let mut updates: Vec<_> = self.release(before).into_iter().collect();
+        updates.extend((!warning).then_some(Update::Text { text, new: true }));
+        updates
+    }
+
+    fn tool(&mut self, call: ToolCallUpdate, new: bool) -> Vec<Update> {
+        self.working = true;
+        let (id, fields) = (call.tool_call_id, call.fields);
+        let mut updates = vec![];
+        if self.message.as_ref().is_some_and(|message| message.warning) {
+            let message = self.message.take();
+            updates.extend(self.release(message));
+        }
+        if new && self.tools.insert(id.clone()) {
+            let name = fields.name.or(fields.title.clone()).unwrap_or_else(|| "?".into());
+            let input = fields.raw_input.unwrap_or_else(|| fields.title.into());
+            updates.push(Update::Tool { id: id.to_string(), name, input });
+        }
+        let failed = fields.status == Some(ToolCallStatus::Failed);
+        let ended = failed || fields.status == Some(ToolCallStatus::Completed);
+        if ended && self.tools.remove(&id) {
+            let raw = fields.raw_output.unwrap_or_default();
+            let output = match fields.content.unwrap_or_default().into_iter().next() {
+                Some(ToolCallContent::Content(Content {
+                    content: ContentBlock::Text(content),
+                    ..
+                })) => content.text,
+                _ => raw["output"].as_str().or(raw.as_str()).unwrap_or_default().into(),
+            };
+            updates.push(Update::ToolEnded { id: id.to_string(), output, failed });
+        }
+        updates
+    }
+}
+
+fn permission(params: &Value) -> RequestPermissionOutcome {
+    let call = ToolCallUpdate::deserialize(&params["toolCall"]);
+    let question = call.is_ok_and(|call| call.tool_call_id.0.starts_with("interaction_"));
+    let options = params["options"].as_array().into_iter().flatten();
+    let allow = options.filter(|_| !question).find(|option| {
+        PermissionOptionKind::deserialize(&option["kind"])
+            .is_ok_and(|kind| kind == PermissionOptionKind::AllowOnce)
+    });
+    allow
+        .and_then(|option| PermissionOptionId::deserialize(&option["optionId"]).ok())
+        .map_or(RequestPermissionOutcome::Cancelled, |id| {
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id))
+        })
+}
+
+fn tokens(usage: &Value) -> u64 {
+    ["inputTokens", "outputTokens", "thoughtTokens"]
+        .iter()
+        .filter_map(|key| usage[key].as_u64())
+        .fold(0, u64::saturating_add)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn sent(client: &mut Client) -> Vec<Value> {
+        client.output().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    fn reply(client: &mut Client, result: Value) -> (Vec<Update>, Vec<Value>) {
+        let id = client.calls;
+        let updates = client.receive(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        (updates, sent(client))
+    }
+
+    fn update(client: &mut Client, update: Value) -> Vec<Update> {
+        client.receive(&json!({ "method": "session/update", "params": { "update": update } }))
+    }
+
+    fn chunk(client: &mut Client, id: &str, text: &str) -> Vec<Update> {
+        let content = json!({ "type": "text", "text": text });
+        let chunk =
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": id, "content": content });
+        update(client, chunk)
+    }
+
+    fn talking() -> Client {
+        let mut client = Client::new(None, None);
+        client.prompt("uno");
+        reply(&mut client, json!({ "protocolVersion": 1 }));
+        reply(&mut client, json!({ "sessionId": "s" }));
+        client
+    }
+
+    #[test]
+    fn each_step_waits_for_the_previous_one() {
+        let mut client = Client::new(Some("m"), Some("vieja"));
+        client.cwd = "/w".into();
+        client.prompt("uno");
+        client.prompt("dos");
+        let start = sent(&mut client);
+        assert_eq!((start.len(), &start[0]["method"]), (1, &json!("initialize")));
+
+        let (_, next) = reply(&mut client, json!({ "protocolVersion": 1 }));
+        assert_eq!(next[0]["method"], "session/resume");
+        assert_eq!(next[0]["params"], json!({"cwd": "/w", "sessionId": "vieja"}));
+        let (updates, next) = reply(&mut client, json!({}));
+        assert_eq!(updates, [Update::Started("vieja".into())]);
+        assert_eq!(next[0]["params"]["value"], "m");
+        let (updates, next) = reply(&mut client, json!({}));
+        assert_eq!(updates, [Update::Model("m".into())]);
+        assert_eq!((next.len(), &next[0]["params"]["prompt"][0]["text"]), (1, &json!("uno")));
+
+        chunk(&mut client, "1", "hecho");
+        let (updates, next) = reply(&mut client, json!({ "stopReason": "end_turn" }));
+        assert_eq!(updates, [Update::Ended(Ok("hecho".into()))]);
+        assert_eq!(next[0]["params"]["prompt"][0]["text"], "dos");
+        assert!(client.busy());
+        let (updates, next) = reply(&mut client, json!({ "stopReason": "end_turn" }));
+        assert_eq!((updates, next), (vec![Update::Ended(Ok(String::new()))], vec![]));
+        assert!(!client.busy());
+    }
+
+    #[test]
+    fn an_error_shown_as_text_is_still_an_error() {
+        let mut client = talking();
+        let warning = "\n⚠ You have exhausted your quota on this model.\n";
+        assert_eq!(chunk(&mut client, "1", warning), []);
+        let (updates, _) = reply(&mut client, json!({ "stopReason": "end_turn" }));
+        let quota = "You have exhausted your quota on this model.";
+        assert_eq!(updates, [Update::Ended(Err(quota.into()))]);
+
+        client.prompt("dos");
+        chunk(&mut client, "2", warning);
+        let text = |text: &str| Update::Text { text: text.into(), new: true };
+        assert_eq!(chunk(&mut client, "3", "sigo"), [text(warning), text("sigo")]);
+        let (updates, _) = reply(&mut client, json!({ "stopReason": "end_turn" }));
+        assert_eq!(updates, [Update::Ended(Ok("sigo".into()))]);
+
+        client.prompt("tres");
+        let (updates, _) = reply(&mut client, json!({ "stopReason": "max_tokens" }));
+        assert_eq!(updates, [Update::Ended(Err("max_tokens".into()))]);
+        assert!(!client.broken());
+    }
+
+    #[test]
+    fn a_failed_start_is_final() {
+        for (answers, error) in [
+            (vec![], json!({ "error": { "code": -32000, "message": "Authentication required" } })),
+            (vec![json!({ "protocolVersion": 1 })], json!({ "error": { "message": "x" } })),
+            (vec![], json!({ "result": { "protocolVersion": 2 } })),
+        ] {
+            let mut client = Client::new(None, None);
+            client.prompt("uno");
+            for answer in answers {
+                reply(&mut client, answer);
+            }
+            client.output();
+            let mut error = error;
+            error["id"] = client.calls.into();
+            assert!(matches!(client.receive(&error)[..], [Update::Ended(Err(_))]));
+            assert!(client.broken() && !client.busy() && !client.working());
+            assert_eq!(client.output(), "");
+        }
+    }
+
+    #[test]
+    fn requests_from_the_agent_are_always_answered() {
+        let mut client = talking();
+        let ask = |tool: &str| {
+            json!({ "id": "7", "method": "session/request_permission", "params": {
+                "toolCall": { "toolCallId": tool },
+                "options": [{ "optionId": "no", "kind": "reject_once" },
+                    { "optionId": "si", "kind": "allow_once" }] } })
+        };
+        client.output();
+        client.receive(&ask("t"));
+        client.receive(&ask("interaction_1"));
+        client.receive(&json!({ "id": 8, "method": "fs/read_text_file", "params": {} }));
+        let answers = sent(&mut client);
+        assert_eq!(answers[0]["id"], "7");
+        let chosen = json!({ "outcome": "selected", "optionId": "si" });
+        assert_eq!(answers[0]["result"]["outcome"], chosen);
+        assert_eq!(answers[1]["result"]["outcome"], json!({ "outcome": "cancelled" }));
+        assert_eq!(answers[2]["error"]["code"], -32601);
+        assert!(client.busy());
+    }
+
+    #[test]
+    fn what_the_types_do_not_know_is_ignored() {
+        let mut client = Client::new(None, None);
+        client.prompt("uno");
+        client.output();
+        let (updates, next) = reply(
+            &mut client,
+            json!({ "protocolVersion": 1, "propio": {}, "authMethods": [{ "type": "nuevo" }, 7],
+                "agentInfo": "x", "agentCapabilities": { "loadSession": true,
+                    "load_session": true, "mcpCapabilities": 3, "auth": { "otro": [] } } }),
+        );
+        assert_eq!((updates, &next[0]["method"]), (vec![], &json!("session/new")));
+        let (updates, _) = reply(
+            &mut client,
+            json!({ "sessionId": "s", "session_id": "s", "modes": 1, "configOptions": [{}],
+                "models": { "currentModelId": "m", "availableModels": 1 } }),
+        );
+        assert_eq!(updates, [Update::Started("s".into()), Update::Model("m".into())]);
+
+        for unknown in [
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({ "sessionUpdate": "algo_nuevo", "x": 1 }),
+            json!({ "sessionUpdate": 3 }),
+            json!({ "sessionUpdate": "plan", "entries": "x" }),
+            json!({ "sessionUpdate": "usage_update" }),
+            json!({ "sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": { "x": 1 } }),
+            json!({ "sessionUpdate": "tool_call", "title": "sin id" }),
+            json!({ "sessionUpdate": "tool_call_update", "status": "completed" }),
+            json!({ "sessionUpdate": "agent_message_chunk" }),
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "holograma" } }),
+        ] {
+            assert_eq!(update(&mut client, unknown.clone()), [], "{unknown}");
+        }
+        assert_eq!(client.receive(&json!({ "method": "session/update" })), []);
+        assert_eq!(client.receive(&json!({ "method": "_propio/aviso", "params": 1 })), []);
+        assert_eq!(client.receive(&json!([1])), []);
+        assert!(client.busy() && !client.broken() && client.output().is_empty());
+
+        let (updates, _) = reply(&mut client, json!({ "stopReason": "motivo_nuevo", "x": 1 }));
+        assert_eq!(updates, [Update::Ended(Err("motivo_nuevo".into()))]);
+        assert!(!client.broken());
+    }
+
+    #[test]
+    fn a_tool_call_survives_unknown_details() {
+        let mut client = talking();
+        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "t", "tool_call_id": "t",
+            "name": "leer", "args": {}, "kind": "nuevo", "status": "nuevo",
+            "content": [{ "type": "nuevo" }], "locations": 4, "rawInput": { "b": 1, "a": 2 } });
+        let input = json!({ "b": 1, "a": 2 });
+        let started = Update::Tool { id: "t".into(), name: "leer".into(), input };
+        assert_eq!(update(&mut client, call), [started]);
+        let progress = |status: &str| {
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": status,
+                "title": 5, "content": "x", "rawOutput": { "output": "fin", "exit_code": 1 } })
+        };
+        assert_eq!(update(&mut client, progress("pausado")), []);
+        let ended = Update::ToolEnded { id: "t".into(), output: "fin".into(), failed: true };
+        assert_eq!(update(&mut client, progress("failed")), [ended]);
+    }
+
+    #[test]
+    fn a_permission_survives_unknown_options() {
+        let mut client = talking();
+        client.output();
+        let ask = |options: Value| {
+            json!({ "id": 1, "method": "session/request_permission",
+                "params": { "toolCall": { "kind": "nuevo" }, "options": options } })
+        };
+        client.receive(&ask(json!([{ "optionId": "x", "kind": "allow_nuevo" }, 3,
+            { "optionId": "si", "kind": "allow_once", "propio": 1 }])));
+        client.receive(&ask(json!([{ "optionId": "x", "kind": "allow_nuevo" }])));
+        client.receive(&ask(json!(null)));
+        let answers = sent(&mut client);
+        let chosen = json!({ "outcome": "selected", "optionId": "si" });
+        assert_eq!(answers[0]["result"]["outcome"], chosen);
+        for answer in &answers[1..] {
+            assert_eq!(answer["result"]["outcome"], json!({ "outcome": "cancelled" }));
+        }
+        assert_eq!(answers.len(), 3);
+    }
+
+    #[test]
+    fn an_error_without_a_code_keeps_its_message() {
+        let mut client = talking();
+        let error = json!({ "message": "sin cuota", "data": "detalle" });
+        let updates = client.receive(&json!({ "id": client.calls, "error": error }));
+        assert_eq!(updates, [Update::Ended(Err("sin cuota: detalle".into()))]);
+        assert!(!client.broken());
+    }
+}
