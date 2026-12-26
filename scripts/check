@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Runs the checks that a change must pass: format, clippy and every test. Stops at the first that fails.
+
+At most TURNS worktrees build at once. The turn is given back before the tests run.
+"""
+import contextlib
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+TURNS = 2
+ROOT = Path(__file__).resolve().parent.parent
+TEST = ("test", "--locked", "--workspace", "--no-fail-fast")
+LINT = ("clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
+
+
+def environment():
+    env = {"CARGO_INCREMENTAL": "0", **os.environ}
+    env.setdefault("CARGO_BUILD_JOBS", str(max(1, (os.cpu_count() or 2) // TURNS - 1)))
+    for place in (ROOT, SHARED.parent):
+        own = place / ".toolchain/bin"
+        if own.is_dir():
+            env["PATH"] = f"{own}{os.pathsep}{env['PATH']}"
+            break
+    return env
+
+
+@contextlib.contextmanager
+def turn():
+    if fcntl is None:
+        yield
+        return
+    told = False
+    while True:
+        for n in range(TURNS):
+            with open(SHARED / f"stardust-build-{n}.lock", "w") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                yield
+                return
+        if not told:
+            print("Waiting: other worktrees are building", flush=True)
+            told = True
+        time.sleep(1)
+
+
+def run(what, *args):
+    start = time.monotonic()
+    code = subprocess.call(["cargo", *args], cwd=ROOT, env=ENV)
+    print(f"{what}: {'ok' if code == 0 else 'FAILED'} in {time.monotonic() - start:.0f} s", flush=True)
+    if code:
+        sys.exit(code)
+
+
+GIT_DIR = ["git", "-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"]
+SHARED = Path(subprocess.check_output(GIT_DIR, text=True).strip())
+ENV = environment()
+run("Format", "fmt", "--all", "--check")
+with turn():
+    run("Clippy", *LINT)
+    run("Build the tests", *TEST, "--no-run")
+run("Tests", *TEST)

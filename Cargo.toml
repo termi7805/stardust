@@ -26,6 +26,7 @@ unsafe_code = "deny"
 
 [profile.dev.package."*"]
 opt-level = 1
+debug = false
 
 [profile.dev]
 debug = "line-tables-only"
