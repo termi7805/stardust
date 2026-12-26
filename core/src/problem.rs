@@ -171,6 +171,8 @@ pub enum Problem {
     NotAFile { name: String },
     CannotAttach { name: String },
     CannotKeepAttachments,
+    QueueFull { max: u32, max_kb: u32 },
+    NotQueued,
     HiddenCharacters { node: NodeId },
     LongText { node: NodeId, max: u32 },
     LongJob { max: u32 },

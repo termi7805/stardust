@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use stardust_core::{
-    Engine, Problem, SessionId, Spent, StillWorking, WorktreeId,
+    Engine, Pause, Problem, Queue, SessionId, Spent, StillWorking, WorktreeId,
     run::{
         Abilities, Applied, Attempt, Content, Id, Outcome, Parent, Report, Run, RunId, Status,
         StepInfo, StepKind, Transcript, UNNAMED, Write,
@@ -21,6 +21,7 @@ pub struct SessionRecord {
     pub run: Run,
     pub resume: Option<String>,
     pub accepted: Option<Engine>,
+    pub queue: Queue,
 }
 
 #[derive(Deserialize)]
@@ -28,6 +29,8 @@ struct Head {
     run: Value,
     resume: Option<String>,
     accepted: Option<Engine>,
+    #[serde(default)]
+    queue: Queue,
 }
 
 #[derive(Deserialize)]
@@ -47,7 +50,7 @@ impl SessionRecord {
         let can = Abilities { say: true, interrupt: true, ..Abilities::default() };
         let title = if title.is_empty() { id.to_string() } else { title };
         let run = Run::new(id.into(), None, title, can, now).expect("el título es una línea corta");
-        let mut record = Self { id, run, resume: None, accepted: None };
+        let mut record = Self { id, run, resume: None, accepted: None, queue: Queue::default() };
         let step = StepInfo {
             id: Id::chat(),
             parent: None,
@@ -62,10 +65,11 @@ impl SessionRecord {
     }
 
     pub fn read(head: &[u8], chat: &[u8]) -> Option<(Self, Transcript)> {
-        let Head { mut run, resume, accepted } = serde_json::from_slice(head).ok()?;
+        let Head { mut run, resume, accepted, queue } = serde_json::from_slice(head).ok()?;
         let Chat { step, transcript } = serde_json::from_slice(chat).ok()?;
         run["steps"] = json!([step]);
-        Some((Self::of(serde_json::from_value(run).ok()?, resume, accepted)?, transcript))
+        let record = Self::of(serde_json::from_value(run).ok()?, resume, accepted)?;
+        Some((Self { queue, ..record }, transcript))
     }
 
     pub fn of(run: Run, resume: Option<String>, accepted: Option<Engine>) -> Option<Self> {
@@ -75,7 +79,7 @@ impl SessionRecord {
         if chat.info.worktree.is_none() || chat.info.engine.is_none() {
             return None;
         }
-        Some(Self { id, run, resume, accepted })
+        Some(Self { id, run, resume, accepted, queue: Queue::default() })
     }
 
     pub fn load(&mut self, transcript: Transcript) {
@@ -83,13 +87,14 @@ impl SessionRecord {
     }
 
     pub fn rows(&self) -> serde_json::Result<(Value, Value)> {
-        let Self { run, resume, accepted, .. } = self;
+        let Self { run, resume, accepted, queue, .. } = self;
         let mut run = serde_json::to_value(run)?;
         run["steps"] = json!([]);
         let chat = json!({
             "step": self.run.step(&Id::chat()), "transcript": self.transcript().head(),
         });
-        Ok((json!({ "run": run, "resume": resume, "accepted": accepted }), chat))
+        let head = json!({ "run": run, "resume": resume, "accepted": accepted, "queue": queue });
+        Ok((head, chat))
     }
 
     pub fn info(&self) -> &StepInfo {
@@ -162,8 +167,9 @@ impl SessionRecord {
     }
 
     pub fn recover(&mut self, now: u64) -> bool {
+        let paused = self.queue.pause(Pause::Closed);
         if self.idle().is_ok() {
-            return false;
+            return paused;
         }
         let failure = Problem::StardustClosed.into();
         if !self.transcript().is_working() {

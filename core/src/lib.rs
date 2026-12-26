@@ -6,6 +6,7 @@ mod notice;
 mod problem;
 mod project;
 pub mod protocol;
+mod queue;
 pub mod run;
 mod schedule;
 mod session;
@@ -26,6 +27,7 @@ pub use job::{
 pub use notice::Notice;
 pub use problem::{Action, Failure, PathText, Problem};
 pub use project::{Place, Project, ProjectDefaults, ProjectId};
+pub use queue::{MAX_QUEUED, MAX_QUEUED_BYTES, Pause, Queue, QueueChange, Queued};
 pub use schedule::{Capacity, ready_nodes};
 pub use session::{
     Attachment, MAX_ATTACHED_MB, MAX_ATTACHMENTS, SessionId, StillWorking, split_text,

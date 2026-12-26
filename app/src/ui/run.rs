@@ -25,6 +25,7 @@ use super::{
     manager::Manager,
     pane::{self, Resizing, fitted, roomy, side},
     phases::*,
+    queue::{Left, QueuePanel},
     shell::center_width,
     tray::drops,
     watch,
@@ -51,6 +52,7 @@ pub struct RunView {
     answers: Answers,
     conversation: Entity<Conversation>,
     composer: Entity<Composer>,
+    queue: Entity<QueuePanel>,
     changes: Entity<ChangesPanel>,
     activity: Entity<Activity>,
     dag: Entity<Dag>,
@@ -94,6 +96,11 @@ impl RunView {
             this.conversation.read(cx).follow_end();
         })
         .detach();
+        let queue = cx.new(|cx| QueuePanel::new(model.clone(), cx));
+        cx.subscribe_in(&queue, window, |this, _, _: &Left, window, cx| {
+            this.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        })
+        .detach();
         let settings = Settings::load();
         let changes = cx.new(|cx| ChangesPanel::new(model.clone(), files.clone(), cx));
         let (asked, panel) = (answers.clone(), changes.clone());
@@ -105,6 +112,7 @@ impl RunView {
             changes,
             conversation,
             composer,
+            queue,
             answers,
             model,
             files,
@@ -643,6 +651,7 @@ impl RunView {
         }
         let tray = self.composer.read(cx).tray().clone();
         let composer = div().flex_none().child(self.composer.clone());
+        let column = column.child(self.queue.clone());
         drops(&tray, repo, column.child(composer)).into_any_element()
     }
 }

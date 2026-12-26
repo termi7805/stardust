@@ -893,6 +893,27 @@ The agents work with it: if you do not want them to have access to your account,
         retired = "Retired";
     }
 
+    queue {
+        placeholder = "Write the next message…";
+        add = "Add to the queue";
+        going(n) = match n { 1 => "Goes out when the turn ends", _ => "{n} queued messages: the first goes out when the turn ends" };
+        count(n) = "{n} queued";
+        first = "The first goes out when the turn ends";
+        unsent(n) = match n { 1 => "The message has not been sent.", _ => "{n} messages have not been sent." };
+        failed = "Paused: the turn failed.";
+        stopped = "Paused: you stopped the turn.";
+        limit = "Paused: the usage limit was reached.";
+        closed = "Paused: the service restarted.";
+        not_sent(error) = "Paused: the first message could not be sent: {error}";
+        resume = "Resume";
+        edit = "Edit the message";
+        remove = "Remove from the queue";
+        save = "Save";
+        leave = "Leave it as it was";
+        gone = "That message is no longer queued. What you had changed is in the box.";
+        not_changed(error) = "The queued message has not changed and your text is in the box: {error}";
+    }
+
     session {
         next_message = "The current message goes on as it was. The change applies from the next one.";
         placeholder = "Write a message…";
@@ -908,9 +929,9 @@ The agents work with it: if you do not want them to have access to your account,
         retire = "Retire the worktree and keep the branch";
         discard = "Discard the changes…";
         delete = "Delete the conversation…";
-        delete_keeps(branch) = "The conversation will be deleted. The changes stay in the branch {branch}.";
+        delete_keeps(branch) = "The conversation will be deleted, with any messages it has queued. The changes stay in the branch {branch}.";
         delete_confirm = "Delete";
-        delete_warning = "The conversation will be deleted.";
+        delete_warning = "The conversation will be deleted, with any messages it has queued.";
         pull_request_merged = "Pull request merged";
         see_pull_request = "View the pull request";
         merge(branch) = "Merge into {branch}";
@@ -1373,6 +1394,8 @@ The agents work with it: if you do not want them to have access to your account,
         tool_ended(tool, exit, tail) = "{tool} ended {exit}\n{tail}";
         tool_silent(tool, exit, tail) = "{tool} ended {exit} without giving a result\n{tail}";
         tool_failed(tool, exit, reason) = "{tool} did not answer: it ended {exit} {reason}";
+        queue_full(max, max_kb) = "no more messages can wait: {max} at most, and {max_kb} KB in total";
+        not_queued = "that message is not waiting anymore: it was sent or someone removed it";
         still_working = "the agent is still working";
         exit_code(code) = "with code {code}";
         exit_killed(code) = "forcibly (code {code}): it probably exceeded the memory limit";

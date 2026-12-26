@@ -1,6 +1,6 @@
 use anyhow::ensure;
 use stardust_core::{
-    Engine as Tool, Place, SessionId, Spent, WorktreeEntry, WorktreeId,
+    Engine as Tool, Pause, Place, SessionId, Spent, WorktreeEntry, WorktreeId,
     protocol::AgentCommand,
     run::{Outcome, Run as Outline, Transcript},
 };
@@ -130,6 +130,10 @@ impl Sessions {
 }
 
 impl Chat {
+    pub(super) fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
     fn new(record: SessionRecord) -> Self {
         let using = record.engine().clone();
         Self {
@@ -196,7 +200,7 @@ pub(super) fn shown(error: &Failure) -> Failure {
     map_text(error, &|s| clip(&reveal(s), MAX_TEXT_BYTES))
 }
 
-fn check_message(text: &str, files: usize) -> Result<()> {
+pub(super) fn check_message(text: &str, files: usize) -> Result<()> {
     if (text.trim().is_empty() && files == 0) || text.len() > MAX_PROMPT_BYTES {
         bail!(Problem::MessageLength { max: MAX_PROMPT_BYTES as u32 });
     }
@@ -336,7 +340,7 @@ impl<B: Backend> Engine<B> {
                 respond.send(reply.map_err(failure));
             }
             SessionMsg::Attached { respond, session, text, result } => {
-                let said = result.and_then(|attached| self.say(session, text, attached));
+                let said = result.and_then(|attached| self.hear_person(session, text, attached));
                 respond.send(said.map(|()| Reply::Done).map_err(failure));
             }
             SessionMsg::Events { session, run, events } => self.heard(session, run, events),
@@ -353,9 +357,7 @@ impl<B: Backend> Engine<B> {
     ) {
         let checked = attachments::check(&files).and_then(|()| {
             check_message(&text, files.len())?;
-            let record = &self.chat(id)?.record;
-            record.idle()?;
-            Ok(record.worktree())
+            Ok(self.chat(id)?.record.worktree())
         });
         let worktree = match checked {
             Ok(worktree) => worktree,
@@ -374,7 +376,7 @@ impl<B: Backend> Engine<B> {
         self.config.data_dir.join("adjuntos")
     }
 
-    fn attachments_of(&self, id: SessionId) -> PathBuf {
+    pub(super) fn attachments_of(&self, id: SessionId) -> PathBuf {
         self.attachments().join(id.0.to_string())
     }
 
@@ -650,6 +652,7 @@ impl<B: Backend> Engine<B> {
         let Some(outcome) = chat.ending.take() else { return };
         let cost_usd = chat.turn.cost_usd;
         self.tell(id, |talk| talk.finishing(outcome, cost_usd, now_ms()).into_iter().collect());
+        self.turn_over(id, outcome);
         self.flush(id);
         match outcome {
             Outcome::Failed => self.event(id, EventKind::Fault, Notice::TurnFailed),
@@ -674,6 +677,7 @@ impl<B: Backend> Engine<B> {
             }
             if let Some(failure) = problem.clone() {
                 self.tell(id, |talk| vec![talk.adding(Content::Problem { failure })]);
+                self.pause_queue(id, Pause::Failed);
             }
             self.finish_turn(id);
         }
@@ -704,6 +708,7 @@ impl<B: Backend> Engine<B> {
             Err(e) => failure(e),
         };
         self.end_turn(id, Some(error));
+        self.advance(id);
         if closing {
             self.close_now(id);
         }
@@ -781,6 +786,7 @@ impl<B: Backend> Engine<B> {
         }
         let chat = self.chat(id)?;
         chat.record.idle()?;
+        ensure!(!chat.record.queue.is_going(), Problem::StillWorking);
         chat.record.archive(archived);
         if archived && let Some(live) = &chat.live {
             live.cancel.cancel();

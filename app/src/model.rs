@@ -10,7 +10,7 @@ use std::{
 use stardust_core::{
     Attention, AttentionKind, Backend, Delivery, DeliveryKind, Engine, Event, Failure, FixLoop,
     Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project, ProjectDefaults,
-    ProjectId, SessionId, Subject, UsageRead, Worktree, WorktreeId,
+    ProjectId, Queue, QueueChange, SessionId, Subject, UsageRead, Worktree, WorktreeId,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
         ServerMessage, System,
@@ -166,6 +166,7 @@ pub type Shown = (String, Rc<RefCell<DiffText>>, bool);
 pub struct Open {
     pub id: SessionId,
     pub conversation: Option<Talk>,
+    pub queue: Option<Queue>,
     pub diff: Option<Shown>,
     pub inside: Vec<Inside>,
     reading: Option<String>,
@@ -266,7 +267,8 @@ enum Pending {
     Usage { backend: Backend },
     Talk { session: SessionId, step: Id },
     Tools { source: (NodeKey, u32) },
-    Say { session: SessionId, message: Message, after: u64 },
+    Say { session: SessionId, message: Message, after: u64, queued: u32 },
+    EditQueued { session: SessionId, text: String },
     SessionDiff { session: SessionId, commit: String },
     Engine { session: SessionId, before: Engine },
     Outside { run: u32, step: Id, attempt: u32 },
@@ -298,6 +300,7 @@ struct Unsure {
     session: SessionId,
     message: Message,
     after: u64,
+    queued: u32,
 }
 
 pub struct Branches {
@@ -726,11 +729,15 @@ impl Model {
                         self.creating = Create::Failed(live!(link.dropped));
                         self.changes |= Changes::PROJECTS;
                     }
-                    Pending::Say { session, message, after } => {
+                    Pending::Say { session, message, after, queued } => {
                         self.unsent.push((session, message.clone()));
-                        self.unsure.push(Unsure { session, message, after });
+                        self.unsure.push(Unsure { session, message, after, queued });
                         self.changes |= Changes::TALK;
                         self.fail(live!(toast.dropped_while_sending));
+                    }
+                    Pending::EditQueued { session, text } => {
+                        self.give_back(session, text);
+                        self.fail(live!(link.dropped));
                     }
                     Pending::SayOutside { run, step, text } => {
                         self.unsaid.push((run, step, text));
@@ -912,6 +919,12 @@ impl Model {
             }
             ServerMessage::Writes { run: RunId::External(run), step, attempt, writes } => {
                 self.external_writes(run, step, attempt, writes);
+            }
+            ServerMessage::Queue { run, queue } => {
+                if let Some(open) = self.open.as_mut().filter(|open| run == open.id.into()) {
+                    open.queue = Some(queue);
+                    self.changes |= Changes::TALK;
+                }
             }
             ServerMessage::Commands { offered } => {
                 let of = (offered.backend, &offered.repo);
@@ -1241,6 +1254,10 @@ impl Model {
                     talk.said().entries.iter().rev().take(new).any(|entry| {
                         matches!(&entry.content, Content::Person { text, files }
                             if *text == sent && files.len() == count)
+                    }) || open.queue.iter().flat_map(Queue::messages).any(|queued| {
+                        queued.id >= unsure.queued
+                            && queued.text == unsure.message.text
+                            && queued.files.len() == count
                     })
                 };
                 for unsure in self.unsure.extract_if(.., |u| u.session == session) {
@@ -1269,6 +1286,12 @@ impl Model {
                     self.unsent.push((session, message));
                     self.changes |= Changes::TALK;
                     self.fail(live!(toast.not_sent, error = e));
+                }
+            }
+            Pending::EditQueued { session, text } => {
+                if let Err(e) = result {
+                    self.give_back(session, text);
+                    self.fail(live!(queue.not_changed, error = e));
                 }
             }
             Pending::SessionDiff { session, commit } => {
@@ -1434,8 +1457,14 @@ impl Model {
             return self.back();
         }
         self.show(View::Session(id));
-        self.open =
-            Some(Open { id, conversation: None, diff: None, inside: vec![], reading: None });
+        self.open = Some(Open {
+            id,
+            conversation: None,
+            queue: None,
+            diff: None,
+            inside: vec![],
+            reading: None,
+        });
         self.changes |= Changes::TALK;
         if let Some(session) = self.session(id) {
             self.glance_at_usage(session.engine.backend);
@@ -1672,12 +1701,29 @@ impl Model {
         let order = Order::Say { step: Id::chat(), text, files };
         let command = Command::Order { run: session.into(), order };
         let known = self.open.as_ref().filter(|o| o.id == session);
+        let queued = known.and_then(|o| o.queue.as_ref()).map_or(0, Queue::next);
         let after = known.and_then(|o| o.conversation.as_ref());
         let after = after.map_or(0, |talk| talk.said().next());
-        let sent = self.request(command, Pending::Say { session, message, after });
+        let sent = self.request(command, Pending::Say { session, message, after, queued });
         let Err(e) = sent else { return true };
         self.fail(live!(toast.not_sent, error = e));
         false
+    }
+
+    pub fn change_queue(&mut self, session: SessionId, change: QueueChange) -> bool {
+        let pending = match &change {
+            QueueChange::Edit { text, .. } => Pending::EditQueued { session, text: text.clone() },
+            QueueChange::Remove { .. } | QueueChange::Resume => Pending::Quiet,
+        };
+        let sent = self.request(Command::Queue { run: session.into(), change }, pending);
+        let Err(e) = sent else { return true };
+        self.fail(e);
+        false
+    }
+
+    pub fn give_back(&mut self, session: SessionId, text: String) {
+        self.unsent.push((session, Message { text, files: Default::default() }));
+        self.changes |= Changes::TALK;
     }
 
     pub fn set_engine(&mut self, session: SessionId, engine: Engine) {
@@ -3002,6 +3048,53 @@ mod tests {
             read(&mut model, after);
             assert_eq!((model.unsent.is_empty(), model.arrived.len()), (arrives, arrives as usize));
         }
+    }
+
+    #[test]
+    fn the_queue_tells_what_arrived_and_gives_back_what_did_not_change() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        let send = |model: &mut Model, message| model.receive(Incoming::Message(message));
+        let id = SessionId(3);
+        let queue = |texts: &[&str]| {
+            let mut queue = Queue::default();
+            texts.iter().for_each(|text| queue.add((*text).into(), vec![]).unwrap());
+            ServerMessage::Queue { run: id.into(), queue }
+        };
+        let read = |model: &mut Model| {
+            let ask = |p: &Pending| matches!(p, Pending::Talk { .. });
+            let asked = *model.pending.iter().find(|(_, p)| ask(p)).unwrap().0;
+            reply(model, asked, Ok(transcript(vec![])));
+        };
+        send(&mut model, ServerMessage::Run(session().run().into()));
+        send(&mut model, queue(&["de otra"]));
+        assert!(model.open.is_none());
+        for (after, arrives) in [(&["a", "a"][..], true), (&["a"][..], false)] {
+            model.open_session(id);
+            send(&mut model, queue(&["a"]));
+            read(&mut model);
+            let message = Message { text: "a".into(), files: Default::default() };
+            assert!(model.say(id, message));
+            model.receive(Incoming::Status(Status::Offline("corte".into())));
+            assert_eq!(model.unsent.len(), 1);
+            model.receive(Incoming::Status(Status::Online));
+            model.open_session(id);
+            send(&mut model, queue(after));
+            read(&mut model);
+            assert_eq!(model.unsent.is_empty(), arrives);
+            assert_eq!(std::mem::take(&mut model.arrived).len(), arrives as usize);
+            model.unsent.clear();
+            model.unsure.clear();
+            model.show(View::Home);
+        }
+
+        rx.try_iter().for_each(drop);
+        let edit = QueueChange::Edit { message: 0, text: "b".into() };
+        assert!(model.change_queue(id, edit));
+        let asked = sent(&rx);
+        reply(&mut model, asked[0].id, Err(Problem::NotQueued.into()));
+        let back = Message { text: "b".into(), files: Default::default() };
+        assert_eq!(model.unsent, [(id, back)]);
+        assert!(model.notice.as_ref().unwrap().error);
     }
 
     #[test]

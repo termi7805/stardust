@@ -893,6 +893,27 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         retired = "Retirado";
     }
 
+    queue {
+        placeholder = "Escribe el siguiente mensaje…";
+        add = "Poner en cola";
+        going(n) = match n { 1 => "Sale al acabar el turno", _ => "{n} mensajes en cola: el primero sale al acabar el turno" };
+        count(n) = "{n} en cola";
+        first = "El primero sale al acabar el turno";
+        unsent(n) = match n { 1 => "El mensaje no se ha enviado.", _ => "Quedan {n} mensajes sin enviar." };
+        failed = "En pausa: el turno ha fallado.";
+        stopped = "En pausa: has parado el turno.";
+        limit = "En pausa: se ha llegado al límite de uso.";
+        closed = "En pausa: el servicio se ha reiniciado.";
+        not_sent(error) = "En pausa: el primer mensaje no se ha podido enviar: {error}";
+        resume = "Reanudar";
+        edit = "Editar el mensaje";
+        remove = "Quitar de la cola";
+        save = "Guardar";
+        leave = "Dejarlo como estaba";
+        gone = "Ese mensaje ya no está en cola. Lo que habías cambiado está en la caja.";
+        not_changed(error) = "El mensaje en cola no ha cambiado y tu texto está en la caja: {error}";
+    }
+
     session {
         next_message = "El mensaje en curso sigue como estaba. El cambio vale desde el siguiente.";
         placeholder = "Escribe un mensaje…";
@@ -908,9 +929,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         retire = "Retirar el worktree y conservar la rama";
         discard = "Descartar los cambios…";
         delete = "Borrar la conversación…";
-        delete_keeps(branch) = "Se borrará la conversación. Los cambios siguen en la rama {branch}.";
+        delete_keeps(branch) = "Se borrará la conversación, con los mensajes que tenga en cola. Los cambios siguen en la rama {branch}.";
         delete_confirm = "Borrar";
-        delete_warning = "Se borrará la conversación.";
+        delete_warning = "Se borrará la conversación, con los mensajes que tenga en cola.";
         pull_request_merged = "Pull request fusionado";
         see_pull_request = "Ver el pull request";
         merge(branch) = "Fusionar en {branch}";
@@ -1373,6 +1394,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         tool_ended(tool, exit, tail) = "{tool} terminó {exit}\n{tail}";
         tool_silent(tool, exit, tail) = "{tool} terminó {exit} sin dar un resultado\n{tail}";
         tool_failed(tool, exit, reason) = "{tool} no ha contestado: terminó {exit} {reason}";
+        queue_full(max, max_kb) = "no caben más mensajes en espera: como mucho {max}, y {max_kb} KB en total";
+        not_queued = "ese mensaje ya no está en espera: ha salido o alguien lo ha quitado";
         still_working = "el agente aún está trabajando";
         exit_code(code) = "con código {code}";
         exit_killed(code) = "a la fuerza (código {code}): seguramente superó el límite de memoria";
