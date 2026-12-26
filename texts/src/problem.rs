@@ -97,6 +97,9 @@ fn problem(problem: &Problem) -> String {
         Problem::CannotReuse => t!(problem.cannot_reuse).into(),
         Problem::FixFailed { round } => t!(problem.fix_failed, round = round),
         Problem::FixEmpty { round } => t!(problem.fix_empty, round = round),
+        Problem::FixChangedNothing { round, reason, tail } => {
+            t!(problem.fix_changed_nothing, round = round, reason = reason, tail = tail)
+        }
         Problem::AlreadyCloning => t!(problem.already_cloning).into(),
         Problem::TooManyClones => t!(problem.too_many_clones).into(),
         Problem::NoClone => t!(problem.no_clone).into(),
@@ -477,6 +480,7 @@ pub fn notice(notice: &Notice) -> String {
         Notice::ToolsSkipped => t!(notice.tools_skipped).into(),
         Notice::ToolsHidden => t!(notice.tools_hidden).into(),
         Notice::AwaitingApproval => t!(notice.awaiting_approval).into(),
+        Notice::Skipped => t!(notice.skipped).into(),
         Notice::Finished => t!(notice.finished).into(),
         Notice::Stopped => t!(notice.stopped).into(),
         Notice::Running => t!(notice.running).into(),

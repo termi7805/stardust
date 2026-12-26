@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Result, bail};
@@ -59,6 +59,7 @@ pub struct RunRequest {
     pub repo: PathBuf,
     pub log_path: PathBuf,
     pub limits: Limits,
+    pub read_only: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -159,7 +160,7 @@ async fn execute(
             (program, Some(agent), Stdio::piped(), Stdio::piped())
         }
     };
-    sandbox.worktree(&request.repo, &request.worktree, true).await?;
+    sandbox.worktree(&request.repo, &request.worktree, !request.read_only).await?;
     let mut running = sandbox.spawn(&program, stdin, stdout, writer.into()).await?;
     let limit = Duration::from_secs(timeout_secs);
     let result = tokio::select! {
@@ -306,6 +307,73 @@ async fn pass_on(
         let _ = events.send(event).await;
     }
     Ok(())
+}
+
+const CLOCK_SLACK: Duration = Duration::from_millis(20);
+
+pub async fn touched(root: &Path, since: SystemTime) -> bool {
+    let (root, since) = (root.to_owned(), since - CLOCK_SLACK);
+    let look = tokio::task::spawn_blocking(move || {
+        let mut folders = vec![root.clone()];
+        if changed(&root, since)? {
+            return Ok(true);
+        }
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder)? {
+                let entry = entry?;
+                if changed(&entry.path(), since)? {
+                    return Ok(true);
+                }
+                if entry.file_type()?.is_dir() {
+                    folders.push(entry.path());
+                }
+            }
+        }
+        std::io::Result::Ok(false)
+    });
+    !matches!(look.await, Ok(Ok(false)))
+}
+
+#[cfg(unix)]
+fn changed(path: &Path, since: SystemTime) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let info = path.symlink_metadata()?;
+    let (Ok(secs), Ok(nanos)) = (u64::try_from(info.ctime()), u32::try_from(info.ctime_nsec()))
+    else {
+        return Ok(true);
+    };
+    Ok(SystemTime::UNIX_EPOCH + Duration::new(secs, nanos) >= since)
+}
+
+#[cfg(not(unix))]
+fn changed(_: &Path, _: SystemTime) -> std::io::Result<bool> {
+    Ok(true)
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn any_change_is_noticed_even_with_an_old_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("a/b");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(inside.join("x"), "1").unwrap();
+    std::fs::write(inside.join("y"), "1").unwrap();
+    let pause = || std::thread::sleep(Duration::from_millis(60));
+    pause();
+    let now = SystemTime::now();
+    std::fs::read(inside.join("x")).unwrap();
+    assert!(!touched(dir.path(), now).await);
+    std::fs::write(inside.join("x"), "2").unwrap();
+    let file = std::fs::File::options().write(true).open(inside.join("x")).unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    assert!(touched(dir.path(), now).await);
+    pause();
+    let now = SystemTime::now();
+    assert!(!touched(dir.path(), now).await);
+    std::fs::remove_file(inside.join("y")).unwrap();
+    assert!(touched(dir.path(), now).await);
+    assert!(touched(&dir.path().join("no"), now).await, "si no se puede mirar, cuenta");
 }
 
 const KILLED: i32 = 137;

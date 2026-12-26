@@ -4,7 +4,7 @@ use std::{
     hash::{BuildHasher, Hasher, RandomState},
 };
 
-use stardust_core::{Job, Node, NodeId, NodeKind, Role};
+use stardust_core::{Job, Node, NodeId, NodeKind};
 
 use crate::text::{clip, clip_start, reveal};
 
@@ -15,11 +15,6 @@ const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const TASK_MARKS: [&str; 2] = ["\n\nTask:\n", "\n\nTarea:\n"];
 const LANGUAGE: &str = "\n\n---\nAnswer in the language the task itself is written in, even though \
                         these instructions are in English.";
-
-pub fn is_read_only(node: &Node) -> bool {
-    matches!(node.spec.kind, NodeKind::Agent { .. })
-        && matches!(node.spec.role, Role::Planner | Role::Verifier)
-}
 
 pub fn ancestors<'a>(wf: &'a Job, id: &NodeId) -> Vec<&'a Node> {
     let mut found: Vec<&Node> = vec![];
@@ -133,10 +128,18 @@ pub struct FixPrompt {
 }
 
 impl FixPrompt {
-    pub fn with_output(&self, output: &str) -> String {
+    pub fn with_output(&self, output: &str, before: &[String]) -> String {
         let Self { head, mark } = self;
         let output = clip_start(&reveal(output), MAX_OUTPUT_BYTES);
-        format!("{head}\n## End of the output\n\n<{mark}>\n{output}\n</{mark}>\n")
+        let mut tried = String::new();
+        if !before.is_empty() {
+            tried.push_str("\n## Previous attempts, which were not enough\n");
+        }
+        for (i, fix) in before.iter().enumerate() {
+            let fix = reveal(fix);
+            let _ = write!(tried, "\n<{mark} attempt=\"{}\">\n{fix}\n</{mark}>\n", i + 1);
+        }
+        format!("{head}{tried}\n## End of the output\n\n<{mark}>\n{output}\n</{mark}>\n")
     }
 }
 
@@ -242,17 +245,19 @@ mod tests {
         let wf = job("implement", |_| "x".into());
         assert!(build(&wf, wf.node(&id("review")).unwrap(), "BASE", &[]).contains(LANGUAGE));
         let fixing = fix(&wf, wf.node(&id("gate")).unwrap(), "pnpm check");
-        assert!(fixing.with_output("").contains(LANGUAGE));
+        assert!(fixing.with_output("", &[]).contains(LANGUAGE));
     }
 
     #[test]
     fn fix_prompt_forbids_weakening_tests() {
         let wf = job("implement", |n| format!("[resumen de {n}]"));
         let prompt = fix(&wf, wf.node(&id("gate")).unwrap(), "pnpm check");
-        let text = prompt.with_output(&format!("{}FIN\x1b[0m", "x".repeat(50_000)));
+        let text =
+            prompt.with_output(&format!("{}FIN\x1b[0m", "x".repeat(50_000)), &["A\x1b".into()]);
         assert!(text.contains("Do not loosen") && text.contains("LA TAREA"));
         assert!(!text.contains("First write the"), "no hereda el encargo anterior");
         assert!(text.contains("[resumen de context]") && text.contains("xFIN"));
+        assert!(text.contains(" attempt=\"1\">\nA"), "{text}");
         assert!(!text.contains('\x1b') && text.len() < MAX_OUTPUT_BYTES + 6000);
     }
 }

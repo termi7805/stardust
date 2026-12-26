@@ -8,6 +8,8 @@ A native program in Rust: `stardustd` runs the jobs in the background, `stardust
 
 Context → Preflight → Implement → Gate → Review → Fixes → Final gate → Approval
 
+Context and Review can only read. If the review finds nothing critical, Fixes and Final gate are skipped, because nothing has changed since the previous gate; you can still repeat them.
+
 The agents can be Claude Code, Codex, OpenCode or Antigravity (`agy`). On approval, the work is merged locally or a draft pull request is opened.
 
 ```sh

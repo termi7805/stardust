@@ -21,6 +21,7 @@ crate::catalog::catalog! {
         rejected = "Rejected";
         failed = "Failed";
         stopped = "Stopped";
+        skipped = "Skipped";
     }
 
     cli {
@@ -547,6 +548,8 @@ The agents work with it: if you do not want them to have access to your account,
         fixes(agent, n) = "If it fails, {agent} fixes it and it runs again, up to {n} times.";
         not_started = "It has not started yet.";
         decide_delivery = "Look at the changes and decide whether to deliver them.";
+        skipped = "Skipped: the review found nothing critical and no file has changed since. You can repeat it to run it.";
+        skipped_before(phases) = "Skipped: {phases}. The review found nothing critical and no file has changed since the last check that passed.";
         no_summary = "It left no summary.";
         answer_in_card = "It has a question for you: answer on its card in the graph.";
         needs_answers = "To go on, the agent needs you to decide:";
@@ -1094,6 +1097,7 @@ The agents work with it: if you do not want them to have access to your account,
         question_count(count, max) = "the agent asked {count} questions; the maximum is {max}";
         cannot_reuse = "the worktree could not be reused; retry from the first phase";
         fix_failed(round) = "fix {round} did not finish";
+        fix_changed_nothing(round, reason, tail) = "fix {round} did not change any file, so the check is not repeated. The agent says:\n{reason}\n\nEnd of the output:\n{tail}";
         fix_empty(round) = "fix {round} ended without a result";
         already_cloning = "that folder is already being cloned into";
         too_many_clones = "too many clones are running: wait for one to finish";
@@ -1381,6 +1385,7 @@ The agents work with it: if you do not want them to have access to your account,
         tools_skipped = "too many calls in a row: some are not shown";
         tools_hidden = "too many calls: the rest only appear in the phase";
         awaiting_approval = "waiting for approval";
+        skipped = "skipped: the review found nothing critical";
         finished = "finished";
         stopped = "stopped by you";
         running = "work resumed";

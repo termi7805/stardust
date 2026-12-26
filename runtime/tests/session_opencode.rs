@@ -446,6 +446,7 @@ async fn the_real_program_tells_a_workflow_when_a_subagent_works() {
         repo: request.repo,
         log_path: dir.path().join("log"),
         limits: request.limits,
+        read_only: false,
     };
     let (events, mut heard) = mpsc::channel(256);
     let outcome = run::run_with(&tools, request, events, CancellationToken::new()).await;

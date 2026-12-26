@@ -6,6 +6,7 @@ use crate::{
     DeliveryKind, Failure, Notice, Problem, SessionId, Spent, ToolStep, WorktreeId,
     run::{Ask, Id, Need, Outcome, RunId},
     spec::{JobSpec, NodeId, NodeKind, NodeSpec, SpecError},
+    workflow::finds_nothing,
 };
 
 const MAX_PAST: usize = 20;
@@ -91,6 +92,10 @@ pub struct Node {
     pub questions: Vec<String>,
     pub log_lines: u64,
     pub directives: Vec<String>,
+    #[serde(default)]
+    pub skipped: bool,
+    #[serde(default)]
+    pub wanted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +263,8 @@ impl Job {
                 questions: vec![],
                 log_lines: 0,
                 directives: vec![],
+                skipped: false,
+                wanted: false,
             })
             .collect();
         let spec = JobHeader {
@@ -339,6 +346,66 @@ impl Job {
         node.attempt += 1;
         node.started_at = Some(now);
         Ok(node.attempt)
+    }
+
+    pub fn has_nothing_to_do(&self, id: &NodeId) -> bool {
+        self.is_ready(id) && self.spared(id).is_some()
+    }
+
+    fn spared(&self, id: &NodeId) -> Option<()> {
+        let node = self.node(id).ok()?;
+        let review = self.node(node.spec.needs_findings.as_ref()?).ok()?;
+        let found_nothing = review.status == NodeStatus::Verified
+            && review.spec.is_read_only()
+            && finds_nothing(&review.summary);
+        let asked_for = node.wanted || !node.directives.is_empty();
+        let folder = |node: &Node| self.folder_of(&node.spec.id).clone();
+        let same_folder = folder(review) == folder(node);
+        let mut between = self.between(&review.spec.id, id);
+        if asked_for || !found_nothing || !same_folder || !between.all(|n| n.skipped) {
+            return None;
+        }
+        let NodeKind::Command { run, .. } = &node.spec.kind else { return Some(()) };
+        let passed = |gate: &&Node| {
+            matches!(&gate.spec.kind, NodeKind::Command { run: same, .. } if same == run)
+                && gate.status == NodeStatus::Verified
+                && !gate.skipped
+                && folder(gate) == folder(review)
+                && self.with_descendants(&gate.spec.id).contains(&review.spec.id)
+                && self.between(&gate.spec.id, &review.spec.id).all(|n| n.spec.is_read_only())
+        };
+        self.nodes.iter().find(passed).map(|_| ())
+    }
+
+    fn between<'a>(
+        &'a self,
+        from: &NodeId,
+        to: &NodeId,
+    ) -> impl Iterator<Item = &'a Node> + use<'a> {
+        let after = self.with_descendants(from);
+        let (from, to) = (from.clone(), to.clone());
+        self.nodes.iter().filter(move |n: &&'a Node| {
+            let id = &n.spec.id;
+            *id != from
+                && *id != to
+                && after.contains(id)
+                && self.with_descendants(id).contains(&to)
+        })
+    }
+
+    pub fn skip(&mut self, id: &NodeId, now: u64) -> Result<Option<String>> {
+        let commit = self.upstream(id).find_map(|n| n.commit.clone());
+        self.start(id, now)?;
+        let node = self.node_mut(id)?;
+        node.status = NodeStatus::Verified;
+        node.ended_at = Some(now);
+        node.commit = commit.clone();
+        node.skipped = true;
+        Ok(commit)
+    }
+
+    pub fn skipped(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.iter().filter(|n| n.skipped)
     }
 
     pub fn running_mut(&mut self, id: &NodeId, attempt: u32) -> Result<&mut Node> {
@@ -446,9 +513,10 @@ impl Job {
         if let Some(id) = affected.iter().find(running) {
             return Err(TransitionError::DownstreamRunning(id.clone()));
         }
-        for id in &affected {
-            let node = self.node_mut(id)?;
+        for again in &affected {
+            let node = self.node_mut(again)?;
             node.reset();
+            node.wanted = again == id;
             node.status = NodeStatus::Queued;
         }
         Ok(affected)
@@ -509,6 +577,7 @@ impl Node {
         self.error = None;
         self.questions.clear();
         self.log_lines = 0;
+        self.skipped = false;
     }
 
     fn set_failed(&mut self, error: Failure, now: u64) {
@@ -551,6 +620,63 @@ mod tests {
         assert_eq!(wf.status(), JobStatus::Completed);
         assert!(wf.approve(&id("gate"), 4).is_err(), "aprobar dos veces no reabre el gate");
         assert_eq!(wf.retry(&id("work")), Err(TransitionError::AlreadyDelivered));
+    }
+
+    fn reviewed(answer: &str) -> Job {
+        let spec = JobSpec {
+            workflow: crate::Workflow::standard("", "check", &crate::Engines::recommended()),
+            ..crate::test_spec()
+        };
+        let mut wf = Job::new(JobId(1), spec, 0).unwrap();
+        for node in ["context", "implement", "gate", "review"] {
+            let attempt = wf.start(&id(node), 1).unwrap();
+            let text = if node == "review" { answer } else { "ok" }.to_owned();
+            wf.finish(&id(node), attempt, "abc".into(), DiffStat::default(), text, 2).unwrap();
+        }
+        wf
+    }
+
+    #[test]
+    fn nothing_critical_skips_the_fixes_and_the_final_gate() {
+        let mut wf = reviewed("Bien.\nCRITICAL: 0");
+        assert!(!wf.has_nothing_to_do(&id("final-gate")), "aún no le toca");
+        for node in ["fixes", "final-gate"] {
+            assert!(wf.has_nothing_to_do(&id(node)), "{node}");
+            assert_eq!(wf.skip(&id(node), 3).unwrap().as_deref(), Some("abc"));
+        }
+        assert!(!wf.has_nothing_to_do(&id("approval")) && wf.is_ready(&id("approval")));
+        assert_eq!(wf.skipped().count(), 2);
+
+        wf.retry(&id("final-gate")).unwrap();
+        assert!(!wf.has_nothing_to_do(&id("final-gate")), "la persona ha pedido repetirla");
+        wf.retry(&id("fixes")).unwrap();
+        assert!(!wf.has_nothing_to_do(&id("fixes")));
+        pass(&mut wf, "fixes");
+        assert!(!wf.has_nothing_to_do(&id("final-gate")), "las correcciones se han ejecutado");
+        wf.retry(&id("review")).unwrap();
+        let attempt = wf.start(&id("review"), 5).unwrap();
+        let (stat, text) = (DiffStat::default(), "CRITICAL: 0".to_owned());
+        wf.finish(&id("review"), attempt, "abc".into(), stat, text, 6).unwrap();
+        assert!(wf.has_nothing_to_do(&id("fixes")), "decide la revisión nueva");
+    }
+
+    #[test]
+    fn in_doubt_nothing_is_skipped() {
+        for answer in ["", "Bien.", "CRITICAL: 1"] {
+            assert!(!reviewed(answer).has_nothing_to_do(&id("fixes")), "{answer}");
+        }
+        let clean = || reviewed("CRITICAL: 0");
+        let mut told = clean();
+        told.node_mut(&id("fixes")).unwrap().directives.push("mira esto".into());
+        assert!(!told.has_nothing_to_do(&id("fixes")));
+        let mut other = clean();
+        other.skip(&id("fixes"), 3).unwrap();
+        let kind = NodeKind::Command { run: "other".into(), fix: None };
+        other.node_mut(&id("gate")).unwrap().spec.kind = kind;
+        assert!(!other.has_nothing_to_do(&id("final-gate")), "no ha pasado esa comprobación");
+        let mut old = clean();
+        old.nodes.iter_mut().for_each(|n| n.spec.needs_findings = None);
+        assert!(!old.has_nothing_to_do(&id("fixes")), "un job de antes no se salta nada");
     }
 
     #[test]

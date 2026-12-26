@@ -22,6 +22,7 @@ pub enum Notice {
     ToolsHidden,
     AwaitingApproval,
     Finished,
+    Skipped,
     Stopped,
     Running,
     Paused,

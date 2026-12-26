@@ -187,6 +187,7 @@ pub enum Problem {
     CannotReuse,
     FixFailed { round: u32 },
     FixEmpty { round: u32 },
+    FixChangedNothing { round: u32, reason: String, tail: String },
     AlreadyCloning,
     TooManyClones,
     NoClone,

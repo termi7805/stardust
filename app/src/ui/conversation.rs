@@ -268,6 +268,7 @@ impl Conversation {
                 (NodeStatus::Queued, _) => t!(job_view.not_started).into(),
                 (NodeStatus::Running, NodeKind::Agent { .. }) => t!(job_view.no_tools_yet).into(),
                 (NodeStatus::Checkpoint, _) => t!(job_view.decide_delivery).into(),
+                _ if node.skipped => t!(job_view.skipped).into(),
                 _ => t!(job_view.no_summary).into(),
             });
         }
@@ -333,7 +334,7 @@ pub fn step_talk(node: &Node, calls: Option<&Transcript>) -> Transcript {
         let said = Content::Person { text: text.clone(), files: vec![] };
         entries.push(Entry { id: id("directive", ix), content: said });
     }
-    let started = node.started_at.filter(|_| node.status != NodeStatus::Queued);
+    let started = node.started_at.filter(|_| node.status != NodeStatus::Queued && !node.skipped);
     let told = calls.is_some_and(|calls| !calls.entries.is_empty());
     if let (NodeKind::Command { run, .. }, Some(from), false) = (&node.spec.kind, started, told) {
         let failed = node.status == NodeStatus::Failed;

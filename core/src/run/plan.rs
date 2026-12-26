@@ -40,6 +40,12 @@ pub struct Phase {
     pub tools: u64,
     pub last: Option<ToolStep>,
     pub past_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_findings: Option<NodeId>,
+    #[serde(default)]
+    pub skipped: bool,
+    #[serde(default)]
+    pub wanted: bool,
 }
 
 impl From<Run> for Outline {
@@ -84,6 +90,9 @@ impl From<&Job> for Outline {
             tools: node.tools(),
             last: node.steps.last().cloned(),
             past_cost_usd: node.past_cost_usd,
+            needs_findings: node.spec.needs_findings.clone(),
+            skipped: node.skipped,
+            wanted: node.wanted,
         };
         let plan = Plan {
             task: job.spec.task.clone(),
@@ -345,6 +354,7 @@ fn node(phase: Phase, step: &Step, kept: Vec<ToolStep>) -> Node {
             name: step.info.name.clone(),
             role: phase.role,
             kind: phase.kind,
+            needs_findings: phase.needs_findings,
         },
         status,
         attempt: now.number.saturating_sub(u32::from(status == NodeStatus::Queued)),
@@ -364,6 +374,8 @@ fn node(phase: Phase, step: &Step, kept: Vec<ToolStep>) -> Node {
         questions,
         log_lines: now.log_lines,
         directives: phase.directives,
+        skipped: phase.skipped,
+        wanted: phase.wanted,
     }
 }
 

@@ -4,6 +4,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
+    time::SystemTime,
 };
 
 use anyhow::Result;
@@ -98,6 +99,7 @@ pub trait Backend: 'static {
         progress: &dyn Fn(CloneStage, u8),
         cancel: &CancellationToken,
     ) -> Result<()>;
+    async fn touched(&self, path: &Path, since: SystemTime) -> bool;
     fn memory(&self) -> Memory;
     fn isolates(&self) -> bool {
         stardust_runtime::ISOLATES
@@ -301,6 +303,10 @@ impl Backend for RealBackend {
         cancel: &CancellationToken,
     ) -> Result<()> {
         clone::clone(repo, dest, progress, cancel).await
+    }
+
+    async fn touched(&self, path: &Path, since: SystemTime) -> bool {
+        run::touched(path, since).await
     }
 
     fn memory(&self) -> Memory {
