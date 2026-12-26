@@ -1,7 +1,7 @@
 use std::{cell::Cell, cmp::Reverse, collections::BTreeSet, rc::Rc, time::Duration};
 
 use gpui::{
-    Action, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    Action, AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, Stateful, Subscription, Task, Transformation,
     Window, canvas, div, percentage, prelude::*, px, svg,
 };
