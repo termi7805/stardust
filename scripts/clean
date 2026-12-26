@@ -105,6 +105,8 @@ def main():
     root = Path(common).parent
     found = git(root, "worktree", "list", "--porcelain").stdout.strip().split("\n\n")
     trees = [dict(l.partition(" ")[::2] for l in t.splitlines()) for t in found]
+    for lock in list((root / ".worktrees/targets").glob("**/.cargo-lock")):
+        clean_build(lock.parent)
     for tree in trees:
         locks = list(Path(tree["worktree"], "target").glob("**/.cargo-lock"))
         building = any([clean_build(lock.parent) for lock in locks])

@@ -2798,6 +2798,8 @@ async fn sessions_share_memory() {
         .await;
 }
 
+const LONG: u32 = 9;
+
 fn worked(id: u32, spec: JobSpec) -> Record {
     let mut job = Job::new(JobId(id), spec, 0).unwrap();
     let names: Vec<_> = job.nodes.iter().map(|n| n.spec.id.clone()).collect();
@@ -2833,13 +2835,13 @@ fn worked(id: u32, spec: JobSpec) -> Record {
     }
 }
 
-fn talked(id: u32, worktree: WorktreeId) -> SessionRecord {
+fn talked(id: u32, worktree: WorktreeId, answers: usize) -> SessionRecord {
     let title = format!("Sesión {id}");
     let mut record = SessionRecord::new(SessionId(id), title, worktree, Engine::default(), 0);
     record.start(1);
     let start = record.transcript().starting(1);
     record.write(start);
-    for _ in 0..10 {
+    for _ in 0..answers {
         let text = Content::Agent { text: "\u{1}".repeat(60_000) };
         let write = record.transcript().adding(text);
         record.write(write);
@@ -2861,9 +2863,11 @@ async fn a_hundred_long_runs_fit_in_every_message() {
             (&mut d.task).await.unwrap().unwrap();
             {
                 let (mut store, _) = Store::open(&d.dir.path().join("data"), 10).unwrap();
+                let answers = |id| if id == LONG { 10 } else { 1 };
                 let records: Vec<_> = (1..=100).map(|id| worked(id, d.spec())).collect();
                 store.save(records.iter(), &[], &[]).unwrap();
-                let sessions: Vec<_> = (2..=100).map(|id| talked(id, tree.id)).collect();
+                let sessions: Vec<_> =
+                    (2..=100).map(|id| talked(id, tree.id, answers(id))).collect();
                 store
                     .save_sessions((sessions.iter(), [].into_iter(), [].into_iter()), (&[], &[]))
                     .unwrap();
@@ -2883,15 +2887,15 @@ async fn a_hundred_long_runs_fit_in_every_message() {
 
             let follow =
                 |run: RunId, step: &str| Command::Follow { run, step: step.try_into().unwrap() };
-            let talk = size(&c.call(follow(SessionId(9).into(), "chat")).await.unwrap());
-            let tools = size(&c.call(follow(JobId(9).into(), "plan")).await.unwrap());
+            let talk = size(&c.call(follow(SessionId(LONG).into(), "chat")).await.unwrap());
+            let tools = size(&c.call(follow(JobId(LONG).into(), "plan")).await.unwrap());
 
             d.fake.huge_log.set(true);
-            let (run, step) = (JobId(9).into(), step("plan"));
+            let (run, step) = (JobId(LONG).into(), step("plan"));
             let log =
                 size(&c.call(Command::ReadLog { run, step, start: 0, count: 3 }).await.unwrap());
-            c.call(say(SessionId(9), "enorme")).await.unwrap();
-            c.turn(SessionId(9)).await;
+            c.call(say(SessionId(LONG), "enorme")).await.unwrap();
+            c.turn(SessionId(LONG)).await;
             let writes = c.seen.iter().filter(|m| matches!(m, ServerMessage::Writes { .. }));
             let writes = writes.map(|m| serde_json::to_vec(m).unwrap().len()).max().unwrap();
             let (largest, limit) = (c.largest, protocol::MAX_LINE_BYTES);

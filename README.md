@@ -43,6 +43,8 @@ scripts/test-update old.deb new.deb                 # checks, without installing
 
 Updating or uninstalling does not touch the sessions, the settings or the accounts, which live outside the program: `~/.local/share/stardust` and `~/.local/state/stardust` on Linux, `~/Library/Application Support/stardust` on macOS and `%LOCALAPPDATA%\stardust` on Windows. On Linux and macOS, the previous service keeps running until it is restarted: from Settings or with `stardust shutdown`.
 
+`scripts/check` runs everything a change must pass: format, clippy and all the tests. Several worktrees can run it at once: they take turns to build, but not to test.
+
 `scripts/icons` rebuilds the macOS and Windows icons from `app/icons/app.svg`.
 
 | Folder | What it is |
