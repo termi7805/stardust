@@ -3,6 +3,7 @@ use std::{env, fmt::Write, fs, path::Path};
 use serde_json::Value;
 
 const TOKENS: &str = "tokens.json";
+const ICON: &str = "icons/app.ico";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -15,8 +16,50 @@ fn main() {
         constants(&mut code, group, &json[group]);
     }
     fs::write(Path::new(&out).join("tokens.rs"), code).expect("no se pueden escribir los tokens");
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        describe_program(&out);
+    }
     #[cfg(target_os = "linux")]
     link_xkbcommon(&out);
+}
+
+fn describe_program(out: &str) {
+    println!("cargo:rerun-if-changed={ICON}");
+    let part = |name: &str| env::var(format!("CARGO_PKG_VERSION_{name}")).expect("versión");
+    let (major, minor, patch) = (part("MAJOR"), part("MINOR"), part("PATCH"));
+    let icon = fs::canonicalize(ICON).expect("falta el icono").display().to_string();
+    let icon = icon.trim_start_matches(r"\\?\").replace('\\', "/");
+    let code = format!(
+        r#"1 ICON "{icon}"
+1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "Stardust"
+      VALUE "FileVersion", "{major}.{minor}.{patch}"
+      VALUE "ProductName", "Stardust"
+      VALUE "ProductVersion", "{major}.{minor}.{patch}"
+      VALUE "OriginalFilename", "stardust-app.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+    );
+    let path = Path::new(out).join("app.rc");
+    fs::write(&path, code).expect("no se puede escribir app.rc");
+    embed_resource::compile(&path, embed_resource::NONE)
+        .manifest_required()
+        .expect("no se ha podido poner el icono");
 }
 
 fn constants(code: &mut String, path: &str, value: &Value) {

@@ -22,6 +22,25 @@ Un proyecto nuevo sale de una carpeta del equipo o de GitHub. Al clonar se usa l
 
 Requiere `git`, `bwrap`, `pasta` (paquete `passt`), `iproute2`, `util-linux` y systemd de usuario; `gh` con sesión para issues y pull requests. Cada herramienta necesita su propia sesión para Stardust: se inicia desde Ajustes, desde el menú de agentes o con `stardust login claude|codex|agy`, y admite `--api-key`. Antes de usarlo con un repositorio importante, lee los [riesgos aceptados](./docs/security.md#riesgos-aceptados-en-el-prototipo). Decisiones de arquitectura: [`docs/adr`](./docs/adr).
 
+### Instalar y actualizar
+
+| Sistema | Guion, en ese sistema | Resultado en `dist/` | Estado |
+|---|---|---|---|
+| Linux (Debian, Ubuntu y derivados) | `packaging/linux.sh` | `stardust_<versión>_<arquitectura>.deb` | Funciona |
+| macOS | `packaging/macos.sh` | `.dmg` sin firmar | Sin probar en un equipo real; aún no puede ejecutar agentes |
+| Windows | `packaging/windows.ps1` | Instalador `.exe` sin firmar | Sin probar en un equipo real; aún no puede ejecutar agentes |
+
+Los guiones usan el Rust del repositorio (`CARGO` elige otro) y la fecha del último commit, para que el mismo código dé el mismo paquete de Linux. Los de macOS y Windows no están firmados y su nombre lo dice: el sistema avisa al abrirlos.
+
+```sh
+sudo apt install ./dist/stardust_0.1.0_amd64.deb    # instala y también actualiza
+scripts/test-update anterior.deb nuevo.deb # comprueba, sin instalar, que se conserva todo
+```
+
+Actualizar o desinstalar no toca las sesiones, los ajustes ni las cuentas, que están fuera del programa: `~/.local/share/stardust` y `~/.local/state/stardust` en Linux, `~/Library/Application Support/stardust` en macOS y `%LOCALAPPDATA%\stardust` en Windows. En Linux y macOS, el servicio anterior sigue en marcha hasta que se reinicia: desde Ajustes o con `stardust shutdown`.
+
+`scripts/icons` rehace los iconos de macOS y Windows a partir de `app/icons/app.svg`.
+
 | Carpeta | Qué es |
 |---|---|
 | `app/` | La ventana (GPUI) y sus tokens de diseño |
@@ -29,6 +48,7 @@ Requiere `git`, `bwrap`, `pasta` (paquete `passt`), `iproute2`, `util-linux` y s
 | `runtime/` | Git, sandbox, GitHub y las herramientas de agente |
 | `core/` | Dominio y protocolo, sin E/S |
 | `system/` | Lo propio de cada sistema: Linux, macOS y Windows |
+| `packaging/` | Los paquetes e instaladores de cada sistema |
 | `texts/` | Los textos visibles, con un catálogo por idioma (`es.rs` y `en.rs`) |
 
 ## Visual Identity & Design Prototype

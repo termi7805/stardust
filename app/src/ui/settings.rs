@@ -3,7 +3,7 @@ use stardust_core::Backend;
 use stardust_system::process::LINKS;
 use stardust_texts::t;
 
-use super::{OpenSignIn, accounts, act, watch, widgets::*};
+use super::{OpenSignIn, accounts, act, menus, watch, widgets::*};
 use crate::{
     client::Status,
     launch,
@@ -69,6 +69,7 @@ impl SettingsView {
     fn choose(&mut self, language: Language, cx: &mut Context<Self>) {
         self.language = language;
         language.apply();
+        menus::set(cx);
         self.save(Settings { language, ..Settings::load() }, cx);
         cx.refresh_windows();
     }

@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    Action, Context, Entity, EventEmitter, Focusable, ScrollStrategy, UniformListScrollHandle,
-    Window, div, prelude::*, px, uniform_list,
+    Action, App, Context, Entity, EventEmitter, Focusable, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use stardust_core::{JobId, ProjectId, SessionId};
 use stardust_texts::t;
@@ -14,6 +14,7 @@ use super::{
     file_view::OpenFile,
     input::{Changed, TextInput},
     phases::phase_name,
+    shortcuts::shortcut,
     widgets::*,
 };
 use crate::{
@@ -39,7 +40,7 @@ enum Target {
 
 struct Item {
     label: String,
-    hint: &'static str,
+    hint: SharedString,
     icon: Option<&'static str>,
     color: gpui::Rgba,
     target: Target,
@@ -68,7 +69,7 @@ impl Palette {
         let query = cx.new(|cx| TextInput::new(|| t!(nav.search_hint), 1, cx).bare());
         window.focus(&query.focus_handle(cx), cx);
         cx.subscribe(&query, |this, _, _: &Changed, cx| this.filter(cx)).detach();
-        let items = items(model.read(cx));
+        let items = items(model.read(cx), cx);
         let known = items.len();
         let matches = (0..known).collect();
         let scroll = UniformListScrollHandle::new();
@@ -91,7 +92,7 @@ impl Palette {
             };
             self.items.push(Item {
                 label,
-                hint: "",
+                hint: SharedString::default(),
                 icon: Some(icon),
                 color: COLOR_TEXT_MUTED,
                 target: Target::Action(open),
@@ -129,48 +130,48 @@ impl Palette {
     }
 }
 
-fn items(model: &Model) -> Vec<Item> {
-    let action = |icon, label: &str, hint, action: Box<dyn Action>| Item {
+fn items(model: &Model, cx: &App) -> Vec<Item> {
+    let action = |icon, label: &str, action: Box<dyn Action>| Item {
         label: label.into(),
-        hint,
+        hint: shortcut(&*action, cx),
         icon: Some(icon),
         color: COLOR_TEXT_MUTED,
         target: Target::Action(action),
     };
     let mut items = vec![
-        action("plus", t!(nav.new_session), "Ctrl N", Box::new(NewSession)),
-        action("folder", t!(nav.new_project), "", Box::new(NewProject)),
-        action("home", t!(palette.home), "Ctrl H", Box::new(ShowHome)),
-        action("work", t!(palette.work), "Ctrl T", Box::new(ShowWork)),
-        action("files", t!(palette.files), "Ctrl E", Box::new(ShowFiles)),
-        action("search", t!(palette.find_file), "Ctrl P", Box::new(FindFile)),
-        action("window", t!(palette.window), "", Box::new(OpenWindow)),
-        action("settings", t!(nav.settings), "Ctrl ,", Box::new(ShowSettings)),
-        action("activity", t!(palette.events), "Ctrl J", Box::new(ToggleEvents)),
+        action("plus", t!(nav.new_session), Box::new(NewSession)),
+        action("folder", t!(nav.new_project), Box::new(NewProject)),
+        action("home", t!(palette.home), Box::new(ShowHome)),
+        action("work", t!(palette.work), Box::new(ShowWork)),
+        action("files", t!(palette.files), Box::new(ShowFiles)),
+        action("search", t!(palette.find_file), Box::new(FindFile)),
+        action("window", t!(palette.window), Box::new(OpenWindow)),
+        action("settings", t!(nav.settings), Box::new(ShowSettings)),
+        action("activity", t!(palette.events), Box::new(ToggleEvents)),
     ];
     if model.active.is_some() {
-        items.push(action("graph", t!(palette.graph), "Ctrl G", Box::new(ShowGraph)));
+        items.push(action("graph", t!(palette.graph), Box::new(ShowGraph)));
     }
     if !model.viewing && model.open_one().is_some_and(|(_, open)| open.diff.is_some()) {
-        items.push(action("panel", t!(palette.changes), "Ctrl D", Box::new(ToggleChanges)));
+        items.push(action("panel", t!(palette.changes), Box::new(ToggleChanges)));
     }
     items.extend(model.projects.iter().map(|p| Item {
         label: p.name.clone(),
-        hint: t!(palette.project),
+        hint: t!(palette.project).into(),
         icon: Some("folder"),
         color: COLOR_ACCENT_CERENKOV,
         target: Target::Project(p.id),
     }));
     items.extend(model.sessions.iter().map(|s| Item {
         label: s.title.clone(),
-        hint: t!(palette.session),
+        hint: t!(palette.session).into(),
         icon: None,
         color: session_look(s).1,
         target: Target::Session(s.id),
     }));
     items.extend(model.jobs.iter().map(|w| Item {
         label: w.spec.name.clone(),
-        hint: t!(palette.job),
+        hint: t!(palette.job).into(),
         icon: None,
         color: job_color(w),
         target: Target::Job(w.id),
@@ -178,7 +179,7 @@ fn items(model: &Model) -> Vec<Item> {
     items.extend(model.jobs.iter().flat_map(|w| {
         w.nodes.iter().map(|n| Item {
             label: format!("{} › {}", w.spec.name, phase_name(n)),
-            hint: node_label(n),
+            hint: node_label(n).into(),
             icon: None,
             color: node_color(n),
             target: Target::Node((w.id, n.spec.id.clone())),
@@ -216,7 +217,7 @@ impl Render for Palette {
                                 },
                             ))
                             .child(div().flex_1().min_w_0().truncate().child(item.label.clone()))
-                            .child(keys(item.hint))
+                            .child(keys(item.hint.clone()))
                     })
                     .collect()
             }),

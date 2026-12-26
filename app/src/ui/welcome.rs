@@ -1,9 +1,15 @@
 use gpui::{
-    Action, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px, relative,
+    Action, App, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px, relative,
 };
 use stardust_texts::t;
 
-use super::{NewSession, OpenPalette, ShowHome, ShowWork, galaxy::Galaxy, titlebar, widgets::*};
+use super::{
+    NewSession, OpenPalette, ShowHome, ShowWork,
+    galaxy::Galaxy,
+    shortcuts::shortcut,
+    titlebar::{self, Side},
+    widgets::*,
+};
 use crate::theme::*;
 
 const STARS: u32 = 70;
@@ -36,12 +42,7 @@ pub fn sky() -> impl Iterator<Item = Div> {
     })
 }
 
-fn entry(
-    name: &'static str,
-    label: &'static str,
-    shortcut: &'static str,
-    action: impl Action,
-) -> Stateful<Div> {
+fn entry(name: &'static str, label: &'static str, action: impl Action, cx: &App) -> Stateful<Div> {
     div()
         .id(label)
         .tab_index(0)
@@ -61,7 +62,7 @@ fn entry(
         .text_size(TITLE)
         .child(glyph(name, 17., COLOR_TEXT_MUTED))
         .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(label))
-        .child(keys(shortcut))
+        .child(keys(shortcut(&action, cx)))
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
@@ -84,8 +85,9 @@ impl Render for Welcome {
                     .left_0()
                     .w_full()
                     .h(px(LAYOUT_TITLEBAR_HEIGHT_PX))
-                    .pl_2()
-                    .children(titlebar::controls(window)),
+                    .children(titlebar::controls(Side::Left, window, cx))
+                    .child(div().flex_1())
+                    .children(titlebar::controls(Side::Right, window, cx)),
             )
             .child(brand(56.))
             .child(
@@ -103,10 +105,10 @@ impl Render for Welcome {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(entry("home", t!(nav.home), "Ctrl H", ShowHome))
-                    .child(entry("plus", t!(nav.new_session), "Ctrl N", NewSession))
-                    .child(entry("work", t!(nav.work), "Ctrl T", ShowWork))
-                    .child(entry("search", t!(nav.search), "Ctrl K", OpenPalette)),
+                    .child(entry("home", t!(nav.home), ShowHome, cx))
+                    .child(entry("plus", t!(nav.new_session), NewSession, cx))
+                    .child(entry("work", t!(nav.work), ShowWork, cx))
+                    .child(entry("search", t!(nav.search), OpenPalette, cx)),
             )
     }
 }

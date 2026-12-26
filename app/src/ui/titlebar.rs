@@ -1,6 +1,6 @@
 use gpui::{
-    App, BoxShadow, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Rgba, Stateful, Tiling,
-    Window, black, div, prelude::*, px, svg,
+    App, BoxShadow, CursorStyle, Decorations, Div, MouseButton, OperatingSystem, ResizeEdge,
+    Stateful, Tiling, Window, WindowButton, WindowControlArea, black, div, prelude::*, px, svg,
 };
 use stardust_texts::t;
 
@@ -8,6 +8,9 @@ use super::CloseWindow;
 use crate::theme::*;
 
 const MARGIN: f32 = 10.;
+const PAD: f32 = 16.;
+const CAPTION: f32 = 46.;
+const TRAFFIC_LIGHTS: f32 = 60.;
 
 fn tiling(window: &Window) -> Tiling {
     match window.window_decorations() {
@@ -90,55 +93,132 @@ fn handles(tiled: Tiling) -> impl Iterator<Item = Div> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
 pub fn bar(window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let bar = div().id("titlebar").px_4().flex().items_center();
+    let is_mac = match cx.platform_info().os {
+        OperatingSystem::Windows => return bar.window_control_area(WindowControlArea::Drag),
+        os => os == OperatingSystem::Mac,
+    };
     let held = window.use_keyed_state("held", cx, |_, _| false);
     let hold = |on: bool| {
         let held = held.clone();
         move |cx: &mut App| held.update(cx, |held, _| std::mem::replace(held, on))
     };
     let (press, release, leave, drag) = (hold(true), hold(false), hold(false), hold(false));
-    div()
-        .id("titlebar")
-        .flex()
-        .items_center()
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-            press(cx);
-        })
-        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-            release(cx);
-        })
-        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-            leave(cx);
-        })
-        .on_mouse_move(move |event, window, cx| {
-            if drag(cx) && event.dragging() {
-                window.start_window_move();
+    bar.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        press(cx);
+    })
+    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+        release(cx);
+    })
+    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+        leave(cx);
+    })
+    .on_mouse_move(move |event, window, cx| {
+        if drag(cx) && event.dragging() {
+            window.start_window_move();
+        }
+    })
+    .on_click(move |event, window, _| {
+        if event.click_count() == 2 {
+            match is_mac {
+                true => window.titlebar_double_click(),
+                false => window.zoom_window(),
             }
+        }
+    })
+    .on_mouse_down(MouseButton::Right, |event, window, _| {
+        if window.window_controls().window_menu {
+            window.show_window_menu(event.position);
+        }
+    })
+}
+
+pub fn controls(side: Side, window: &Window, cx: &App) -> Option<Div> {
+    use WindowButton::{Close, Maximize, Minimize};
+    match cx.platform_info().os {
+        OperatingSystem::Mac => {
+            let shown = side == Side::Left && !window.is_fullscreen();
+            shown.then(|| div().flex_none().w(px(TRAFFIC_LIGHTS)))
+        }
+        OperatingSystem::Windows => (side == Side::Right).then(|| {
+            let buttons = [Minimize, Maximize, Close].map(|button| caption(button, window));
+            div().flex_none().mr(px(-PAD)).flex().children(buttons)
+        }),
+        _ if window.window_decorations() == Decorations::Server => None,
+        _ => {
+            let (layout, can) = (cx.button_layout()?, window.window_controls());
+            let buttons = if side == Side::Left { layout.left } else { layout.right };
+            let buttons = buttons.into_iter().flatten().filter(|button| match button {
+                Minimize => can.minimize,
+                Maximize => can.maximize,
+                Close => true,
+            });
+            let row = div().flex_none().flex().gap_1();
+            let row = match side {
+                Side::Left => row.ml(px(-PAD / 2.)),
+                Side::Right => row.mr(px(-PAD / 2.)),
+            };
+            Some(row.children(buttons.map(|button| {
+                control(button, window)
+                    .size(px(30.))
+                    .rounded(px(RADIUS_PANEL_CONTROL))
+                    .on_click(move |_, window, cx| press(button, window, cx))
+            })))
+        }
+    }
+}
+
+fn caption(button: WindowButton, window: &Window) -> Stateful<Div> {
+    control(button, window)
+        .w(px(CAPTION))
+        .h(px(LAYOUT_TITLEBAR_HEIGHT_PX))
+        .window_control_area(match button {
+            WindowButton::Minimize => WindowControlArea::Min,
+            WindowButton::Maximize => WindowControlArea::Max,
+            WindowButton::Close => WindowControlArea::Close,
         })
-        .on_click(|event, window, _| {
-            if event.click_count() == 2 {
-                window.zoom_window();
-            }
-        })
-        .on_mouse_down(MouseButton::Right, |event, window, _| {
-            if window.window_controls().window_menu {
-                window.show_window_menu(event.position);
+        .on_click(move |event, window, cx| {
+            if event.is_keyboard() {
+                press(button, window, cx);
             }
         })
 }
 
-fn control(name: &'static str, label: &'static str, tone: Rgba) -> Stateful<Div> {
+fn press(button: WindowButton, window: &mut Window, cx: &mut App) {
+    match button {
+        WindowButton::Minimize => window.minimize_window(),
+        WindowButton::Maximize => window.zoom_window(),
+        WindowButton::Close => window.dispatch_action(Box::new(CloseWindow), cx),
+    }
+}
+
+fn control(button: WindowButton, window: &Window) -> Stateful<Div> {
+    let (name, label) = match button {
+        WindowButton::Minimize => ("minimize", t!(window.minimize)),
+        WindowButton::Maximize if window.is_maximized() => ("restore", t!(window.restore)),
+        WindowButton::Maximize => ("maximize", t!(window.maximize)),
+        WindowButton::Close => ("close", t!(window.close)),
+    };
+    let tone = match button {
+        WindowButton::Close => fade(COLOR_SEMANTIC_FAULT, 0.7),
+        _ => fade(COLOR_BORDER_STRONG, 0.8),
+    };
     div()
         .id(name)
         .group(name)
         .occlude()
         .tab_index(0)
         .aria_label(label)
-        .size(px(30.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(RADIUS_PANEL_CONTROL))
         .border_1()
         .border_color(gpui::transparent_black())
         .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
@@ -152,39 +232,4 @@ fn control(name: &'static str, label: &'static str, tone: Rgba) -> Stateful<Div>
                 .text_color(COLOR_TEXT_MUTED)
                 .group_hover(name, |s| s.text_color(COLOR_TEXT_PRIMARY)),
         )
-}
-
-pub fn controls(window: &Window) -> Option<Div> {
-    if window.window_decorations() == Decorations::Server {
-        return None;
-    }
-    let can = window.window_controls();
-    let soft = fade(COLOR_BORDER_STRONG, 0.8);
-    let (zoom, zoom_label) = if window.is_maximized() {
-        ("restore", t!(window.restore))
-    } else {
-        ("maximize", t!(window.maximize))
-    };
-    Some(
-        div()
-            .flex_none()
-            .flex()
-            .gap_1()
-            .child(control("close", t!(window.close), fade(COLOR_SEMANTIC_FAULT, 0.7)).on_click(
-                |_, window, cx| {
-                    window.dispatch_action(Box::new(CloseWindow), cx);
-                },
-            ))
-            .when(can.minimize, |d| {
-                d.child(
-                    control("minimize", t!(window.minimize), soft)
-                        .on_click(|_, window, _| window.minimize_window()),
-                )
-            })
-            .when(can.maximize, |d| {
-                d.child(
-                    control(zoom, zoom_label, soft).on_click(|_, window, _| window.zoom_window()),
-                )
-            }),
-    )
 }

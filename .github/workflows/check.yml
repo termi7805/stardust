@@ -40,3 +40,33 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
       - run: cargo +1.100.1 clippy --locked $CRATES --all-features --all-targets -- -D warnings
       - run: cargo +1.100.1 test --locked --no-fail-fast $CRATES --all-features
+  packages:
+    needs: systems
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-26.04, build: packaging/linux.sh }
+          - { os: macos-15, build: packaging/macos.sh }
+          - { os: windows-2025, build: pwsh packaging/windows.ps1 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO: cargo
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev dpkg-dev
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: ${{ matrix.build }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stardust-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error

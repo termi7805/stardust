@@ -283,6 +283,25 @@ The agents work with it: if you do not want them to have access to your account,
         search_label = "Search for a project, a session or an action";
     }
 
+    menu {
+        settings = "Settings…";
+        services = "Services";
+        hide = "Hide Stardust";
+        hide_others = "Hide Others";
+        show_all = "Show All";
+        quit = "Quit Stardust";
+        file = "File";
+        close_window = "Close Window";
+        edit = "Edit";
+        undo = "Undo";
+        redo = "Redo";
+        select_all = "Select All";
+        view = "View";
+        full_screen = "Full Screen";
+        window = "Window";
+        zoom = "Zoom";
+    }
+
     window {
         minimize = "Minimize";
         maximize = "Maximize";
@@ -387,7 +406,7 @@ The agents work with it: if you do not want them to have access to your account,
         stale(why) = "This is the last version read. {why}";
         lossy = "Not UTF-8: some characters cannot be shown";
         place(line, lines) = "Line {line} of {lines}";
-        find = "Search in the file (Ctrl F)";
+        find(keys) = "Search in the file ({keys})";
         find_hint = "Search in the file…";
         line_hint = "Go to a line or a range, like 120 or 120-140…";
         previous = "Previous match";

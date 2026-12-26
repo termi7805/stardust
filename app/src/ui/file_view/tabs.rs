@@ -1,13 +1,14 @@
 use gpui::{ClipboardItem, Context, Pixels, Point, Window};
 use stardust_texts::t;
 
-use super::{Doc, FileView};
+use super::{CloseFile, Doc, FileView};
 use crate::{
     text::live,
     ui::{
         act,
         context_menu::{Choice, Closed, ContextMenu},
         explorer::ShowInTree,
+        shortcuts::shortcut,
     },
 };
 
@@ -34,7 +35,7 @@ impl FileView {
                 choice("close", t!(common.close), |this, id, window, cx| {
                     this.close_all(|doc| doc.id == id, window, cx)
                 })
-                .keys("Ctrl W"),
+                .keys(shortcut(&CloseFile, cx)),
                 choice("close", t!(viewer.close_others), |this, id, window, cx| {
                     this.close_all(|doc| doc.id != id, window, cx)
                 })

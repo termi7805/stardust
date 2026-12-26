@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Rebuilds app.ico and app.icns from app/icons/app.svg. Needs python3-gi, python3-cairo, gir1.2-rsvg-2.0 and Pillow."""
+import io
+import struct
+from pathlib import Path
+
+import cairo
+import gi
+from PIL import Image
+
+gi.require_version("Rsvg", "2.0")
+from gi.repository import Rsvg
+
+ICONS = Path(__file__).resolve().parent.parent / "app/icons"
+ICNS = {"icp4": 16, "icp5": 32, "ic07": 128, "ic08": 256, "ic09": 512, "ic10": 1024, "ic11": 32, "ic12": 64, "ic13": 256, "ic14": 512}
+ICO = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+
+
+def draw(size, filled=1.0):
+    svg = Rsvg.Handle.new_from_file(str(ICONS / "app.svg"))
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    place = Rsvg.Rectangle()
+    place.width = place.height = size * filled
+    place.x = place.y = (size - place.width) / 2
+    svg.render_document(cairo.Context(surface), place)
+    png = io.BytesIO()
+    surface.write_to_png(png)
+    return Image.open(png).convert("RGBA")
+
+
+def packed(image):
+    png = io.BytesIO()
+    image.save(png, "PNG", optimize=True)
+    return png.getvalue()
+
+
+def entries(sizes):
+    return [(size, packed(draw(size))) for size in sizes]
+
+
+images = entries(ICO)
+at = 6 + 16 * len(images)
+head, body = struct.pack("<3H", 0, 1, len(images)), b""
+for size, png in images:
+    head += struct.pack("<4B2H2I", size % 256, size % 256, 0, 0, 1, 32, len(png), at + len(body))
+    body += png
+(ICONS / "app.ico").write_bytes(head + body)
+
+parts = b"".join(
+    kind.encode() + struct.pack(">I", len(png) + 8) + png
+    for kind, size in ICNS.items()
+    for png in [packed(draw(size, 824 / 1024))]
+)
+(ICONS / "app.icns").write_bytes(b"icns" + struct.pack(">I", len(parts) + 8) + parts)

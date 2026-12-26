@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     client::Link,
     files::{Clash, Order},
+    ui::Quit,
 };
 
 struct Stage {
@@ -374,5 +375,26 @@ fn what_is_written_outlives_its_folder() {
         own.update(cx, |own, window, cx| own.close(window, cx)).unwrap();
         assert!(own.update(cx, |own, _, cx| own.stay(cx)).unwrap(), "pregunta");
         assert!(!stage.leaves(cx) && windows(cx) == 2);
+    });
+}
+
+#[test]
+fn quitting_from_the_menu_asks_about_what_is_not_saved() {
+    play(async |stage, cx| {
+        stage.edit("uno", "a.txt", "A", cx).await;
+        stage.apart("uno", cx).await;
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        until(cx, "preguntar", |cx| {
+            let main = desk::main(cx).unwrap();
+            let asked = |main: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+                main.farewell.update(cx, |farewell, cx| farewell.asked(cx).is_some())
+            };
+            main.update(cx, asked).unwrap()
+        })
+        .await;
+        assert_eq!(windows(cx), 2);
+        stage.save_and_leave(cx);
+        until(cx, "cerrar", |cx| cx.windows().is_empty()).await;
+        assert_eq!(stage.text("uno/a.txt"), "Aa1\na2\na3\n");
     });
 }

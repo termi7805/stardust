@@ -102,7 +102,12 @@ impl Frame {
             }),
             display_id: ix.map(|ix| displays[ix].id()),
             window_min_size: Some(which.min_size()),
-            titlebar: Some(TitlebarOptions { title: Some(title), ..Default::default() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(17.))),
+            }),
+            app_owns_titlebar_drag: true,
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("dev.stardust.app".into()),
             icon: assets::app_icon().map(Arc::new),
@@ -236,6 +241,7 @@ pub fn remember<T: 'static>(
         drop(pending.replace(task));
     })
     .detach();
+    cx.observe_button_layout_changed(window, |_, window, _| window.refresh()).detach();
     let view = cx.weak_entity();
     window.on_window_should_close(cx, move |window, cx| {
         save(which, window, cx);

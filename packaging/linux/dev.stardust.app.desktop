@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Stardust
+Comment=Run several coding agents at once, each in its own worktree
+Comment[es]=Varios agentes de código a la vez, cada uno en su worktree
+Exec=stardust-app
+Icon=dev.stardust.app
+Terminal=false
+Categories=Development;
+StartupWMClass=dev.stardust.app

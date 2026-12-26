@@ -1,6 +1,6 @@
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, KeyBinding, MouseButton, MouseDownEvent,
-    Pixels, Point, Subscription, Window, actions, anchored, deferred, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Subscription, Window, actions, anchored, deferred, div, prelude::*, px,
 };
 
 use super::{
@@ -16,24 +16,12 @@ const ROW_H: f32 = 28.;
 
 actions!(context_menu, [OpenMenu]);
 
-pub fn init(cx: &mut App) {
-    let menu = Some("ContextMenu");
-    cx.bind_keys([
-        KeyBinding::new("up", SelectUp, menu),
-        KeyBinding::new("down", SelectDown, menu),
-        KeyBinding::new("home", First, menu),
-        KeyBinding::new("end", Last, menu),
-        KeyBinding::new("enter", Confirm, menu),
-        KeyBinding::new("space", Confirm, menu),
-    ]);
-}
-
 type Run = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub struct Choice {
     icon: &'static str,
     label: &'static str,
-    keys: &'static str,
+    keys: SharedString,
     enabled: bool,
     run: Run,
 }
@@ -44,10 +32,10 @@ impl Choice {
         label: &'static str,
         run: impl FnOnce(&mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { icon, label, keys: "", enabled: true, run: Box::new(run) }
+        Self { icon, label, keys: SharedString::default(), enabled: true, run: Box::new(run) }
     }
 
-    pub fn keys(self, keys: &'static str) -> Self {
+    pub fn keys(self, keys: SharedString) -> Self {
         Self { keys, ..self }
     }
 
@@ -152,7 +140,7 @@ impl Render for ContextMenu {
                     .when(!choice.enabled, |d| d.opacity(0.5))
                     .child(glyph(choice.icon, 14., color))
                     .child(div().flex_1().min_w_0().truncate().child(choice.label))
-                    .when(!choice.keys.is_empty(), |d| d.child(keys(choice.keys)))
+                    .when(!choice.keys.is_empty(), |d| d.child(keys(choice.keys.clone())))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                         if this.picked != Some(at) {
                             this.picked = Some(at);
