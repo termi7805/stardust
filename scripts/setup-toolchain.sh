@@ -1,5 +1,5 @@
 #!/bin/sh
-# Instala Rust 1.100.1 en .toolchain/ (ignorado por git) sin tocar el Rust del sistema.
+# Installs Rust 1.100.1 in .toolchain/ (ignored by git) without touching the system Rust.
 set -eu
 version=1.100.1
 target=x86_64-unknown-linux-gnu
@@ -7,7 +7,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 dest=$root/.toolchain
 
 if [ "$("$dest/bin/rustc" -V 2>/dev/null | cut -d' ' -f2)" = "$version" ]; then
-    echo "Rust $version ya está en $dest"
+    echo "Rust $version is already in $dest"
     exit 0
 fi
 

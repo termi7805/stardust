@@ -1,61 +1,64 @@
-Grabaciones de OpenCode 2.6.7 (`opencode run --standalone --format=json`) con una API simulada en
-127.0.0.1 y una clave inventada. `resumed.jsonl` e `invalid-key.jsonl` continúan la conversación de
-`tools.jsonl`; `broken-database.jsonl` intenta continuar con una base de datos dañada.
+Recordings of OpenCode 2.6.7 (`opencode run --standalone --format=json`) with a simulated API on
+127.0.0.1 and a made-up key. `resumed.jsonl` and `invalid-key.jsonl` continue the conversation of
+`tools.jsonl`; `broken-database.jsonl` tries to continue with a damaged database.
 
-`subagent.jsonl` añade a lo que dice `run` las líneas `{"stardust": …}` que el complemento escribe en
-la salida de errores, en el orden en que llegaron.
+`subagent.jsonl` adds to what `run` says the `{"stardust": …}` lines that the plugin writes to the
+error output, in the order in which they arrived.
 
-## Subagentes
+## Subagents
 
-Probado con OpenCode 2.6.7 real y `mock.py` (`the_real_program_tells_when_a_subagent_works`).
+Tested with the real OpenCode 2.6.7 and `mock.py` (`the_real_program_tells_when_a_subagent_works`).
 
-- Los subagentes trabajan siempre en segundo plano: la herramienta `subagent` acaba en cuanto arranca
-  la sesión hija, y `run` lo cuenta entonces. Lo que falta en `run` es el final: solo hay
-  `background_wait`, sin decir cuál acaba ni si falla.
-- Stardust deja en `~/.config/opencode/plugins`, dentro del aislamiento, tanto en las sesiones como
-  en los workflows, un complemento
-  (`plugin.js`) que escucha `experimental.job.updated` y escribe el final en la salida de errores.
-  Necesita `--print-logs`: sin él, `run` descarta esa salida del servidor.
-- El mismo complemento reenvía lo que se enseña de cada sesión hija: el encargo, los textos enteros
-  y las herramientas (nombre, datos recortados y si fallan, nunca su salida). Lo de la sesión
-  principal no se reenvía. Puede llegar antes que la llamada que abre el subagente.
-- Un subagente que lanza otro y no lo espera acaba (`completed`) antes que el suyo, y sigue hablando
-  cuando le llega el resultado.
-- Si el complemento no carga (una directiva `plugin.use`, otra versión), el paso empieza y acaba a la
-  vez, como antes.
-- `opencode acp` también da la herramienta por terminada al arrancar, no avisa del final y contesta
-  `end_turn` con el subagente en marcha: lo que dice después el agente llega fuera del turno.
-- `opencode serve` con `GET /api/event` da los mismos eventos que el complemento, a cambio de otro
-  proceso (unos 80 MB), un puerto y una contraseña.
+- Subagents always work in the background: the `subagent` tool ends as soon as the child session
+  starts, and that is when `run` tells it. What `run` lacks is the end: there is only
+  `background_wait`, without saying which one ends or whether it fails.
+- Stardust leaves in `~/.config/opencode/plugins`, inside the isolation, both in sessions and in
+  workflows, a plugin (`plugin.js`) that listens to `experimental.job.updated` and writes the end to
+  the error output. It needs `--print-logs`: without it, `run` discards that output of the server.
+- The same plugin forwards what is shown of each child session: the assignment, the whole texts and
+  the tools (name, trimmed data and whether they fail, never their output). What belongs to the main
+  session is not forwarded. It may arrive before the call that opens the subagent.
+- A subagent that launches another one and does not wait for it ends (`completed`) before the one it
+  launched, and speaks again when the result reaches it.
+- If the plugin does not load (a `plugin.use` directive, another version), the step starts and ends
+  at the same time, as before.
+- `opencode acp` also reports the tool as finished when it starts, does not tell the end and answers
+  `end_turn` with the subagent still running: what the agent says later arrives outside the turn.
+- `opencode serve` with `GET /api/event` gives the same events as the plugin, at the cost of another
+  process (about 80 MB), a port and a password.
 
 ## Slash commands
 
-Probado con OpenCode 2.6.7 real, sin red, contra una API de OpenAI simulada (`mock.py`, que también
-usa la prueba `the_real_program_runs_commands`).
+Tested with the real OpenCode 2.6.7, without network, against a simulated OpenAI API (`mock.py`, also
+used by the test `the_real_program_runs_commands`).
 
-- `opencode run` no admite ninguno: llegan al modelo como texto. `opencode acp` sí los ejecuta, pero
-  las sesiones no lo usan: con un comando de plantilla contesta `end_turn` antes de empezar y no
-  cuenta los errores, y con un subagente en marcha da el turno por terminado. `run` lo espera.
-- Comandos propios (`.opencode/command` y `.opencode/commands`) y skills (`.opencode/skill`,
-  `.opencode/skills`, `.claude/skills` y `.agents/skills`): Stardust los lee del proyecto, sin salir
-  de él, y manda por `run` el mismo texto que prepararía OpenCode. En una plantilla `@fichero` no
-  tiene nada especial. Los trozos con shell se ejecutan dentro del aislamiento.
-- No se ofrecen los que llevan `subtask`, un `agent` distinto de `build` o un modelo de otro
-  proveedor, ni los de `opencode.json`. Tampoco los integrados (`/init`, `/review`, `/goal`...).
-- `/compact` abre `opencode acp` solo para ese mensaje. Si el resumen falla, `acp` también contesta
-  `end_turn`: el fallo va en `_meta["opencode/compaction"]`. No dice lo que ha costado.
+- `opencode run` supports none: they reach the model as text. `opencode acp` does run them, but
+  sessions do not use it: with a template command it answers `end_turn` before starting and does not
+  tell the errors, and with a subagent running it considers the turn finished. `run` waits for it.
+- Own commands (`.opencode/command` and `.opencode/commands`) and skills (`.opencode/skill`,
+  `.opencode/skills`, `.claude/skills` and `.agents/skills`): Stardust reads them from the project,
+  without leaving it, and sends through `run` the same text that OpenCode would prepare. In a
+  template, `@file` has nothing special. The shell pieces run inside the isolation.
+- Those with `subtask`, an `agent` other than `build` or a model from another provider are not
+  offered, nor those in `opencode.json`. Neither are the built-in ones (`/init`, `/review`,
+  `/goal`...).
+- `/compact` opens `opencode acp` only for that message. If the summary fails, `acp` also answers
+  `end_turn`: the failure goes in `_meta["opencode/compaction"]`. It does not tell what it cost.
 
-## Adjuntos
+## Attachments
 
-Probado igual (`the_real_program_shows_images_to_the_model`).
+Tested in the same way (`the_real_program_shows_images_to_the_model`).
 
-- Una imagen (PNG, JPEG, GIF o WebP) va con `--file=` y llega como imagen, también con `--continue`.
-  OpenCode la reduce si hace falta (la de 9 MB llegó en 5 MB) y quita las más antiguas si no caben.
-- `--file` con más de 10 MiB o un archivo que falta es un error, y con un `.txt` pega el contenido
-  entero sin mirar si es una imagen. Un binario que no conoce lo descarta sin decirlo.
-- Sin texto contesta «You must provide a message»: Stardust manda entonces la lista de rutas.
-- Una imagen dañada da «Image could not be decoded», y ese mensaje no se guarda en la conversación.
-- Lo demás va por ruta. Con `read`, un PDF llega como PDF si el modelo los admite. Con `--file`, un
-  modelo que no los admite solo recibiría un error, sin saber dónde está el archivo.
-- Si el modelo no admite imágenes, OpenCode cambia la imagen por «ERROR: Cannot read "a.png" (this
-  model does not support image input). Inform the user.»: es el modelo quien avisa.
+- An image (PNG, JPEG, GIF or WebP) goes with `--file=` and arrives as an image, also with
+  `--continue`. OpenCode shrinks it if needed (the 9 MB one arrived as 5 MB) and removes the oldest
+  ones if they do not fit.
+- `--file` with more than 10 MiB or a missing file is an error, and with a `.txt` it pastes the whole
+  content without checking whether it is an image. It silently discards a binary it does not know.
+- Without text it answers "You must provide a message": Stardust then sends the list of paths.
+- A damaged image gives "Image could not be decoded", and that message is not kept in the
+  conversation.
+- Everything else goes by path. With `read`, a PDF arrives as a PDF if the model supports them. With
+  `--file`, a model that does not support them would only get an error, without knowing where the file
+  is.
+- If the model does not support images, OpenCode replaces the image with `ERROR: Cannot read "a.png"
+  (this model does not support image input). Inform the user.`: it is the model that tells.

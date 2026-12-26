@@ -1,27 +1,28 @@
-Lo que responde `agy acp` 1.6.4 real, sin red ni sesión, contra una API de Gemini simulada
-(`GOOGLE_GEMINI_BASE_URL`). Se han quitado los avisos `available_commands_update` y
-`session_info_update`, y se ha recortado la lista de modelos.
+What the real `agy acp` 1.6.4 answers, without network or session, against a simulated Gemini API
+(`GOOGLE_GEMINI_BASE_URL`). The `available_commands_update` and `session_info_update` notices have
+been removed, and the list of models has been cut.
 
-`commands.jsonl`: un `available_commands_update` recortado a dos comandos, uno sin descripción. No
-es una grabación: está escrito a mano con el formato que manda agy.
+`commands.jsonl`: an `available_commands_update` cut to two commands, one without a description. It
+is not a recording: it is written by hand in the format that agy sends.
 
-`subagents.jsonl`: dos `invoke_subagent` que agy da por completados al instante aunque sigan
-trabajando. No avisa de cuándo acaba cada uno, pero no cierra el turno hasta que acaban todos.
+`subagents.jsonl`: two `invoke_subagent` that agy reports as completed at once although they are
+still working. It does not tell when each one ends, but it does not close the turn until all have.
 
-`commands-run.jsonl`: un mensaje normal, `/usage`, `/compact`, `/plan`, `/goal`, `/grill-me` y la
-respuesta a su pregunta. La API simulada pide las herramientas `write_file` y `ask_question` y parte
-en dos la marca con la que se cierra `/goal`. Se han quitado además los `usage_update` y el campo
-`args`, igual a `rawInput`, y se ha cambiado la carpeta personal por `/casa`. `/compact` no manda
-ningún texto y la pregunta se queda en `pending` hasta el mensaje siguiente, que es su respuesta.
+`commands-run.jsonl`: a normal message, `/usage`, `/compact`, `/plan`, `/goal`, `/grill-me` and the
+answer to its question. The simulated API asks for the `write_file` and `ask_question` tools and
+splits in two the mark that closes `/goal`. The `usage_update` and the `args` field, equal to
+`rawInput`, have also been removed, and the home folder has been changed to `/casa`. `/compact` sends
+no text, and the question stays `pending` until the next message, which is its answer.
 
-Comandos de agy que Stardust no ofrece:
-- `/browser` maneja el Chrome abierto de la persona, que no se ve desde el aislamiento: al subagente
-  le faltan sus herramientas.
-- `/schedule` no cabe en un turno. Un temporizador lo deja abierto hasta que salta; una tarea
-  periódica independiente sigue consultando al modelo con el turno ya cerrado.
+Commands of agy that Stardust does not offer:
+- `/browser` drives the person's open Chrome, which cannot be seen from the isolation: the subagent
+  lacks its tools.
+- `/schedule` does not fit in a turn. A timer keeps it open until it fires; an independent periodic
+  task keeps querying the model with the turn already closed.
 
-Archivos adjuntos (`rojo.png` y `hoja.pdf`, inventados): agy pasa al modelo como `inlineData` las
-imágenes de los bloques `image` y los PDF de los `resource`. Los guarda en
-`~/.gemini/antigravity-cli/brain`: si falta esa carpeta al reanudar, desaparecen de la conversación.
-Rechaza con el error -32602, sin apuntar el mensaje, lo dañado y lo que pasa de 20 MB. Si es la API
-quien rechaza el mensaje, agy lo deja en la conversación y lo vuelve a mandar en los siguientes.
+Attached files (`rojo.png` and `hoja.pdf`, made up): agy passes to the model as `inlineData` the
+images of the `image` blocks and the PDFs of the `resource` ones. It keeps them in
+`~/.gemini/antigravity-cli/brain`: if that folder is missing on resuming, they disappear from the
+conversation. It rejects with error -32602, without recording the message, what is damaged and what
+exceeds 20 MB. If it is the API that rejects the message, agy leaves it in the conversation and sends
+it again in the following ones.

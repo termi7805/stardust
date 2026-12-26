@@ -140,4 +140,4 @@ If the program disconnects without sending `closed`, its run is left "disconnect
 
 Text is cleaned on arrival: terminal sequences are removed and deceptive characters are made visible. Only `https` links can be opened.
 
-An external program cannot name projects, worktrees, commits, accounts or files, nor see or change other runs. What this entrance protects against, and what it does not, is in [security](./security.md#programas-externos).
+An external program cannot name projects, worktrees, commits, accounts or files, nor see or change other runs. What this entrance protects against, and what it does not, is in [security](./security.md#external-programs).

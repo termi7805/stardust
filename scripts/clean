@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Borra compilaciones y worktrees de desarrollo que ya no se usan. Con --ver solo dice qué borraría."""
+"""Deletes development builds and worktrees no longer in use. --dry-run only tells what it would delete."""
 import fcntl
 import os
 import shutil
@@ -12,7 +12,7 @@ DAYS = 2
 MAX_GB = 8
 LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
 REBUILT = {"target/", ".toolchain", ".toolchain/"}
-DRY = "--ver" in sys.argv[1:]
+DRY = "--dry-run" in sys.argv[1:]
 
 
 def git(where, *args):
@@ -48,7 +48,7 @@ def old(newest):
 
 
 def say(what, path, size):
-    print(f"{'Borraría' if DRY else 'Borro'} {what}: {path} ({size / 1e9:.1f} GB)")
+    print(f"{'Would delete' if DRY else 'Deleting'} {what}: {path} ({size / 1e9:.1f} GB)")
 
 
 def clean_build(profile):
@@ -61,7 +61,7 @@ def clean_build(profile):
             if (profile / name).exists():
                 held.append(open(profile / name))
                 fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
-        say("compilación", profile, size)
+        say("build", profile, size)
         if not DRY:
             for child in profile.iterdir():
                 if child.is_dir() and not child.is_symlink():
@@ -70,7 +70,7 @@ def clean_build(profile):
                     child.unlink()
         return False
     except BlockingIOError:
-        print(f"Se está compilando en {profile}: lo dejo")
+        print(f"{profile} is being built: left alone")
         return True
     finally:
         for lock in held:
@@ -90,7 +90,7 @@ def clean_worktree(main, path, branch):
     newest = max([newest] + [f.stat().st_mtime for f in marks])
     if not old(newest) or in_use(path):
         return
-    say("worktree integrado", path, size)
+    say("merged worktree", path, size)
     if not DRY:
         removed = git(main, "worktree", "remove", str(path))
         if removed.returncode:
@@ -101,7 +101,7 @@ def main():
     here = Path(__file__).resolve().parent
     common = git(here, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     if not common:
-        sys.exit("no estoy en el repositorio")
+        sys.exit("not in the repository")
     root = Path(common).parent
     found = git(root, "worktree", "list", "--porcelain").stdout.strip().split("\n\n")
     trees = [dict(l.partition(" ")[::2] for l in t.splitlines()) for t in found]

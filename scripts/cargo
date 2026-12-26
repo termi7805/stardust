@@ -1,8 +1,8 @@
 #!/bin/sh
-# Ejecuta cargo con el Rust de .toolchain/ si existe y, al acabar, limpia lo que ya no se usa.
+# Runs cargo with the Rust in .toolchain/ if there is one and, when it ends, cleans what is no longer used.
 root=$(cd "$(dirname "$0")/.." && pwd)
 [ -x "$root/.toolchain/bin/cargo" ] && PATH=$root/.toolchain/bin:$PATH
 export PATH
-setsid -f sh -c 'tail --pid="$1" -f /dev/null; exec nice -n 19 "$2"' sh $$ "$root/scripts/limpiar" \
+setsid -f sh -c 'tail --pid="$1" -f /dev/null; exec nice -n 19 "$2"' sh $$ "$root/scripts/clean" \
     >/dev/null 2>&1 </dev/null
 exec cargo "$@"
