@@ -10,6 +10,7 @@ use super::{
     file_view::{OpenFile, OpenSection},
 };
 use crate::{
+    file_icon,
     files::Root,
     page::{Lines, split_lines},
     text::unescaped,
@@ -272,7 +273,9 @@ impl Inline {
         let from = self.text.len();
         let icon = match goal {
             Goal::Path { folder: true, .. } => Some("folder"),
-            Goal::Path { .. } | Goal::Section { path: Some(_), .. } => Some("file"),
+            Goal::Path { path, .. } | Goal::Section { path: Some(path), .. } => {
+                Some(file_icon::of(path).unwrap_or("file"))
+            }
             Goal::Web(_) | Goal::Section { .. } => None,
         };
         if let Some(icon) = icon {
@@ -431,7 +434,7 @@ mod tests {
         let line = "[src](src) [LICENSE](LICENSE) [a](no/) [b](no.rs) [c](https://c.example)";
         let Inline { text, icons, .. } = paint(&parse(line, Some(dir.path())));
         let names: Vec<_> = icons.iter().map(|(_, icon)| *icon).collect();
-        assert_eq!(names, ["folder", "file", "folder", "file"]);
+        assert_eq!(names, ["folder", "file-license", "folder", "file-rust"]);
         assert!(icons.iter().all(|(at, _)| text[*at..].starts_with(SLOT)));
     }
 

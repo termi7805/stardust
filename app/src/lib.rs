@@ -4,6 +4,7 @@ mod attach;
 mod client;
 mod diff;
 mod edits;
+mod file_icon;
 pub mod files;
 mod frame;
 mod fuzzy;

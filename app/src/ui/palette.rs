@@ -18,6 +18,7 @@ use super::{
     widgets::*,
 };
 use crate::{
+    file_icon,
     files::Root,
     fuzzy,
     model::{Model, NodeKey, Tab, View},
@@ -87,8 +88,9 @@ impl Palette {
                 (t!(palette.open_folder, path = shown), "folder", Box::new(open))
             } else {
                 let (path, lines) = split_lines(&query);
+                let icon = file_icon::of(path.as_ref()).unwrap_or("file");
                 let open = OpenFile { root, path: path.into(), lines };
-                (t!(palette.open_file, path = shown), "file", Box::new(open))
+                (t!(palette.open_file, path = shown), icon, Box::new(open))
             };
             self.items.push(Item {
                 label,
@@ -212,6 +214,7 @@ impl Render for Palette {
                             .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, cx)))
                             .child(div().w(px(16.)).flex_none().flex().justify_center().child(
                                 match item.icon {
+                                    Some(name) if name.starts_with("file-") => painted(name, 16.),
                                     Some(name) => glyph(name, 16., item.color).into_any_element(),
                                     None => dot(item.color).into_any_element(),
                                 },

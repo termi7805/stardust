@@ -949,7 +949,12 @@ impl FileView {
                         cx.stop_propagation();
                         this.close(ix, window, cx);
                     }));
-            tab(("tab", doc.id), doc.name(&name), ix == self.active)
+            let label = doc.name(&name);
+            tab(("tab", doc.id), "", ix == self.active)
+                .aria_label(label.clone())
+                .child(file_glyph(&doc.path, 16.))
+                .child(label)
+                .pl_2()
                 .pr_1()
                 .when(doc.sheet.dirty(), |d| d.child(dot(COLOR_SEMANTIC_CHECKPOINT).ml_1p5()))
                 .child(close)

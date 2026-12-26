@@ -71,7 +71,7 @@ impl AssetSource for Assets {
             "logo-github" => include_bytes!("../icons/logo-github.svg"),
             "logo-opencode" => include_bytes!("../icons/logo-opencode.svg"),
             "logo-antigravity" => include_bytes!("../icons/logo-antigravity.svg"),
-            _ => return Ok(None),
+            _ => return Ok(crate::file_icon::svg(path).map(Cow::Borrowed)),
         };
         Ok(Some(Cow::Borrowed(icon)))
     }
