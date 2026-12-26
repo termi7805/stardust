@@ -86,20 +86,20 @@ impl Settings {
 
     pub fn save(&self) -> io::Result<()> {
         let path = path().ok_or(io::ErrorKind::NotFound)?;
-        self.save_to(&path)
+        write(&path, self)
     }
+}
 
-    fn save_to(&self, path: &Path) -> io::Result<()> {
-        let real = fs::canonicalize(path);
-        let path = real.as_deref().unwrap_or(path);
-        let folder = path.parent().expect("la ruta tiene directorio");
-        fs::create_dir_all(folder)?;
-        let new = tempfile::Builder::new().prefix(".app-").tempfile_in(folder)?;
-        serde_json::to_writer(new.as_file(), self)?;
-        new.as_file().sync_all()?;
-        new.persist(path).map_err(|e| e.error)?;
-        Ok(())
-    }
+pub fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let real = fs::canonicalize(path);
+    let path = real.as_deref().unwrap_or(path);
+    let folder = path.parent().expect("la ruta tiene directorio");
+    fs::create_dir_all(folder)?;
+    let new = tempfile::Builder::new().prefix(".app-").tempfile_in(folder)?;
+    serde_json::to_writer(new.as_file(), value)?;
+    new.as_file().sync_all()?;
+    new.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -114,12 +114,12 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
         };
         let first = Settings { repo: "/uno".into(), ..Settings::default() };
-        first.save_to(&path).unwrap();
+        write(&path, &first).unwrap();
         let before = dir.path().join("antes.json");
         fs::hard_link(&path, &before).unwrap();
 
         let second = Settings { repo: "/dos".into(), changes_hidden: true, ..first.clone() };
-        second.save_to(&path).unwrap();
+        write(&path, &second).unwrap();
         assert_eq!(read(&path), second);
         assert_eq!(read(&before), first, "se escribe aparte y se cambia de una vez");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);

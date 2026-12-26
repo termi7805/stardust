@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     attach::{Files, Message},
+    comments::InBox,
     model::{Changes, Model, NodeKey, View},
     talk::{Session, SessionStatus},
     theme::*,
@@ -102,6 +103,43 @@ impl Composer {
 
     pub fn write(&self, text: &str, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.add_paragraph(text, cx));
+    }
+
+    pub fn comments(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let Some(To::Session(id)) = self.to else { return None };
+        let model = self.model.read(cx);
+        let all = Some(model.comments_of(id)).filter(|all| !all.is_empty())?;
+        let text = self.input.read(cx).text();
+        let waiting = all.iter().filter(|comment| comment.in_box(text) != InBox::In).count();
+        let shown = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
+        let label = match waiting {
+            0 => t!(comments.placed, n = all.len()),
+            n => t!(comments.waiting, n = n),
+        };
+        let place = (waiting > 0).then(|| {
+            let place = button("place-comments", t!(comments.place), Look::Soft, true);
+            place.on_click(cx.listener(move |this, _, window, cx| {
+                let written = this.input.read(cx).text().to_owned();
+                let text = act(&this.model, cx, |m| m.place_comments(id, &written));
+                this.input.update(cx, |input, cx| input.rewrite(&text, cx));
+                this.focus(window, cx);
+            }))
+        });
+        let remove = (!shown).then(|| {
+            let label = t!(comments.remove_all);
+            let remove = icon_button("remove-comments", "trash", label, Look::Ghost, true);
+            remove.on_click(cx.listener(move |this, _, _, cx| {
+                act(&this.model, cx, |m| m.remove_comments(id, |_| true));
+            }))
+        });
+        let line = card().w_full().max_w(px(TEXT_W)).min_h(px(38.)).pl_4().pr_1().py_1();
+        let line = line.flex().items_center().gap_2().text_size(TEXT).line_height(LINE);
+        let line = line
+            .child(glyph("edit", 14., COLOR_TEXT_MUTED))
+            .child(muted().flex_1().min_w_0().truncate().child(label))
+            .children(place)
+            .children(remove);
+        Some(div().flex_none().w_full().flex().justify_center().px_6().pt_2().child(line))
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {

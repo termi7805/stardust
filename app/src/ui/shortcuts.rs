@@ -7,6 +7,7 @@ use super::{
     ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents,
     ToggleFullScreen, composer,
     context_menu::OpenMenu,
+    diff_list::{Annotate, ExtendDown, ExtendUp},
     explorer::{
         self, Discard, Enter, First, Last, Leave, Refresh, Rename,
         contents::{LeaveOut, MatchCase, ReplacePicked, UseExpression, WholeWord},
@@ -190,6 +191,9 @@ fn common() -> Vec<Shortcut> {
             "home" => First,
             "end" => Last,
             "enter" => Confirm,
+            "shift-up" => ExtendUp,
+            "shift-down" => ExtendDown,
+            "c" => Annotate,
         }
         "Composer > TextArea" {
             "enter" => composer::Send,

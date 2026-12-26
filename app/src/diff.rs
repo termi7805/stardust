@@ -44,6 +44,12 @@ pub struct Target {
     pub deleted: bool,
 }
 
+pub struct Part {
+    pub path: String,
+    pub was: Option<String>,
+    pub lines: Range<usize>,
+}
+
 struct Body {
     text: String,
     lines: Vec<Line>,
@@ -220,6 +226,47 @@ impl DiffText {
             Some((start as usize).saturating_add(before).max(1))
         });
         Some(Target { path: path?.into(), line: at, deleted })
+    }
+
+    pub fn kind(&self, line: usize) -> LineKind {
+        self.body.lines[line].kind
+    }
+
+    pub fn number(&self, line: usize) -> Option<u32> {
+        self.body.lines[line].number
+    }
+
+    pub fn line(&self, line: usize) -> &str {
+        &self.body.text[self.body.lines[line].text.clone()]
+    }
+
+    fn is_code(&self, line: usize) -> bool {
+        matches!(self.kind(line), LineKind::Added | LineKind::Removed | LineKind::Context)
+    }
+
+    pub fn block(&self, line: usize) -> Option<Range<usize>> {
+        if line >= self.lines() || !self.is_code(line) {
+            return None;
+        }
+        let start = (0..line).rev().take_while(|line| self.is_code(*line)).last();
+        let end = (line..self.lines()).take_while(|line| self.is_code(*line)).last()?;
+        Some(start.unwrap_or(line)..end + 1)
+    }
+
+    pub fn file_of(&self, line: usize) -> Option<Part> {
+        let first = (0..=line).rev().find(|line| self.kind(*line) == LineKind::File)?;
+        let last = (first + 1..self.lines()).find(|line| self.kind(*line) == LineKind::File);
+        let lines = first..last.unwrap_or(self.lines());
+        let path = self.target(first)?.path.to_string_lossy().into_owned();
+        let head = lines.clone().skip(1).take_while(|line| self.kind(*line) != LineKind::Hunk);
+        let was =
+            head.map(|line| self.line(line)).find_map(|line| line.strip_prefix("rename from "));
+        Some(Part { path, was: was.map(unquoted), lines })
+    }
+
+    pub fn files(&self) -> Vec<Part> {
+        let starts = (0..self.lines()).filter(|line| self.kind(*line) == LineKind::File);
+        starts.filter_map(|line| self.file_of(line)).collect()
     }
 
     pub fn row(&self, ix: usize) -> Row<'_> {

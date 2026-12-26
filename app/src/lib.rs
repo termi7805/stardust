@@ -2,6 +2,7 @@ mod agent;
 mod assets;
 mod attach;
 mod client;
+mod comments;
 mod diff;
 mod edits;
 mod file_icon;

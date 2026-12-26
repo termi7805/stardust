@@ -78,7 +78,7 @@ impl RunView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mask = Changes::SESSIONS | Changes::TALK | Changes::STATUS | Changes::VIEW;
-        watch(&model, mask | Changes::JOBS | Changes::CLOCK, cx);
+        watch(&model, mask | Changes::JOBS | Changes::CLOCK | Changes::COMMENTS, cx);
         cx.subscribe(&files, |_, _, _: &Touched, cx| cx.notify()).detach();
         cx.subscribe_in(&model, window, |this, _, changes, window, cx| {
             if changes.intersects(Changes::TALK | Changes::VIEW | Changes::JOBS) {
@@ -651,7 +651,8 @@ impl RunView {
         }
         let tray = self.composer.read(cx).tray().clone();
         let composer = div().flex_none().child(self.composer.clone());
-        let column = column.child(self.queue.clone());
+        let comments = self.composer.update(cx, |composer, cx| composer.comments(cx));
+        let column = column.child(self.queue.clone()).children(comments);
         drops(&tray, repo, column.child(composer)).into_any_element()
     }
 }
