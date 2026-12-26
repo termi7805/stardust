@@ -6,7 +6,7 @@ use stardust_core::{Attachment, Backend, Engine, Failure, Problem, Spent};
 use stardust_runtime::{
     Tools,
     git::Repo,
-    run::Limits,
+    run::{self, Job, Limits, RunEvent, RunRequest},
     session::{self, Input, Message, SessionEvent, SessionRequest},
 };
 use tokio::sync::mpsc;
@@ -429,6 +429,37 @@ async fn a_subagent_is_seen_while_it_works() {
     result.unwrap();
     let plugin = fs::read_to_string(request.worktree.join("complemento")).unwrap();
     assert_eq!(plugin, include_str!("../src/session/opencode/plugin.js"));
+}
+
+#[tokio::test]
+#[ignore = "necesita OpenCode instalado"]
+async fn the_real_program_tells_a_workflow_when_a_subagent_works() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (tools, request) = prepare_real(dir.path(), "1").await;
+    let settings =
+        r#"{"providers":{"openai":{"settings":{"baseURL":"http://127.0.0.1:8080/v1"}}}}"#;
+    fs::write(request.worktree.join("opencode.json"), settings).unwrap();
+    let request = RunRequest {
+        name: request.name,
+        job: Job::Agent { prompt: "SUBAGENTE".into(), engine: request.engine, may_ask: false },
+        worktree: request.worktree,
+        repo: request.repo,
+        log_path: dir.path().join("log"),
+        limits: request.limits,
+    };
+    let (events, mut heard) = mpsc::channel(256);
+    let outcome = run::run_with(&tools, request, events, CancellationToken::new()).await;
+    assert!(matches!(outcome, Ok(run::Outcome::Done(_))), "{outcome:?}");
+    let mut seen = vec![];
+    while let Some(event) = heard.recv().await {
+        seen.push(event);
+    }
+    let at = |wanted: fn(&RunEvent) -> bool| seen.iter().position(wanted).unwrap();
+    let began = at(|e| matches!(e, RunEvent::StepStarted { tool, .. } if tool == "subagent"));
+    let done = at(|e| matches!(e, RunEvent::StepEnded { failed: false, .. }));
+    let said = |event: &RunEvent| matches!(event, RunEvent::Text(_));
+    assert!(began < done && seen[began..done].iter().any(said), "{seen:?}");
+    assert!(!fs::read_to_string(dir.path().join("log")).unwrap().contains("{\"stardust\""));
 }
 
 #[tokio::test]

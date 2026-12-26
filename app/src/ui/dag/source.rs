@@ -14,6 +14,8 @@ use crate::{
     ui::phases::{activity, delivery, engine_label, phase_name},
 };
 
+const UNNAMED: &str = "Agent";
+
 pub fn shown(model: &Model) -> bool {
     model.view == View::Workflow && model.tab() == Tab::Graph
 }
@@ -129,7 +131,10 @@ fn branch(node: &Node) -> impl Iterator<Item = Step> {
             State::Failed => (t!(phase.failed), State::Failed),
             state => (t!(phase.verified), state),
         };
-        let name = first_line(&step.call.detail);
+        let name = match &step.call.detail[..] {
+            UNNAMED => t!(tool.subagent).into(),
+            told => first_line(told),
+        };
         Some(Step {
             id: text(&step.id),
             parent: Some(text(node.spec.id.as_str())),
@@ -151,7 +156,7 @@ fn branch(node: &Node) -> impl Iterator<Item = Step> {
 fn tries(node: &Node, state: State) -> Vec<Try> {
     let name = |attempt| match attempt {
         0 | 1 => phase_name(node),
-        n => format!("{} · {}", phase_name(node), t!(graph.attempt, n = n)),
+        n => format!("{} · {n}", phase_name(node)),
     };
     let past = node.past.iter().map(|past| Try {
         name: name(past.number).into(),
@@ -207,7 +212,7 @@ fn rounds(node: &Node) -> Vec<Try> {
         let name = match round_of(node, &step.id)? {
             Round::Run => {
                 runs += 1;
-                t!(graph.attempt, n = runs)
+                format!("{} · {runs}", phase_name(node))
             }
             Round::Fix => {
                 fixes += 1;
@@ -282,6 +287,7 @@ mod tests {
             (300, None, State::Working),
         ];
         assert_eq!(times, expected);
+        assert!(tries[2].name.ends_with(" · 2"), "dice de qué paso es: {}", tries[2].name);
     }
 
     #[test]

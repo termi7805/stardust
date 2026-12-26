@@ -11,7 +11,7 @@ use std::{
 
 use stardust_core::{
     Attachment, Backend, Billing, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
-    Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, NodeId, NodeKind, NodeSpec,
+    Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeSpec,
     NodeStatus, Notice, Problem, Project, ProjectId, Role, SessionId, Spent, ToolCall, ToolEnd,
     ToolKind, ToolStep, Usage, UsageRead, UsageWindow, Workflow, Worktree, WorktreeId,
     WorktreeStatus,
@@ -735,6 +735,36 @@ impl State {
                 worktree.status = WorktreeStatus::Busy;
                 self.broadcast(&ServerMessage::Worktree { worktree });
             }
+            "subagentes" => self.delegate(RUNNING, "implementar", 3),
+            "reparte" => {
+                for (node, count) in [("api", 2), ("ui", 6)] {
+                    self.delegate(JobId(9), node, count);
+                }
+                self.delegate(JobId(8), "paso-27", 7);
+                self.delegate(JobId(1), "plan", 3);
+            }
+            "acaba" => {
+                let ix = self.running();
+                let node = self.jobs[ix].node_mut(&id("implementar")).unwrap();
+                let agents = node.steps.iter().filter(|s| s.call.kind == ToolKind::Subagent);
+                let open: Vec<_> = agents.filter(|s| s.call.ended.is_none()).collect();
+                if let Some(step) = open.first().map(|step| step.id.clone()) {
+                    node.end(&step, tool_end(false));
+                }
+                self.broadcast_job(ix);
+            }
+            "paso" => {
+                let ix = self.running();
+                let job = &mut self.jobs[ix];
+                let mut node = job.node(&id("aprobacion")).unwrap().clone();
+                node.spec.id = id(&format!("nuevo-{}", job.nodes.len()));
+                node.spec.name = format!("Paso {}", job.nodes.len());
+                let from = id("preflight");
+                let to = node.spec.id.clone();
+                job.spec.edges.push(EdgeSpec { from, to, label: "".into() });
+                job.nodes.push(node);
+                self.broadcast_job(ix);
+            }
             "borra" => self.remove(SessionId(3)),
             "recorta" => self.truncated = !self.truncated,
             "cae" => {
@@ -744,6 +774,24 @@ impl State {
             }
             _ => eprintln!("orden desconocida: {line}"),
         }
+    }
+
+    fn running(&self) -> usize {
+        self.jobs.iter().position(|job| job.id == RUNNING).unwrap()
+    }
+
+    fn delegate(&mut self, job: JobId, step: &str, count: usize) {
+        let Some(ix) = self.jobs.iter().position(|known| known.id == job) else { return };
+        let node = self.jobs[ix].node_mut(&id(step)).unwrap();
+        for _ in 0..count {
+            let number = node.steps.len();
+            let mut agent =
+                self::step("Agent", &format!("Revisar el módulo {number}"), now(), None);
+            agent.id = format!("{step}:{number}");
+            agent.call.kind = ToolKind::Subagent;
+            node.steps.push(agent);
+        }
+        self.broadcast_job(ix);
     }
 
     fn event(&mut self, job: u32, node: &str, kind: EventKind, message: &str) {
@@ -818,6 +866,15 @@ impl State {
         stripe.spec.name.push_str("\u{1b}[31m\u{202e}");
         pass(&mut stripe, "contexto", 5_200, 4_100, (0, 0, 0), "Carrera reproducida en 12 ms.");
         pass(&mut stripe, "preflight", 5_200, 0, (0, 0, 0), "");
+        let after = stripe.nodes.iter().filter_map(|n| n.ended_at).max().unwrap();
+        for (from, ms, problem) in [
+            (after + 1_000, 7_400, Problem::Stopped),
+            (after + 12_000, 9_600, Problem::TimedOut { secs: 9 }),
+        ] {
+            let attempt = stripe.start(&id("implementar"), from).unwrap();
+            stripe.fail(&id("implementar"), attempt, problem.into(), from + ms).unwrap();
+            stripe.retry(&id("implementar")).unwrap();
+        }
         pass(&mut stripe, "implementar", 11_800, 9_400, (2, 31, 9), "Un cerrojo por evento.");
         let attempt = stripe.start(&id("gate"), now() - 9_800).unwrap();
         stripe.node_mut(&id("gate")).unwrap().log_lines = 1_240;
@@ -825,10 +882,10 @@ impl State {
                      7 de 8 pruebas correctas\n  ✕ 50 entregas a la vez se procesan una sola vez"
             .into();
         let error = Problem::CommandEnded { code: Some(1), fixes: 3, tail };
-        stripe.fail(&id("gate"), attempt, error.into(), now() - 116_000).unwrap();
+        stripe.fail(&id("gate"), attempt, error.into(), now() - 96_000).unwrap();
         let gate = stripe.node_mut(&id("gate")).unwrap();
-        gate.started_at = Some(now() - 270_000);
-        for (round, from) in [(0u32, 270_000), (1, 218_000), (2, 166_000)] {
+        gate.started_at = Some(now() - 250_000);
+        for (round, from) in [(0u32, 250_000), (1, 198_000), (2, 146_000)] {
             let mut run = step("Comprobar", "pnpm check", now() - from, Some(14_000));
             run.id = format!("gate:{round}");
             run.call.ended = Some(ToolEnd { failed: true, ..run.call.ended.unwrap() });
@@ -1051,7 +1108,8 @@ fn pass(
     (files, added, removed): (u32, u32, u32),
     summary: &str,
 ) {
-    let start = wf.nodes.iter().filter_map(|n| n.ended_at).max().unwrap_or(wf.created_at);
+    let ends = |n: &Node| n.past.iter().map(|p| p.ended_at).chain(n.ended_at).max();
+    let start = wf.nodes.iter().filter_map(ends).max().unwrap_or(wf.created_at);
     let node = id(node);
     let attempt = wf.start(&node, start).unwrap();
     let n = wf.node_mut(&node).unwrap();

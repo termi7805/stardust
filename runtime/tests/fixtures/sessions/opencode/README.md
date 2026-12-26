@@ -12,7 +12,8 @@ Probado con OpenCode 2.6.7 real y `mock.py` (`the_real_program_tells_when_a_suba
 - Los subagentes trabajan siempre en segundo plano: la herramienta `subagent` acaba en cuanto arranca
   la sesión hija, y `run` lo cuenta entonces. Lo que falta en `run` es el final: solo hay
   `background_wait`, sin decir cuál acaba ni si falla.
-- Stardust deja en `~/.config/opencode/plugins`, dentro del aislamiento, un complemento
+- Stardust deja en `~/.config/opencode/plugins`, dentro del aislamiento, tanto en las sesiones como
+  en los workflows, un complemento
   (`plugin.js`) que escucha `experimental.job.updated` y escribe el final en la salida de errores.
   Necesita `--print-logs`: sin él, `run` descarta esa salida del servidor.
 - El mismo complemento reenvía lo que se enseña de cada sesión hija: el encargo, los textos enteros

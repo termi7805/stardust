@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Launch, Parser, Progress, sum, usd};
+use crate::session::opencode::{PLUGIN, Subagents};
 
 pub fn launch(session: &Path, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
     let model = engine.model.as_deref();
@@ -19,11 +20,12 @@ pub fn launch(session: &Path, engine: &Engine, place: &str, prompt: &str) -> Res
         (None, Some(_)) => bail!(Problem::ModelNeedsProvider),
         (None, None) => {}
     }
+    args.extend(["--print-logs", "--log-level=error"].map(Into::into));
     let (session, long_lived_key) = credentials(session, model)?;
     Ok(Launch {
         args,
         input: super::with_place(place, prompt),
-        files: vec![(".local/share/opencode/auth.json", session)],
+        files: vec![(PLUGIN.0, PLUGIN.1.into()), (".local/share/opencode/auth.json", session)],
         env: vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".into())],
         long_lived_key,
         ..Launch::default()
@@ -109,6 +111,7 @@ fn from_database(path: &Path) -> Option<Map<String, Value>> {
 pub struct Events {
     tokens: u64,
     cost: Option<f64>,
+    subagents: Subagents,
 }
 
 impl Parser for Events {
@@ -118,11 +121,14 @@ impl Parser for Events {
             Some("text") => {
                 let text = part["text"].as_str().unwrap_or_default();
                 progress.speak(text);
-                progress.succeed(text);
+                progress.result = Some(Ok(text.trim().into()));
             }
             Some("tool_use") => {
                 let (id, state) = (part["id"].as_str().unwrap_or_default(), &part["state"]);
                 progress.start(id, part["tool"].as_str().unwrap_or("?"), &state["input"]);
+                if let Some(subagent) = self.subagents.opened(id, part) {
+                    return progress.follow(self.subagents.began(subagent));
+                }
                 let output = state["output"].as_str().or(state["error"].as_str());
                 progress.end(id, output.unwrap_or_default(), state["status"] == "error");
             }
@@ -141,6 +147,10 @@ impl Parser for Events {
             }
             _ => {}
         }
+    }
+
+    fn told(&mut self, told: &Value, progress: &mut Progress) {
+        progress.follow(self.subagents.told(told));
     }
 }
 
@@ -185,6 +195,26 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_works_until_the_plugin_says_it_is_done() {
+        let recording = include_str!("../../tests/fixtures/sessions/opencode/subagent.jsonl");
+        let hear = |plugin: bool| {
+            let mut stream = crate::engines::Stream::new(Backend::Opencode, None);
+            let lines = recording.lines().map(|line| line.parse::<Value>().unwrap());
+            let events = lines.flat_map(|line| match line.get("stardust") {
+                Some(told) if plugin => stream.told(told).1,
+                Some(_) => vec![],
+                None => stream.line(line.to_string().as_bytes()).1,
+            });
+            events.filter(|event| !matches!(event, RunEvent::Spent(_))).collect::<Vec<_>>()
+        };
+        let events = hear(true);
+        assert_eq!(steps(&events), ["+subagent", "ok"]);
+        assert!(matches!(events[1..], [RunEvent::Text(_), RunEvent::StepEnded { .. }, _]));
+        let alone = hear(false);
+        assert!(matches!(alone[1..], [RunEvent::StepEnded { .. }, _, _]), "{alone:?}");
+    }
+
+    #[test]
     fn the_effort_goes_as_the_variant_of_the_model() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("auth.json");
@@ -192,11 +222,11 @@ mod tests {
         let chosen = |model, effort| {
             let engine = Engine::new(Backend::Opencode, model).with_effort(effort);
             launch(&source, &engine, "", "hola").map(|launch| {
-                assert_eq!(
-                    launch.args[..5],
-                    ["run", "--standalone", "--archived", "--format=json", "--auto"]
-                );
-                launch.args[5..].join(" ")
+                let run = ["run", "--standalone", "--archived", "--format=json", "--auto"];
+                assert_eq!(launch.args[..5], run);
+                let own = launch.args.len() - 2;
+                assert_eq!(launch.args[own..], ["--print-logs", "--log-level=error"]);
+                launch.args[5..own].join(" ")
             })
         };
         assert_eq!(chosen(Some("uno/a/m"), Some("high")).unwrap(), "--model=uno/a/m#high");

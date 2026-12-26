@@ -9,6 +9,7 @@ use crate::{
     acp,
     run::RunEvent,
     sandbox::Tools,
+    session::SessionEvent,
     text,
 };
 
@@ -179,6 +180,16 @@ impl Progress {
         }
     }
 
+    fn follow(&mut self, subagents: Vec<SessionEvent>) {
+        for event in subagents {
+            match event {
+                SessionEvent::Step { id, tool, detail } => self.start(&id, &tool, &detail.into()),
+                SessionEvent::StepEnded { id, failed } => self.end(&id, "", failed),
+                _ => {}
+            }
+        }
+    }
+
     fn end(&mut self, id: &str, output: &str, failed: bool) {
         let mut lines = output.lines();
         for line in lines.by_ref().take(MAX_RESULT_LINES) {
@@ -218,6 +229,8 @@ impl Progress {
 trait Parser: Send {
     fn event(&mut self, event: &Value, progress: &mut Progress);
 
+    fn told(&mut self, _told: &Value, _progress: &mut Progress) {}
+
     fn reply(&mut self) -> String {
         String::new()
     }
@@ -252,6 +265,15 @@ impl Stream {
             }
             Err(_) => {}
         }
+        self.news()
+    }
+
+    pub fn told(&mut self, told: &Value) -> (String, Vec<RunEvent>) {
+        self.parser.told(told, &mut self.progress);
+        self.news()
+    }
+
+    fn news(&mut self) -> (String, Vec<RunEvent>) {
         (std::mem::take(&mut self.progress.log), std::mem::take(&mut self.progress.events))
     }
 
@@ -452,7 +474,11 @@ mod tests {
         ] {
             check(&tools, backend).unwrap();
             check_session(&tools, backend).unwrap();
-            let end = if backend == Backend::Codex { " -" } else { "" };
+            let end = match backend {
+                Backend::Codex => " -",
+                Backend::Opencode => " --print-logs --log-level=error",
+                Backend::Claude | Backend::Antigravity => "",
+            };
             for (engine, expected) in [
                 (Engine::new(backend, None), format!("{common}{end}")),
                 (Engine::new(backend, Some("a/m")), format!("{common}{model}{end}")),

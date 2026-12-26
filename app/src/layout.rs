@@ -12,10 +12,13 @@ pub const SLOT_H: f32 = 96.;
 pub const CARD_H: f32 = 44.;
 pub const GAP_X: f32 = 72.;
 pub const MARGIN: f32 = 24.;
-pub const CHIP_W: f32 = 168.;
-pub const CHIP_H: f32 = 28.;
-pub const CHIPS: usize = 5;
-const CHIP_GAP: f32 = 6.;
+pub const CHIP_W: f32 = 150.;
+const EDGE: f32 = 16.;
+pub const CHIP_H: f32 = 25.;
+pub const CHIPS: usize = 4;
+pub const TRUNK: f32 = 23.;
+const BRANCH: f32 = 20.;
+const CHIP_GAP: f32 = 4.;
 const GAP_Y: f32 = 20.;
 const GAP_BAND: f32 = 40.;
 const TALLEST: usize = 5;
@@ -127,19 +130,21 @@ impl Places {
         tall: impl Fn(usize) -> f32,
         columns: usize,
         height: f32,
+        looked: Option<usize>,
+        branches: &[Rect],
     ) {
         let main: Vec<usize> = graph.main().collect();
         let sizes: Vec<f32> = main.iter().map(|&ix| tall(ix)).collect();
-        let mut anchor = None;
-        if self.columns != columns {
+        let mut again = self.columns != columns;
+        if again {
             (self.columns, self.at) = (columns, HashMap::new());
         }
         let ids = main.iter().map(|&ix| &graph.steps[ix].id);
         let tall: HashMap<_, _> = ids.cloned().zip(sizes.iter().copied()).collect();
         if tall.iter().any(|(id, new)| self.tall.get(id).is_some_and(|old| old != new)) {
-            let first = main.first().map(|&ix| &graph.steps[ix].id);
-            anchor = first.and_then(|id| self.at.get(id)).copied();
-            self.at.clear();
+            let looked = looked.or(main.first().copied()).map(|ix| &graph.steps[ix].id);
+            self.at.retain(|id, _| looked == Some(id));
+            again = true;
         }
         self.tall = tall;
         if main.iter().all(|&ix| self.at.contains_key(&graph.steps[ix].id)) {
@@ -153,9 +158,7 @@ impl Places {
         let fresh = layout(&sizes, &links, columns);
         let ids = main.iter().map(|&ix| &graph.steps[ix].id);
         let known = ids.clone().zip(&fresh).find_map(|(id, new)| Some((self.at.get(id)?, new)));
-        let grown = anchor.zip(fresh.first()).map(|(old, new)| (0., (old.1 - new.1).max(0.)));
         let (dx, dy) = match known {
-            _ if grown.is_some() => grown.unwrap_or_default(),
             Some((old, new)) => (old.0 - new.0, old.1 - new.1),
             None => {
                 let ends = fresh.iter().zip(&sizes).map(|(at, tall)| at.1 + tall + MARGIN);
@@ -164,6 +167,7 @@ impl Places {
             }
         };
         let mut taken: Vec<Rect> = ids.clone().filter_map(|id| self.slot(id)).collect();
+        taken.extend(branches.iter().filter(|_| !again));
         for ((id, ideal), tall) in ids.zip(&fresh).zip(sizes) {
             if self.at.contains_key(id) {
                 continue;
@@ -194,28 +198,34 @@ impl Places {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Beside,
+    Below,
     Folded,
     Over,
 }
 
-pub fn chips(agent: Rect, depths: &[usize], slots: &[Rect], width: f32, open: bool) -> Chips {
-    let rows = depths.len();
+pub fn chips(slot: Rect, rows: usize, near: &[Rect], width: f32, open: bool) -> Chips {
     let shown = if open || rows <= CHIPS { rows } else { CHIPS - 1 };
     let lines = shown + usize::from(rows > CHIPS);
     let tall = |lines: usize| lines as f32 * (CHIP_H + CHIP_GAP) - CHIP_GAP;
-    let (x, middle) = (agent.right() + GAP_X * 0.6, agent.middle().1);
-    let beside = |lines: usize| {
-        let y = (middle - tall(lines) / 2.).max(MARGIN);
-        Rect { x, y, w: CHIP_W, h: tall(lines) }
+    let x = slot.right() + GAP_X * 0.6;
+    let w = (width - x - EDGE).clamp(CHIP_W, NODE_W);
+    let beside = Rect { x, y: slot.y, w, h: 0. };
+    let below = Rect {
+        x: slot.x + TRUNK + BRANCH,
+        y: slot.bottom() + 2. * CHIP_GAP,
+        w: NODE_W - TRUNK - BRANCH,
+        h: 0.,
     };
     let free = |rect: &Rect| {
-        rect.right() <= width && !slots.iter().any(|s| s.meets(&rect.grown(CHIP_GAP)))
+        let most = Rect { h: tall(lines.max(CHIPS)), ..*rect }.grown(CHIP_GAP);
+        most.right() - CHIP_GAP + EDGE <= width && !near.iter().any(|s| s.meets(&most))
     };
-    let whole = beside(lines);
-    if free(&whole) {
-        return Chips { side: Side::Beside, rect: whole, shown };
+    for (side, rect) in [(Side::Beside, beside), (Side::Below, below)] {
+        if free(&rect) {
+            return Chips { side, rect: Rect { h: tall(lines), ..rect }, shown };
+        }
     }
-    let rect = Rect { x: agent.x + 20., y: agent.bottom() - 8., w: NODE_W - 40., h: CHIP_H };
+    let rect = Rect { x: slot.x + 10., y: slot.bottom() - 5., w: NODE_W - 20., h: CHIP_H };
     match open {
         false => Chips { side: Side::Folded, rect, shown: 0 },
         true => Chips { side: Side::Over, rect: Rect { h: tall(rows + 1), ..rect }, shown: rows },
@@ -230,6 +240,10 @@ pub struct Chips {
 }
 
 impl Chips {
+    pub fn branches(&self) -> bool {
+        matches!(self.side, Side::Beside | Side::Below)
+    }
+
     pub fn row(&self, line: usize, depth: usize) -> Rect {
         let indent = INDENT * depth.min(3) as f32;
         let y = self.rect.y + line as f32 * (CHIP_H + CHIP_GAP);
@@ -295,14 +309,17 @@ mod tests {
     fn new_steps_leave_the_others_where_they_were() {
         let steps = [("a", Done, None), ("b", Working, None), ("c", Pending, None)];
         let mut places = Places::default();
-        places.arrange(&sample(&steps[..2], &[("a", "b")]), |_| SLOT_H, 3, 700.);
+        places.arrange(&sample(&steps[..2], &[("a", "b")]), |_| SLOT_H, 3, 700., None, &[]);
         places.put("a".into(), (400., 90.));
         let before = ["a", "b"].map(|id| places.spot(&id.into()));
         let grown = sample(&steps, &[("a", "b"), ("a", "c")]);
-        places.arrange(&grown, |_| SLOT_H, 3, 700.);
+        let b = places.slot(&"b".into()).unwrap();
+        let branches = Rect { y: b.bottom() + 8., h: 100., ..b };
+        places.arrange(&grown, |_| SLOT_H, 3, 700., None, &[branches]);
+        assert!(!places.slot(&"c".into()).unwrap().meets(&branches), "respeta los subagentes");
         assert_eq!(["a", "b"].map(|id| places.spot(&id.into())), before);
         apart(&["a", "b", "c"].map(|id| places.spot(&id.into()).unwrap()));
-        places.arrange(&grown, |_| SLOT_H, 1, 700.);
+        places.arrange(&grown, |_| SLOT_H, 1, 700., None, &[]);
         assert_eq!(places.spot(&"a".into()), before[0], "lo colocado a mano se respeta");
     }
 
@@ -311,29 +328,59 @@ mod tests {
         let steps = [("a", Done, None), ("b", Waiting, None), ("c", Working, None)];
         let graph = sample(&steps, &[("a", "b"), ("a", "c")]);
         let mut places = Places::default();
-        places.arrange(&graph, |_| SLOT_H, 3, 700.);
+        places.arrange(&graph, |_| SLOT_H, 3, 700., None, &[]);
         let before = places.spot(&"a".into());
         let asks = |ix| if ix == 1 { 300. } else { SLOT_H };
-        places.arrange(&graph, asks, 3, 700.);
+        places.arrange(&graph, asks, 3, 700., None, &[]);
         let [a, b, c] = ["a", "b", "c"].map(|id| places.slot(&id.into()).unwrap());
         assert_eq!((Some((a.x, a.y)), b.h, c.h), (before, 300., SLOT_H));
         assert!(!b.meets(&c) && b.y >= MARGIN && c.y >= MARGIN);
     }
 
     #[test]
+    fn the_step_being_looked_at_stays_when_others_grow_or_appear() {
+        let steps = [
+            ("a", Done, None),
+            ("b", Waiting, None),
+            ("c", Working, None),
+            ("d", Pending, None),
+            ("e", Working, None),
+        ];
+        let links = [("a", "b"), ("a", "c"), ("b", "d"), ("a", "e")];
+        let mut places = Places::default();
+        places.arrange(&sample(&steps[..4], &links[..3]), |_| SLOT_H, 3, 700., Some(2), &[]);
+        places.put("d".into(), (700., 20.));
+        let before = ["c", "d"].map(|id| places.spot(&id.into()));
+        let asks = |ix| if ix == 1 { 300. } else { SLOT_H };
+        places.arrange(&sample(&steps, &links), asks, 3, 700., Some(2), &[]);
+        assert_eq!(["c", "d"].map(|id| places.spot(&id.into())), before);
+        let slots = ["a", "b", "c", "d", "e"].map(|id| places.slot(&id.into()).unwrap());
+        for (ix, slot) in slots.iter().enumerate() {
+            assert!(!slots[ix + 1..].iter().any(|other| other.meets(slot)), "{slots:?}");
+        }
+    }
+
+    #[test]
     fn subagents_take_free_room_or_fold_without_moving_anything() {
         let agent = slot((MARGIN, 300.), SLOT_H);
         let next = slot((MARGIN + NODE_W + GAP_X, 300.), SLOT_H);
-        let free = chips(agent, &[0, 0, 1], &[agent], 900., false);
-        assert_eq!((free.side, free.shown), (Side::Beside, 3));
-        assert!(free.row(2, 1).x > free.row(1, 0).x && free.row(2, 1).right() == free.rect.right());
-        let many = chips(agent, &[0; 9], &[agent], 900., false);
-        assert_eq!((many.side, many.shown), (Side::Beside, CHIPS - 1));
-        assert_eq!(chips(agent, &[0; 9], &[agent], 900., true).shown, 9);
-        let tight = chips(agent, &[0; 3], &[agent, next], 900., false);
+        let under = slot((MARGIN, 300. + SLOT_H + GAP_BAND), SLOT_H);
+        let one = chips(agent, 1, &[], 900., false);
+        assert_eq!((one.side, one.shown), (Side::Beside, 1));
+        for rows in 2..20 {
+            let more = chips(agent, rows, &[], 900., false);
+            assert_eq!(more.row(0, 0), one.row(0, 0), "los que ya estaban no se mueven");
+            assert!(more.rect.bottom() < agent.bottom() + GAP_Y, "no llega al paso de debajo");
+            assert_eq!(more.shown, if rows > CHIPS { CHIPS - 1 } else { rows });
+        }
+        assert!(one.row(0, 1).x > one.row(0, 0).x && one.row(0, 1).right() == one.rect.right());
+        assert_eq!(chips(agent, 9, &[], 900., true).shown, 9);
+        for (near, width) in [(vec![next], 900.), (vec![], 400.)] {
+            assert_eq!(chips(agent, 3, &near, width, false).side, Side::Below);
+        }
+        let tight = chips(agent, 3, &[next, under], 900., false);
         assert_eq!((tight.side, tight.shown), (Side::Folded, 0));
-        assert!(!tight.rect.meets(&slot((MARGIN, 300. + SLOT_H + GAP_BAND), SLOT_H)));
-        assert_eq!(chips(agent, &[0; 3], &[agent, next], 900., true).side, Side::Over);
-        assert_eq!(chips(agent, &[0; 3], &[agent], 400., false).side, Side::Folded);
+        assert!(!tight.rect.meets(&under));
+        assert_eq!(chips(agent, 3, &[next, under], 900., true).side, Side::Over);
     }
 }

@@ -214,7 +214,7 @@ impl Codex {
         }
     }
 
-    fn agents(&mut self, item: &Value) -> Vec<SessionEvent> {
+    pub(crate) fn agents(&mut self, item: &Value) -> Vec<SessionEvent> {
         let mut events: Vec<_> = self.step(item).into_iter().collect();
         let id = self.id(item);
         let finished = item["kind"].as_str().and_then(finished);

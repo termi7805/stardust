@@ -5,7 +5,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use super::{Dag, state_color};
+use super::{Dag, LETTER, state_color};
 use crate::{
     graph::{Graph, State, Try},
     text,
@@ -14,12 +14,11 @@ use crate::{
 };
 
 const LANE: f32 = 26.;
-const LANES: usize = 3;
+const LANES: usize = 4;
 const PAD: f32 = 20.;
 const QUIET: f32 = 0.09;
 const LEAST: f32 = 0.004;
-const LETTER: f32 = 6.8;
-const ROOMY: f32 = 90.;
+const ROOMY: f32 = 56.;
 const TIME: f32 = 54.;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +29,7 @@ struct Span {
     lane: usize,
     from: f32,
     wide: f32,
+    room: f32,
     took: u64,
 }
 
@@ -59,20 +59,24 @@ fn spans(graph: &Graph, now: u64) -> Vec<Span> {
     let whole = at[at.len() - 1].max(1.);
     let place = |ms: u64| marks.binary_search(&ms).map_or(0., |ix| at[ix] / whole);
     let mut ends: Vec<u64> = vec![];
-    found
-        .into_iter()
-        .map(|(step, one, from, to)| {
-            let lane = ends.iter().position(|end| *end <= from).unwrap_or(ends.len());
-            match ends.get_mut(lane) {
-                Some(end) => *end = to,
-                None => ends.push(to),
-            }
-            let left = place(from).min(1. - LEAST);
-            let wide = (place(to) - left).max(LEAST);
-            let (name, state, took) = (one.name.clone(), one.state, to - from);
-            Span { step, name, state, lane, from: left, wide, took }
-        })
-        .collect()
+    let spans = found.into_iter().map(|(step, one, from, to)| {
+        let lane = ends.iter().position(|end| *end <= from).unwrap_or(ends.len());
+        match ends.get_mut(lane) {
+            Some(end) => *end = to,
+            None => ends.push(to),
+        }
+        let left = place(from).min(1. - LEAST);
+        let wide = (place(to) - left).max(LEAST);
+        let (name, state, took) = (one.name.clone(), one.state, to - from);
+        Span { step, name, state, lane, from: left, wide, room: 1. - left, took }
+    });
+    let mut spans: Vec<Span> = spans.collect();
+    let mut next = vec![1.; ends.len()];
+    for span in spans.iter_mut().rev() {
+        span.room = next[span.lane] - span.from;
+        next[span.lane] = span.from;
+    }
+    spans
 }
 
 pub struct Timeline {
@@ -122,7 +126,7 @@ impl Timeline {
             false => format!("{} · ", step.name),
         };
         let tip = SharedString::from(format!("{whose}{} · {took}", span.name));
-        let room = span.wide * self.width;
+        let (wide, room) = (span.wide * self.width, span.room * self.width);
         let name = span.name.chars().count() as f32 * LETTER + 4.;
         div()
             .id(("span", ix))
@@ -131,7 +135,7 @@ impl Timeline {
             .left(relative(span.from))
             .w(relative(span.wide))
             .h(px(LANE))
-            .pr(px(if room > 6. { 2. } else { 0.5 }))
+            .pr(px(if wide > 6. { 2. } else { 0.5 }))
             .cursor_pointer()
             .on_click(move |_, _, cx| {
                 dag.update(cx, |dag, cx| dag.select(&id, cx)).ok();
@@ -145,6 +149,7 @@ impl Timeline {
             .when(room >= name.min(ROOMY), |d| {
                 d.child(
                     div()
+                        .w(px(room - 6.))
                         .pt(px(2.))
                         .flex()
                         .gap_1p5()
@@ -187,7 +192,7 @@ impl Render for Timeline {
         if self.spans.is_empty() {
             return div();
         }
-        div().size_full().px_5().pt_2p5().border_t_1().border_color(COLOR_BORDER_SUBTLE).child(
+        div().size_full().pt_2p5().child(
             div()
                 .id("lanes")
                 .size_full()
@@ -225,6 +230,7 @@ mod tests {
         assert_eq!(spans.iter().map(|s| s.lane).collect::<Vec<_>>(), [0, 0, 1]);
         assert!((spans[0].wide - 0.25).abs() < 0.01 && (spans[1].wide - 0.75).abs() < 0.01);
         assert_eq!(spans[2].took, 300);
+        assert!((spans[0].room - spans[0].wide).abs() < 0.01, "la siguiente empieza donde acaba");
     }
 
     #[test]

@@ -29,7 +29,8 @@ const IMAGES: &[&str] = &["png", "jpg", "jpeg", "jfif", "gif", "webp"];
 const MAX_IMAGE: u64 = 10 << 20;
 const MAX_EARLY: usize = 100;
 const ORDER: &str = ".config/opencode/stardust-orden";
-const PLUGIN: &str = ".config/opencode/plugins/stardust.js";
+pub(crate) const PLUGIN: (&str, &[u8]) =
+    (".config/opencode/plugins/stardust.js", include_bytes!("opencode/plugin.js"));
 const WITH_ORDER: &str = r#"/bin/sh "$HOME/.config/opencode/stardust-orden" | "$0" "$@""#;
 
 #[derive(Default)]
@@ -42,7 +43,7 @@ pub struct Opencode {
 }
 
 #[derive(Default)]
-struct Subagents {
+pub(crate) struct Subagents {
     watched: bool,
     working: Vec<Subagent>,
     done: HashMap<String, Done>,
@@ -50,7 +51,7 @@ struct Subagents {
     early: HashMap<String, Vec<SessionEvent>>,
 }
 
-struct Subagent {
+pub(crate) struct Subagent {
     step: String,
     child: String,
     since: u64,
@@ -64,7 +65,19 @@ struct Done {
 }
 
 impl Subagents {
-    fn began(&mut self, subagent: Subagent) -> Vec<SessionEvent> {
+    pub(crate) fn opened(&self, step: &str, part: &Value) -> Option<Subagent> {
+        let state = &part["state"];
+        let child = state["metadata"]["metadata"]["sessionID"].as_str()?;
+        let subagent = tool_kind(part["tool"].as_str()?) == ToolKind::Subagent;
+        (self.watched && subagent && state["status"] != "error").then(|| Subagent {
+            step: step.into(),
+            child: child.into(),
+            since: state["time"]["start"].as_u64().unwrap_or_default(),
+            within: None,
+        })
+    }
+
+    pub(crate) fn began(&mut self, subagent: Subagent) -> Vec<SessionEvent> {
         let (child, step) = (subagent.child.clone(), subagent.step.clone());
         self.done.retain(|known, done| *known != child || done.at >= subagent.since);
         self.working.push(subagent);
@@ -77,7 +90,7 @@ impl Subagents {
         events
     }
 
-    fn told(&mut self, told: &Value) -> Vec<SessionEvent> {
+    pub(crate) fn told(&mut self, told: &Value) -> Vec<SessionEvent> {
         if told == "watching" {
             self.watched = true;
         }
@@ -187,14 +200,12 @@ impl Provider for Opencode {
         let own = model.map(|model| Engine::new(engine.backend, Some(model)));
         let mut launch = engines::launch(tools, own.as_ref().unwrap_or(engine), &place.told, "")?;
         launch.args.retain(|arg| arg != "--archived");
-        launch.args.extend(["--print-logs", "--log-level=error"].map(Into::into));
         if resume.is_some() {
             launch.args.push("--continue".into());
         }
         launch.args.extend(place.files.iter().map(|f| format!("--file={}", f.path.display())));
         let (_, keys) = launch.files.pop().context("faltan las claves de OpenCode")?;
         launch.files.push((".config/opencode/opencode.json", config(&keys)?));
-        launch.files.push((PLUGIN, include_bytes!("opencode/plugin.js").into()));
         launch.env.push(("OPENCODE_DB", "stardust/opencode.db".into()));
         *self.resume.borrow_mut() = resume.map(Into::into);
         *self.offered.borrow_mut() = Some(commands::offer(&place.path, engine));
@@ -284,22 +295,11 @@ impl Provider for Opencode {
                 let (step, state) = (string(&part["partID"], 100), &part["state"]);
                 let tool = string(&part["tool"], 100);
                 let failed = state["status"] == "error";
-                let child = state["metadata"]["metadata"]["sessionID"].as_str();
-                let child = child.filter(|_| {
-                    self.subagents.watched && !failed && tool_kind(&tool) == ToolKind::Subagent
-                });
+                let subagent = self.subagents.opened(&step, part);
                 let detail = engines::detail(&state["input"]);
                 events.push(SessionEvent::Step { id: step.clone(), tool, detail });
-                match child.map(str::to_owned) {
-                    Some(child) => {
-                        let since = state["time"]["start"].as_u64().unwrap_or_default();
-                        events.extend(self.subagents.began(Subagent {
-                            step,
-                            child,
-                            since,
-                            within: None,
-                        }));
-                    }
+                match subagent {
+                    Some(subagent) => events.extend(self.subagents.began(subagent)),
                     None => events.push(SessionEvent::StepEnded { id: step, failed }),
                 }
             }

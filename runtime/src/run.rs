@@ -27,6 +27,7 @@ use crate::{
     engines::{self, Stream},
     problem::{Because, describe},
     sandbox::{Quota, Running, SCRIPT, Sandbox, Tools},
+    session::told_apart,
     text::{self, Line, Lines},
 };
 
@@ -205,7 +206,7 @@ async fn drive(
     };
     let pump = async {
         let (mut plain_lines, mut json_lines) =
-            (Lines::new(text::MAX_LINE, true), Lines::new(MAX_JSON_LINE, false));
+            (Lines::new(MAX_JSON_LINE, true), Lines::new(MAX_JSON_LINE, false));
         let (mut plain_buf, mut json_buf) = (vec![0; 32 * 1024], vec![0; 32 * 1024]);
         let (mut plain_open, mut json_open) = (true, true);
         let mut ticker = interval(FLUSH_EVERY);
@@ -223,9 +224,13 @@ async fn drive(
                         plain_lines.finish(&mut lines);
                     }
                     for line in lines.drain(..) {
-                        if let Line::Text(line) = line {
+                        let Line::Text(line) = line else { continue };
+                        let told = agent.as_mut().zip(told_apart(&line));
+                        let Some((agent, told)) = told else {
                             log.write(&String::from_utf8_lossy(&line)).await?;
-                        }
+                            continue;
+                        };
+                        pass_on(agent.told(&told), log, events).await?;
                     }
                 }
                 n = json.read(&mut json_buf), if json_open => {
@@ -237,7 +242,7 @@ async fn drive(
                     }
                     for line in lines.drain(..) {
                         let started = Instant::now();
-                        let (text, new) = match (line, &mut agent) {
+                        let news = match (line, &mut agent) {
                             (Line::Text(line), Some(agent)) => agent.line(&line),
                             _ => ("[evento demasiado largo, omitido]".into(), vec![]),
                         };
@@ -248,12 +253,7 @@ async fn drive(
                                 say = None;
                             }
                         }
-                        if !text.is_empty() {
-                            log.write(text.trim_end_matches('\n')).await?;
-                        }
-                        for event in new {
-                            let _ = events.send(event).await;
-                        }
+                        pass_on(news, log, events).await?;
                     }
                     if busy > Duration::from_millis(1) {
                         sleep(busy * 3).await;
@@ -292,6 +292,20 @@ async fn drive(
         (None, Some(code)) if code != KILLED => Ok(Outcome::Failed { code, tail }),
         (None, code) => bail!(ended(code, &tail)),
     }
+}
+
+async fn pass_on(
+    (text, new): (String, Vec<RunEvent>),
+    log: &mut Log,
+    events: &mpsc::Sender<RunEvent>,
+) -> Result<()> {
+    if !text.is_empty() {
+        log.write(text.trim_end_matches('\n')).await?;
+    }
+    for event in new {
+        let _ = events.send(event).await;
+    }
+    Ok(())
 }
 
 const KILLED: i32 = 137;
