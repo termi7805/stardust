@@ -45,10 +45,17 @@ impl Edit {
         self.removed.len() + self.inserted.len()
     }
 
+    fn recomposes(&self, next: &Self) -> bool {
+        self.composing
+            && next.at + next.removed.len() == self.at + self.inserted.len()
+            && self.inserted.ends_with(&next.removed)
+            && next.removed.is_empty() == self.inserted.is_empty()
+    }
+
     fn joins(&self, next: &Self) -> bool {
         let end = self.at + self.inserted.len();
         let breaks = |text: &str| text.contains('\n') || text.chars().nth(1).is_some();
-        if self.composing && next.at == self.at && next.removed == self.inserted {
+        if self.recomposes(next) {
             return true;
         }
         if next.removed.is_empty() {
@@ -66,8 +73,9 @@ impl Edit {
     }
 
     fn join(&mut self, next: Self) {
-        if self.composing && next.at == self.at && next.removed == self.inserted {
-            self.inserted = next.inserted;
+        if self.recomposes(&next) {
+            self.inserted.truncate(self.inserted.len() - next.removed.len());
+            self.inserted.push_str(&next.inserted);
         } else if next.removed.is_empty() {
             self.inserted.push_str(&next.inserted);
         } else if next.at == self.at {
@@ -111,6 +119,9 @@ impl History {
                 step.edit.join(edit);
                 step.id = id;
                 self.kept -= before - step.edit.len();
+                if step.edit.len() == 0 {
+                    self.done.pop();
+                }
             }
             None => self.done.push(Step { id, open: true, edit }),
         }
@@ -225,6 +236,28 @@ mod tests {
         paper.put(1..3, "é", false);
         assert_eq!((paper.text.as_str(), paper.history.done.len()), ("aé", 1));
         assert_eq!(paper.undo(), Some("a"));
+    }
+
+    #[test]
+    fn a_letter_composed_inside_a_word_is_part_of_the_word() {
+        let mut paper = Paper::new("");
+        paper.write("caf");
+        paper.put(3..3, "´", true);
+        paper.put(3..5, "é", false);
+        paper.write("s");
+        assert_eq!(paper.text, "cafés");
+        assert_eq!(paper.undo(), Some(""));
+        assert_eq!(paper.redo(), Some("cafés"));
+        assert_eq!(paper.redo(), None);
+    }
+
+    #[test]
+    fn a_composition_left_halfway_is_not_a_step() {
+        let mut paper = Paper::new("a ");
+        paper.put(2..2, "´", true);
+        paper.put(2..4, "", true);
+        assert_eq!((paper.text.as_str(), paper.history.kept), ("a ", 0));
+        assert_eq!(paper.undo(), None);
     }
 
     #[test]

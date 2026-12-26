@@ -145,7 +145,7 @@ impl CommandMenu {
             return cx.emit(Asked(own, rest));
         }
         let text = format!("{} {rest}", command.name);
-        self.input.update(cx, |input, cx| input.set_text(text, cx));
+        self.input.update(cx, |input, cx| input.rewrite(&text, cx));
         window.focus(&self.input.focus_handle(cx), cx);
     }
 

@@ -329,7 +329,7 @@ impl SessionStart {
     fn run(&mut self, own: Own, rest: &str, window: &mut Window, cx: &mut Context<Self>) {
         match own {
             Own::Model | Own::Effort => {
-                self.input.update(cx, |input, cx| input.set_text(rest.to_owned(), cx));
+                self.input.update(cx, |input, cx| input.rewrite(rest, cx));
                 self.engine.update(cx, |picker, cx| picker.show(window, cx));
             }
             Own::Rename | Own::Clear => self.error = Some(live!(start.needs_session)),

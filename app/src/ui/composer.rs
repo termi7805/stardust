@@ -208,7 +208,10 @@ impl Composer {
                 start_again(&self.model, &session, window, cx);
             }
         }
-        self.input.update(cx, |input, cx| input.set_text(left, cx));
+        self.input.update(cx, |input, cx| match left.is_empty() {
+            true => input.set_text(left, cx),
+            false => input.rewrite(&left, cx),
+        });
     }
 
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -106,6 +106,16 @@ impl Fresh {
 }
 
 impl Sheet {
+    pub fn of(text: String) -> Self {
+        let page = Page::new(text);
+        let (rows, end) = (page.wrap(usize::MAX), page.text.len());
+        Self { page: Some((Arc::new(page), rows)), anchor: end, head: end, ..Self::default() }
+    }
+
+    pub fn forget(&mut self) {
+        self.history = History::default();
+    }
+
     pub fn selected(&self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
@@ -217,6 +227,11 @@ impl Sheet {
         (self.anchor, self.head) = (range.start, range.end);
         (self.mark, self.column, self.marked) = (None, None, None);
         self.seal();
+    }
+
+    pub fn move_to(&mut self, at: usize, extend: bool) {
+        self.seal();
+        self.select(if extend { self.anchor } else { at }..at, Show::Near);
     }
 
     pub fn stretch(&mut self, at: usize) -> bool {
@@ -631,6 +646,35 @@ mod tests {
         sheet.turn(false).unwrap();
         assert_eq!((shown(&sheet), sheet.selected()), ("uno ñ😀\n", 10..10));
         assert_eq!(sheet.write(10..10, ""), None);
+    }
+
+    #[test]
+    fn a_field_starts_at_its_end_with_nothing_to_undo() {
+        let mut sheet = Sheet::of("uno\ndos".into());
+        assert_eq!((sheet.selected(), sheet.turn(true)), (7..7, None));
+        write(&mut sheet, "!");
+        sheet.forget();
+        assert_eq!((sheet.turn(true), shown(&sheet)), (None, "uno\ndos!"));
+        let mut empty = Sheet::of(String::new());
+        write(&mut empty, "ñ");
+        assert_eq!((empty.turn(true), shown(&empty)), (Some((0..2, 0)), ""));
+    }
+
+    #[test]
+    fn moving_the_cursor_ends_the_step_and_can_extend_the_selection() {
+        let mut sheet = Sheet::of("uno".into());
+        write(&mut sheet, "s");
+        sheet.move_to(0, false);
+        sheet.move_to(4, false);
+        write(&mut sheet, "x");
+        sheet.turn(true).unwrap();
+        assert_eq!(shown(&sheet), "unos");
+        sheet.move_to(1, true);
+        assert_eq!((sheet.anchor, sheet.head), (4, 1));
+        sheet.travel(Motion::WordLeft, true, 1);
+        assert_eq!(sheet.selected(), 0..4);
+        sheet.press(2, 2, false);
+        assert_eq!(sheet.selected(), 0..4);
     }
 
     #[test]

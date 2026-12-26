@@ -1,39 +1,29 @@
 use std::ops::Range;
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
+    Action, App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels,
     Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
     WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 use super::select::line_quads;
-use crate::{attach::has_files, theme::*};
+use crate::{
+    attach::has_files,
+    page::Page,
+    sheet::{Motion, Sheet},
+    theme::*,
+};
 
 actions!(
     text_input,
-    [
-        Backspace,
-        Delete,
-        DeleteWord,
-        Left,
-        Right,
-        Up,
-        Down,
-        SelectLeft,
-        SelectRight,
-        SelectAll,
-        Home,
-        End,
-        Newline,
-        Paste,
-        PasteText,
-        Cut,
-        Copy,
-    ]
+    [Backspace, Delete, DeleteWord, SelectAll, Newline, Paste, PasteText, Cut, Copy, Undo, Redo,]
 );
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = text_input, no_json)]
+pub struct Move(pub Motion, pub bool);
 
 const MAX_BYTES: usize = 64 * 1024;
 const LINE_H: Pixels = LINE;
@@ -51,14 +41,14 @@ pub struct TextInput {
     content: SharedString,
     placeholder: Hint,
     rows: usize,
-    selection: Range<usize>,
-    reversed: bool,
-    marked: Option<Range<usize>>,
+    sheet: Sheet,
+    column: Option<Pixels>,
     layout: Option<Layout>,
     scroll: Point<Pixels>,
     selecting: bool,
     bare: bool,
     takes_files: bool,
+    secret: bool,
 }
 
 impl EventEmitter<Changed> for TextInput {}
@@ -72,14 +62,14 @@ impl TextInput {
             content: SharedString::default(),
             placeholder,
             rows,
-            selection: 0..0,
-            reversed: false,
-            marked: None,
+            sheet: Sheet::of(String::new()),
+            column: None,
             layout: None,
             scroll: Point::default(),
             selecting: false,
             bare: false,
             takes_files: false,
+            secret: false,
         }
     }
 
@@ -90,6 +80,11 @@ impl TextInput {
 
     pub fn with_files(mut self) -> Self {
         self.takes_files = true;
+        self
+    }
+
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
         self
     }
 
@@ -107,32 +102,60 @@ impl TextInput {
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.content = text.into();
-        self.selection = self.content.len()..self.content.len();
-        self.reversed = false;
-        self.marked = None;
+        self.sheet = Sheet::of(self.content.to_string());
         self.changed(cx);
+    }
+
+    pub fn rewrite(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.put_apart(0..self.content.len(), text, cx);
     }
 
     pub fn add_paragraph(&mut self, text: &str, cx: &mut Context<Self>) {
-        let written = self.content.trim_end();
-        let gap = if written.is_empty() { "" } else { "\n\n" };
-        self.set_text(format!("{written}{gap}{text}"), cx);
+        let written = self.content.trim_end().len();
+        let gap = if written == 0 { "" } else { "\n\n" };
+        self.put_apart(written..self.content.len(), &format!("{gap}{text}"), cx);
     }
 
     pub fn add_word(&mut self, word: &str, cx: &mut Context<Self>) {
-        let (before, after) = self.content.split_at(self.cursor());
+        let at = self.sheet.head;
+        let (before, after) = self.content.split_at(at);
         let gap = |clear: bool| if clear { "" } else { " " };
         let lead = gap(before.is_empty() || before.ends_with(char::is_whitespace));
         let trail = gap(after.starts_with(char::is_whitespace));
-        let at = self.cursor();
-        let new = self.replace(Some(at..at), &format!("{lead}{word}{trail}"));
-        (self.selection, self.reversed, self.marked) = (new.end..new.end, false, None);
-        self.changed(cx);
+        let text = self.accept(&format!("{lead}{word}{trail}"));
+        self.put_apart(at..at, &text, cx);
     }
 
     pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        (self.selection, self.reversed) = (range, false);
+        self.sheet.move_to(range.start, false);
+        self.sheet.move_to(range.end, true);
+        self.column = None;
         cx.notify();
+    }
+
+    fn put_apart(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.sheet.seal();
+        self.sheet.write(range, text);
+        self.sheet.seal();
+        self.edited(cx);
+    }
+
+    fn write(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        let text = self.accept(text);
+        self.sheet.write(range, &text);
+        cx.emit(Typed);
+        self.edited(cx);
+    }
+
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.secret {
+            self.sheet.forget();
+        }
+        if let Some((page, _)) = &self.sheet.page {
+            self.content = page.text.clone().into();
+        }
+        self.column = None;
+        self.changed(cx);
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -140,102 +163,65 @@ impl TextInput {
         cx.notify();
     }
 
+    fn turn(&mut self, back: bool, cx: &mut Context<Self>) {
+        if self.sheet.turn(back).is_some() {
+            cx.emit(Typed);
+            self.edited(cx);
+        }
+    }
+
     fn multiline(&self) -> bool {
         self.rows > 1
     }
 
     fn cursor(&self) -> usize {
-        if self.reversed { self.selection.start } else { self.selection.end }
+        self.sheet.head
     }
 
-    fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.selection = offset..offset;
-        self.reversed = false;
+    fn travel(&mut self, Move(motion, extend): &Move, _: &mut Window, cx: &mut Context<Self>) {
+        match motion {
+            Motion::Up => self.vertical(-1., *extend),
+            Motion::Down => self.vertical(1., *extend),
+            _ => {
+                self.sheet.travel(*motion, *extend, 1);
+                self.column = None;
+            }
+        }
         cx.notify();
     }
 
-    fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        let anchor = if self.reversed { self.selection.end } else { self.selection.start };
-        self.reversed = offset < anchor;
-        self.selection = offset.min(anchor)..offset.max(anchor);
-        cx.notify();
-    }
-
-    fn previous(&self, offset: usize) -> usize {
-        let before = self.content[..offset].grapheme_indices(true).next_back();
-        before.map_or(0, |(i, _)| i)
-    }
-
-    fn next(&self, offset: usize) -> usize {
-        offset + self.content[offset..].graphemes(true).next().map_or(0, str::len)
-    }
-
-    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        let to = if self.selection.is_empty() {
-            self.previous(self.cursor())
-        } else {
-            self.selection.start
-        };
-        self.move_to(to, cx);
-    }
-
-    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        let to =
-            if self.selection.is_empty() { self.next(self.cursor()) } else { self.selection.end };
-        self.move_to(to, cx);
-    }
-
-    fn vertical(&mut self, rows: f32, cx: &mut Context<Self>) {
+    fn vertical(&mut self, rows: f32, extend: bool) {
         let Some(layout) = &self.layout else { return };
         let mut at = layout.position(self.cursor());
+        at.x = self.column.unwrap_or(at.x);
         at.y += LINE_H * (rows + 0.5);
         let to = if at.y < px(0.) { 0 } else { self.valid(layout.index(at)) };
-        self.move_to(to, cx);
-    }
-
-    fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        let start = self.content[..self.cursor()].rfind('\n').map_or(0, |i| i + 1);
-        self.move_to(start, cx);
-    }
-
-    fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        let cursor = self.cursor();
-        let end = self.content[cursor..].find('\n').map_or(self.content.len(), |i| cursor + i);
-        self.move_to(end, cx);
+        self.sheet.move_to(to, extend);
+        self.column = Some(at.x);
     }
 
     pub fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.selection = 0..self.content.len();
-        self.reversed = false;
-        cx.notify();
+        self.select(0..self.content.len(), cx);
     }
 
-    fn delete_to(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.is_empty() {
-            self.select_to(offset, cx);
+    fn erase(&mut self, to: fn(&Page, usize) -> usize, cx: &mut Context<Self>) {
+        if let Some(range) = self.sheet.erasing(to) {
+            self.write(range, "", cx);
         }
-        self.replace_text_in_range(None, "", window, cx);
-    }
-
-    fn delete_word(&mut self, _: &DeleteWord, window: &mut Window, cx: &mut Context<Self>) {
-        let before = &self.content[..self.cursor()];
-        let word = before.trim_end().rfind(char::is_whitespace).map_or(0, |i| i + 1);
-        let word = (word..=before.len()).find(|&i| before.is_char_boundary(i)).unwrap_or(0);
-        self.delete_to(word, window, cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.is_empty() {
-            return cx.propagate();
+        match self.sheet.copied() {
+            Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            None => cx.propagate(),
         }
-        let text = self.content[self.selection.clone()].to_string();
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selection.is_empty() {
+        let selected = self.sheet.selected();
+        if !selected.is_empty() {
             self.copy(&Copy, window, cx);
-            self.replace_text_in_range(None, "", window, cx);
+            self.write(selected, "", cx);
         }
     }
 
@@ -246,30 +232,48 @@ impl TextInput {
         }
     }
 
-    fn paste_text(&mut self, _: &PasteText, window: &mut Window, cx: &mut Context<Self>) {
+    fn paste_text(&mut self, _: &PasteText, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text, window, cx);
+            self.sheet.seal();
+            self.write(self.sheet.selected(), &text, cx);
+            self.sheet.seal();
         }
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.selecting = true;
-        let to = self.index_at(ev.position);
-        if ev.modifiers.shift { self.select_to(to, cx) } else { self.move_to(to, cx) }
+        self.selecting = ev.click_count == 1;
+        let at = match ev.click_count {
+            2 => self.letter_at(ev.position),
+            _ => self.index_at(ev.position),
+        };
+        self.sheet.press(at, ev.click_count, ev.modifiers.shift);
+        self.column = None;
+        cx.notify();
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if ev.pressed_button != Some(MouseButton::Left) {
             self.selecting = false;
         } else if self.selecting {
-            self.select_to(self.index_at(ev.position), cx);
+            let to = self.index_at(ev.position);
+            if self.sheet.stretch(to) {
+                self.column = None;
+                cx.notify();
+            }
         }
     }
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
         let Some(layout) = &self.layout else { return 0 };
         self.valid(layout.index(position - layout.bounds.origin - self.scroll))
+    }
+
+    fn letter_at(&self, position: Point<Pixels>) -> usize {
+        let near = self.index_at(position);
+        let Some(layout) = &self.layout else { return near };
+        let on = layout.letter(position - layout.bounds.origin - self.scroll);
+        on.map_or_else(|| last_letter(&self.content, near), |at| self.valid(at))
     }
 
     fn valid(&self, index: usize) -> usize {
@@ -290,13 +294,9 @@ impl TextInput {
         text
     }
 
-    fn replace(&mut self, range: Option<Range<usize>>, text: &str) -> Range<usize> {
-        let range = range.or(self.marked.clone()).unwrap_or(self.selection.clone());
-        let text = self.accept(text);
-        let mut content = self.content.to_string();
-        content.replace_range(range.clone(), &text);
-        self.content = content.into();
-        range.start..range.start + text.len()
+    fn target(&self, range: Option<Range<usize>>) -> Range<usize> {
+        let range = range.map(|range| self.utf8_range(&range));
+        range.or(self.sheet.marked.clone()).unwrap_or(self.sheet.selected())
     }
 
     fn utf8_range(&self, range: &Range<usize>) -> Range<usize> {
@@ -338,7 +338,10 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        Some(UTF16Selection { range: self.utf16_range(&self.selection), reversed: self.reversed })
+        Some(UTF16Selection {
+            range: self.utf16_range(&self.sheet.selected()),
+            reversed: self.sheet.head < self.sheet.anchor,
+        })
     }
 
     fn set_selected_text_range(
@@ -347,9 +350,8 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selection = self.utf8_range(&range);
-        self.reversed = false;
-        cx.notify();
+        let range = self.utf8_range(&range);
+        self.select(range, cx);
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -357,11 +359,11 @@ impl EntityInputHandler for TextInput {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.as_ref().map(|range| self.utf16_range(range))
+        self.sheet.marked.as_ref().map(|range| self.utf16_range(range))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked = None;
+        self.sheet.marked = None;
         cx.notify();
     }
 
@@ -372,13 +374,8 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range.map(|r| self.utf8_range(&r));
-        let new = self.replace(range, text);
-        self.selection = new.end..new.end;
-        self.reversed = false;
-        self.marked = None;
-        cx.emit(Typed);
-        self.changed(cx);
+        let range = self.target(range);
+        self.write(range, text, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -389,20 +386,11 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range.map(|r| self.utf8_range(&r));
-        let new = self.replace(range, text);
-        let base = self.utf16_range(&(0..new.start)).end;
-        self.selection = match selected {
-            Some(s) => {
-                let s = self.utf8_range(&(base + s.start..base + s.end));
-                s.start.min(new.end)..s.end.min(new.end)
-            }
-            None => new.end..new.end,
-        };
-        self.reversed = false;
-        self.marked = (!new.is_empty()).then_some(new);
+        let range = self.target(range);
+        let text = self.accept(text);
+        self.sheet.compose(range, &text, selected);
         cx.emit(Typed);
-        self.changed(cx);
+        self.edited(cx);
     }
 
     fn bounds_for_range(
@@ -425,6 +413,13 @@ impl EntityInputHandler for TextInput {
         let index = self.index_at(point);
         Some(self.utf16_range(&(0..index)).end)
     }
+}
+
+fn last_letter(text: &str, at: usize) -> usize {
+    let line = &text[text[..at].rfind('\n').map_or(0, |start| start + 1)..at];
+    let ends = text[at..].is_empty() || text[at..].starts_with('\n');
+    let last = line.chars().next_back().filter(|_| ends);
+    at - last.map_or(0, char::len_utf8)
 }
 
 struct Layout {
@@ -464,6 +459,12 @@ impl Layout {
         }
         let (Ok(index) | Err(index)) = line.closest_index_for_position(at, LINE_H);
         start + index
+    }
+
+    fn letter(&self, at: Point<Pixels>) -> Option<usize> {
+        let (start, top, line) = self.lines.iter().rev().find(|(_, top, _)| *top <= at.y)?;
+        let on = line.index_for_position(point(at.x, at.y - *top), LINE_H).ok()?;
+        Some(start + on)
     }
 
     fn selection(&self, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
@@ -554,7 +555,7 @@ impl Element for TextElement {
             }),
             strikethrough: None,
         };
-        let runs = match &input.marked {
+        let runs = match &input.sheet.marked {
             Some(m) if !empty => vec![
                 run(m.start, false),
                 run(m.end - m.start, true),
@@ -584,13 +585,13 @@ impl Element for TextElement {
         );
         let origin = bounds.origin + scroll;
         let cursor = fill(Bounds::new(origin + at, size(px(1.5), LINE_H)), COLOR_ACCENT_CERENKOV);
-        let selection = if empty || input.selection.is_empty() {
+        let selection = if empty || input.sheet.selected().is_empty() {
             vec![]
         } else {
             let quad = |b: Bounds<Pixels>| {
                 fill(Bounds::new(origin + b.origin, b.size), fade(COLOR_ACCENT_CERENKOV, 0.3))
             };
-            layout.selection(&input.selection).into_iter().map(quad).collect()
+            layout.selection(&input.sheet.selected()).into_iter().map(quad).collect()
         };
         Prepaint { layout, cursor, selection, scroll }
     }
@@ -633,28 +634,15 @@ impl Render for TextInput {
             .key_context(if self.multiline() { "TextInput TextArea" } else { "TextInput" })
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
-            .on_action(cx.listener(|this, _: &Backspace, window, cx| {
-                this.delete_to(this.previous(this.cursor()), window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &Delete, window, cx| {
-                this.delete_to(this.next(this.cursor()), window, cx)
-            }))
-            .on_action(cx.listener(Self::delete_word))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.vertical(-1., cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.vertical(1., cx)))
-            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
-                this.select_to(this.previous(this.cursor()), cx)
-            }))
-            .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
-                this.select_to(this.next(this.cursor()), cx)
-            }))
+            .on_action(cx.listener(|this, _: &Backspace, _, cx| this.erase(Page::before, cx)))
+            .on_action(cx.listener(|this, _: &Delete, _, cx| this.erase(Page::after, cx)))
+            .on_action(cx.listener(|this, _: &DeleteWord, _, cx| this.erase(Page::word_before, cx)))
+            .on_action(cx.listener(Self::travel))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.turn(true, cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.turn(false, cx)))
             .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
-            .on_action(cx.listener(|this, _: &Newline, window, cx| {
-                this.replace_text_in_range(None, "\n", window, cx)
+            .on_action(cx.listener(|this, _: &Newline, _, cx| {
+                this.write(this.sheet.selected(), "\n", cx);
             }))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::paste_text))
@@ -683,5 +671,98 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn play(
+        secret: bool,
+        scene: impl FnOnce(&mut TextInput, &mut Window, &mut Context<TextInput>) + 'static,
+    ) {
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let ended = done.clone();
+        let app = gpui_platform::headless().with_quit_mode(gpui::QuitMode::Explicit);
+        app.run(move |cx| {
+            let field = move |cx: &mut Context<TextInput>| {
+                let input = TextInput::new(|| "", 3, cx);
+                if secret { input.secret() } else { input }
+            };
+            let window = cx.open_window(Default::default(), move |_, cx| cx.new(field));
+            cx.spawn(async move |cx| {
+                window.await.unwrap().update(cx, scene).unwrap();
+                ended.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(done.get());
+    }
+
+    #[test]
+    fn accents_and_emoji_are_undone_whole() {
+        play(false, |input, window, cx| {
+            input.replace_text_in_range(None, "😀 ", window, cx);
+            for letter in ["c", "a", "f"] {
+                input.replace_text_in_range(None, letter, window, cx);
+            }
+            input.replace_and_mark_text_in_range(None, "´", Some(1..1), window, cx);
+            assert_eq!(input.marked_text_range(window, cx), Some(6..7));
+            input.replace_text_in_range(None, "é", window, cx);
+            assert_eq!((input.text(), input.marked_text_range(window, cx)), ("😀 café", None));
+            input.turn(true, cx);
+            assert_eq!(input.text(), "😀 ");
+            input.erase(Page::before, cx);
+            input.erase(Page::before, cx);
+            assert_eq!(input.text(), "");
+            input.turn(true, cx);
+            assert_eq!(input.text(), "😀 ");
+        });
+    }
+
+    #[test]
+    fn what_the_app_writes_can_be_undone_but_a_new_text_starts_again() {
+        play(false, |input, window, cx| {
+            input.replace_text_in_range(None, "hola", window, cx);
+            input.add_paragraph("arregla\testo", cx);
+            assert_eq!(input.text(), "hola\n\narregla\testo");
+            input.replace_text_in_range(None, "!", window, cx);
+            input.turn(true, cx);
+            input.turn(true, cx);
+            assert_eq!(input.text(), "hola");
+            input.add_word("src", cx);
+            assert_eq!(input.text(), "hola src ");
+            input.rewrite("/model ", cx);
+            input.turn(true, cx);
+            input.turn(true, cx);
+            assert_eq!(input.text(), "hola");
+            input.set_text("", cx);
+            input.turn(true, cx);
+            assert_eq!(input.text(), "", "lo enviado no vuelve");
+            input.turn(false, cx);
+            assert_eq!(input.text(), "");
+        });
+    }
+
+    #[test]
+    fn a_secret_field_remembers_nothing() {
+        play(true, |input, window, cx| {
+            input.replace_text_in_range(None, "codigo", window, cx);
+            input.erase(Page::word_before, cx);
+            input.turn(true, cx);
+            assert_eq!(input.text(), "");
+        });
+    }
+
+    #[test]
+    fn past_the_end_of_a_line_its_last_letter_counts() {
+        let text = "uno añ\ndos\n";
+        assert_eq!(last_letter(text, 7), 5);
+        assert_eq!(last_letter(text, 11), 10);
+        assert_eq!(last_letter(text, 12), 12, "la línea vacía se queda como está");
+        assert_eq!(last_letter(text, 2), 2, "dentro de la línea no se mueve");
+        assert_eq!(last_letter("", 0), 0);
     }
 }

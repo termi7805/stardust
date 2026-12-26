@@ -12,12 +12,12 @@ use super::{
         contents::{LeaveOut, MatchCase, ReplacePicked, UseExpression, WholeWord},
     },
     file_view::{
-        CloseFile, DeleteNextWord, Find, GoToLine, Indent, Move, Next, NextFile, Previous,
-        PreviousFile, Redo, Save, SwitchReading, Undo,
+        CloseFile, DeleteNextWord, Find, GoToLine, Indent, Next, NextFile, Previous, PreviousFile,
+        Save, SwitchReading,
     },
     input::{
-        Backspace, Copy, Cut, Delete, DeleteWord, Down, End, Home, Left, Newline, Paste, PasteText,
-        Right, SelectAll, SelectLeft, SelectRight, Up,
+        Backspace, Copy, Cut, Delete, DeleteWord, Move, Newline, Paste, PasteText, Redo, SelectAll,
+        Undo,
     },
 };
 use crate::sheet::Motion;
@@ -69,21 +69,15 @@ fn common() -> Vec<Shortcut> {
         "TextInput" {
             "backspace" => Backspace,
             "delete" => Delete,
-            "left" => Left,
-            "right" => Right,
-            "shift-left" => SelectLeft,
-            "shift-right" => SelectRight,
-            "home" => Home,
-            "end" => End,
             "secondary-a" => SelectAll,
             "secondary-v" => Paste,
             "secondary-shift-v" => PasteText,
             "secondary-c" => Copy,
             "secondary-x" => Cut,
+            "secondary-z" => Undo,
+            "secondary-shift-z" => Redo,
         }
         "TextArea" {
-            "up" => Up,
-            "down" => Down,
             "enter" => Newline,
         }
         "FileView" {
@@ -214,8 +208,6 @@ fn mac() -> Vec<Shortcut> {
         }
         "TextInput" {
             "alt-backspace" => DeleteWord,
-            "cmd-left" => Home,
-            "cmd-right" => End,
         }
         "FileText" {
             "alt-backspace" => DeleteWord,
@@ -245,6 +237,7 @@ fn others() -> Vec<Shortcut> {
             "ctrl-shift-h" => ReplaceText,
         }
         "TextInput" {
+            "ctrl-y" => Redo,
             "ctrl-backspace" => DeleteWord,
         }
         "FileText" {
@@ -268,7 +261,7 @@ fn others() -> Vec<Shortcut> {
     }
 }
 
-fn moves(is_mac: bool) -> impl Iterator<Item = Shortcut> {
+fn motions(is_mac: bool) -> impl Iterator<Item = (&'static str, Motion)> {
     let common = [
         ("left", Motion::Left),
         ("right", Motion::Right),
@@ -295,16 +288,30 @@ fn moves(is_mac: bool) -> impl Iterator<Item = Shortcut> {
             ("ctrl-end", Motion::Bottom),
         ],
     };
-    common.into_iter().chain(own.iter().copied()).flat_map(|(keys, motion)| {
-        [(keys.to_owned(), false), (format!("shift-{keys}"), true)].map(|(keys, extends)| {
-            Shortcut { place: "FileText", keys, action: Box::new(Move(motion, extends)) }
-        })
+    common.into_iter().chain(own.iter().copied())
+}
+
+fn moves(place: &'static str, keys: &str, motion: Motion) -> [Shortcut; 2] {
+    [(keys.to_owned(), false), (format!("shift-{keys}"), true)].map(|(keys, extends)| Shortcut {
+        place,
+        keys,
+        action: Box::new(Move(motion, extends)),
     })
 }
 
 fn all(is_mac: bool) -> impl Iterator<Item = Shortcut> {
     let own = if is_mac { mac() } else { others() };
-    common().into_iter().chain(own).chain(moves(is_mac))
+    let in_field = move |(keys, motion)| {
+        let place = match motion {
+            Motion::PageUp | Motion::PageDown => return None,
+            Motion::Up | Motion::Down | Motion::Top | Motion::Bottom => "TextArea",
+            _ => "TextInput",
+        };
+        Some(moves(place, keys, motion))
+    };
+    let in_field = motions(is_mac).filter_map(in_field).flatten();
+    let in_file = motions(is_mac).flat_map(|(keys, motion)| moves("FileText", keys, motion));
+    in_field.chain(common()).chain(own).chain(in_file)
 }
 
 pub fn init(cx: &mut App) {
@@ -395,6 +402,46 @@ mod tests {
         for os in [OperatingSystem::Linux, OperatingSystem::Windows] {
             for (_, keys, _) in read(os) {
                 assert!(!keys.modifiers.platform, "{keys:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_open_over_a_field_keeps_its_arrows() {
+        for os in SYSTEMS {
+            let all = read(os);
+            let last = |place: &str, key: &str| {
+                let is = |(at, keys, _): &(&str, Keystroke, _)| *at == place && keys.key == key;
+                all.iter().rposition(is).unwrap()
+            };
+            for key in ["up", "down"] {
+                assert!(last("Commands > TextArea", key) > last("TextArea", key), "{os:?}: {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn fields_and_files_undo_and_move_with_the_same_keys() {
+        for os in SYSTEMS {
+            let all = read(os);
+            let keys = |field: bool, action: &dyn Action| {
+                let here = |place: &str| match field {
+                    true => ["TextInput", "TextArea"].contains(&place),
+                    false => place == "FileText",
+                };
+                let found =
+                    all.iter().filter(|(place, _, own)| here(place) && own.partial_eq(action));
+                found.map(|(_, keys, _)| keys.unparse(os)).collect::<HashSet<_>>()
+            };
+            let same = |action: &dyn Action| {
+                assert!(!keys(true, action).is_empty(), "{os:?}: {}", action.name());
+                assert_eq!(keys(true, action), keys(false, action), "{os:?}: {}", action.name());
+            };
+            same(&Undo);
+            same(&Redo);
+            for motion in [Motion::WordLeft, Motion::WordRight, Motion::Up, Motion::Down] {
+                same(&Move(motion, false));
+                same(&Move(motion, true));
             }
         }
     }
