@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuilds app.ico and app.icns from app/icons/app.svg. Needs python3-gi, python3-cairo, gir1.2-rsvg-2.0 and Pillow."""
+"""Rebuilds app.png, app.ico and app.icns from app.svg, app-small.svg and app-mini.svg, in app/icons. Needs python3-gi, python3-cairo, gir1.2-rsvg-2.0 and Pillow."""
 import io
 import struct
 from pathlib import Path
@@ -16,8 +16,12 @@ ICNS = {"icp4": 16, "icp5": 32, "ic07": 128, "ic08": 256, "ic09": 512, "ic10": 1
 ICO = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 
 
+def drawing(size):
+    return "app-mini.svg" if size <= 20 else "app-small.svg" if size <= 40 else "app.svg"
+
+
 def draw(size, filled=1.0):
-    svg = Rsvg.Handle.new_from_file(str(ICONS / "app.svg"))
+    svg = Rsvg.Handle.new_from_file(str(ICONS / drawing(size)))
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
     place = Rsvg.Rectangle()
     place.width = place.height = size * filled
@@ -37,6 +41,8 @@ def packed(image):
 def entries(sizes):
     return [(size, packed(draw(size))) for size in sizes]
 
+
+(ICONS / "app.png").write_bytes(packed(draw(256)))
 
 images = entries(ICO)
 at = 6 + 16 * len(images)

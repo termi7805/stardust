@@ -45,7 +45,7 @@ Updating or uninstalling does not touch the sessions, the settings or the accoun
 
 `scripts/check` runs everything a change must pass: format, clippy and all the tests. Several worktrees can run it at once: they take turns to build, but not to test.
 
-`scripts/icons` rebuilds the macOS and Windows icons from `app/icons/app.svg`.
+`scripts/icons` rebuilds `app.png` and the macOS and Windows icons from `app.svg`, `app-small.svg` and `app-mini.svg`, in `app/icons`.
 
 | Folder | What it is |
 |---|---|
