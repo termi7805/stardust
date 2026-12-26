@@ -11,7 +11,7 @@ use std::{
 
 use gpui::{
     Action, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, Stateful, Task,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Stateful, Task,
     UniformListScrollHandle, Window, actions, canvas, div, prelude::*, px, uniform_list,
 };
 use stardust_core::{Worktree, WorktreeStatus};
@@ -22,7 +22,10 @@ use super::{
     Confirm, Dismiss, FindFile, OpenWindow, SelectDown, SelectUp, act,
     context_menu::OpenMenu,
     desk::Desk,
-    file_view::{FileView, OpenFile, Shown, Touched},
+    file_view::{
+        FileView, OpenFile, Saved, Shown, Touched,
+        findings::{color_of, sign_of, summary_of},
+    },
     input::{Changed, Copy, Cut, Paste, SelectAll, TextInput},
     shortcuts::shortcut,
     tray::AttachFile,
@@ -32,6 +35,8 @@ use crate::{
     files::{Kind, Names, Reach, Root, Trouble},
     git::{Change, State},
     model::{Changes, Model},
+    review::{self, Review},
+    settings::Settings,
     talk::Session,
     text::{clean, live},
     theme::*,
@@ -100,6 +105,10 @@ pub struct Explorer {
     waiting: Option<Task<()>>,
     spot: Rc<Cell<Point<Pixels>>>,
     manage: Manage,
+    reviewing: Option<Task<()>>,
+    review_again: bool,
+    review: Option<Result<Arc<Review>, review::Trouble>>,
+    toured: usize,
 }
 
 struct Place {
@@ -158,6 +167,7 @@ impl Explorer {
         })
         .detach();
         cx.subscribe(&files, |_, _, _: &Touched, cx| cx.notify()).detach();
+        cx.subscribe(&files, |this, _, _: &Saved, cx| this.refresh(cx)).detach();
         cx.subscribe_in(&files, window, |this, _, Shown(shown), window, cx| match shown {
             Some((root, path)) => {
                 this.stop_comparing(cx);
@@ -196,6 +206,10 @@ impl Explorer {
             waiting: None,
             spot: Rc::default(),
             manage: Manage::default(),
+            reviewing: None,
+            review_again: false,
+            review: None,
+            toured: 0,
         }
     }
 
@@ -279,6 +293,8 @@ impl Explorer {
             self.stop_comparing(cx);
             (self.branch, self.no_git) = (None, None);
             (self.reading, self.listing, self.again) = (None, None, false);
+            (self.reviewing, self.review_again) = (None, false);
+            self.reviewed(None, cx);
             self.query.update(cx, |query, cx| query.set_text("", cx));
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             self.files.update(cx, |files, cx| files.stay_in(root, cx));
@@ -355,10 +371,119 @@ impl Explorer {
                 if this.again {
                     this.refresh(cx);
                 } else {
+                    this.check(cx);
                     this.wait(started.elapsed(), cx);
                 }
             });
         }));
+    }
+
+    fn check(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone().filter(|_| self.no_git.is_none()) else {
+            return self.reviewed(None, cx);
+        };
+        let here = worktree(self.desk.model.read(cx), &root);
+        if here.is_some_and(|w| w.status == WorktreeStatus::Busy) {
+            return;
+        }
+        self.review_again = self.reviewing.is_some();
+        if self.review_again {
+            return;
+        }
+        let base = here.filter(|w| !w.in_place).map_or("HEAD".to_owned(), |w| w.base.clone());
+        let review = cx.background_spawn(async move {
+            let wanted = Settings::load().findings;
+            wanted.then(|| Review::read(root.path(), &base).map(Arc::new))
+        });
+        self.reviewing = Some(cx.spawn(async move |this, cx| {
+            let review = review.await;
+            let _ = this.update(cx, |this, cx| {
+                this.reviewing = None;
+                this.reviewed(review, cx);
+                if this.review_again {
+                    this.check(cx);
+                }
+            });
+        }));
+    }
+
+    fn reviewed(
+        &mut self,
+        review: Option<Result<Arc<Review>, review::Trouble>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.review != review {
+            (self.review, self.toured) = (review, 0);
+            cx.notify();
+        }
+        let good = self.review.as_ref().and_then(|review| review.as_ref().ok()).cloned();
+        let good = self.root.clone().zip(good);
+        self.files.update(cx, |files, cx| files.reviewed(good, cx));
+    }
+
+    fn tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(root), Some(Ok(review))) = (&self.root, &self.review) else { return };
+        let count = review.findings.len().max(1);
+        let Some(finding) = review.findings.get(self.toured % count) else { return };
+        let (path, lines) = (finding.path.clone(), finding.line.map(|line| line..=line));
+        self.toured = (self.toured + 1) % count;
+        window.dispatch_action(Box::new(OpenFile { root: root.clone(), path, lines }), cx);
+    }
+
+    fn alarm(&self, ix: usize, path: &Path) -> Option<Stateful<Div>> {
+        let review = self.review.as_ref()?.as_ref().ok()?;
+        let level = review.level_in(path)?;
+        let (count, color) = (review.count_in(path), color_of(level));
+        let about = SharedString::from(summary_of(review.under(path)));
+        let sign = div()
+            .id(("alarm", ix))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(SMALL)
+            .text_color(color)
+            .aria_label(about.clone())
+            .tooltip(move |_, cx| tip_view(about.clone(), cx));
+        Some(sign.child(glyph(sign_of(level), 14., color)).child(count.to_string()))
+    }
+
+    fn verdict(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (title, note, level) = match self.review.as_ref()? {
+            Ok(review) => (review.title.clone(), review.note.clone(), review.level()),
+            Err(trouble) => (trouble.to_string(), None, None),
+        };
+        let doubtful = note.is_some() || !matches!(self.review, Some(Ok(_)));
+        let color = match level {
+            Some(level) => color_of(level),
+            None if doubtful => COLOR_TEXT_MUTED,
+            None => COLOR_SEMANTIC_VERIFIED,
+        };
+        let icon = glyph("dome", 16., color);
+        let about = div()
+            .flex_1()
+            .min_w_0()
+            .child(title)
+            .children(note.map(|note| muted().line_clamp(3).child(note)));
+        let line = div()
+            .id("verdict")
+            .flex_none()
+            .px_4()
+            .py_2()
+            .flex()
+            .items_start()
+            .gap_2()
+            .border_t_1()
+            .border_color(COLOR_BORDER_SUBTLE)
+            .text_size(SMALL)
+            .child(div().flex_none().pt(px(2.)).child(icon))
+            .child(about);
+        Some(line.when(level.is_some(), |line| {
+            line.aria_label(t!(findings.next))
+                .cursor_pointer()
+                .hover(|s| s.bg(veil(0.05)))
+                .on_click(cx.listener(|this, _, window, cx| this.tour(window, cx)))
+        }))
     }
 
     fn wait(&mut self, took: Duration, cx: &mut Context<Self>) {
@@ -674,6 +799,7 @@ impl Explorer {
             )
             .when(*kind == Kind::File && !gone, |d| d.children(self.add(ix, &row.path)))
             .children(self.unsaved(&row.path, cx))
+            .children(self.alarm(ix, &row.path))
             .children(change.map(mark))
             .when(change.is_none() && *touched, |d| {
                 d.child(dot(COLOR_SEMANTIC_CHECKPOINT).size(px(6.)).mr_1())
@@ -892,6 +1018,7 @@ impl Render for Explorer {
                     )
                     .child(self.body(window, cx)),
             )
+            .children(self.verdict(cx))
             .children(self.manage.menu.as_ref().map(|(menu, _)| menu.clone()))
     }
 }

@@ -100,6 +100,10 @@ impl Composer {
         self.tray.update(cx, |tray, cx| tray.add(vec![path], repo.as_deref(), cx))
     }
 
+    pub fn write(&self, text: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.add_paragraph(text, cx));
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();

@@ -142,6 +142,13 @@ impl RunView {
         self.composer.update(cx, |composer, cx| composer.attach(path, cx))
     }
 
+    pub fn write(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            composer.write(text, cx);
+            composer.focus(window, cx);
+        });
+    }
+
     pub fn toggle_changes(&mut self, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let shown = model.open_one().is_some_and(|(_, open)| open.diff.is_some());

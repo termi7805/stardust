@@ -19,7 +19,7 @@ use super::{
     answer::Answers,
     changes::ChangesPanel,
     shell::center_width,
-    widgets::{Look as Tone, button, glyph, muted, placeholder, text_width},
+    widgets::{Look as Tone, button, glyph, muted, placeholder, text_width, tip_view},
 };
 use crate::{
     graph::{Asks, Graph, State, Step},
@@ -519,7 +519,7 @@ impl Dag {
             true => reset("")
                 .px_2()
                 .child(glyph("refresh", 14., COLOR_TEXT_MUTED))
-                .tooltip(|_, cx| timeline::tip_view(t!(graph.reset).into(), cx)),
+                .tooltip(|_, cx| tip_view(t!(graph.reset).into(), cx)),
             false => reset(t!(graph.reset)),
         };
         div()

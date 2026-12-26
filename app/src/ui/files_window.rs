@@ -5,7 +5,7 @@ use super::{
     desk::{self, Desk, Post},
     explorer::{Explorer, OpenFolder, Restaged, ShowInTree},
     farewell::Farewell,
-    file_view::{FileView, Moving, OpenFile},
+    file_view::{FileView, Moving, OpenFile, findings::AskAgent},
     shell::{FRAME, notice, overlay, sheet},
     titlebar::{self, Side},
     tray::AttachFile,
@@ -162,6 +162,17 @@ impl Render for FilesWindow {
                     });
                 }
             }))
+            .on_action(|ask: &AskAgent, window, cx| {
+                let ask = ask.clone();
+                if let Some(main) = desk::main(cx) {
+                    window.defer(cx, move |_, cx| {
+                        let _ = main.update(cx, |main, window, cx| {
+                            window.activate_window();
+                            main.ask_from(&ask, &ask.root, window, cx);
+                        });
+                    });
+                }
+            })
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {

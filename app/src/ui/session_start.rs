@@ -138,6 +138,10 @@ impl SessionStart {
         self.tray.update(cx, |tray, cx| tray.add(vec![path], Some(&repo), cx))
     }
 
+    pub fn write(&self, text: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.add_paragraph(text, cx));
+    }
+
     fn project<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Project> {
         self.model.read(cx).project(self.project?)
     }

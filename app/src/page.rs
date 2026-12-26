@@ -149,6 +149,15 @@ impl Page {
         if least > 8 { "    " } else { &"        "[..least] }
     }
 
+    pub fn fragment(&self, line: usize, from: usize, to: Option<usize>) -> Range<usize> {
+        let whole = self.line(line);
+        let text = &self.text[whole.clone()];
+        let at = |column: usize| {
+            text.char_indices().nth(column).map_or(whole.end, |(at, _)| whole.start + at)
+        };
+        at(from)..to.map_or(whole.end, at)
+    }
+
     pub fn row(&self, rows: &Rows, row: usize) -> Range<usize> {
         let end = rows.starts.get(row + 1).map_or(self.text.len(), |next| *next as usize);
         self.printed(rows.start_of(row)..end)
@@ -326,6 +335,17 @@ mod tests {
     fn rows<'a>(page: &'a Page, rows: &Rows) -> Vec<(Option<usize>, &'a str)> {
         let row = |row| (page.number(rows, row), &page.text[page.row(rows, row)]);
         (0..rows.len()).map(row).collect()
+    }
+
+    #[test]
+    fn a_fragment_is_counted_in_characters() {
+        let page = Page::new("one\nñandú = x\n".into());
+        let fragment = |line, from, to| &page.text[page.fragment(line, from, to)];
+        assert_eq!(fragment(1, 0, Some(5)), "ñandú");
+        assert_eq!(fragment(1, 8, None), "x");
+        assert_eq!(fragment(1, 8, Some(99)), "x");
+        assert_eq!(fragment(1, 99, None), "");
+        assert_eq!(fragment(99, 0, None), "");
     }
 
     #[test]
