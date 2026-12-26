@@ -427,3 +427,16 @@ pub fn waiting_card() -> Div {
         .border_color(fade(COLOR_SEMANTIC_CHECKPOINT, 0.4))
         .bg(fade(COLOR_SEMANTIC_CHECKPOINT, 0.07))
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::AssetSource;
+
+    #[test]
+    fn every_size_of_the_logo_has_its_drawing() {
+        for dots in [16, 20, 25, 30, 40, 112] {
+            let name = super::brand_drawing(dots);
+            assert!(crate::assets::Assets.load(name).unwrap().is_some(), "{name}");
+        }
+    }
+}
