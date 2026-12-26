@@ -8,6 +8,7 @@ use crate::{
     client::Status,
     launch,
     model::{Changes, Model},
+    review,
     settings::{Language, Settings},
     text::{explain, live},
     theme::*,
@@ -22,6 +23,7 @@ pub struct SettingsView {
     language: Language,
     off_path: bool,
     notifies: bool,
+    findings: bool,
 }
 
 fn line(icon: AnyElement, name: &str, detail: String) -> Div {
@@ -53,9 +55,17 @@ impl SettingsView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::JOBS;
         watch(&model, mask, cx);
-        let Settings { language, notifications_off, .. } = Settings::load();
+        let Settings { language, notifications_off, findings, .. } = Settings::load();
         let notifies = !notifications_off;
-        Self { model, confirming: false, leaving: None, language, off_path: false, notifies }
+        Self {
+            model,
+            confirming: false,
+            leaving: None,
+            language,
+            off_path: false,
+            notifies,
+            findings,
+        }
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
@@ -132,6 +142,24 @@ impl SettingsView {
                 },
             ))
         }))
+    }
+
+    fn findings(&self, cx: &mut Context<Self>) -> Div {
+        let options = [(true, t!(settings.notify_on)), (false, t!(settings.notify_off))];
+        let missing = self.findings && review::program(None).is_none();
+        let tabs = div().flex().gap_1().children(options.map(|(on, label)| {
+            tab(("findings", on as usize), label, self.findings == on).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.findings = on;
+                    this.save(Settings { findings: on, ..Settings::load() }, cx);
+                    cx.notify();
+                },
+            ))
+        }));
+        card()
+            .p_2()
+            .child(tabs)
+            .children(missing.then(|| warning(t!(findings.missing)).mt_2().text_size(SMALL)))
     }
 
     fn account(&self, backend: Backend, cx: &mut Context<Self>) -> Div {
@@ -270,6 +298,7 @@ impl Render for SettingsView {
         let service = self.service(cx);
         let languages = self.languages(cx);
         let notifications = self.notifications(cx);
+        let findings = self.findings(cx);
         let path = self.off_path.then(|| self.path_notice(cx));
         let section = |name: &'static str, note: &'static str, body: Div| {
             div()
@@ -304,6 +333,7 @@ impl Render for SettingsView {
                     t!(settings.notifications_note),
                     notifications,
                 ))
+                .child(section(t!(settings.findings), t!(settings.findings_note), findings))
                 .child(section(t!(settings.accounts), t!(settings.accounts_note), lines(accounts)))
                 .child(section(
                     t!(settings.service),

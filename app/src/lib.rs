@@ -16,6 +16,7 @@ mod layout;
 mod log;
 mod model;
 mod page;
+mod review;
 mod route;
 mod settings;
 mod sheet;

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, Context, Div, Pixels, Render, SharedString, Stateful, WeakEntity, Window, div,
-    prelude::*, px, relative,
+    Context, Div, Pixels, Render, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
+    relative,
 };
 
 use super::{Dag, LETTER, state_color};
@@ -165,25 +165,6 @@ impl Timeline {
                 )
             })
     }
-}
-
-struct Tip(SharedString);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        floating()
-            .rounded(px(RADIUS_BADGE))
-            .px_2()
-            .py_1()
-            .font_family(sans())
-            .text_size(SMALL)
-            .text_color(COLOR_TEXT_PRIMARY)
-            .child(self.0.clone())
-    }
-}
-
-pub fn tip_view(text: SharedString, cx: &mut App) -> AnyView {
-    cx.new(|_| Tip(text)).into()
 }
 
 impl Render for Timeline {

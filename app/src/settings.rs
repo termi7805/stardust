@@ -61,6 +61,7 @@ pub struct Settings {
     pub files_window: Option<Frame>,
     pub path_notice_closed: bool,
     pub notifications_off: bool,
+    pub findings: bool,
     pub attended: BTreeSet<SessionId>,
     pub folded: BTreeSet<ProjectId>,
     pub changes_hidden: bool,

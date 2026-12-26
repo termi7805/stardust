@@ -366,6 +366,19 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         added_to_new(name) = "{name} añadido al mensaje de la nueva sesión.";
         picker_failed = "No se ha podido abrir el selector de archivos. Arrástralos a la conversación o pégalos.";
     }
+    findings {
+        high = "Alta";
+        medium = "Media";
+        low = "Baja";
+        blocking(level) = "{level}, bloquea";
+        whole_file = "En todo el archivo";
+        ask = "Pedir al agente que lo arregle";
+        request(place, text, fix) = "Arregla este aviso de Stardome en {place}: {text} {fix}";
+        next = "Ir al siguiente aviso";
+        missing = "No se encuentra Stardome. Instálalo en tu PATH para ver los avisos.";
+        other_format = "Esta versión de Stardome no se entiende con Stardust. Actualiza los dos.";
+        failed(reason) = "No se han podido revisar los cambios: {reason}";
+    }
     explorer {
         checkout = "Checkout del proyecto";
         worktree = "Worktree";
@@ -709,6 +722,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         notifications_note = "Te avisa en el escritorio cuando un agente termina o te necesita y no estás en la app.";
         notify_on = "Activadas";
         notify_off = "Desactivadas";
+        findings = "Avisos de seguridad";
+        findings_note = "Stardome revisa en tu equipo los cambios del proyecto y los avisos aparecen en los archivos.";
         off_path = "El comando stardust no está en tu PATH";
         off_path_note = "Añádelo para usar Stardust desde cualquier terminal.";
         add_path = "Añadir";

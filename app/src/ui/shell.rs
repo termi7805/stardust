@@ -18,7 +18,7 @@ use super::{
     dock::Dock,
     explorer::{Explorer, OpenFolder, Restaged, ShowInTree, session_in},
     farewell::Farewell,
-    file_view::{FileView, OpenFile, folder},
+    file_view::{FileView, OpenFile, findings::AskAgent, folder},
     files_window::FilesWindow,
     home::Home,
     limits::Limits,
@@ -349,6 +349,34 @@ impl Root {
         });
     }
 
+    pub fn ask_from(
+        &mut self,
+        ask: &AskAgent,
+        root: &files::Root,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let model = self.model.read(cx);
+        let apart = session_in(model, root).filter(|session| !session.archived);
+        let open = match model.view {
+            View::Session(id) if folder(model).as_ref() == Some(root) => Some(id),
+            _ => None,
+        };
+        let session = open.or(apart.map(|session| session.id));
+        match session {
+            Some(id) if model.on(View::Session(id)) => {}
+            Some(id) => act(&self.model, cx, |m| m.open_session(id)),
+            None => self.new_session(&NewSession, window, cx),
+        }
+        let (this, text) = (cx.weak_entity(), ask.text.clone());
+        window.defer(cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| match session {
+                Some(_) => this.run.update(cx, |run, cx| run.write(&text, window, cx)),
+                None => this.start.update(cx, |start, cx| start.write(&text, cx)),
+            });
+        });
+    }
+
     fn attach_file(&mut self, ask: &AttachFile, _: &mut Window, cx: &mut Context<Self>) {
         let name = shown_name(&ask.0);
         let (added, text) = match self.model.read(cx).view {
@@ -585,6 +613,9 @@ impl Render for Root {
             .on_action(cx.listener(Self::open_sign_in))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::attach_file))
+            .on_action(cx.listener(|this, ask: &AskAgent, window, cx| {
+                this.ask_from(ask, &ask.root, window, cx);
+            }))
             .on_action(cx.listener(Self::bring_files))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))

@@ -1,5 +1,6 @@
 mod bar;
 mod doubts;
+pub mod findings;
 mod moves;
 mod preview;
 mod tabs;
@@ -8,11 +9,12 @@ use std::{
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use gpui::{
-    Action, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div,
+    Action, App, Background, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
     ScrollEvent, ShapedLine, SharedString, Subscription, Task, TextAlign, TextRun, UTF16Selection,
@@ -23,6 +25,7 @@ use stardust_texts::t;
 
 use self::{
     bar::{Ask, Bar},
+    findings::{Flag, Told},
     preview::Preview,
 };
 use super::{
@@ -39,6 +42,7 @@ use crate::{
     ink::{Code, Colors, Ink, Splice, clip},
     model::{Changes, Model, View},
     page::{Lines, Page},
+    review::Review,
     settings::{Reading, Settings},
     sheet::{Fresh, Matches, Motion, Sheet},
     syntax::Spans,
@@ -48,7 +52,7 @@ use crate::{
 pub use moves::Moving;
 pub use preview::OpenSection;
 
-const PAD: Pixels = px(16.);
+const PAD: Pixels = px(20.);
 const GAP: usize = 2;
 const PULL_EVERY: Duration = Duration::from_millis(30);
 const QUICK_BYTES: usize = 128 * 1024;
@@ -106,7 +110,8 @@ struct Painted {
     top: Pixels,
     number: Option<ShapedLine>,
     text: ShapedLine,
-    quads: Vec<(Bounds<Pixels>, Rgba)>,
+    quads: Vec<(Bounds<Pixels>, Background)>,
+    flag: Option<Flag>,
 }
 
 pub struct FileView {
@@ -130,6 +135,9 @@ pub struct FileView {
     leaving: Vec<usize>,
     menu: Option<(Entity<ContextMenu>, Subscription)>,
     reading: Reading,
+    review: Option<(Root, Arc<Review>)>,
+    tags: Vec<(Bounds<Pixels>, usize)>,
+    told: Option<Told>,
 }
 
 pub struct Shown(pub Option<(Root, PathBuf)>);
@@ -139,6 +147,10 @@ impl EventEmitter<Shown> for FileView {}
 pub struct Touched;
 
 impl EventEmitter<Touched> for FileView {}
+
+pub struct Saved;
+
+impl EventEmitter<Saved> for FileView {}
 
 pub fn folder(model: &Model) -> Option<Root> {
     let path = match model.view {
@@ -214,6 +226,9 @@ impl FileView {
             leaving: vec![],
             menu: None,
             reading: Settings::load().markdown,
+            review: None,
+            tags: vec![],
+            told: None,
         }
     }
 
@@ -606,13 +621,17 @@ impl FileView {
                 let Some(ix) = this.docs.iter().position(|doc| doc.id == id) else { return };
                 let doc = &mut this.docs[ix];
                 doc.saving = None;
-                let closing = std::mem::take(&mut doc.closing) && saved.is_ok();
+                let done = saved.is_ok();
+                let closing = std::mem::take(&mut doc.closing) && done;
                 doc.sheet.saved(&saving, saved);
                 if closing && !doc.sheet.dirty() {
                     this.close_and_go_on(ix, window, cx);
                 }
                 this.watch(cx);
                 this.touched(cx);
+                if done {
+                    cx.emit(Saved);
+                }
             });
         }));
         self.watch(cx);
@@ -715,6 +734,9 @@ impl FileView {
 
     fn press(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if let Some(line) = self.tagged(ev.position) {
+            return self.tell(Some(line), cx);
+        }
         let Some(at) = self.hit(ev.position, window) else { return };
         if let Some(sheet) = self.sheet_mut() {
             sheet.press(at, ev.click_count, ev.modifiers.shift);
@@ -776,6 +798,7 @@ impl FileView {
     ) -> Vec<Painted> {
         self.bounds = bounds;
         let height = self.height();
+        let flagged = self.flagged();
         let Some(doc) = self.docs.get_mut(self.active) else { return vec![] };
         doc.settle(|sheet| sheet.place(height));
         let (sheet, ink) = (&doc.sheet, &doc.ink);
@@ -807,7 +830,12 @@ impl FileView {
             let mut quads = vec![];
             if marked {
                 let whole = Bounds::new(point(bounds.left(), top), size(bounds.size.width, ROW));
-                quads.push((whole, fade(COLOR_ACCENT_CERENKOV, 0.12)));
+                quads.push((whole, fade(COLOR_ACCENT_CERENKOV, 0.12).into()));
+            }
+            let warned = flagged.get(&line);
+            if let Some(mark) = warned {
+                let whole = Bounds::new(point(bounds.left(), top), size(bounds.size.width, ROW));
+                quads.push((whole, mark.glow()));
             }
             let x = |at: usize| text.x_for_index(page.shown_at(&range, at));
             let mut cover = |part: Range<usize>, color| {
@@ -817,7 +845,10 @@ impl FileView {
                 if from < to || (breaks && from == to) {
                     let tail = if breaks { char_w } else { px(0.) };
                     let spot = point(left + x(from), top);
-                    quads.push((Bounds::new(spot, size(x(to) - x(from) + tail, ROW)), color));
+                    quads.push((
+                        Bounds::new(spot, size(x(to) - x(from) + tail, ROW)),
+                        Background::from(color),
+                    ));
                 }
             };
             for found in self.bar.matches.within(&range) {
@@ -831,11 +862,22 @@ impl FileView {
             }
             if focused && rows.row_of(sheet.head) == row {
                 let spot = point(left + x(sheet.head), top);
-                quads.push((Bounds::new(spot, size(px(1.5), ROW)), COLOR_ACCENT_CERENKOV));
+                quads.push((Bounds::new(spot, size(px(1.5), ROW)), COLOR_ACCENT_CERENKOV.into()));
             }
-            Painted { top, number, text, quads }
+            let flag = warned.map(|mark| {
+                let part = mark.part(page, line);
+                let (from, to) = (part.start.max(range.start), part.end.min(range.end));
+                let ends = (part.start >= range.start, part.end <= range.end);
+                let part = (from < to).then(|| (left + x(from)..left + x(to), ends.0, ends.1));
+                let whole = Bounds::new(point(bounds.left(), top), size(bounds.size.width, ROW));
+                mark.flag(line, part, number.is_some(), left + text.width, whole, window)
+            });
+            Painted { top, number, text, quads, flag }
         };
-        (first..last).map(paint).collect()
+        let painted: Vec<_> = (first..last).map(paint).collect();
+        self.tags =
+            painted.iter().filter_map(|row| row.flag.as_ref()).flat_map(Flag::tags).collect();
+        painted
     }
 
     fn body(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -847,10 +889,17 @@ impl FileView {
                 if laid.read(cx).lags() {
                     window.request_animation_frame();
                 }
-                (hitbox, lines)
+                let tags = laid.read(cx).tags.iter();
+                let tags: Vec<_> = tags
+                    .map(|(tag, _)| window.insert_hitbox(*tag, HitboxBehavior::Normal))
+                    .collect();
+                (hitbox, lines, tags)
             },
-            move |bounds, (hitbox, lines), window, cx| {
+            move |bounds, (hitbox, lines, tags), window, cx| {
                 window.set_cursor_style(CursorStyle::IBeam, &hitbox);
+                for tag in &tags {
+                    window.set_cursor_style(CursorStyle::PointingHand, tag);
+                }
                 let focus = view.read(cx).focus.clone();
                 window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
                 let digits = view.read(cx).sheet().and_then(|s| Some(s.page.as_ref()?.0.digits()));
@@ -866,6 +915,9 @@ impl FileView {
                     paint(&line.text, text);
                     if let Some(number) = &line.number {
                         paint(number, PAD);
+                    }
+                    if let Some(flag) = &line.flag {
+                        flag.paint(window, cx);
                     }
                 }
                 let (down, moved) = (view.clone(), view.clone());
@@ -1097,6 +1149,9 @@ impl Render for FileView {
                 if this.asking.take().is_some() {
                     return cx.notify();
                 }
+                if this.told.take().is_some() {
+                    return cx.notify();
+                }
                 match this.bar.open {
                     Some(_) => this.hide_bar(window, cx),
                     None => cx.propagate(),
@@ -1109,7 +1164,11 @@ impl Render for FileView {
             let choose = placeholder(t!(viewer.choose));
             return view.child(div().flex_1().min_h_0().child(choose));
         };
-        view.child(self.place(doc, cx)).children(self.asks(cx)).child(self.content(doc, window, cx))
+        view.child(self.place(doc, cx))
+            .children(self.asks(cx))
+            .children(self.whole_file(doc, cx))
+            .children(self.told(doc, window, cx))
+            .child(self.content(doc, window, cx))
     }
 }
 

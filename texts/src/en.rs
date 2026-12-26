@@ -366,6 +366,19 @@ The agents work with it: if you do not want them to have access to your account,
         added_to_new(name) = "{name} added to the message of the new session.";
         picker_failed = "The file picker could not be opened. Drag the files into the conversation or paste them.";
     }
+    findings {
+        high = "High";
+        medium = "Medium";
+        low = "Low";
+        blocking(level) = "{level}, blocks";
+        whole_file = "In the whole file";
+        ask = "Ask the agent to fix it";
+        request(place, text, fix) = "Fix this finding of Stardome in {place}: {text} {fix}";
+        next = "Go to the next finding";
+        missing = "Stardome was not found. Install it in your PATH to see the findings.";
+        other_format = "This version of Stardome does not work with Stardust. Update both.";
+        failed(reason) = "The changes could not be reviewed: {reason}";
+    }
     explorer {
         checkout = "Project checkout";
         worktree = "Worktree";
@@ -709,6 +722,8 @@ The agents work with it: if you do not want them to have access to your account,
         notifications_note = "Tells you on the desktop when an agent finishes or needs you and you are not in the app.";
         notify_on = "On";
         notify_off = "Off";
+        findings = "Security findings";
+        findings_note = "Stardome reviews the changes of the project on your computer, and the findings appear in the files.";
         off_path = "The stardust command is not on your PATH";
         off_path_note = "Add it to use Stardust from any terminal.";
         add_path = "Add it";

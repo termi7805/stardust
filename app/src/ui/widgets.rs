@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, TextRun, Window, div,
-    font, img, prelude::*, px, svg,
+    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, Render, Rgba, SharedString,
+    Stateful, TextRun, Window, div, font, img, prelude::*, px, svg,
 };
 use stardust_core::{Backend, DiffStat, Worktree, WorktreeStatus};
 use stardust_texts::t;
@@ -290,6 +290,25 @@ pub fn warning(text: impl Into<SharedString>) -> Div {
         .bg(fade(COLOR_SEMANTIC_FAULT, 0.1))
         .child(sign("alert", COLOR_SEMANTIC_FAULT))
         .child(div().flex_1().min_w_0().child(text.into()))
+}
+
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        floating()
+            .rounded(px(RADIUS_BADGE))
+            .px_2()
+            .py_1()
+            .font_family(sans())
+            .text_size(SMALL)
+            .text_color(COLOR_TEXT_PRIMARY)
+            .child(self.0.clone())
+    }
+}
+
+pub fn tip_view(text: SharedString, cx: &mut App) -> AnyView {
+    cx.new(|_| Tip(text)).into()
 }
 
 pub fn short_path(path: &Path) -> String {

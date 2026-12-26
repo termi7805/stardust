@@ -113,6 +113,12 @@ impl TextInput {
         self.changed(cx);
     }
 
+    pub fn add_paragraph(&mut self, text: &str, cx: &mut Context<Self>) {
+        let written = self.content.trim_end();
+        let gap = if written.is_empty() { "" } else { "\n\n" };
+        self.set_text(format!("{written}{gap}{text}"), cx);
+    }
+
     pub fn add_word(&mut self, word: &str, cx: &mut Context<Self>) {
         let (before, after) = self.content.split_at(self.cursor());
         let gap = |clear: bool| if clear { "" } else { " " };
