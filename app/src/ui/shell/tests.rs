@@ -398,3 +398,63 @@ fn quitting_from_the_menu_asks_about_what_is_not_saved() {
         assert_eq!(stage.text("uno/a.txt"), "Aa1\na2\na3\n");
     });
 }
+
+#[test]
+fn replacing_respects_what_is_open_and_can_be_undone() {
+    play(async |stage, cx| {
+        stage.write("uno/e.txt", "a9\r\n");
+        stage.edit("uno", "a.txt", "+", cx).await;
+        stage.apart("dos", cx).await;
+        let root = stage.root("uno");
+        let contents = stage.on(cx, |main, window, cx| {
+            main.explorer.update(cx, |explorer, cx| {
+                explorer.go(&root, cx);
+                explorer.find_text(window, cx);
+                explorer.contents()
+            })
+        });
+        let ready = |cx: &mut AsyncApp, text: &'static str| {
+            contents.update(cx, |contents, cx| contents.write(text, "z", cx));
+            let contents = contents.clone();
+            async move |cx: &mut AsyncApp| {
+                until(cx, "buscar", move |cx| contents.read(cx).is_ready()).await;
+            }
+        };
+        let done = contents.clone();
+        let ended = async move |cx: &mut AsyncApp| {
+            let seen = done.clone();
+            until(cx, "acabar", move |cx| seen.read(cx).skipped().is_some()).await;
+            done.read_with(cx, |contents, _| contents.skipped()).unwrap()
+        };
+        ready(cx, "a")(cx).await;
+        contents.update(cx, |contents, cx| contents.replace_all(cx));
+        let open = [("a.txt".into(), crate::replace::Why::Open)];
+        assert_eq!(ended(cx).await, open);
+        assert_eq!(
+            (stage.text("uno/a.txt"), stage.text("uno/e.txt")),
+            ("a1\na2\na3\n".into(), "z9\r\n".into())
+        );
+        assert_eq!(stage.unsaved(cx).concat(), ["a.txt"]);
+
+        contents.update(cx, |contents, cx| contents.undo_last(cx));
+        assert_eq!(ended(cx).await, []);
+        assert_eq!(stage.text("uno/e.txt"), "a9\r\n");
+
+        let files = stage.on(cx, |main, _, _| main.files.clone());
+        stage.on(cx, |_, window, cx| {
+            files.update(cx, |files, cx| files.save_all(window, cx));
+        });
+        let saved = files.clone();
+        until(cx, "guardar", move |cx| {
+            let files = saved.read(cx);
+            files.unsaved().is_empty() && !files.is_saving()
+        })
+        .await;
+        ready(cx, "a1")(cx).await;
+        contents.update(cx, |contents, cx| contents.replace_all(cx));
+        assert_eq!(ended(cx).await, []);
+        assert_eq!(stage.text("uno/a.txt"), "+z\na2\na3\n");
+        let whole = stage.root("uno").join("a.txt".as_ref());
+        cx.update(|cx| assert!(!files.read(cx).is_open_and_busy(&whole), "vuelve a quedar libre"));
+    });
+}

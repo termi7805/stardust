@@ -11,7 +11,7 @@ use stardust_texts::t;
 
 use super::{
     CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, NewProject, NewSession,
-    OpenPalette, OpenSignIn, OpenWindow, ShowFiles, ShowGraph, ShowHome, ShowSettings,
+    OpenPalette, OpenSignIn, OpenWindow, ReplaceText, ShowFiles, ShowGraph, ShowHome, ShowSettings,
     ShowStardome, ShowWork, ToggleChanges, ToggleEvents, act,
     answer::Answers,
     desk::{self, Desk, Post},
@@ -648,6 +648,10 @@ impl Render for Root {
             .on_action(cx.listener(|this, _: &FindText, window, cx| {
                 let root = this.explorer.read(cx).somewhere(cx);
                 this.explore(root, window, cx, Explorer::find_text);
+            }))
+            .on_action(cx.listener(|this, _: &ReplaceText, window, cx| {
+                let root = this.explorer.read(cx).somewhere(cx);
+                this.explore(root, window, cx, Explorer::replace_text);
             }))
             .on_action(cx.listener(Self::open_window))
             .on_action(cx.listener(|this, ask: &OpenFolder, window, cx| {

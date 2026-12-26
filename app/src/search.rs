@@ -14,13 +14,14 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use regex::{Regex, RegexBuilder};
 use stardust_core::is_deceptive;
 
-use crate::files::{Reach, Root, Trouble};
+use crate::files::{Reach, Root, Trouble, digest};
 
 const MAX_LINES: usize = 10_000;
 const MAX_IN_FILE: usize = 1_000;
 const MAX_MARKS: usize = 50;
 const BEFORE: usize = 80;
 const SHOWN: usize = 300;
+const LONGEST: usize = 8 * 1024;
 const AT_ONCE: usize = 256;
 const MAX_THREADS: usize = 8;
 
@@ -44,11 +45,14 @@ pub struct Hit {
     pub line: usize,
     pub text: String,
     pub marks: Vec<Range<usize>>,
+    pub times: usize,
+    pub whole: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Matches {
     pub path: PathBuf,
+    pub digest: u64,
     pub hits: Vec<Hit>,
     pub cut: bool,
 }
@@ -90,6 +94,10 @@ impl Search {
         let exclude = globs(exclude.iter().map(|part| &part[1..]))?;
         let include = (!include.is_empty()).then(|| globs(include.iter().map(String::as_str)));
         Ok(Self { pattern, include: include.transpose()?, exclude })
+    }
+
+    pub fn pattern(&self) -> &Regex {
+        &self.pattern
     }
 
     pub fn run(&self, root: &Root, out: &Sender<Batch>) {
@@ -157,12 +165,13 @@ impl Search {
 
     fn look_at(&self, root: &Root, path: &Path) -> Looked {
         let text = match root.read_now(path, Reach::Project) {
-            Ok(text) => text.content,
+            Ok(text) => text,
             Err(Trouble::TooBig | Trouble::Denied | Trouble::Unreadable { .. }) => {
                 return Looked::Unread;
             }
             Err(_) => return Looked::Nothing,
         };
+        let (text, lossy) = (text.content, text.lossy);
         if !self.pattern.is_match(&text) {
             return Looked::Nothing;
         }
@@ -170,8 +179,8 @@ impl Search {
         let mut cut = false;
         for (ix, line) in text.split('\n').enumerate() {
             let line = line.strip_suffix('\r').unwrap_or(line);
-            let marks = self.pattern.find_iter(line).map(|m| m.range());
-            let marks: Vec<_> = marks.filter(|m| !m.is_empty()).take(MAX_MARKS).collect();
+            let mut all = self.pattern.find_iter(line).map(|m| m.range()).filter(|m| !m.is_empty());
+            let marks: Vec<_> = all.by_ref().take(MAX_MARKS).collect();
             if marks.is_empty() {
                 continue;
             }
@@ -179,11 +188,16 @@ impl Search {
                 cut = true;
                 break;
             }
+            let times = marks.len() + all.count();
+            let whole = (!lossy && line.len() <= LONGEST).then(|| line.to_owned());
             let (text, marks) = excerpt(line, &marks, BEFORE, SHOWN);
-            hits.push(Hit { line: ix + 1, text, marks });
+            hits.push(Hit { line: ix + 1, text, marks, times, whole });
         }
         let path = path.strip_prefix(root.path()).unwrap_or(path).to_owned();
-        if hits.is_empty() { Looked::Nothing } else { Looked::Found(Matches { path, hits, cut }) }
+        match hits.is_empty() {
+            true => Looked::Nothing,
+            false => Looked::Found(Matches { path, digest: digest(&text), hits, cut }),
+        }
     }
 
     fn wants(&self, path: &Path) -> bool {

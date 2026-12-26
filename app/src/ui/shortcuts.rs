@@ -3,12 +3,13 @@ use stardust_texts::t;
 
 use super::{
     CloseWindow, Confirm, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, Hide, HideOthers,
-    Minimize, NewSession, OpenPalette, Quit, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome,
-    ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, composer,
+    Minimize, NewSession, OpenPalette, Quit, ReplaceText, SelectDown, SelectUp, ShowFiles,
+    ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen,
+    composer,
     context_menu::OpenMenu,
     explorer::{
         self, Discard, Enter, First, Last, Leave, Refresh, Rename,
-        contents::{MatchCase, UseExpression, WholeWord},
+        contents::{LeaveOut, MatchCase, ReplacePicked, UseExpression, WholeWord},
     },
     file_view::{
         CloseFile, DeleteNextWord, Find, GoToLine, Indent, Move, Next, NextFile, Previous,
@@ -151,6 +152,7 @@ fn common() -> Vec<Shortcut> {
         }
         "Contents > TextInput" {
             "enter" => Confirm,
+            "alt-enter" => ReplacePicked,
         }
         "Tree" {
             "secondary-x" => Cut,
@@ -202,6 +204,7 @@ fn mac() -> Vec<Shortcut> {
     shortcuts! {
         "" {
             "cmd-shift-h" => ShowHome,
+            "cmd-shift-r" => ReplaceText,
             "cmd-w" => CloseWindow,
             "cmd-m" => Minimize,
             "ctrl-cmd-f" => ToggleFullScreen,
@@ -226,6 +229,7 @@ fn mac() -> Vec<Shortcut> {
             "alt-cmd-c" => MatchCase,
             "alt-cmd-w" => WholeWord,
             "alt-cmd-r" => UseExpression,
+            "alt-cmd-x" => LeaveOut,
         }
         "Tree" {
             "cmd-backspace" => Discard,
@@ -238,6 +242,7 @@ fn others() -> Vec<Shortcut> {
     shortcuts! {
         "" {
             "ctrl-h" => ShowHome,
+            "ctrl-shift-h" => ReplaceText,
         }
         "TextInput" {
             "ctrl-backspace" => DeleteWord,
@@ -255,6 +260,7 @@ fn others() -> Vec<Shortcut> {
             "alt-c" => MatchCase,
             "alt-w" => WholeWord,
             "alt-r" => UseExpression,
+            "alt-x" => LeaveOut,
         }
         "Tree" {
             "delete" => Discard,
@@ -405,6 +411,7 @@ mod tests {
         assert_eq!([Mac, Linux].map(|os| on(os, &Discard)), ["⌘⌫", t!(explorer.delete_key)]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Refresh)), ["F5", "F5"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &FindText)), ["⇧⌘F", "Ctrl Shift F"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &ReplaceText)), ["⇧⌘R", "Ctrl Shift H"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &MatchCase)), ["⌥⌘C", "Alt C"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Redo)), ["⇧⌘Z", "Ctrl Shift Z"]);
     }

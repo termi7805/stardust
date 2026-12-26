@@ -1,7 +1,8 @@
 use gpui::{Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px};
 
 use super::{
-    CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, ShowFiles, act,
+    CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, ReplaceText, ShowFiles,
+    act,
     desk::{self, Desk, Post},
     explorer::{Explorer, OpenFolder, Restaged, ShowInTree},
     farewell::Farewell,
@@ -183,6 +184,9 @@ impl Render for FilesWindow {
             }))
             .on_action(cx.listener(|this, _: &FindText, window, cx| {
                 this.explorer.update(cx, |explorer, cx| explorer.find_text(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ReplaceText, window, cx| {
+                this.explorer.update(cx, |explorer, cx| explorer.replace_text(window, cx))
             }))
             .on_action(cx.listener(|this, ask: &OpenFolder, window, cx| {
                 this.explorer.update(cx, |explorer, cx| explorer.open_folder(ask, window, cx))

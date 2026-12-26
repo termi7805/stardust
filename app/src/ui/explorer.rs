@@ -18,7 +18,10 @@ use gpui::{
 use stardust_core::{Worktree, WorktreeStatus};
 use stardust_texts::t;
 
-use self::{contents::Contents, manage::Manage};
+use self::{
+    contents::{Contents, Replaced},
+    manage::Manage,
+};
 use super::{
     Confirm, Dismiss, FindFile, FindText, OpenWindow, SelectDown, SelectUp, act,
     context_menu::OpenMenu,
@@ -137,6 +140,11 @@ pub fn session_in<'a>(model: &'a Model, root: &Root) -> Option<&'a Session> {
     sessions.clone().find(|s| !s.archived).or_else(|| sessions.next())
 }
 
+pub fn agent_in(model: &Model, root: &Root) -> bool {
+    let busy = |w: &Worktree| w.path == root.path() && w.status == WorktreeStatus::Busy;
+    model.worktrees.iter().any(busy)
+}
+
 fn place(model: &Model, root: &Root) -> Place {
     let worktree = worktree(model, root);
     let apart = worktree.filter(|w| !w.in_place);
@@ -189,13 +197,15 @@ impl Explorer {
             this.find(window, cx);
         })
         .detach();
+        let contents = cx.new(|cx| Contents::new(desk.clone(), cx));
+        cx.subscribe(&contents, |this, _, _: &Replaced, cx| this.refresh(cx)).detach();
         Self {
             shown: desk.is_own(),
             desk,
             files,
             focus: cx.focus_handle().tab_stop(true),
             query,
-            contents: cx.new(Contents::new),
+            contents,
             in_text: false,
             root: None,
             tree: Tree::default(),
@@ -288,6 +298,18 @@ impl Explorer {
             self.contents.update(cx, |contents, cx| contents.enter(window, cx));
             cx.notify();
         }
+    }
+
+    pub fn replace_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_text(window, cx);
+        if self.root.is_some() {
+            self.contents.update(cx, |contents, cx| contents.show_replace(window, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn contents(&self) -> Entity<Contents> {
+        self.contents.clone()
     }
 
     fn show_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
