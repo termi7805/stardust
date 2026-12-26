@@ -3,7 +3,7 @@ use serde_json::Value;
 use stardust_core::{Backend, Engine};
 
 use super::{Launch, Parser, Progress, enter, sum};
-use crate::sandbox::Tools;
+use crate::{sandbox::Tools, session::codex::Codex};
 
 pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
     let launch = Launch {
@@ -39,6 +39,7 @@ fn args(engine: &Engine) -> Vec<String> {
 pub struct Events {
     tokens: u64,
     last: String,
+    session: Codex,
 }
 
 impl Parser for Events {
@@ -49,6 +50,9 @@ impl Parser for Events {
             Some("item.completed") => {
                 let text = item["text"].as_str().unwrap_or_default();
                 match item["type"].as_str() {
+                    Some("collab_tool_call" | "sub_agent_activity") => {
+                        progress.follow(self.session.agents(item));
+                    }
                     Some("agent_message") => {
                         progress.speak(text);
                         self.last = text.into();
@@ -117,6 +121,20 @@ mod tests {
         let effort = chosen.remove(chosen.len() - 2);
         assert_eq!(effort, r#"--config=model_reasoning_effort="xhigh""#);
         assert_eq!(chosen, plain);
+    }
+
+    #[test]
+    fn subagents_are_steps_that_last_until_codex_says_they_are_done() {
+        let recording = include_str!("../../tests/fixtures/sessions/codex/subagents/stdout.jsonl");
+        let (_, _, events) = replay(Backend::Codex, recording, Some(0));
+        let id = String::from("item_1");
+        let expected = [
+            RunEvent::Text("Voy a repartir.".into()),
+            RunEvent::StepStarted { id: id.clone(), tool: "Agent".into(), detail: "".into() },
+            RunEvent::StepEnded { id, failed: false },
+            RunEvent::Text("vale".into()),
+        ];
+        assert_eq!(events, expected);
     }
 
     #[test]

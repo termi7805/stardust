@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use anyhow::Result;
 use serde_json::Value;
 use stardust_core::{Backend, Engine};
@@ -54,12 +56,23 @@ fn content_text(content: &Value) -> String {
 pub struct Events {
     done: u64,
     current: (String, u64),
+    behind: HashSet<String>,
 }
 
 impl Parser for Events {
     fn event(&mut self, event: &Value, progress: &mut Progress) {
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => progress.model(&event["model"]),
+            Some("system") if event["task_type"] == "local_agent" => {
+                let id = event["tool_use_id"].as_str().filter(|_| event["is_backgrounded"] == true);
+                self.behind.extend(id.map(Into::into));
+            }
+            Some("system") if event["subtype"] == "task_notification" => {
+                let id = event["tool_use_id"].as_str().unwrap_or_default();
+                if self.behind.remove(id) {
+                    progress.end(id, "", event["status"] != "completed");
+                }
+            }
             Some("assistant") => {
                 let own = event["parent_tool_use_id"].is_null();
                 self.assistant(&event["message"], own, progress);
@@ -68,6 +81,9 @@ impl Parser for Events {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] == "tool_result" {
                         let id = block["tool_use_id"].as_str().unwrap_or_default();
+                        if self.behind.contains(id) {
+                            continue;
+                        }
                         let output = content_text(&block["content"]);
                         progress.end(id, &output, block["is_error"] == true);
                     }
@@ -194,6 +210,41 @@ mod tests {
             ]
         );
         assert_eq!(stream.outcome(Some(0), "").unwrap(), "Listo");
+    }
+
+    #[test]
+    fn a_subagent_in_the_background_works_until_claude_says_it_is_done() {
+        let mut stream = Stream::new(Backend::Claude, None);
+        let call = |id: &str| {
+            json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": id, "name": "Agent", "input": {"description": id}}]}})
+        };
+        let task = |id: &str, kind: &str| {
+            json!({"type": "system", "subtype": "task_started",
+            "tool_use_id": id, "task_type": kind, "is_backgrounded": kind == "local_agent"})
+        };
+        let result = |id: &str| {
+            json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "content": "ok"}]}})
+        };
+        let done = |id: &str, status: &str| {
+            json!({"type": "system", "status": status,
+            "subtype": "task_notification", "tool_use_id": id})
+        };
+        let mut hear = |line: Value| {
+            let (_, events) = stream.line(line.to_string().as_bytes());
+            crate::engines::tests::steps(&events)
+        };
+        for line in [call("a"), task("a", "local_agent"), call("b"), task("b", "local_agent")] {
+            assert!(hear(line).iter().all(|step| step == "+Agent"));
+        }
+        assert!(hear(result("a")).is_empty() && hear(result("b")).is_empty());
+        assert_eq!(hear(done("b", "failed")), ["mal"]);
+        assert_eq!(hear(done("a", "completed")), ["ok"]);
+        assert!(hear(done("a", "completed")).is_empty());
+        hear(call("c"));
+        hear(task("c", "local_bash"));
+        assert_eq!(hear(result("c")), ["ok"]);
     }
 
     #[test]

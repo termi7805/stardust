@@ -43,6 +43,10 @@ impl Rect {
             && other.y < self.bottom()
     }
 
+    pub fn holds(&self, (x, y): Spot) -> bool {
+        (self.x..self.right()).contains(&x) && (self.y..self.bottom()).contains(&y)
+    }
+
     fn crossed(&self, a: Spot, b: Spot) -> bool {
         let (mut from, mut to) = (0f32, 1f32);
         let sides =
@@ -272,6 +276,10 @@ fn around(ends: &Ends, lane: usize, rects: &[Rect]) -> Option<Vec<Spot>> {
     }
     path.reverse();
     Some(rounded(&path))
+}
+
+pub fn elbow(from: Spot, to: Spot) -> Vec<Spot> {
+    rounded(&[from, (from.0, to.1), to])
 }
 
 fn rounded(path: &[Spot]) -> Vec<Spot> {

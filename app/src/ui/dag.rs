@@ -4,14 +4,14 @@ use std::{
 };
 
 use gpui::{
-    App, Context, Entity, MouseButton, MouseMoveEvent, Pixels, Point, Rgba, ScrollHandle,
+    App, Context, Div, Entity, MouseButton, MouseMoveEvent, Pixels, Point, Rgba, ScrollHandle,
     SharedString, StyleRefinement, Subscription, Window, div, point, prelude::*, px,
 };
 use stardust_texts::t;
 
 use self::{
     board::Board,
-    sparks::{Sparks, Stream},
+    sparks::{Moving, Sparks, Stream},
     timeline::Timeline,
 };
 use super::{
@@ -19,13 +19,15 @@ use super::{
     answer::Answers,
     changes::ChangesPanel,
     shell::center_width,
-    widgets::{Look as Tone, button, floating, muted, placeholder, text_width},
+    widgets::{Look as Tone, button, glyph, muted, placeholder, text_width},
 };
 use crate::{
     graph::{Asks, Graph, State, Step},
-    layout::{CARD_H, Chips, MARGIN, NODE_W, Places, SLOT_H, Side, chips, columns, levels},
+    layout::{
+        CARD_H, CHIPS, Chips, MARGIN, NODE_W, Places, SLOT_H, Side, TRUNK, chips, columns, levels,
+    },
     model::{Changes, Model},
-    route::{Ends, Rect, Routes, Spot},
+    route::{Ends, Rect, Routes, Spot, along, elbow, length},
     text::now_ms,
     theme::*,
 };
@@ -37,8 +39,14 @@ mod timeline;
 
 const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=1.5;
 const CHROME: f32 = 260.;
-const FOOT: f32 = 72.;
-const HELPFUL: f32 = 900.;
+const FOOT: f32 = 48.;
+const CONTROLS: f32 = 236.;
+const TIGHT: f32 = 640.;
+const LIST_PAD: f32 = 6.;
+const CHIP_PAD: f32 = 9.;
+const STATE: f32 = 12.;
+const LABEL_W: f32 = 68.;
+const LETTER: f32 = 6.8;
 const SPARE: f32 = 120.;
 const STILL: f32 = 4.;
 const HEAD: f32 = 52.;
@@ -56,11 +64,12 @@ struct Scene {
     cards: Vec<(usize, Rect)>,
     groups: Vec<Group>,
     cables: Vec<Cable>,
+    spins: Vec<Rect>,
 }
 
 struct Group {
     agent: usize,
-    rows: Vec<(usize, usize)>,
+    count: (usize, usize),
     chips: Chips,
     shown: Vec<(usize, Rect)>,
     toggle: Option<Rect>,
@@ -152,39 +161,61 @@ impl Scene {
             cards.push((ix, card));
             slots.push(place);
         }
-        let mut groups = vec![];
-        let mut branches = vec![];
-        for (row, &(agent, card)) in cards.iter().enumerate() {
-            let rows = graph.branch(agent);
-            if rows.is_empty() {
-                continue;
+        let mut groups: Vec<Group> = vec![];
+        let (mut branches, mut spins) = (vec![], vec![]);
+        let agents: Vec<_> = cards
+            .iter()
+            .enumerate()
+            .map(|(row, &(agent, _))| (row, agent, graph.branch(agent)))
+            .filter(|(.., rows)| !rows.is_empty())
+            .collect();
+        let near = |row: usize| -> Vec<Rect> {
+            slots.iter().enumerate().filter(|(ix, _)| *ix != row).map(|(_, r)| *r).collect()
+        };
+        let mut folded: Vec<Chips> = vec![];
+        for (row, _, rows) in &agents {
+            let taken = folded.iter().filter(|c| c.branches()).map(|c| c.rect);
+            let near: Vec<Rect> = near(*row).into_iter().chain(taken).collect();
+            folded.push(chips(slots[*row], rows.len(), &near, width, false));
+        }
+        for (at, (row, agent, rows)) in agents.into_iter().enumerate() {
+            let mut group = folded[at];
+            if open(&steps[agent].id) {
+                let others = folded.iter().enumerate().filter(|(ix, _)| *ix != at);
+                let near: Vec<Rect> =
+                    near(row).into_iter().chain(others.map(|(_, c)| c.rect)).collect();
+                group = chips(slots[row], rows.len(), &near, width, true);
             }
-            let near: Vec<Rect> =
-                slots.iter().enumerate().filter(|(ix, _)| *ix != row).map(|(_, r)| *r).collect();
-            let depths: Vec<usize> = rows.iter().map(|r| r.1).collect();
-            let chips = chips(card, &depths, &near, width, open(&steps[agent].id));
+            let chips = group;
             let skip = usize::from(chips.side == Side::Over);
-            let shown: Vec<_> = rows[..chips.shown]
-                .iter()
+            let shown: Vec<_> = graph
+                .folded(&rows, chips.shown)
+                .into_iter()
                 .enumerate()
-                .map(|(line, &(ix, depth))| (ix, chips.row(line + skip, depth)))
+                .map(|(line, (ix, depth))| (ix, chips.row(line + skip, depth)))
                 .collect();
-            let toggle = match chips.side {
-                Side::Beside => (rows.len() > crate::layout::CHIPS).then_some(chips.shown),
-                _ => Some(0),
+            let toggle = match chips.branches() {
+                true => (rows.len() > CHIPS).then_some(chips.shown),
+                false => Some(0),
             };
             let toggle = toggle.map(|line| chips.row(line, 0));
-            if chips.side == Side::Beside {
-                for (&(ix, rect), &(_, depth)) in shown.iter().zip(&rows) {
-                    if depth == 0 {
-                        branches.push((agent, ix));
+            if chips.branches() {
+                for &(ix, rect) in &shown {
+                    if rect.x == chips.rect.x {
+                        branches.push((agent, ix, chips.side));
                     }
                     node.insert(ix, rects.len());
                     rects.push(rect);
                 }
                 rects.extend(toggle);
             }
-            groups.push(Group { agent, rows, chips, shown, toggle });
+            let working = |ix: usize| steps[ix].state == State::Working;
+            let seen: Vec<_> = shown.iter().filter(|(ix, _)| working(*ix)).collect();
+            let all = rows.iter().filter(|(ix, _)| working(*ix)).count();
+            let busy = toggle.filter(|_| all > seen.len());
+            spins.extend(seen.into_iter().map(|(_, rect)| *rect).chain(busy).map(spin));
+            let count = (rows.len(), all);
+            groups.push(Group { agent, count, chips, shown, toggle });
         }
         let links = graph.links.iter().filter_map(|l| {
             let (from, to) = (graph.index(&l.from)?, graph.index(&l.to)?);
@@ -194,7 +225,9 @@ impl Scene {
         let mut links: Vec<_> = links.collect();
         let pairs: Vec<(usize, usize)> = links.iter().map(|l| (l.0, l.1)).collect();
         let (_, mut back) = levels(steps.len(), &pairs);
-        links.extend(branches.into_iter().map(|(from, to)| (from, to, "".into())));
+        let (beside, below): (Vec<_>, Vec<_>) =
+            branches.into_iter().partition(|(.., side)| *side == Side::Beside);
+        links.extend(beside.into_iter().map(|(from, to, _)| (from, to, "".into())));
         back.resize(links.len(), false);
         let ends: Vec<Ends> = links
             .iter()
@@ -202,7 +235,7 @@ impl Scene {
             .map(|(l, &back)| Ends { from: node[&l.0], to: node[&l.1], back })
             .collect();
         let paths = routes.of(&ends, &rects);
-        let cables: Vec<Cable> = links
+        let mut cables: Vec<Cable> = links
             .into_iter()
             .zip(paths)
             .zip(back)
@@ -212,20 +245,47 @@ impl Scene {
                 Cable { path, label, look: look(from, to, back), back, live }
             })
             .collect();
+        cables.extend(below.into_iter().map(|(from, to, _)| {
+            let (card, chip) = (rects[node[&from]], rects[node[&to]]);
+            let path = elbow((card.x + TRUNK, card.bottom()), (chip.x, chip.middle().1));
+            let (from, to) = (&steps[from], &steps[to]);
+            let live = to.state == State::Working;
+            Cable { path, label: "".into(), look: look(from, to, false), back: false, live }
+        }));
         let lists = groups.iter().map(|g| g.chips.rect);
         let spots = rects.iter().chain(&slots).copied().chain(lists);
         let corners = spots.map(|r| (r.right(), r.bottom()));
         let bends = cables.iter().flat_map(|c| c.path.iter().copied());
         let size =
             corners.chain(bends).fold((0f32, 0f32), |far, p| (far.0.max(p.0), far.1.max(p.1)));
-        let size = (size.0 + MARGIN, size.1 + FOOT);
-        Self { graph, selected, now: now_ms(), zoom, size, cards, groups, cables }
+        let size = (size.0 + MARGIN, size.1 + MARGIN);
+        Self { graph, selected, now: now_ms(), zoom, size, cards, groups, cables, spins }
     }
 
-    fn streams(&self) -> Vec<Stream> {
+    fn moving(&self) -> Moving {
         let live = self.cables.iter().filter(|c| c.live);
-        live.map(|c| Stream::new(c.path.clone())).collect()
+        let lists = self.groups.iter().filter(|g| g.chips.side == Side::Over);
+        let tags = self.cables.iter().filter_map(|c| {
+            c.tag((c.label.chars().count() as f32 * LETTER + CHIP_PAD).min(LABEL_W))
+        });
+        Moving {
+            streams: live.map(|c| Stream::new(c.path.clone())).collect(),
+            spins: self.spins.clone(),
+            covers: lists.map(|g| g.chips.rect.grown(LIST_PAD)).chain(tags).collect(),
+        }
     }
+}
+
+impl Cable {
+    fn tag(&self, w: f32) -> Option<Rect> {
+        let (x, y) = along(&self.path, length(&self.path) / 2.);
+        (!self.label.is_empty()).then_some(Rect { x: x - w / 2., y: y - 9., w, h: 18. })
+    }
+}
+
+fn spin(chip: Rect) -> Rect {
+    let y = chip.middle().1 - STATE / 2.;
+    Rect { x: chip.x + CHIP_PAD, y, w: STATE, h: STATE }
 }
 
 fn seen(scroll: &ScrollHandle, zoom: f32) -> Option<Rect> {
@@ -272,7 +332,7 @@ impl Dag {
             if source::shown(model.read(cx)) && (ticks || changes.intersects(mask)) {
                 this.refresh(window, cx);
             } else if changes.intersects(Changes::VIEW) {
-                this.sparks.update(cx, |sparks, cx| sparks.show(vec![], 1., cx));
+                this.sparks.update(cx, |sparks, cx| sparks.show(Moving::default(), 1., cx));
             }
         })
         .detach();
@@ -323,7 +383,9 @@ impl Dag {
         let fresh = graph.id != self.scene.graph.id;
         let places = self.places.entry(graph.id.clone()).or_default();
         let tall = |ix: usize| tall(&graph.steps[ix], self.zoom, window);
-        places.arrange(&graph, tall, columns(width), height);
+        let groups = self.scene.groups.iter().filter(|g| !fresh && g.chips.branches());
+        let branches: Vec<Rect> = groups.map(|g| g.chips.rect).collect();
+        places.arrange(&graph, tall, columns(width), height, selected, &branches);
         self.rebuild(Rc::new(graph), selected, width, cx);
         if fresh {
             self.look_at_work(height);
@@ -342,12 +404,13 @@ impl Dag {
         let open = |step: &SharedString| open.contains(&(id.clone(), step.clone()));
         let room = (width, self.zoom);
         let scene = Scene::build(graph.clone(), selected, places, &mut self.routes, open, room);
-        let streams = scene.streams();
+        let moving = scene.moving();
         self.scene = Rc::new(scene);
         let scene = self.scene.clone();
         self.board.update(cx, |board, cx| board.show(scene, cx));
-        self.sparks.update(cx, |sparks, cx| sparks.show(streams, self.zoom, cx));
-        self.timeline.update(cx, |line, cx| line.show(graph, selected, self.width - 40., cx));
+        self.sparks.update(cx, |sparks, cx| sparks.show(moving, self.zoom, cx));
+        let room = self.width - 40. - if self.width < TIGHT { CONTROLS / 2. } else { CONTROLS };
+        self.timeline.update(cx, |line, cx| line.show(graph, selected, room, cx));
         cx.notify();
     }
 
@@ -383,14 +446,16 @@ impl Dag {
     fn reveal(&self, width: f32) {
         let selected = self.scene.selected.filter(|_| self.shown.is_some());
         let card = self.scene.cards.iter().find(|(ix, _)| Some(*ix) == selected);
-        let Some((_, card)) = card else { return };
+        let Some((agent, card)) = card else { return };
+        let branches = self.scene.groups.iter().filter(|g| g.agent == *agent);
+        let right = branches.map(|g| g.chips.rect.right()).fold(card.right(), f32::max);
         let (z, offset) = (self.zoom, self.scroll.offset());
         let height = f32::from(self.scroll.bounds().size.height);
         let shift = |from: f32, to: f32, offset: Pixels, room: f32| {
             let far = (room - MARGIN - to * z).min(f32::from(offset));
             px(far.max(MARGIN - from * z).min(0.))
         };
-        let x = shift(card.x, card.right(), offset.x, width);
+        let x = shift(card.x, right, offset.x, width);
         let y = if height > 0. { shift(card.y, card.bottom(), offset.y, height) } else { offset.y };
         self.scroll.set_offset(point(x, y));
     }
@@ -447,19 +512,22 @@ impl Dag {
         cx.notify();
     }
 
-    fn zoom_controls(&self, help: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn controls(&self, cx: &mut Context<Self>) -> Div {
         let z = self.zoom;
-        floating()
-            .absolute()
-            .right_4()
-            .bottom_4()
-            .occlude()
-            .p_1()
+        let reset = |label| button("reset", label, Tone::Ghost, true);
+        let reset = match self.width < TIGHT {
+            true => reset("")
+                .px_2()
+                .child(glyph("refresh", 14., COLOR_TEXT_MUTED))
+                .tooltip(|_, cx| timeline::tip_view(t!(graph.reset).into(), cx)),
+            false => reset(t!(graph.reset)),
+        };
+        div()
+            .flex_none()
+            .h(px(FOOT))
             .flex()
             .items_center()
-            .gap_1()
-            .rounded(px(RADIUS_NODE_CARD))
-            .child(button("zoom-out", "−", Tone::Ghost, z > *ZOOM.start()).on_click(
+            .child(button("zoom-out", "−", Tone::Ghost, z > *ZOOM.start()).px_2().on_click(
                 cx.listener(move |this, _, window, cx| this.set_zoom(z - 0.1, window, cx)),
             ))
             .child(
@@ -471,18 +539,15 @@ impl Dag {
                     .text_color(COLOR_TEXT_MUTED)
                     .child(format!("{:.0}%", z * 100.)),
             )
-            .child(button("zoom-in", "+", Tone::Ghost, z < *ZOOM.end()).on_click(
+            .child(button("zoom-in", "+", Tone::Ghost, z < *ZOOM.end()).px_2().on_click(
                 cx.listener(move |this, _, window, cx| this.set_zoom(z + 0.1, window, cx)),
             ))
-            .child(button("reset", t!(graph.reset), Tone::Ghost, true).on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.places.remove(&this.scene.graph.id);
-                    this.zoom = 1.;
-                    this.scroll.set_offset(Point::default());
-                    this.refresh(window, cx);
-                },
-            )))
-            .when(help, |d| d.child(muted().px_2().child(t!(graph.help))))
+            .child(reset.on_click(cx.listener(|this, _, window, cx| {
+                this.places.remove(&this.scene.graph.id);
+                this.zoom = 1.;
+                this.scroll.set_offset(Point::default());
+                this.refresh(window, cx);
+            })))
     }
 }
 
@@ -500,6 +565,10 @@ impl Render for Dag {
             .child(self.board.clone().cached(fill()))
             .child(self.sparks.clone());
         let line = self.timeline.read(cx).height();
+        let times = match line > px(0.) {
+            true => div().h(line).child(self.timeline.clone().cached(fill())),
+            false => muted().text_size(SMALL).child(t!(graph.help)),
+        };
         div()
             .size_full()
             .flex()
@@ -508,7 +577,6 @@ impl Render for Dag {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .relative()
                     .on_mouse_move(cx.listener(|this, ev, window, cx| this.on_move(ev, window, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.release(cx)))
                     .child(
@@ -518,10 +586,22 @@ impl Render for Dag {
                             .overflow_scroll()
                             .track_scroll(&self.scroll)
                             .child(stage),
-                    )
-                    .child(self.zoom_controls(self.width >= HELPFUL, cx)),
+                    ),
             )
-            .child(div().flex_none().h(line).child(self.timeline.clone().cached(fill())))
+            .child(
+                div()
+                    .flex_none()
+                    .min_h(px(FOOT))
+                    .pl_5()
+                    .pr_3()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .border_t_1()
+                    .border_color(COLOR_BORDER_SUBTLE)
+                    .child(times.flex_1().min_w_0())
+                    .child(self.controls(cx)),
+            )
             .into_any_element()
     }
 }

@@ -32,8 +32,8 @@ use crate::{
 
 mod antigravity;
 mod claude;
-mod codex;
-mod opencode;
+pub(crate) mod codex;
+pub(crate) mod opencode;
 mod relay;
 mod transcript;
 
@@ -827,7 +827,7 @@ impl Talk<'_> {
     }
 }
 
-fn told_apart(line: &[u8]) -> Option<Value> {
+pub(crate) fn told_apart(line: &[u8]) -> Option<Value> {
     let mut line: Value = serde_json::from_slice(line).ok()?;
     line.get_mut(TOLD).map(Value::take)
 }

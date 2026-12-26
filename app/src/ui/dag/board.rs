@@ -8,7 +8,7 @@ use gpui::{
 use stardust_core::{DiffStat, NodeId};
 use stardust_texts::t;
 
-use super::{Cable, Dag, Group, Scene, seen, state_color};
+use super::{CHIP_PAD, Cable, Dag, Group, LABEL_W, LIST_PAD, STATE, Scene, seen, state_color};
 use crate::{
     graph::{Asks, State, Step},
     layout::{CARD_H, Side},
@@ -23,8 +23,6 @@ use crate::{
         widgets::*,
     },
 };
-
-const LABEL_W: f32 = 68.;
 
 pub struct Asking {
     pub model: Entity<Model>,
@@ -211,7 +209,7 @@ impl Board {
                             .child(text),
                     )
                 })
-                .child(diff(step.diff, z))
+                .when(step.diff.files > 0, |d| d.child(diff(step.diff, z)))
         };
         self.placed(rect)
             .id(("card", ix))
@@ -267,9 +265,10 @@ impl Board {
         let working = step.state == State::Working;
         let (dag, id) = (self.dag.clone(), step.id.clone());
         let border = if working { fade(color, 0.5) } else { COLOR_BORDER_STRONG };
+        let dot = div().size(px(6. * z)).rounded_full().bg(color);
         self.pill(("chip", ix), rect)
             .border_color(border)
-            .child(div().flex_none().size(px(6. * z)).rounded_full().bg(color))
+            .child(self.state().when(!working, |d| d.child(dot)))
             .child(
                 div()
                     .flex_1()
@@ -285,15 +284,20 @@ impl Board {
             })
     }
 
+    fn state(&self) -> Div {
+        let side = px(STATE * self.scene.zoom);
+        div().flex_none().size(side).flex().items_center().justify_center()
+    }
+
     fn pill(&self, id: (&'static str, usize), rect: Rect) -> Stateful<Div> {
         let z = self.scene.zoom;
         self.placed(rect)
             .id(id)
             .occlude()
-            .px(px(9. * z))
+            .px(px(CHIP_PAD * z))
             .flex()
             .items_center()
-            .gap(px(7. * z))
+            .gap(px(6. * z))
             .rounded(px(RADIUS_BADGE * z))
             .border_1()
             .border_color(COLOR_BORDER_STRONG)
@@ -305,20 +309,19 @@ impl Board {
     fn toggle(&self, group: &Group, rect: Rect) -> Stateful<Div> {
         let z = self.scene.zoom;
         let steps = &self.scene.graph.steps;
-        let state = |s: State| group.rows.iter().filter(|r| steps[r.0].state == s).count();
-        let (all, shown, working) = (group.rows.len(), group.chips.shown, state(State::Working));
-        let text = match group.chips.side {
-            Side::Beside if shown == all => t!(graph.less).to_owned(),
-            Side::Beside => t!(graph.more, n = all - shown),
-            _ if working > 0 => t!(graph.subagents_working, n = all, working = working),
-            _ => t!(graph.subagents, n = all),
+        let ((all, working), shown) = (group.count, group.chips.shown);
+        let branches = group.chips.branches();
+        let text = match branches {
+            true if shown == all => t!(graph.less).to_owned(),
+            true => t!(graph.more, n = all - shown),
+            false if working > 0 => t!(graph.subagents_working, n = all, working = working),
+            false => t!(graph.subagents, n = all),
         };
         let (dag, id) = (self.dag.clone(), steps[group.agent].id.clone());
         let arrow = if shown == all { "chevron-up" } else { "chevron" };
         self.pill(("toggle", group.agent), rect)
-            .when(group.chips.side != Side::Beside && working > 0, |d| {
-                d.border_color(fade(COLOR_SEMANTIC_RUNNING, 0.5))
-            })
+            .when(!branches && working > 0, |d| d.border_color(fade(COLOR_SEMANTIC_RUNNING, 0.5)))
+            .child(self.state())
             .child(small(z).flex_1().min_w_0().truncate().child(text))
             .child(glyph(arrow, 12. * z, COLOR_TEXT_MUTED))
             .on_click(move |_, window, cx| {
@@ -327,12 +330,7 @@ impl Board {
     }
 
     fn label(&self, cable: &Cable) -> Option<Div> {
-        if cable.label.is_empty() {
-            return None;
-        }
-        let z = self.scene.zoom;
-        let (x, y) = along(&cable.path, length(&cable.path) / 2.);
-        let rect = Rect { x: x - LABEL_W / 2., y: y - 9., w: LABEL_W, h: 18. };
+        let (z, rect) = (self.scene.zoom, cable.tag(LABEL_W)?);
         let pill = small(z)
             .max_w_full()
             .px(px(6. * z))
@@ -349,10 +347,12 @@ fn small(z: f32) -> Div {
 }
 
 fn diff(diff: DiffStat, z: f32) -> Div {
-    small(z).flex().gap(px(4. * z)).when(diff.files > 0, |d| {
-        d.child(div().text_color(COLOR_SEMANTIC_VERIFIED).child(format!("+{}", diff.added)))
-            .child(div().text_color(COLOR_SEMANTIC_FAULT).child(format!("−{}", diff.removed)))
-    })
+    let part = |color, text: String| div().text_color(color).child(text);
+    small(z)
+        .flex()
+        .gap(px(4. * z))
+        .child(part(COLOR_SEMANTIC_VERIFIED, format!("+{}", diff.added)))
+        .child(part(COLOR_SEMANTIC_FAULT, format!("−{}", diff.removed)))
 }
 
 fn draw(scene: &Scene, view: Option<Rect>, bounds: Bounds<Pixels>, window: &mut Window) {
@@ -405,7 +405,7 @@ impl Render for Board {
         let mut chips = vec![];
         for group in scene.groups.iter().filter(|g| near(&g.chips.rect)) {
             if group.chips.side == Side::Over {
-                let back = self.placed(group.chips.rect.grown(6.)).occlude();
+                let back = self.placed(group.chips.rect.grown(LIST_PAD)).occlude();
                 chips.push(
                     back.id(("list", group.agent))
                         .rounded(px(RADIUS_NODE_CARD * z))

@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    Bounds, Context, Pixels, Rgba, ScrollHandle, Subscription, Task, Window, canvas, fill, point,
-    prelude::*, px, size,
+    App, Bounds, Context, Pixels, Rgba, ScrollHandle, Subscription, Task, TransformationMatrix,
+    Window, canvas, fill, percentage, point, prelude::*, px, size,
 };
 
 use super::seen;
@@ -19,6 +19,7 @@ const SPEED: f32 = 70.;
 const EVERY: f32 = 150.;
 const TAIL: usize = 6;
 const STEP: f32 = 9.;
+const TURN: f32 = 1.25;
 
 pub struct Stream {
     path: Vec<Spot>,
@@ -47,8 +48,21 @@ impl Stream {
     }
 }
 
+#[derive(Default)]
+pub struct Moving {
+    pub streams: Vec<Stream>,
+    pub spins: Vec<Rect>,
+    pub covers: Vec<Rect>,
+}
+
+impl Moving {
+    fn is_empty(&self) -> bool {
+        self.streams.is_empty() && self.spins.is_empty()
+    }
+}
+
 pub struct Sparks {
-    streams: Rc<Vec<Stream>>,
+    now: Rc<Moving>,
     scroll: ScrollHandle,
     zoom: f32,
     since: Instant,
@@ -59,18 +73,18 @@ pub struct Sparks {
 impl Sparks {
     pub fn new(scroll: ScrollHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let _active = cx.observe_window_activation(window, |_, _, cx| cx.notify());
-        let (streams, since) = (Rc::default(), Instant::now());
-        Self { streams, scroll, zoom: 1., since, next: None, _active }
+        let (now, since) = (Rc::default(), Instant::now());
+        Self { now, scroll, zoom: 1., since, next: None, _active }
     }
 
-    pub fn show(&mut self, streams: Vec<Stream>, zoom: f32, cx: &mut Context<Self>) {
-        if streams.is_empty() {
+    pub fn show(&mut self, moving: Moving, zoom: f32, cx: &mut Context<Self>) {
+        if moving.is_empty() {
             self.next = None;
-            if self.streams.is_empty() {
+            if self.now.is_empty() {
                 return;
             }
         }
-        (self.streams, self.zoom) = (Rc::new(streams), zoom);
+        (self.now, self.zoom) = (Rc::new(moving), zoom);
         cx.notify();
     }
 
@@ -89,24 +103,30 @@ impl Sparks {
 impl Render for Sparks {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = seen(&self.scroll, self.zoom);
-        let near = |s: &Stream| view.is_none_or(|view| view.meets(&s.room));
-        let moving =
-            self.streams.iter().any(near) && window.is_window_active() && !cx.reduce_motion();
+        let near = |rect: &Rect| view.is_none_or(|view| view.meets(rect));
+        let now = self.now.clone();
+        let mut rects = now.streams.iter().map(|s| &s.room).chain(&now.spins);
+        let moving = rects.any(near) && window.is_window_active() && !cx.reduce_motion();
         if !moving {
             self.next = None;
         } else if self.next.is_none() {
             self.wait(cx);
         }
-        let (streams, z) = (self.streams.clone(), self.zoom);
+        let z = self.zoom;
         let seconds = self.since.elapsed().as_secs_f32() % 3600.;
         canvas(
             |_, _, _| {},
-            move |bounds, _, window, _| {
-                if moving {
-                    let seen = window.content_mask().bounds;
-                    for (spot, fresh) in streams.iter().flat_map(|s| s.grains(seconds)) {
+            move |bounds, _, window, cx| {
+                let seen = window.content_mask().bounds;
+                let grains = now.streams.iter().filter(|_| moving);
+                for (spot, fresh) in grains.flat_map(|s| s.grains(seconds)) {
+                    if !now.covers.iter().any(|list| list.holds(spot)) {
                         paint(bounds, spot, fresh, z, seen, window);
                     }
+                }
+                let turn = if moving { seconds / TURN % 1. } else { 0. };
+                for spin in &now.spins {
+                    draw_spin(bounds, *spin, turn, z, seen, window, cx);
                 }
             },
         )
@@ -114,6 +134,28 @@ impl Render for Sparks {
         .top_0()
         .left_0()
         .size_full()
+    }
+}
+
+fn draw_spin(
+    bounds: Bounds<Pixels>,
+    spin: Rect,
+    turn: f32,
+    z: f32,
+    seen: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &App,
+) {
+    let at = bounds.origin + point(px(spin.x * z), px(spin.y * z));
+    let spot = Bounds::new(at, size(px(spin.w * z), px(spin.h * z)));
+    if seen.intersects(&spot) {
+        let (center, scale) = (spot.center(), window.scale_factor());
+        let turned = TransformationMatrix::unit()
+            .translate(center.scale(scale))
+            .rotate(percentage(turn).into())
+            .translate(center.scale(-scale));
+        let color = COLOR_ACCENT_CERENKOV.into();
+        window.paint_svg(spot, "wait".into(), None, turned, color, cx).ok();
     }
 }
 

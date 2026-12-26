@@ -77,6 +77,14 @@ impl Graph {
         found
     }
 
+    pub fn folded(&self, rows: &[(usize, usize)], shown: usize) -> Vec<(usize, usize)> {
+        let mut order: Vec<usize> = (0..rows.len()).rev().collect();
+        order.sort_by_key(|&row| self.steps[rows[row].0].state != State::Working);
+        order.truncate(shown);
+        order.sort_unstable();
+        order.into_iter().map(|row| rows[row]).collect()
+    }
+
     fn descend(&self, of: usize, depth: usize, found: &mut Vec<(usize, usize)>) {
         let id = &self.steps[of].id;
         for (ix, step) in self.steps.iter().enumerate() {
@@ -142,6 +150,9 @@ mod tests {
         );
         assert_eq!(g.branch(0), [(1, 0), (3, 1), (4, 0)]);
         assert_eq!(g.main().collect::<Vec<_>>(), [0, 2]);
+        let rows = g.branch(0);
+        assert_eq!(g.folded(&rows, 3), rows);
+        assert_eq!(g.folded(&rows, 2), [(1, 0), (4, 0)], "el que trabaja y el último");
         assert!(g.branch(5).len() <= 2, "un ciclo de padres no se queda dando vueltas");
     }
 }
