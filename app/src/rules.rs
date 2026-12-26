@@ -1,5 +1,5 @@
 use std::{
-    env, fmt, io,
+    fmt, io,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -9,13 +9,12 @@ use serde::{Deserialize, de::DeserializeOwned};
 use stardust_texts::t;
 
 use crate::{
-    review::{self, MAX_NAME, MAX_TEXT, SHORT_LIMIT},
+    review::{self, MAX_NAME, MAX_TEXT},
     text::{clean, clean_block},
 };
 
 const FORMAT: u32 = 1;
 const LIMIT: Duration = Duration::from_secs(60);
-const DOWNLOAD_LIMIT: Duration = Duration::from_secs(900);
 const MOST_MISTAKES: usize = 10;
 const MOST_MODULES: usize = 50;
 const MOST_DISMISSALS: usize = 200;
@@ -24,7 +23,6 @@ const PREFIX: &str = "\nstardome: ";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snag {
     Missing,
-    Old,
     Failed(String),
     Refused(String),
 }
@@ -33,7 +31,6 @@ impl fmt::Display for Snag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Missing => t!(findings.missing),
-            Self::Old => t!(stardome.old),
             Self::Failed(reason) | Self::Refused(reason) => reason,
         })
     }
@@ -108,19 +105,6 @@ pub struct Rules {
     pub dismissals: Dismissals,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Tool {
-    pub version: String,
-    pub ready: bool,
-    pub detail: Option<String>,
-    pub download: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct Tools {
-    betterleaks: Tool,
-}
-
 impl Profile {
     pub const ALL: [Self; 3] = [Self::Basic, Self::Recommended, Self::Strict];
 
@@ -164,7 +148,7 @@ impl Dismissal {
 
 impl Rules {
     pub fn read(folder: &Path) -> Result<Self, Snag> {
-        Self::parse(&ask(command(Some(folder))?, folder, &["settings"], LIMIT)?)
+        Self::parse(&ask(command(folder)?, folder, &["settings"], LIMIT)?)
     }
 
     fn parse(answer: &[u8]) -> Result<Self, Snag> {
@@ -198,12 +182,12 @@ impl Rules {
 
     pub fn change(folder: &Path, change: &Change) -> Result<(), Snag> {
         let (key, value) = change.words();
-        ask(command(Some(folder))?, folder, &["set", key, value], LIMIT).map(drop)
+        ask(command(folder)?, folder, &["set", key, value], LIMIT).map(drop)
     }
 
     pub fn restore(folder: &Path, finding: &str, path: &str) -> Result<(), Snag> {
         let file = format!("--file={path}");
-        ask(command(Some(folder))?, folder, &["restore", finding, &file], LIMIT).map(drop)
+        ask(command(folder)?, folder, &["restore", finding, &file], LIMIT).map(drop)
     }
 }
 
@@ -218,27 +202,6 @@ impl Change {
     }
 }
 
-impl Tool {
-    pub fn read() -> Result<Self, Snag> {
-        Self::parse(ask(command(None)?, &env::temp_dir(), &["tools"], SHORT_LIMIT))
-    }
-
-    fn parse(answer: Result<Vec<u8>, Snag>) -> Result<Self, Snag> {
-        let answer = answer.map_err(|snag| match snag {
-            Snag::Refused(_) => Snag::Old,
-            other => other,
-        })?;
-        let Tools { betterleaks: mut tool } = told(&answer)?;
-        shorten(&mut [&mut tool.version], MAX_NAME);
-        tool.detail.iter_mut().for_each(|detail| shorten(&mut [detail], MAX_TEXT));
-        Ok(tool)
-    }
-
-    pub fn download() -> Result<(), Snag> {
-        ask(command(None)?, &env::temp_dir(), &["download"], DOWNLOAD_LIMIT).map(drop)
-    }
-}
-
 pub struct NewDismissal {
     pub id: String,
     pub path: PathBuf,
@@ -248,7 +211,7 @@ pub struct NewDismissal {
 
 impl NewDismissal {
     pub fn write(&self, folder: &Path) -> Result<(), Snag> {
-        self.write_with(command(Some(folder))?, folder)
+        self.write_with(command(folder)?, folder)
     }
 
     fn write_with(&self, command: Command, folder: &Path) -> Result<(), Snag> {
@@ -263,8 +226,8 @@ impl NewDismissal {
     }
 }
 
-fn command(outside: Option<&Path>) -> Result<Command, Snag> {
-    review::program(outside).map(Command::new).ok_or(Snag::Missing)
+fn command(folder: &Path) -> Result<Command, Snag> {
+    review::program(Some(folder)).map(Command::new).ok_or(Snag::Missing)
 }
 
 fn ask(
@@ -343,18 +306,6 @@ mod tests {
         for answer in ["", "{}", "no", &newer] {
             assert!(matches!(Rules::parse(answer.as_bytes()), Err(Snag::Failed(_))), "{answer}");
         }
-    }
-
-    #[test]
-    fn an_old_program_is_told_apart() {
-        let refused = Tool::parse(Err(Snag::Refused("usage".into())));
-        assert_eq!(refused, Err(Snag::Old));
-        let late = Snag::Failed("late".into());
-        assert_eq!(Tool::parse(Err(late.clone())), Err(late));
-        let answer = r#"{"betterleaks":{"version":"1.6.1","ready":false,"detail":"missing",
-            "download":8200000}}"#;
-        let tool = Tool::parse(Ok(answer.into())).unwrap();
-        assert_eq!((tool.ready, tool.download), (false, Some(8_200_000)));
     }
 
     #[test]
