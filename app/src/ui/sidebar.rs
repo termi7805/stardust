@@ -653,7 +653,7 @@ impl Render for Sidebar {
                 ("settings", "settings"),
                 t!(nav.settings),
                 shortcut(&ShowSettings, cx),
-                model.on(View::Settings),
+                model.on(View::Settings) || model.on(View::Stardome),
                 ShowSettings,
             )))
             .children(self.menu.as_ref().map(|open| open.menu.clone()))

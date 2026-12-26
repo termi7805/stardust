@@ -25,7 +25,7 @@ use stardust_texts::t;
 
 use self::{
     bar::{Ask, Bar},
-    findings::{Flag, Told},
+    findings::{Dismissing, Flag, Told},
     preview::Preview,
 };
 use super::{
@@ -138,6 +138,7 @@ pub struct FileView {
     review: Option<(Root, Arc<Review>)>,
     tags: Vec<(Bounds<Pixels>, usize)>,
     told: Option<Told>,
+    dismissing: Option<Dismissing>,
 }
 
 pub struct Shown(pub Option<(Root, PathBuf)>);
@@ -229,6 +230,7 @@ impl FileView {
             review: None,
             tags: vec![],
             told: None,
+            dismissing: None,
         }
     }
 

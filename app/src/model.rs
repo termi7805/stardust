@@ -100,6 +100,7 @@ pub enum View {
     Project(ProjectId),
     NewProject,
     Settings,
+    Stardome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1805,6 +1806,7 @@ impl Model {
             | View::Project(_)
             | View::Settings => {}
             View::NewProject => self.show(View::Home),
+            View::Stardome => self.show(View::Settings),
             View::Workflow if self.tab() != Tab::Graph => self.show_tab(Tab::Graph),
             View::Workflow if self.aside.is_some() => self.show_aside(None),
             View::Workflow => self.show(View::Work),

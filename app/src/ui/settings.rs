@@ -1,20 +1,19 @@
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, Task, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, Window, div, prelude::*, px};
 use stardust_core::Backend;
 use stardust_system::process::LINKS;
 use stardust_texts::t;
 
-use super::{OpenSignIn, accounts, act, menus, watch, widgets::*};
+use super::{OpenSignIn, accounts, act, menus, stardome::StardomeView, watch, widgets::*};
 use crate::{
     client::Status,
     launch,
     model::{Changes, Model},
-    review::{self, Level},
     settings::{Language, Settings},
     text::{explain, live},
     theme::*,
 };
 
-const WIDTH: f32 = 640.;
+pub const WIDTH: f32 = 640.;
 
 pub struct SettingsView {
     model: Entity<Model>,
@@ -23,31 +22,10 @@ pub struct SettingsView {
     language: Language,
     off_path: bool,
     notifies: bool,
-    findings: Findings,
-    stardome: Option<Result<String, review::Trouble>>,
-    asking: Option<Task<()>>,
+    stardome: Entity<StardomeView>,
 }
 
-#[derive(Clone, Copy)]
-struct Findings {
-    on: bool,
-    from: Level,
-    in_code: bool,
-    in_tree: bool,
-}
-
-impl Findings {
-    fn of(settings: &Settings) -> Self {
-        Self {
-            on: settings.findings,
-            from: settings.findings_from,
-            in_code: !settings.findings_off_code,
-            in_tree: !settings.findings_off_tree,
-        }
-    }
-}
-
-fn line(icon: AnyElement, name: &str, detail: String) -> Div {
+pub fn line(icon: AnyElement, name: &str, detail: String) -> Div {
     div()
         .px_4()
         .py_3()
@@ -64,7 +42,7 @@ fn line(icon: AnyElement, name: &str, detail: String) -> Div {
         )
 }
 
-fn lines(all: Vec<Div>) -> Div {
+pub fn lines(all: Vec<Div>) -> Div {
     card().flex().flex_col().children(
         all.into_iter().enumerate().map(|(ix, line)| {
             line.when(ix > 0, |d| d.border_t_1().border_color(COLOR_BORDER_SUBTLE))
@@ -72,13 +50,26 @@ fn lines(all: Vec<Div>) -> Div {
     )
 }
 
+pub fn section(name: &'static str, note: &'static str, body: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(heading(name))
+        .child(body)
+        .child(muted().text_size(SMALL).child(note))
+}
+
 impl SettingsView {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        stardome: Entity<StardomeView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&stardome, |_, _, cx| cx.notify()).detach();
         let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::JOBS;
         watch(&model, mask, cx);
-        let settings = Settings::load();
-        let findings = Findings::of(&settings);
-        let Settings { language, notifications_off, .. } = settings;
+        let Settings { language, notifications_off, .. } = Settings::load();
         let notifies = !notifications_off;
         Self {
             model,
@@ -87,9 +78,7 @@ impl SettingsView {
             language,
             off_path: false,
             notifies,
-            findings,
-            stardome: None,
-            asking: None,
+            stardome,
         }
     }
 
@@ -98,7 +87,7 @@ impl SettingsView {
         self.leaving = self.leaving.filter(|(_, sent)| *sent);
         self.off_path = LINKS && !Settings::load().path_notice_closed && !launch::on_path();
         act(&self.model, cx, Model::read_backends);
-        self.look_for_stardome(cx);
+        self.stardome.update(cx, |stardome, cx| stardome.look(cx));
         cx.notify();
     }
 
@@ -167,78 +156,6 @@ impl SettingsView {
                     cx.notify();
                 },
             ))
-        }))
-    }
-
-    fn set(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
-        let mut settings = Settings::load();
-        change(&mut settings);
-        self.findings = Findings::of(&settings);
-        self.save(settings, cx);
-        cx.notify();
-    }
-
-    fn look_for_stardome(&mut self, cx: &mut Context<Self>) {
-        let version = cx.background_spawn(async { review::version() });
-        self.asking = Some(cx.spawn(async move |this, cx| {
-            let version = version.await;
-            let _ = this.update(cx, |this, cx| {
-                (this.stardome, this.asking) = (Some(version), None);
-                cx.notify();
-            });
-        }));
-    }
-
-    fn stardome(&self, cx: &mut Context<Self>) -> Div {
-        let Findings { on, from, in_code, in_tree } = self.findings;
-        let (color, detail) = match &self.stardome {
-            None => (COLOR_TEXT_MUTED, t!(stardome.looking).to_owned()),
-            Some(Ok(version)) => (COLOR_ACCENT_CERENKOV, t!(stardome.installed, version = version)),
-            Some(Err(trouble)) => (COLOR_TEXT_MUTED, trouble.to_string()),
-        };
-        let icon = |name, color| glyph(name, 20., color).into_any_element();
-        let title = line(icon("dome", color), "Stardome", detail);
-        let title =
-            title.child(self.switch("stardome", on, |settings, on| settings.findings = on, cx));
-        let levels = [
-            (Level::Low, t!(stardome.every)),
-            (Level::Medium, t!(stardome.from_medium)),
-            (Level::High, t!(stardome.only_high)),
-        ];
-        let levels = levels.map(|(level, label)| {
-            tab(("level", level as usize), label, from == level).on_click(cx.listener(
-                move |this, _, _, cx| this.set(|settings| settings.findings_from = level, cx),
-            ))
-        });
-        let muted = |name| icon(name, COLOR_TEXT_MUTED);
-        let level = line(
-            muted("finding-medium"),
-            t!(stardome.severity),
-            t!(stardome.severity_note).to_owned(),
-        );
-        let code = line(muted("file"), t!(stardome.in_code), t!(stardome.in_code_note).to_owned());
-        let tree =
-            line(muted("folder"), t!(stardome.in_tree), t!(stardome.in_tree_note).to_owned());
-        let more = [
-            level.child(div().flex_none().flex().gap_1().children(levels)),
-            code.child(self.switch("code", in_code, |s, on| s.findings_off_code = !on, cx)),
-            tree.child(self.switch("tree", in_tree, |s, on| s.findings_off_tree = !on, cx)),
-        ];
-        lines(std::iter::once(title).chain(more.into_iter().filter(|_| on)).collect())
-    }
-
-    fn switch(
-        &self,
-        id: &'static str,
-        now: bool,
-        change: fn(&mut Settings, bool),
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let options = [(true, t!(stardome.on)), (false, t!(stardome.off))];
-        div().flex_none().flex().gap_1().children(options.map(|(on, label)| {
-            tab((id, on as usize), label, now == on).on_click(
-                cx.listener(move |this, _, _, cx| this.set(|settings| change(settings, on), cx)),
-            )
         }))
     }
 
@@ -378,17 +295,8 @@ impl Render for SettingsView {
         let service = self.service(cx);
         let languages = self.languages(cx);
         let notifications = self.notifications(cx);
-        let stardome = self.stardome(cx);
+        let stardome = self.stardome.update(cx, |stardome, cx| stardome.card(cx));
         let path = self.off_path.then(|| self.path_notice(cx));
-        let section = |name: &'static str, note: &'static str, body: Div| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(heading(name))
-                .child(body)
-                .child(muted().text_size(SMALL).child(note))
-        };
         div().id("settings").size_full().overflow_y_scroll().child(
             div()
                 .mx_auto()

@@ -18,6 +18,7 @@ mod model;
 mod page;
 mod review;
 mod route;
+mod rules;
 mod settings;
 mod sheet;
 mod sign_in;
