@@ -31,6 +31,7 @@
 | 21 | A Stardust agent enters as an external program | The socket is in the same private folder as the app's, which does not exist inside the sandbox |
 | 22 | A command that the person did not write is run to prepare or start a project | Only the commands in the preferences of the project, which are kept in Stardust's data and only change through the app's socket: neither of them exists inside the sandbox. Nothing is read from the repository. To start or repeat, the app sends the text it is showing, and the daemon refuses if it is not exactly the saved one |
 | 23 | What is started keeps running or stays open to the network | It runs in the sandbox, with its own PID namespace: stopping it, archiving or deleting the session, removing its worktree or closing the service ends every process. Its port is only open on `127.0.0.1`, and only its own; the output kept has a limit |
+| 24 | An agent reads the person's terminal or writes in it, or what is shown there acts by itself | The terminal lives in the app and the daemon knows nothing about it: there is no order that opens, reads or writes one, and its devices do not exist inside the sandbox. What a program prints cannot touch the clipboard, open links or change titles, and its automatic replies are limited. A paste loses its control characters, and one of several lines asks first if the program would run them one by one |
 
 When cloning, `git` uses the authentication the user already has: their SSH key, their credential manager or the `gh` session. Stardust does not ask for, read, keep or log tokens, and it rejects addresses that carry one. Nothing can be left waiting for an answer: no terminal or windows, and SSH with `BatchMode`.
 
@@ -56,6 +57,16 @@ The commands are the person's, but what they run may not be: `pnpm dev` runs wha
 - If the preparation fails, the agent does not start until the person tries again, goes on anyway or stops the session.
 - The port is on the computer's `127.0.0.1`: any program of the computer can connect to it while the project runs, also those of other users.
 - On macOS and Windows there is no sandbox yet, so there are no sessions, and nothing is prepared or started. **Whoever adds one there has to end the whole tree of processes when it stops** and repeat the tests there.
+
+## The person's terminal
+
+The terminal of the bottom panel is **the person's**, and the panel says so: their shell, with their permissions, their environment and their `$HOME`, without the sandbox. It is meant for what the sandbox does not allow, such as `git push` or a database of the computer.
+
+- It opens in the folder of the session, where an agent may have written. Running something from there (a script, `make`, `npm test`) runs it with the permissions of the person, the same as in any other terminal. To run the project with the sandbox, use its Start button.
+- In a worktree of Stardust the agent cannot change `.git`, so a prompt that calls `git` does not run anything of its own. In the person's own folder, [the same warnings](#where-a-session-works) apply. Shell extensions that run what they find in a folder (`direnv` and similar) follow their own rules.
+- Closing a terminal, archiving its session, removing its worktree or closing the app asks first if something is running, and then ends the shell, its descendants and whatever shares its terminal, by force if needed. A program that leaves on purpose (`tmux`, a container, something started with `setsid` that is already on its own) stays, as in any other terminal. If the app dies suddenly, the system hangs up the terminals, and what ignores that signal also stays.
+- It keeps the last 5000 lines of each terminal, only in memory. Nothing is saved or logged.
+- With a project inside WSL, on Windows, the terminal runs inside that distribution. Stardust does not see what runs there, so it always asks before closing it.
 
 ## External programs
 

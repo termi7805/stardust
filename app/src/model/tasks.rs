@@ -7,6 +7,7 @@ use crate::output::{Output, Source};
 pub enum DockTab {
     Project,
     Setup,
+    Terminal(TerminalId),
     Events,
 }
 
@@ -15,7 +16,7 @@ impl DockTab {
         match self {
             Self::Project => Some(TaskKind::Start),
             Self::Setup => Some(TaskKind::Setup),
-            Self::Events => None,
+            Self::Terminal(_) | Self::Events => None,
         }
     }
 }
@@ -80,16 +81,39 @@ impl Model {
         let set = self.viewed().is_some_and(|id| self.command(id, TaskKind::Start).is_some());
         let project = (set || has(TaskKind::Start)).then_some(DockTab::Project);
         let setup = has(TaskKind::Setup).then_some(DockTab::Setup);
-        [project, setup, Some(DockTab::Events)].into_iter().flatten().collect()
+        let terminals = self.terminals_here().map(|terminal| DockTab::Terminal(terminal.id));
+        let tasks = [project, setup].into_iter().flatten();
+        tasks.chain(terminals).chain([DockTab::Events]).collect()
     }
 
     pub fn dock(&self) -> Option<DockTab> {
-        self.tasks.dock.filter(|tab| self.dock_tabs().contains(tab))
+        let wanted = self.tasks.dock?;
+        match wanted {
+            _ if self.dock_tabs().contains(&wanted) => Some(wanted),
+            DockTab::Terminal(_) => self.latest_terminal().map(DockTab::Terminal),
+            _ => None,
+        }
     }
 
     pub fn show_dock(&mut self, tab: Option<DockTab>) {
+        match tab {
+            Some(DockTab::Terminal(id)) => self.used_terminal(id),
+            Some(DockTab::Project | DockTab::Setup) => self.terminals.rest(self.owner_here()),
+            Some(DockTab::Events) | None => {}
+        }
         self.tasks.dock = tab;
         self.changes |= Changes::DOCK;
+    }
+
+    pub fn show_panel(&mut self) -> bool {
+        let latest = self.latest_terminal().map(DockTab::Terminal);
+        let latest = latest.filter(|_| !self.terminals.rests(self.owner_here()));
+        let tasks = [DockTab::Project, DockTab::Setup].into_iter();
+        let tab = latest.or_else(|| tasks.into_iter().find(|tab| self.dock_tabs().contains(tab)));
+        if tab.is_some() {
+            self.show_dock(tab);
+        }
+        tab.is_some()
     }
 
     pub fn toggle_dock(&mut self, tab: DockTab) {

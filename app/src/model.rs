@@ -35,12 +35,15 @@ mod clone;
 mod external;
 mod manage;
 mod tasks;
+mod terminals;
 
 pub use clone::Cloning;
 pub use external::{Decision, Outside, program};
 pub use manage::Deed;
 pub use tasks::DockTab;
 use tasks::Tasks;
+use terminals::Terminals;
+pub use terminals::{Owner, TerminalId};
 
 pub const MAX_EVENTS: usize = 1000;
 const USAGE_GLANCE_MS: u64 = 5 * 60 * 1000;
@@ -363,6 +366,7 @@ pub struct Model {
     approving: Vec<(NodeKey, String)>,
     pub log: LogStore,
     tasks: Tasks,
+    terminals: Terminals,
     tools: Option<Followed>,
     answering: Vec<NodeKey>,
     pub notice: Option<Notice>,
@@ -419,6 +423,7 @@ impl Model {
             approving: vec![],
             log: LogStore::default(),
             tasks: Tasks::default(),
+            terminals: Terminals::default(),
             tools: None,
             answering: vec![],
             notice: None,
@@ -790,7 +795,10 @@ impl Model {
     pub fn receive(&mut self, incoming: Incoming) {
         match incoming {
             Incoming::Status(status) => self.set_status(status),
-            Incoming::Message(message) => self.message(message),
+            Incoming::Message(message) => {
+                self.message(message);
+                self.drop_terminals();
+            }
         }
     }
 

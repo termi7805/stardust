@@ -47,7 +47,7 @@ pub fn shown_task(model: &Model) -> Option<&ProjectTask> {
     let kind = match model.dock()? {
         DockTab::Project => TaskKind::Start,
         DockTab::Setup => TaskKind::Setup,
-        DockTab::Events => return None,
+        DockTab::Terminal(_) | DockTab::Events => return None,
     };
     let View::Session(session) = model.view else { return None };
     model.task(session, kind)

@@ -8,10 +8,12 @@ use os as shared;
 #[path = "unix.rs"]
 mod shared;
 
+pub mod family;
 pub mod files;
 pub mod link;
 pub mod meter;
 pub mod process;
+pub mod shell;
 pub mod terminal;
 pub mod trash;
 

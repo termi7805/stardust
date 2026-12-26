@@ -5,6 +5,7 @@ use super::{
     desk::{self, Post},
     file_view::{FileView, Touched},
     files_window::FilesWindow,
+    terminals::Terminals,
     widgets::*,
 };
 use crate::{
@@ -23,6 +24,8 @@ enum Leaving {
 pub struct Farewell {
     which: Which,
     files: Entity<FileView>,
+    terminals: Option<Entity<Terminals>>,
+    running: String,
     focus: FocusHandle,
     leaving: Option<Leaving>,
 }
@@ -31,11 +34,12 @@ impl Farewell {
     pub fn new(
         which: Which,
         files: Entity<FileView>,
+        terminals: Option<Entity<Terminals>>,
         focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let this = Self { which, files, focus, leaving: None };
+        let this = Self { which, files, terminals, running: String::new(), focus, leaving: None };
         this.follow(&this.files, window, cx);
         this
     }
@@ -56,7 +60,9 @@ impl Farewell {
     }
 
     pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.unsaved(cx).is_empty() {
+        let running = self.terminals.as_ref().map(|all| all.read(cx).all_running(cx));
+        self.running = running.unwrap_or_default().join(", ");
+        if self.unsaved(cx).is_empty() && self.running.is_empty() {
             self.close_others(window, cx);
             return true;
         }
@@ -143,11 +149,16 @@ impl Farewell {
         let idle = self.leaving? == Leaving::Asking;
         let names = self.unsaved(cx);
         let n = names.len();
+        let running = (!self.running.is_empty()).then(|| {
+            let name = t!(terminal.busy, name = self.running);
+            div().child(name).child(muted().child(t!(terminal.leaving)))
+        });
         let mut shown = names.into_iter().take(SHOWN_NAMES).collect::<Vec<_>>().join(", ");
         if n > SHOWN_NAMES {
             shown.push('…');
         }
         let (leave, save) = match self.which {
+            _ if n == 0 => (t!(terminal.leave), ""),
             Which::Main => (t!(viewer.leave_anyway), t!(viewer.save_and_leave)),
             Which::Files => (t!(viewer.close_anyway), t!(viewer.save_and_close)),
         };
@@ -159,7 +170,8 @@ impl Farewell {
                 .flex()
                 .flex_col()
                 .gap_4()
-                .child(div().child(t!(viewer.leaving, names = shown, n = n)))
+                .children((n > 0).then(|| t!(viewer.leaving, names = shown, n = n)))
+                .children(running)
                 .child(
                     div()
                         .flex()
@@ -175,10 +187,10 @@ impl Farewell {
                                 cx.listener(|this, _, window, cx| this.leave(window, cx)),
                             ),
                         )
-                        .child(
+                        .children((n > 0).then(|| {
                             button("save-leave", save, look, idle)
-                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                        ),
+                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+                        })),
                 ),
         )
     }

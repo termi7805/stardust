@@ -8,7 +8,10 @@ use stardust_core::{JobId, NodeStatus, SessionId, Worktree, run::Id};
 use stardust_texts::t;
 
 use super::{
-    Confirm, FocusNext, FocusPrevious, NewSession, act, context_menu::Choice, explorer::OpenFolder,
+    Confirm, FocusNext, FocusPrevious, NewSession, ToggleTerminal, act,
+    context_menu::Choice,
+    explorer::OpenFolder,
+    terminals::{Asks, Terminals},
     widgets::*,
 };
 use crate::{
@@ -27,6 +30,7 @@ pub struct Renaming(pub SessionId);
 enum About {
     Session(SessionId, Deed),
     Job(JobId, Loss),
+    Terminal,
 }
 
 struct Question {
@@ -38,6 +42,7 @@ struct Question {
 
 pub struct Manager {
     model: Entity<Model>,
+    terminals: Entity<Terminals>,
     question: Option<Question>,
 }
 
@@ -50,7 +55,16 @@ pub fn start_again(model: &Entity<Model>, session: &Session, window: &mut Window
 }
 
 impl Manager {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        terminals: Entity<Terminals>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.subscribe_in(&terminals, window, |this, _, _: &Asks, window, cx| {
+            this.ask(About::Terminal, window, cx);
+        })
+        .detach();
         cx.subscribe_in(&model, window, |this, model, changes: &Changes, window, cx| {
             if changes.intersects(Changes::COPIED)
                 && let Some(text) = model.update(cx, |m, _| m.copied.take())
@@ -65,7 +79,7 @@ impl Manager {
             }
         })
         .detach();
-        Self { model, question: None }
+        Self { model, terminals, question: None }
     }
 
     pub fn choices(
@@ -81,6 +95,7 @@ impl Manager {
             let (icon, label) = match deed {
                 Deed::Open => ("link", t!(explorer.open)),
                 Deed::Files => ("files", t!(session.see_files)),
+                Deed::Terminal => ("terminal", t!(session.terminal)),
                 Deed::Again if in_place => ("plus", t!(session.same_folder)),
                 Deed::Again => ("plus", t!(session.same_worktree)),
                 Deed::Rename => ("edit", t!(explorer.rename)),
@@ -125,11 +140,20 @@ impl Manager {
                 let folder = OpenFolder { root, path: PathBuf::new() };
                 window.dispatch_action(Box::new(folder), cx);
             }
+            (Deed::Terminal, Some(_), _) => {
+                act(&self.model, cx, |m| m.visit(id));
+                window.dispatch_action(Box::new(ToggleTerminal), cx);
+            }
             (Deed::Again, Some(session), _) => start_again(&self.model, &session, window, cx),
             (Deed::Rename, Some(_), _) => cx.emit(Renaming(id)),
             (_, Some(_), _) if deed.asks() => self.ask(About::Session(id, deed), window, cx),
-            _ => act(&self.model, cx, |m| m.manage(id, deed)),
+            _ => self.manage(id, deed, cx),
         }
+    }
+
+    fn manage(&self, id: SessionId, deed: Deed, cx: &mut Context<Self>) {
+        let closing = self.model.read(cx).closes(id, deed);
+        self.terminals.update(cx, |all, cx| all.guard(closing, move |m| m.manage(id, deed), cx));
     }
 
     fn ask(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
@@ -149,6 +173,9 @@ impl Manager {
             && self.model.read(cx).confirming == Some((id, loss))
         {
             act(&self.model, cx, Model::keep);
+        }
+        if question.about == About::Terminal {
+            self.terminals.update(cx, |all, _| all.withdraw());
         }
         cx.notify();
         Some(question)
@@ -173,12 +200,16 @@ impl Manager {
     }
 
     fn answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.question.as_ref().is_some_and(|question| question.about == About::Terminal) {
+            self.terminals.update(cx, |all, cx| all.accept(cx));
+        }
         let Some(question) = self.close(window, cx) else { return };
-        act(&self.model, cx, |m| match question.about {
-            About::Session(session, deed) => m.manage(session, deed),
-            About::Job(job, Loss::Stop) => m.cancel(job),
-            About::Job(job, Loss::Discard) => m.discard(job),
-        });
+        match question.about {
+            About::Session(session, deed) => self.manage(session, deed, cx),
+            About::Job(job, Loss::Stop) => act(&self.model, cx, |m| m.cancel(job)),
+            About::Job(job, Loss::Discard) => act(&self.model, cx, |m| m.discard(job)),
+            About::Terminal => {}
+        }
     }
 
     fn recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -200,9 +231,22 @@ impl Manager {
 
     pub fn asked(&self, cx: &mut Context<Self>) -> Option<Div> {
         let Question { about, no, yes, .. } = self.question.as_ref()?;
-        let (ask, text, others, label) = match *about {
-            About::Session(id, deed) => self.about_session(id, deed, cx)?,
-            About::Job(id, loss) => self.about_job(id, loss, cx)?,
+        let paste = *about == About::Terminal && self.terminals.read(cx).is_paste();
+        let stay = if paste { t!(common.cancel) } else { t!(common.keep) };
+        let danger = Look::Solid(COLOR_SEMANTIC_FAULT);
+        let (ask, text, others, label, look) = match *about {
+            About::Session(id, deed) => {
+                let (ask, text, others, label) = self.about_session(id, deed, cx)?;
+                (ask, text, others, label, danger)
+            }
+            About::Job(id, loss) => {
+                let (ask, text, others, label) = self.about_job(id, loss, cx)?;
+                (ask, text, others, label, danger)
+            }
+            About::Terminal => {
+                let (ask, text, label, look) = self.terminals.read(cx).question()?;
+                (ask, text, None, label, look)
+            }
         };
         let choice = |id, label, look, focus: &FocusHandle, run: Reply| -> Stateful<Div> {
             button(id, label, look, true)
@@ -211,7 +255,6 @@ impl Manager {
                 .on_action(cx.listener(move |this, _: &Confirm, window, cx| run(this, window, cx)))
         };
         let back: Reply = |this, window, cx| drop(this.close(window, cx));
-        let look = Look::Solid(COLOR_SEMANTIC_FAULT);
         Some(
             floating()
                 .key_context("Question")
@@ -235,7 +278,7 @@ impl Manager {
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .child(choice("no", t!(common.keep), Look::Ghost, no, back))
+                        .child(choice("no", stay, Look::Ghost, no, back))
                         .child(choice("yes", label, look, yes, Self::answer)),
                 ),
         )

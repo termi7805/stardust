@@ -10,12 +10,13 @@ use stardust_texts::t;
 use super::{
     Confirm, FindFile, FindText, NewProject, NewSession, OpenWindow, ReopenFile, ReplaceText,
     SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, StartProject,
-    StopProject, ToggleChanges, ToggleEvents, ToggleProject, act,
+    StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, act,
     explorer::OpenFolder,
     file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
     input::{Changed, TextInput},
     phases::phase_name,
     shortcuts::shortcut,
+    terminals,
     widgets::*,
 };
 use crate::{
@@ -189,6 +190,11 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
         if model.dock_tabs().contains(&DockTab::Project) {
             items.push(action("terminal", t!(palette.project_output), Box::new(ToggleProject)));
         }
+    }
+    if model.owner_here().is_some() {
+        items.push(action("terminal", t!(palette.terminal), Box::new(ToggleTerminal)));
+        items.push(action("plus", t!(terminal.new), Box::new(terminals::New)));
+        items.push(action("dock", t!(palette.dock), Box::new(TogglePanel)));
     }
     items.extend(model.projects.iter().map(|p| Item {
         label: p.name.clone(),

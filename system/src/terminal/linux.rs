@@ -1,6 +1,6 @@
 use std::{
     ffi::OsStr,
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::Path,
@@ -16,6 +16,8 @@ use rustix::{
     pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
     termios::{LocalModes, OptionalActions, Winsize, tcgetattr, tcsetattr, tcsetwinsize},
 };
+
+use crate::family::Family;
 
 const SIZE: Winsize = Winsize { ws_row: 50, ws_col: 4000, ws_xpixel: 0, ws_ypixel: 0 };
 
@@ -73,7 +75,7 @@ impl Terminal {
 
     pub fn ended(&mut self) -> Option<bool> {
         let status = self.child.try_wait().ok()??;
-        family(self.child.id() as i32).into_iter().for_each(end);
+        Family::of(self.child.id()).members().into_iter().for_each(end);
         Some(status.success())
     }
 
@@ -83,53 +85,24 @@ impl Terminal {
 }
 
 fn kill(child: &mut Child) {
-    let root = child.id() as i32;
-    if let Some(pid) = Pid::from_raw(root) {
+    let family = Family::of(child.id());
+    if let Some(pid) = Pid::from_raw(child.id() as i32) {
         let _ = kill_process(pid, Signal::STOP);
     }
     for _ in 0..100 {
-        let family = family(root);
-        if family.is_empty() {
+        let left = family.members();
+        if left.is_empty() {
             break;
         }
-        family.into_iter().for_each(end);
+        left.into_iter().for_each(end);
         thread::sleep(Duration::from_millis(10));
     }
     let _ = child.kill();
     let _ = child.wait();
 }
 
-fn end(pid: i32) {
-    if let Some(pid) = Pid::from_raw(pid) {
+fn end(pid: u32) {
+    if let Some(pid) = Pid::from_raw(pid as i32) {
         let _ = kill_process(pid, Signal::KILL);
     }
-}
-
-fn family(root: i32) -> Vec<i32> {
-    let all: Vec<_> = fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let pid: i32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
-            let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
-            let stat = String::from_utf8_lossy(&stat);
-            let mut fields = stat.rsplit_once(") ")?.1.split(' ');
-            let alive = !matches!(fields.next()?, "Z" | "X");
-            let parent: i32 = fields.next()?.parse().ok()?;
-            let session: i32 = fields.nth(1)?.parse().ok()?;
-            Some((pid, parent, session, alive))
-        })
-        .collect();
-    let mut found = vec![root];
-    let mut next = 0;
-    while next < found.len() {
-        for (pid, parent, session, _) in &all {
-            if (*parent == found[next] || *session == root) && !found.contains(pid) {
-                found.push(*pid);
-            }
-        }
-        next += 1;
-    }
-    let alive = |pid: &i32| all.iter().any(|(p, .., alive)| p == pid && *alive);
-    found.into_iter().skip(1).filter(alive).collect()
 }

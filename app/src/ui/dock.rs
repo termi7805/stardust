@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, Stateful, StyleRefinement,
+    AnyElement, Context, Div, Entity, FontWeight, ScrollHandle, Stateful, StyleRefinement,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use stardust_core::{ProjectTask, SessionId, Subject, TaskKind, TaskStatus, run::RunId};
@@ -12,11 +12,13 @@ use super::{
     output_view::{OutputView, shown_task},
     phases::phase_name,
     shell::sheet,
+    shortcuts::shortcut,
+    terminals::{self, Terminals},
     watch,
     widgets::*,
 };
 use crate::{
-    model::{Changes, DockTab, Model, NodeKey, Tab, View},
+    model::{Changes, DockTab, Model, NodeKey, Tab, TerminalId, View},
     text::{self, told},
     theme::*,
 };
@@ -28,18 +30,25 @@ pub struct Dock {
     model: Entity<Model>,
     events: Entity<EventBus>,
     output: Entity<OutputView>,
-    tall: bool,
+    terminals: Entity<Terminals>,
+    tall: Option<bool>,
+    tabs: ScrollHandle,
+    seen: Option<DockTab>,
 }
 
 impl Dock {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, terminals: Entity<Terminals>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&terminals, |_, _, cx| cx.notify()).detach();
         let mask = Changes::DOCK | Changes::VIEW | Changes::STATUS;
         watch(&model, mask | Changes::SESSIONS | Changes::PROJECTS, cx);
         Self {
             events: cx.new(|cx| EventBus::new(model.clone(), cx)),
             output: cx.new(|cx| OutputView::new(model.clone(), cx)),
             model,
-            tall: false,
+            terminals,
+            tall: None,
+            tabs: ScrollHandle::new(),
+            seen: None,
         }
     }
 
@@ -59,17 +68,45 @@ impl Dock {
         })
     }
 
-    fn tab(&self, tab: DockTab, shown: DockTab, alone: bool) -> AnyElement {
-        let name = match tab {
-            DockTab::Project => t!(serving.title),
-            DockTab::Setup => t!(setup.title),
-            DockTab::Events => t!(events.title),
+    fn terminal(&self, id: TerminalId, name: String, shown: bool) -> Div {
+        let (show, close) = (self.terminals.clone(), self.terminals.clone());
+        let open = button(("terminal-tab", id.0), name, Look::Ghost, true)
+            .h(px(26.))
+            .pl_2p5()
+            .pr_1()
+            .rounded(px(RADIUS_BADGE))
+            .when(shown, |b| b.text_color(COLOR_TEXT_PRIMARY))
+            .on_click(move |_, window, cx| show.update(cx, |all, cx| all.show(id, window, cx)));
+        let close =
+            icon_button(("close-terminal", id.0), "close", t!(terminal.close), Look::Ghost, true)
+                .size(px(20.))
+                .mr_1()
+                .rounded(px(RADIUS_BADGE))
+                .on_click(move |_, _, cx| close.update(cx, |all, cx| all.close(id, cx)));
+        let tab = div().flex_none().flex().items_center().rounded(px(RADIUS_BADGE));
+        tab.when(shown, |d| d.bg(veil(0.13))).child(open).child(close)
+    }
+
+    fn tab(&self, tab: DockTab, shown: DockTab, alone: bool, model: &Model) -> AnyElement {
+        let (id, name) = match tab {
+            DockTab::Project => ("project-tab", t!(serving.title)),
+            DockTab::Setup => ("setup-tab", t!(setup.title)),
+            DockTab::Events => ("events-tab", t!(events.title)),
+            DockTab::Terminal(id) => {
+                let mut here = model.terminals_here();
+                let number = here.find(|terminal| terminal.id == id).map_or(1, |t| t.number);
+                let name = match model.terminals_here().count() {
+                    1 => t!(terminal.title).into(),
+                    _ => t!(terminal.numbered, n = number),
+                };
+                return self.terminal(id, name, tab == shown).into_any_element();
+            }
         };
         if alone {
             return div().pl_2().font_weight(FontWeight::SEMIBOLD).child(name).into_any_element();
         }
         let model = self.model.clone();
-        button(("dock-tab", tab as usize), name, Look::Ghost, true)
+        button(id, name, Look::Ghost, true)
             .h(px(26.))
             .px_2p5()
             .rounded(px(RADIUS_BADGE))
@@ -141,6 +178,21 @@ impl Dock {
             .child(toggle)
     }
 
+    fn yours(&self) -> Stateful<Div> {
+        div()
+            .id("yours")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_size(SMALL)
+            .text_color(COLOR_TEXT_MUTED)
+            .child(glyph("alert", 13., COLOR_TEXT_MUTED))
+            .child(div().min_w_0().truncate().child(t!(terminal.yours)))
+            .tooltip(|_, cx| tip_view(t!(terminal.about).into(), cx))
+    }
+
     fn setup(&self, task: &ProjectTask) -> Div {
         let line = muted().flex_1().min_w_0().truncate().font_family(mono()).text_size(SMALL);
         line.child(task.command.clone())
@@ -156,21 +208,47 @@ impl Render for Dock {
         let model = self.model.read(cx);
         let Some(shown) = model.dock() else { return div() };
         let tabs = model.dock_tabs();
+        if self.seen.replace(shown) != Some(shown)
+            && let Some(at) = tabs.iter().position(|tab| *tab == shown)
+        {
+            self.tabs.scroll_to_item(at);
+        }
         let alone = tabs.len() == 1;
-        let bar = div().flex_none().p_0p5().flex().gap_0p5().rounded(px(RADIUS_PANEL_CONTROL));
+        let bar = div()
+            .id("dock-tabs")
+            .overflow_x_scroll()
+            .track_scroll(&self.tabs)
+            .min_w(px(120.))
+            .p_0p5()
+            .flex()
+            .gap_0p5()
+            .rounded(px(RADIUS_PANEL_CONTROL));
         let bar = bar.when(!alone, |d| d.bg(veil(0.05)));
-        let bar = bar.children(tabs.into_iter().map(|tab| self.tab(tab, shown, alone)));
+        let bar = bar.children(tabs.into_iter().map(|tab| self.tab(tab, shown, alone, model)));
+        let more = model.owner_here().is_some().then(|| {
+            let tip = [t!(terminal.new).into(), shortcut(&terminals::New, cx)].join("  ");
+            icon_button("new-terminal", "plus", t!(terminal.new), Look::Ghost, true)
+                .size(px(26.))
+                .tooltip(move |_, cx| tip_view(tip.clone().into(), cx))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(terminals::New), cx);
+                })
+        });
         let about = match (shown, model.view) {
-            (DockTab::Project, View::Session(session)) => self.project(model, session),
-            (DockTab::Setup, _) => {
-                shown_task(model).map_or_else(|| div().flex_1(), |task| self.setup(task))
+            (DockTab::Project, View::Session(session)) => {
+                self.project(model, session).into_any_element()
             }
-            _ => div().flex_1(),
+            (DockTab::Setup, _) => shown_task(model)
+                .map_or_else(|| div().flex_1(), |task| self.setup(task))
+                .into_any_element(),
+            (DockTab::Terminal(_), _) => self.yours().into_any_element(),
+            _ => div().flex_1().into_any_element(),
         };
         let most = window.viewport_size().height * MOST;
-        let height = if self.tall { px(TALL).min(most) } else { px(LAYOUT_BOTTOM_DOCK_HEIGHT_PX) };
-        let resize = cx.listener(|this, _, _, cx| {
-            this.tall = !this.tall;
+        let tall = self.tall.unwrap_or(matches!(shown, DockTab::Terminal(_)));
+        let height = if tall { px(TALL).min(most) } else { px(LAYOUT_BOTTOM_DOCK_HEIGHT_PX) };
+        let resize = cx.listener(move |this, _, _, cx| {
+            this.tall = Some(!tall);
             cx.notify();
         });
         let close = |m: &mut Model| m.show_dock(None);
@@ -181,8 +259,12 @@ impl Render for Dock {
             DockTab::Project | DockTab::Setup => {
                 self.output.clone().cached(fill).into_any_element()
             }
+            DockTab::Terminal(_) => match self.terminals.read(cx).shown(cx) {
+                Some(view) => view.cached(fill).into_any_element(),
+                None => div().into_any_element(),
+            },
         };
-        let (icon, label) = match self.tall {
+        let (icon, label) = match tall {
             true => ("chevron", t!(events.shrink)),
             false => ("chevron-up", t!(events.grow)),
         };
@@ -201,6 +283,7 @@ impl Render for Dock {
                     .items_center()
                     .gap_2()
                     .child(bar)
+                    .children(more)
                     .child(about)
                     .child(
                         div()
