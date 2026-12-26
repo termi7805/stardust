@@ -1,11 +1,11 @@
-use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
+use std::{cell::Cell, cmp::Reverse, collections::BTreeSet, rc::Rc, time::Duration};
 
 use gpui::{
     Action, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton,
-    MouseDownEvent, Pixels, Point, Rgba, Stateful, Subscription, Task, Transformation, Window,
-    canvas, div, percentage, prelude::*, px, svg,
+    MouseDownEvent, Pixels, Point, Stateful, Subscription, Task, Transformation, Window, canvas,
+    div, percentage, prelude::*, px, svg,
 };
-use stardust_core::{Job, Project, ProjectId, SessionId, run::Id};
+use stardust_core::{Job, JobStatus, Project, ProjectId, SessionId, run::Id};
 use stardust_texts::t;
 
 use super::{
@@ -13,6 +13,7 @@ use super::{
     context_menu::{Closed, ContextMenu, OpenMenu},
     input::TextInput,
     manager::{Manager, Renaming},
+    phases::{dots, elapsed},
     watch,
     widgets::*,
 };
@@ -24,7 +25,7 @@ use crate::{
     theme::*,
 };
 
-const MAX_DONE: usize = 12;
+const MAX_DONE: usize = 3;
 const MAX_SUBAGENTS: usize = 3;
 const TICK: Duration = Duration::from_millis(125);
 const STEPS: u8 = 10;
@@ -65,11 +66,16 @@ pub struct Sidebar {
     folded: BTreeSet<ProjectId>,
     quiet: BTreeSet<SessionId>,
     whole: BTreeSet<SessionId>,
+    past: BTreeSet<Option<ProjectId>>,
     step: u8,
     next: Option<Task<()>>,
 }
 
-fn toggle(set: &mut BTreeSet<SessionId>, id: SessionId) {
+fn on(model: &Model, wf: &Job) -> bool {
+    model.on(View::Workflow) && model.active == Some(wf.id)
+}
+
+fn toggle<T: Ord>(set: &mut BTreeSet<T>, id: T) {
     if !set.remove(&id) {
         set.insert(id);
     }
@@ -110,7 +116,8 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        watch(&model, Changes::JOBS | Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW, cx);
+        let mask = Changes::JOBS | Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW;
+        watch(&model, mask | Changes::CLOCK, cx);
         cx.subscribe_in(&manager, window, |this, _, ask: &Renaming, window, cx| {
             this.rename(ask.0, window, cx);
         })
@@ -124,7 +131,7 @@ impl Sidebar {
         })
         .detach();
         let folded = Settings::load().folded;
-        let (quiet, whole) = Default::default();
+        let (quiet, whole, past) = Default::default();
         Self {
             model,
             manager,
@@ -134,6 +141,7 @@ impl Sidebar {
             folded,
             quiet,
             whole,
+            past,
             step: 0,
             next: None,
         }
@@ -372,12 +380,19 @@ impl Sidebar {
     fn project(&self, project: &Project, model: &Model, cx: &Context<Self>) -> Div {
         let (target, id) = (self.model.clone(), project.id);
         let folded = self.folded.contains(&id);
-        let count = model.sessions_of(Some(id)).count();
-        let inside = model.sessions_of(Some(id)).any(|s| model.on(View::Session(s.id)));
+        let count = model.sessions_of(Some(id)).count() + model.jobs_of(Some(id)).count();
+        let inside = model.sessions_of(Some(id)).any(|s| model.on(View::Session(s.id)))
+            || model.jobs_of(Some(id)).any(|wf| on(model, wf));
         let active = model.on(View::Project(id)) || (folded && inside);
         let color = if active { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
-        let sessions =
-            model.sessions_of(Some(id)).map(|s| self.session(s, model.on(View::Session(s.id)), cx));
+        let (jobs, more) = self.jobs(Some(id), model, cx);
+        let sessions = model.sessions_of(Some(id)).map(|s| {
+            let row = self.session(s, model.on(View::Session(s.id)), cx);
+            (s.created_at, row)
+        });
+        let mut runs: Vec<_> = sessions.chain(jobs).collect();
+        runs.sort_by_key(|(at, _)| Reverse(*at));
+        let runs = runs.into_iter().map(|(_, row)| row).chain(more);
         div()
             .flex()
             .flex_col()
@@ -405,21 +420,64 @@ impl Sidebar {
                         )
                     }),
             )
-            .children(sessions.filter(|_| !folded).map(|s| s.ml(px(18.))))
+            .children(runs.filter(|_| !folded).map(|run| run.ml(px(18.))))
     }
 
-    fn job(&self, wf: &Job, color: Rgba, active: bool) -> Stateful<Div> {
+    fn jobs(
+        &self,
+        project: Option<ProjectId>,
+        model: &Model,
+        cx: &Context<Self>,
+    ) -> (Vec<(u64, Div)>, Option<Div>) {
+        let whole = self.past.contains(&project);
+        let mut done = 0;
+        let mut rows = vec![];
+        for wf in model.jobs_of(project) {
+            let ended = wf.status() == JobStatus::Completed;
+            done += usize::from(ended);
+            if !ended || whole || done <= MAX_DONE || on(model, wf) {
+                rows.push((wf.created_at, self.job(wf, on(model, wf))));
+            }
+        }
+        let more = done.saturating_sub(MAX_DONE);
+        let more = (more > 0).then(|| {
+            let text = match whole {
+                true => t!(nav.fewer_subagents).to_owned(),
+                false => t!(nav.more_finished, n = more),
+            };
+            let id = ("more-jobs", project.map_or(0, |id| id.0));
+            let more = row(id, false).h(px(26.)).text_size(SMALL);
+            div().child(more.child(muted().child(text)).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    toggle(&mut this.past, project);
+                    cx.notify();
+                },
+            )))
+        });
+        (rows, more)
+    }
+
+    fn job(&self, wf: &Job, active: bool) -> Div {
         let (model, id) = (self.model.clone(), wf.id);
-        row(("job", id.0), active)
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_job(id)))
-            .child(dot(color))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .when(!active, |d| d.text_color(COLOR_TEXT_MUTED))
-                    .child(wf.spec.name.clone()),
-            )
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .when(!active, |d| d.text_color(COLOR_TEXT_MUTED))
+            .child(wf.spec.name.clone());
+        let time = muted().flex_none().text_size(SMALL).child(elapsed(wf));
+        let line = div().flex().items_center().gap_2p5();
+        div().child(
+            row(("job", id.0), active)
+                .h(px(48.))
+                .flex_col()
+                .items_stretch()
+                .justify_center()
+                .gap_1()
+                .on_click(move |_, _, cx| act(&model, cx, |m| m.open_job(id)))
+                .child(line.child(dot(job_color(wf))).child(title).child(time))
+                .child(dots(wf).pl(px(17.)).overflow_hidden()),
+        )
     }
 }
 
@@ -450,15 +508,9 @@ impl Render for Sidebar {
             .pr_1()
             .child(section(t!(nav.projects)))
             .child(add);
-        let open = !model.viewing && matches!(model.view, View::Job(_) | View::Graph);
-        let active = |wf: &Job| open && model.active == Some(wf.id);
-        let groups = model.groups();
-        let running = groups.running.iter().map(|w| (*w, job_color(w))).collect();
-        let done = groups.done.iter().take(MAX_DONE);
-        let done = done.map(|w| (*w, COLOR_SEMANTIC_VERIFIED)).collect();
-        let sections: [(&str, Vec<(&Job, Rgba)>); 2] =
-            [(t!(job.running), running), (t!(nav.finished), done)];
-        let sections = sections.into_iter().filter(|(_, jobs)| !jobs.is_empty());
+        let (mut jobs, more) = self.jobs(None, model, cx);
+        jobs.sort_by_key(|(at, _)| Reverse(*at));
+        let jobs: Vec<_> = jobs.into_iter().map(|(_, row)| row).chain(more).collect();
         div()
             .key_context("Sidebar")
             .size_full()
@@ -497,7 +549,8 @@ impl Render for Sidebar {
                         )
                         .when(pending > 0, |d| {
                             d.child(
-                                badge(pending.to_string(), COLOR_ACCENT_CERENKOV).text_size(SMALL),
+                                badge(pending.to_string(), COLOR_SEMANTIC_CHECKPOINT)
+                                    .text_size(SMALL),
                             )
                         }),
                     )
@@ -540,11 +593,7 @@ impl Render for Sidebar {
                                 .children(shown),
                         )
                     })
-                    .children(sections.map(|(name, jobs)| {
-                        section(name).children(
-                            jobs.into_iter().map(|(wf, color)| self.job(wf, color, active(wf))),
-                        )
-                    })),
+                    .when(!jobs.is_empty(), |d| d.child(section(t!(nav.workflows)).children(jobs))),
             )
             .child(div().flex_none().child(place(
                 ("settings", "settings"),

@@ -1,4 +1,4 @@
-use gpui::{Div, FontWeight, Stateful, div, prelude::*, px};
+use gpui::{Div, FontWeight, Rgba, Stateful, div, prelude::*, px};
 use stardust_core::{DeliveryKind, Engine, Job, Node, NodeKind, NodeStatus};
 use stardust_texts::t;
 
@@ -13,6 +13,30 @@ pub fn strip(wf: &Job) -> Div {
     div().flex().gap_1().children(
         wf.nodes.iter().map(|n| div().h(px(4.)).flex_1().rounded_full().bg(node_color(n))),
     )
+}
+
+const MAX_DOTS: usize = 16;
+
+pub fn dots(wf: &Job) -> Div {
+    let line = div().h(px(12.)).flex().items_center().text_size(SMALL).line_height(px(12.));
+    if wf.nodes.len() <= MAX_DOTS {
+        return line.gap_1().children(wf.nodes.iter().map(|n| dot(node_color(n)).size(px(6.))));
+    }
+    line.gap_2p5().children(tally(wf).into_iter().map(|(color, n)| {
+        let count = div().text_color(COLOR_TEXT_MUTED).child(n.to_string());
+        div().flex().items_center().gap_1().child(dot(color).size(px(6.))).child(count)
+    }))
+}
+
+fn tally(wf: &Job) -> Vec<(Rgba, usize)> {
+    let mut found: Vec<(Rgba, usize)> = vec![];
+    for color in wf.nodes.iter().map(node_color) {
+        match found.iter_mut().find(|(known, _)| *known == color) {
+            Some((_, n)) => *n += 1,
+            None => found.push((color, 1)),
+        }
+    }
+    found
 }
 
 pub fn mark(node: &Node) -> impl IntoElement + use<> {

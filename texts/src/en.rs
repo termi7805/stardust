@@ -244,6 +244,7 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     discard {
+        question(name) = "Discard “{name}”?";
         sending = "Discarding…";
         remove = "Remove";
         ask = "Discard…";
@@ -260,6 +261,8 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     nav {
+        workflows = "Workflows";
+        more_finished(n) = match n { 1 => "1 more finished", _ => "{n} more finished" };
         fold_subagents = "Hide its subagents";
         unfold_subagents = "Show its subagents";
         more_subagents(count) = "+{count} more";
@@ -272,7 +275,6 @@ The agents work with it: if you do not want them to have access to your account,
         search_hint = "Search for a project, a session or an action…";
         settings = "Settings";
         needs_you = "Needs you";
-        finished = "Finished";
         home = "Home";
         work = "Pending";
         files = "Files";
@@ -434,48 +436,43 @@ The agents work with it: if you do not want them to have access to your account,
         greeting_12 = "Stars started out as dust too";
     }
 
+    run {
+        talk = "Conversation";
+        graph = "Graph";
+        tools = "Tools";
+        tokens = "tokens";
+        waiting(n) = match n { 1 => "1 waits for you", _ => "{n} wait for you" };
+    }
+
     job_view {
         your_decision = "Your decision";
         will_merge(branch) = "it will be merged into {branch}";
         will_open_pull_request(branch) = "a draft PR will be opened against {branch}";
-        directive_hint = "What it should take into account…";
+        directive_hint = "Instruction for this step…";
         answer = "Answer";
         review = "Review the changes";
         choose_phase = "Choose the phase";
         continue_job = "Continue";
         retry_phase(phase) = "Retry “{phase}”";
         stop_ask = "Stop…";
-        stop_loses = "The running phase will be lost.";
-        keep_going = "Keep going";
+        stop_question(name) = "Stop “{name}”?";
+        stop_loses(n) = match n { 1 => "What the running step has done will be lost.", _ => "What the {n} running steps have done will be lost." };
         stop = "Stop the job";
-        see_phases = "View the phases";
-        graph = "Graph";
-        back = "Back to Pending";
-        summary = "Summary";
         activity = "Activity";
         log = "Log";
         attempt_took(n, time) = "attempt {n} · {time}";
-        now = "Now";
-        result = "Result";
-        agent = "Agent";
         command = "Command";
         fixes(agent, n) = "If it fails, {agent} fixes it and it runs again, up to {n} times.";
         not_started = "It has not started yet.";
         decide_delivery = "Look at the changes and decide whether to deliver them.";
         no_summary = "It left no summary.";
+        answer_in_card = "It has a question for you: answer on its card in the graph.";
         needs_answers = "To go on, the agent needs you to decide:";
-        why_rejected = "Why you rejected it";
-        what_failed = "What went wrong";
-        stopped_by_you = "You stopped it";
         stopped_note = "Nothing from this attempt is kept. When you continue, the phase starts again.";
         fix_note = "To fix it, choose the phase that has to change, give it an instruction and run it again.";
-        tokens = "Tokens";
-        commit = "Commit";
-        directives = "Instructions for the next attempt";
-        save_directive = "Save instruction";
+        save_directive = "Save the instruction";
         directive_note = "It does not interrupt the running attempt.";
         no_tools_yet = "The agent has not used any tools yet.";
-        no_tools = "This phase does not use tools: check its log.";
         gone = "This job no longer exists.";
         repeat = "Repeat this phase";
         repeat_with_next(n) = match n { 1 => "Repeat this phase and the next one", _ => "Repeat this phase and the next {n}" };
@@ -644,7 +641,6 @@ The agents work with it: if you do not want them to have access to your account,
         hide = "Hide the changes";
         show = "Show the changes";
         too_many = "There are too many to show in full, so they cannot be delivered from here.";
-        choose_phase = "Choose a phase to see its changes.";
         delivered = "Everything that was delivered";
         to_deliver = "Everything that would be delivered";
         of_phase = "What this phase changed";
@@ -862,6 +858,8 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     review {
+        goes_on = "the job will go on with the next phase";
+        approve_short = "Approve";
         reason_hint = "What needs to be fixed…";
         will_merge(branch, repo) = "It will be merged into the branch “{branch}” of {repo}.";
         will_open_pull_request(branch) = "A branch will be pushed to GitHub and a draft PR opened against “{branch}”.";
@@ -896,7 +894,7 @@ The agents work with it: if you do not want them to have access to your account,
         you = "you";
         choose_job = "Choose a job to see its graph.";
         reset = "Reset";
-        help = "Double-click a phase to open it";
+        help = "Click a step to open it";
     }
 
     event {

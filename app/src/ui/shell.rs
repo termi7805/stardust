@@ -21,13 +21,12 @@ use super::{
     file_view::{FileView, OpenFile, folder},
     files_window::FilesWindow,
     home::Home,
-    job::JobView,
     limits::Limits,
     manager::Manager,
     monitor::Monitor,
     palette::{Palette, Picked},
     project::ProjectView,
-    session::SessionView,
+    run::RunView,
     session_start::SessionStart,
     settings::SettingsView,
     sidebar::Sidebar,
@@ -63,9 +62,8 @@ pub struct Root {
     welcome: Entity<Welcome>,
     home: Entity<Home>,
     work: Entity<Work>,
-    job: Entity<JobView>,
     dock: Entity<Dock>,
-    session: Entity<SessionView>,
+    run: Entity<RunView>,
     project: Entity<ProjectView>,
     settings: Entity<SettingsView>,
     files: Entity<FileView>,
@@ -126,10 +124,10 @@ impl Root {
             welcome: cx.new(|cx| Welcome::new(window, cx)),
             home: cx.new(|cx| Home::new(model.clone(), window, cx)),
             work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
-            job: cx.new(|cx| JobView::new(model.clone(), answers, window, cx)),
             dock: cx.new(|cx| Dock::new(model.clone(), cx)),
-            session: cx.new(|cx| {
-                SessionView::new(model.clone(), files.clone(), manager.clone(), window, cx)
+            run: cx.new(|cx| {
+                let (files, manager) = (files.clone(), manager.clone());
+                RunView::new(model.clone(), answers, files, manager, window, cx)
             }),
             project: cx.new(|cx| ProjectView::new(model.clone(), cx)),
             settings: cx.new(|cx| SettingsView::new(model.clone(), cx)),
@@ -211,7 +209,7 @@ impl Root {
         let model = self.model.read(cx);
         let mine =
             matches!(model.view, View::Session(_)) && folder(model).as_ref() == Some(&ask.root);
-        let beside = self.session.read(cx).room_beside(window).filter(|_| mine && !model.viewing);
+        let beside = self.run.read(cx).room_beside(window).filter(|_| mine && !model.viewing);
         if !model.viewing && !self.files.read(cx).is_focused(window, cx) {
             self.came_from = window.focused(cx);
         }
@@ -354,7 +352,7 @@ impl Root {
         let name = shown_name(&ask.0);
         let (added, text) = match self.model.read(cx).view {
             View::Session(_) => (
-                self.session.update(cx, |session, cx| session.attach(ask.0.clone(), cx)),
+                self.run.update(cx, |run, cx| run.attach(ask.0.clone(), cx)),
                 live!(attach.added, name = name),
             ),
             _ => (
@@ -528,8 +526,7 @@ impl Render for Root {
             View::Welcome => self.welcome.clone().cached(fill()).into_any_element(),
             View::Home => self.home.clone().cached(fill()).into_any_element(),
             View::Work => self.work.clone().cached(fill()).into_any_element(),
-            View::Job(_) | View::Graph => self.job.clone().cached(fill()).into_any_element(),
-            View::Session(_) => self.session.clone().cached(fill()).into_any_element(),
+            View::Workflow | View::Session(_) => self.run.clone().cached(fill()).into_any_element(),
             View::Project(_) | View::NewProject => {
                 self.project.clone().cached(fill()).into_any_element()
             }
@@ -595,9 +592,9 @@ impl Render for Root {
                     explorer.show_file(ask, window, cx)
                 })
             }))
-            .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Graph, cx)))
+            .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Workflow, cx)))
             .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| {
-                this.session.update(cx, |session, cx| session.toggle_changes(cx))
+                this.run.update(cx, |run, cx| run.toggle_changes(cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleEvents, _, cx| {
                 this.dock.update(cx, |dock, cx| dock.toggle(cx))

@@ -134,7 +134,7 @@ impl Timeline {
             .pr(px(if room > 6. { 2. } else { 0.5 }))
             .cursor_pointer()
             .on_click(move |_, _, cx| {
-                dag.update(cx, |dag, cx| dag.select(&id, false, cx)).ok();
+                dag.update(cx, |dag, cx| dag.select(&id, cx)).ok();
             })
             .tooltip(move |_, cx| tip_view(tip.clone(), cx))
             .child(div().h(px(4.)).w_full().rounded_full().bg(if quiet {

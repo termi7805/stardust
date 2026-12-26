@@ -1,0 +1,702 @@
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+
+use gpui::{
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Entity, FontWeight,
+    Pixels, Point, ScrollHandle, Stateful, StyleRefinement, Subscription, Task, Window, canvas,
+    div, point, prelude::*, px,
+};
+use stardust_core::{AttentionKind, Job, JobId, Node, NodeKind, SessionId};
+use stardust_texts::t;
+
+use super::{
+    ShowFiles, act,
+    activity::Activity,
+    answer::Answers,
+    changes::ChangesPanel,
+    composer::{Composer, Sent},
+    context_menu::{Closed, ContextMenu},
+    conversation::{Conversation, TEXT_W},
+    dag::Dag,
+    discard::discard_button,
+    engine,
+    file_view::{FileView, Touched},
+    input::Hint,
+    manager::Manager,
+    pane::{self, Resizing, fitted, roomy, side},
+    phases::*,
+    shell::center_width,
+    tray::drops,
+    watch,
+    widgets::*,
+    work::delivered,
+};
+use crate::{
+    model::{Changes, Deed, Loss, Model, NodeKey, Tab, View, rejected, runs, step_tabs, stopped},
+    settings::Settings,
+    talk::Session,
+    text::{Live, live},
+    theme::*,
+};
+
+const SAVE_AFTER: Duration = Duration::from_millis(400);
+const ONE_LINE: f32 = 900.;
+
+pub struct RunView {
+    model: Entity<Model>,
+    answers: Answers,
+    conversation: Entity<Conversation>,
+    composer: Entity<Composer>,
+    changes: Entity<ChangesPanel>,
+    activity: Entity<Activity>,
+    dag: Entity<Dag>,
+    files: Entity<FileView>,
+    manager: Entity<Manager>,
+    menu: Option<(Entity<ContextMenu>, Subscription)>,
+    spot: Rc<Cell<Point<Pixels>>>,
+    phases: ScrollHandle,
+    changes_hidden: bool,
+    side: Option<f32>,
+    saving: Task<()>,
+}
+
+impl RunView {
+    pub fn new(
+        model: Entity<Model>,
+        answers: Answers,
+        files: Entity<FileView>,
+        manager: Entity<Manager>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mask = Changes::SESSIONS | Changes::TALK | Changes::STATUS | Changes::VIEW;
+        watch(&model, mask | Changes::JOBS | Changes::CLOCK, cx);
+        cx.subscribe(&files, |_, _, _: &Touched, cx| cx.notify()).detach();
+        cx.subscribe_in(&model, window, |this, _, changes, window, cx| {
+            if changes.intersects(Changes::TALK | Changes::VIEW | Changes::JOBS) {
+                this.sync(window, cx);
+            }
+            if changes.intersects(Changes::TALK | Changes::SESSIONS) {
+                this.composer.update(cx, |composer, cx| composer.follow(cx));
+            }
+        })
+        .detach();
+        let conversation = cx.new(|cx| Conversation::new(model.clone(), cx));
+        let composer = cx.new(|cx| Composer::new(model.clone(), window, cx));
+        cx.observe(&composer, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&composer, |this, _, _: &Sent, cx| {
+            this.conversation.read(cx).follow_end();
+        })
+        .detach();
+        let settings = Settings::load();
+        let changes = cx.new(|cx| ChangesPanel::new(model.clone(), files.clone(), cx));
+        let (asked, panel) = (answers.clone(), changes.clone());
+        Self {
+            activity: cx.new(|cx| Activity::new(model.clone(), cx)),
+            dag: cx.new(|cx| Dag::new(model.clone(), asked, panel, window, cx)),
+            changes,
+            conversation,
+            composer,
+            answers,
+            model,
+            files,
+            manager,
+            menu: None,
+            spot: Rc::default(),
+            phases: ScrollHandle::new(),
+            changes_hidden: settings.changes_hidden,
+            side: settings.side_width,
+            saving: Task::ready(()),
+        }
+    }
+
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let moved = self.conversation.update(cx, |talk, cx| talk.sync(cx));
+        self.composer.update(cx, |composer, cx| composer.sync(cx));
+        if !moved {
+            return;
+        }
+        self.menu = None;
+        let model = self.model.read(cx);
+        if let Some((job, node)) = model.selection().filter(|_| model.view == View::Workflow) {
+            let at = job.nodes.iter().position(|n| n.spec.id == node.spec.id);
+            return self.phases.scroll_to_item(at.unwrap_or(0));
+        }
+        if model.open.as_ref().is_some_and(|open| !open.inside.is_empty()) {
+            return self.conversation.update(cx, |talk, cx| talk.focus(window, cx));
+        }
+        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    pub fn attach(&self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        self.composer.update(cx, |composer, cx| composer.attach(path, cx))
+    }
+
+    pub fn toggle_changes(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let shown = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
+        if model.viewing || !shown || model.tab() != Tab::Talk {
+            return;
+        }
+        self.changes_hidden = match model.file_beside() {
+            Some(_) => false,
+            None => !self.changes_hidden,
+        };
+        act(&self.model, cx, Model::close_beside);
+        self.remember(cx);
+        cx.notify();
+    }
+
+    fn remember(&self, cx: &mut Context<Self>) {
+        let (changes_hidden, side_width) = (self.changes_hidden, self.side);
+        let settings = Settings { changes_hidden, side_width, ..Settings::load() };
+        if let Err(e) = settings.save() {
+            act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
+        }
+    }
+
+    fn resize(&mut self, width: Option<f32>, window: &Window, cx: &mut Context<Self>) {
+        self.side = width.map(|width| fitted(width, center_width(window)));
+        self.saving = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let _ = this.update(cx, |this, cx| this.remember(cx));
+        });
+        cx.notify();
+    }
+
+    fn side_width(&self, window: &Window) -> f32 {
+        pane::wide(self.side, center_width(window))
+    }
+
+    pub fn room_beside(&self, window: &Window) -> Option<f32> {
+        roomy(center_width(window)).then(|| self.side_width(window))
+    }
+
+    fn file(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.model.read(cx).file_beside()?;
+        let alone = center_width(window) - 2. * pane::GAP;
+        let width = self.room_beside(window).unwrap_or(alone);
+        self.files.update(cx, |files, cx| files.fill(width, cx));
+        let fill = StyleRefinement::default().size_full();
+        Some(side(width).text_size(TEXT).line_height(LINE).child(self.files.clone().cached(fill)))
+    }
+
+    fn handle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id("resize")
+            .absolute()
+            .left(px(-6.))
+            .top_0()
+            .w(px(10.))
+            .h_full()
+            .flex()
+            .justify_center()
+            .group("resize")
+            .occlude()
+            .cursor_col_resize()
+            .aria_label(t!(session.resize))
+            .on_drag(Resizing, |_, _, _, cx| cx.new(|_| gpui::Empty))
+            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                if ev.click_count() == 2 {
+                    this.resize(None, window, cx);
+                }
+            }))
+            .child(pane::grip())
+    }
+
+    fn show_menu(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let away = |deed| !matches!(deed, Deed::Open | Deed::Files | Deed::Rename | Deed::Stop);
+        let groups = self.manager.update(cx, |manager, cx| manager.choices(id, away, cx));
+        let menu = ContextMenu::open(self.spot.get(), groups, window, cx);
+        let closed = cx.subscribe(&menu, |this, _, _: &Closed, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        self.menu = Some((menu, closed));
+        cx.notify();
+    }
+
+    fn tabs(
+        &self,
+        id: &'static str,
+        all: &[Tab],
+        current: Tab,
+        name: impl Fn(Tab) -> String,
+        go: fn(&mut Model, Tab),
+    ) -> Option<Div> {
+        let one = |tab: Tab| {
+            let model = self.model.clone();
+            button((id, tab as usize), name(tab), Look::Ghost, true)
+                .h(px(26.))
+                .px_2p5()
+                .rounded(px(RADIUS_BADGE))
+                .when(tab == current, |b| b.bg(veil(0.13)).text_color(COLOR_TEXT_PRIMARY))
+                .on_click(move |_, _, cx| act(&model, cx, |m| go(m, tab)))
+        };
+        let bar = div().flex_none().p_0p5().flex().gap_0p5().rounded(px(RADIUS_PANEL_CONTROL));
+        (all.len() > 1).then(|| bar.bg(veil(0.05)).children(all.iter().copied().map(one)))
+    }
+
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let model = self.model.read(cx);
+        let tabs = self.tabs("tab", &model.tabs(), model.tab(), tab_name, Model::show_tab);
+        let (title, under, state, actions) = match model.view {
+            View::Session(_) => {
+                let session = model.open_one()?.0.clone();
+                let (label, color) = session_look(&session);
+                let state = badge(label, color).text_size(SMALL).into_any_element();
+                let under = self.place(&session, cx).map(IntoElement::into_any_element);
+                (session.title.clone(), under, Some(state), self.session_actions(&session, cx))
+            }
+            _ => {
+                let wf = model.active_job()?.clone();
+                let sent = model.delivery_of(wf.id).map(|d| delivered(&wf, d));
+                let engines = engines(&wf);
+                let about = [target(&wf), engines, elapsed(&wf)];
+                let about = about.into_iter().filter(|text| !text.is_empty());
+                let about = about.collect::<Vec<_>>().join(" · ");
+                let under = muted().truncate().text_size(SMALL).child(about).into_any_element();
+                (wf.spec.name.clone(), Some(under), sent, self.job_actions(&wf, cx))
+            }
+        };
+        let name = div().truncate().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child(title);
+        let name = div().flex_1().min_w_0().flex().flex_col().gap_0p5().child(name);
+        let row = div().h(px(62.)).flex_none().flex().items_center().gap_3();
+        let row = row.child(name.children(under)).children(state);
+        let one_line = center_width(window) >= ONE_LINE;
+        let (beside, below) = if one_line { (tabs, None) } else { (None, tabs) };
+        Some(
+            div()
+                .flex_none()
+                .pl_5()
+                .pr_3()
+                .flex()
+                .flex_col()
+                .text_size(TEXT)
+                .child(row.children(beside).children(actions))
+                .children(below.map(|tabs| tabs.self_start().ml(px(-4.)).mb_3())),
+        )
+    }
+
+    fn place(&self, session: &Session, cx: &App) -> Option<Div> {
+        let model = self.model.read(cx);
+        let worktree = model.worktree(session.worktree);
+        let shared = match model.sharing(session) {
+            0 => None,
+            n => Some(t!(session.shared, n = n)),
+        };
+        worktree.map(|worktree| {
+            let name = worktree.repo.file_name().unwrap_or_default().to_string_lossy();
+            let text = |text: String| muted().flex_none().max_w(px(200.)).truncate().child(text);
+            muted()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_3()
+                .text_size(SMALL)
+                .child(text(name.into_owned()))
+                .child(
+                    self.copy(
+                        ("branch", "branch"),
+                        match worktree.in_place {
+                            true => worktree.branch.clone(),
+                            false => format!("{} → {}", worktree.branch, worktree.base_branch),
+                        },
+                        worktree.branch.clone(),
+                        || t!(session.branch_copied),
+                    )
+                    .flex_none()
+                    .max_w(px(220.)),
+                )
+                .child(self.copy(
+                    ("worktree", "folder"),
+                    short_path(&worktree.path),
+                    worktree.path.display().to_string(),
+                    || t!(session.path_copied),
+                ))
+                .children(shared.map(text))
+        })
+    }
+
+    fn session_actions(&self, session: &Session, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let model = self.model.read(cx);
+        let id = session.id;
+        let worktree = model.worktree(session.worktree);
+        let compared = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
+        let changes = worktree.filter(|_| compared && model.tab() == Tab::Talk).map(|worktree| {
+            let hidden = self.changes_hidden || model.file_beside().is_some();
+            let (label, count) = match hidden {
+                true => (t!(changes.show), files(worktree.diff)),
+                false => (t!(changes.hide), None),
+            };
+            button("changes", "", Look::Ghost, true)
+                .aria_label(label)
+                .px_2()
+                .child(glyph("panel", 16., COLOR_TEXT_MUTED))
+                .children(count)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)))
+        });
+        let more = icon_button("more", "more", t!(session.more), Look::Ghost, true)
+            .when(self.menu.is_some(), |b| b.bg(veil(0.11)))
+            .on_click(cx.listener(move |this, _, window, cx| this.show_menu(id, window, cx)));
+        let spot = self.spot.clone();
+        let mark = canvas(
+            move |bounds, _, _| spot.set(bounds.bottom_left() + point(px(0.), px(4.))),
+            |_, _, _, _| {},
+        );
+        let files = icon_button("files", "files", t!(nav.files), Look::Ghost, true)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowFiles), cx));
+        let more = div()
+            .relative()
+            .flex_none()
+            .child(mark.absolute().inset_0())
+            .child(more)
+            .children(self.menu.as_ref().map(|(menu, _)| menu.clone()));
+        let changes = changes.map(IntoElement::into_any_element);
+        changes.into_iter().chain([files.into_any_element(), more.into_any_element()]).collect()
+    }
+
+    fn job_actions(&self, wf: &Job, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let model = self.model.read(cx);
+        let (online, id, can) = (model.online(), wf.id, model.can(wf.id));
+        let asks = wf.attentions();
+        let waiting = asks.iter().filter(|a| a.kind != AttentionKind::Repair).count();
+        let mut found = vec![discard_button(&self.model, wf, cx)];
+        if waiting > 0 {
+            let model = self.model.clone();
+            let look = Look::Solid(COLOR_SEMANTIC_CHECKPOINT);
+            let next = button("next-need", t!(run.waiting, n = waiting), look, true)
+                .on_click(move |_, _, cx| act(&model, cx, Model::next_need));
+            found.push(next.into_any_element());
+        }
+        let broken = asks.last().filter(|a| a.kind == AttentionKind::Repair && can.retry);
+        let broken = broken.and_then(|a| wf.node(&a.node).ok());
+        found.extend(broken.map(|node| self.repair(id, node, online, cx)));
+        if runs(wf) && can.cancel {
+            let model = self.model.clone();
+            let stop = button("cancel", t!(job_view.stop_ask), Look::Soft, online);
+            let stop = stop.on_click(move |_, _, cx| {
+                if online {
+                    act(&model, cx, |m| m.ask(id, Loss::Stop));
+                }
+            });
+            found.push(stop.into_any_element());
+        }
+        found
+    }
+
+    fn repair(&self, id: JobId, node: &Node, online: bool, cx: &mut Context<Self>) -> AnyElement {
+        let key = (id, node.spec.id.clone());
+        if rejected(node) {
+            let model = self.model.clone();
+            let look = Look::Solid(COLOR_SEMANTIC_FAULT);
+            return button("main", t!(job_view.choose_phase), look, true)
+                .on_click(move |_, _, cx| act(&model, cx, |m| m.open_step(key.clone(), Tab::Talk)))
+                .into_any_element();
+        }
+        if !stopped(node) {
+            let label = t!(job_view.retry_phase, phase = phase_name(node));
+            return self.retry(label, Look::Solid(COLOR_SEMANTIC_FAULT), key, online, cx);
+        }
+        let look = Look::Solid(COLOR_ACCENT_CERENKOV);
+        button("resume", t!(job_view.continue_job), look, online)
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if online && ev.click_count() == 1 {
+                    this.composer.update(cx, |composer, cx| composer.instruct(cx));
+                    act(&this.model, cx, |m| m.resume(id));
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn retry(
+        &self,
+        label: String,
+        look: Look,
+        key: NodeKey,
+        online: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        button("retry", label, look, online)
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if online && ev.click_count() == 1 {
+                    this.composer.update(cx, |composer, cx| composer.instruct(cx));
+                    act(&this.model, cx, |m| m.retry(key.clone()));
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn copy(
+        &self,
+        (id, icon): (&'static str, &'static str),
+        text: String,
+        full: String,
+        done: Hint,
+    ) -> Stateful<Div> {
+        let model = self.model.clone();
+        div()
+            .id(id)
+            .tab_index(0)
+            .aria_label(done())
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(RADIUS_BADGE))
+            .cursor_pointer()
+            .hover(|s| s.text_color(COLOR_TEXT_PRIMARY))
+            .focus_visible(|s| s.text_color(COLOR_TEXT_PRIMARY))
+            .child(glyph(icon, 13., COLOR_TEXT_MUTED))
+            .child(div().min_w_0().truncate().child(text))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                act(&model, cx, |m| m.inform(Live::new(move || done().to_owned())));
+            })
+    }
+
+    fn phases(&self, wf: &Job, node: &Node) -> Stateful<Div> {
+        div()
+            .id("phases")
+            .flex_none()
+            .px_5()
+            .pb_2()
+            .flex()
+            .gap_1p5()
+            .overflow_x_scroll()
+            .track_scroll(&self.phases)
+            .children(wf.nodes.iter().enumerate().map(|(ix, n)| {
+                let (model, key) = (self.model.clone(), (wf.id, n.spec.id.clone()));
+                phase(ix, n, n.spec.id == node.spec.id)
+                    .flex_none()
+                    .on_click(move |_, _, cx| act(&model, cx, |m| m.select(key.clone())))
+            }))
+    }
+
+    fn step_header(&self, node: &Node, aside: Option<Tab>) -> Div {
+        let color = node_color(node);
+        let kind = match &node.spec.kind {
+            NodeKind::Agent { engine, .. } => engine_label(engine),
+            NodeKind::Command { .. } => t!(job_view.command).into(),
+            NodeKind::Gate => t!(job_view.your_decision).into(),
+        };
+        let took = match (&node.spec.kind, node.started_at, node.attempt) {
+            (NodeKind::Gate, ..) | (_, None, _) => None,
+            (.., 0 | 1) => Some(node_elapsed(node)),
+            (.., n) => Some(t!(job_view.attempt_took, n = n, time = node_elapsed(node))),
+        };
+        let about = [Some(kind), took].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let name = div().truncate().font_weight(FontWeight::SEMIBOLD).child(phase_name(node));
+        let count = |tab| match (tab, node.tools(), node.diff.files) {
+            (Tab::Activity, n, _) if n > 0 => format!("{} · {n}", tab_name(tab)),
+            (Tab::Changes, _, n) if n > 0 => format!("{} · {n}", tab_name(tab)),
+            _ => tab_name(tab),
+        };
+        let tabs = aside.and_then(|current| {
+            let go = |m: &mut Model, tab| m.show_aside(Some(tab));
+            self.tabs("step-tab", &step_tabs(node), current, count, go)
+        });
+        let model = self.model.clone();
+        let close = aside.map(|_| {
+            dismiss("close-step").on_click(move |_, _, cx| act(&model, cx, |m| m.show_aside(None)))
+        });
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(sign(role_icon(node.spec.role), color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(name)
+                    .child(muted().truncate().text_size(SMALL).child(about)),
+            )
+            .child(badge(node_label(node), color).text_size(SMALL))
+            .children(close);
+        div()
+            .flex_none()
+            .map(|d| if aside.is_some() { d.pl_4() } else { d.pl_5() })
+            .pr_3()
+            .pt_3()
+            .pb_2()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_size(TEXT)
+            .line_height(LINE)
+            .child(row)
+            .children(tabs.map(|tabs| tabs.self_start()))
+    }
+
+    fn step_foot(&self, wf: &Job, node: &Node, inside: bool, cx: &mut Context<Self>) -> Vec<Div> {
+        let model = self.model.read(cx);
+        let (online, can) = (model.online(), model.can(wf.id));
+        let key = (wf.id, node.spec.id.clone());
+        let asking = !node.questions.is_empty();
+        let unsent = model.delivery_of(wf.id).is_none();
+        let in_card = asking && can.answer && inside && self.dag.read(cx).answers();
+        let answers = asking && can.answer && !in_card;
+        let form = if answers { self.answers.form(&key, &self.model, cx) } else { None };
+        let agent = matches!(node.spec.kind, NodeKind::Agent { .. }) && unsent && !asking;
+        let note = match node {
+            node if stopped(node) => Some(t!(job_view.stopped_note)),
+            node if rejected(node) => Some(t!(job_view.fix_note)),
+            _ if in_card => Some(t!(job_view.answer_in_card)),
+            _ if agent => Some(t!(job_view.directive_note)),
+            _ => None,
+        };
+        let main = wf.attentions().iter().any(|a| a.node == node.spec.id);
+        let again = wf.clone().retry(&node.spec.id).ok().filter(|_| !main && can.retry);
+        let again = again.map(|requeued| {
+            let label = match requeued.len() - 1 {
+                0 => t!(job_view.repeat).to_owned(),
+                n => t!(job_view.repeat_with_next, n = n),
+            };
+            self.retry(label, Look::Soft, key, online, cx)
+        });
+        let wide = || div().w_full().max_w(px(TEXT_W));
+        let line = || div().flex_none().w_full().flex().justify_center().px_6().text_size(TEXT);
+        let mut found = vec![];
+        if let Some(form) = form {
+            let card = waiting_card().p_4().flex().flex_col().gap_3();
+            let card = card.child(muted().child(t!(job_view.needs_answers))).child(form);
+            found.push(line().pb_4().child(wide().child(card)));
+        }
+        if note.is_some() || again.is_some() {
+            let note = muted().flex_1().min_w(px(180.)).text_size(SMALL).children(note);
+            let row = wide().flex().flex_wrap().items_center().gap_2().child(note);
+            let line = line().pt_2().pb(px(if agent { 8. } else { 16. }));
+            found.push(line.child(row.children(again)));
+        }
+        if agent {
+            found.push(div().flex_none().child(self.composer.clone()));
+        }
+        found
+    }
+
+    fn step(
+        &self,
+        (tab, aside, graph): (Tab, bool, bool),
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let model = self.model.read(cx);
+        let (wf, node) = model.selection().map(|(wf, node)| (wf.clone(), node.clone()))?;
+        let body = match tab {
+            Tab::Activity => self.fit_activity(width, cx),
+            Tab::Changes => self.fit_changes(width, cx),
+            Tab::Talk | Tab::Graph => {
+                self.composer.update(cx, |composer, _| composer.fit(width));
+                let foot = self.step_foot(&wf, &node, graph, cx);
+                let talk = div().flex_1().min_h_0().child(self.conversation.clone());
+                let column = div().size_full().flex().flex_col().child(talk);
+                column.children(foot).into_any_element()
+            }
+        };
+        let page = div().size_full().flex().flex_col();
+        let page = page.when(!aside, |d| d.child(self.phases(&wf, &node)));
+        let page = page.child(self.step_header(&node, aside.then_some(tab)));
+        Some(page.child(div().flex_1().min_h_0().child(body)).into_any_element())
+    }
+
+    fn fit_activity(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.activity.update(cx, |activity, _| activity.fit(width));
+        self.activity.clone().into_any_element()
+    }
+
+    fn fit_changes(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.changes.update(cx, |changes, _| changes.fit(width));
+        self.changes.clone().into_any_element()
+    }
+
+    fn talk(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.model.read(cx);
+        let open = model.open_one();
+        let inside = open.is_some_and(|(_, open)| !open.inside.is_empty());
+        let says = open.is_some_and(|(session, _)| model.can(session.id).say);
+        self.composer.update(cx, |composer, _| composer.fit(width));
+        let column = div().size_full().flex().flex_col();
+        let column = column.child(div().flex_1().min_h_0().child(self.conversation.clone()));
+        if inside || !says {
+            return column.into_any_element();
+        }
+        let tray = self.composer.read(cx).tray().clone();
+        let composer = div().flex_none().child(self.composer.clone());
+        drops(&tray, column.child(composer)).into_any_element()
+    }
+}
+
+pub fn tab_name(tab: Tab) -> String {
+    let name = match tab {
+        Tab::Talk => t!(run.talk),
+        Tab::Graph => t!(run.graph),
+        Tab::Activity => t!(job_view.activity),
+        Tab::Changes => t!(changes.title),
+    };
+    name.to_owned()
+}
+
+impl Render for RunView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(header) = self.header(window, cx) else {
+            return div().size_full().child(placeholder(t!(session.reading)));
+        };
+        let model = self.model.read(cx);
+        let (view, tab, aside) = (model.view, model.tab(), model.aside());
+        let compared = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
+        let (center, width) = (center_width(window), self.side_width(window));
+        let (room, whole) = (roomy(center), center - 2. * pane::GAP);
+        let beside = match (view, tab) {
+            (View::Session(_), Tab::Talk) => {
+                let shown = compared && !self.changes_hidden;
+                let file = self.file(window, cx);
+                let alone = file.is_some() && !room;
+                let changes = || side(width).child(self.fit_changes(width, cx));
+                file.or_else(|| shown.then(changes)).map(|side| (side, alone))
+            }
+            (View::Workflow, Tab::Graph) => aside.and_then(|tab| {
+                let width = if room { width } else { whole };
+                let step = self.step((tab, true, room), width, cx)?;
+                Some((side(width).child(step), !room))
+            }),
+            _ => None,
+        };
+        let (beside, alone) = beside.map_or((None, false), |(side, alone)| (Some(side), alone));
+        let taken = if beside.is_some() { width + pane::GAP } else { 0. };
+        let left = center - taken;
+        let main = (!alone).then(|| match (view, tab) {
+            (View::Workflow, Tab::Graph) => {
+                self.dag.update(cx, |dag, cx| dag.fit(left, window, cx));
+                self.dag.clone().into_any_element()
+            }
+            (View::Workflow, tab) => self
+                .step((tab, false, false), center, cx)
+                .unwrap_or_else(|| placeholder(t!(job_view.gone)).into_any_element()),
+            (_, Tab::Activity) => self.fit_activity(center, cx),
+            (_, Tab::Changes) => self.fit_changes(center, cx),
+            _ => self.talk(left, cx),
+        });
+        let beside = beside.map(|side| side.when(room, |d| d.child(self.handle(cx))));
+        let engine = self.composer.read(cx).engine().clone();
+        engine::closing(&engine, div(), cx)
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(TEXT)
+            .line_height(LINE)
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<Resizing>, window, cx| {
+                        let width = ev.bounds.right() - ev.event.position.x;
+                        this.resize(Some(f32::from(width) - pane::GAP), window, cx);
+                    }))
+                    .when(alone, |d| d.pl_3())
+                    .children(main.map(|main| div().flex_1().min_w_0().h_full().child(main)))
+                    .children(beside),
+            )
+    }
+}

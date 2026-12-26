@@ -117,6 +117,10 @@ impl TextInput {
         self
     }
 
+    pub fn turn_into(&mut self, placeholder: Hint, takes_files: bool) {
+        (self.placeholder, self.takes_files) = (placeholder, takes_files);
+    }
+
     pub fn text(&self) -> &str {
         &self.content
     }

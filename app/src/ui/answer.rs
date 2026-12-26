@@ -96,7 +96,7 @@ impl Render for AnswerForm {
                     .items_center()
                     .gap_3()
                     .child(
-                        button("answer", label, Look::Solid(COLOR_ACCENT_CERENKOV), enabled)
+                        button("answer", label, Look::Solid(COLOR_SEMANTIC_CHECKPOINT), enabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if enabled {
                                     this.submit(cx)

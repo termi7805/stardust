@@ -15,7 +15,7 @@ use stardust_core::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
         ServerMessage, System,
     },
-    run::{Content, Id, Order, Outcome, Outline, RunId, Transcript, Write},
+    run::{Abilities, Content, Id, Order, Outcome, Outline, Run, RunId, Transcript, Write},
     valid_effort,
 };
 
@@ -91,8 +91,7 @@ pub enum View {
     Welcome,
     Home,
     Work,
-    Job(Tab),
-    Graph,
+    Workflow,
     Session(SessionId),
     NewSession,
     Project(ProjectId),
@@ -100,12 +99,18 @@ pub enum View {
     Settings,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
-    Summary,
+    Talk,
+    Graph,
     Activity,
-    Log,
     Changes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loss {
+    Stop,
+    Discard,
 }
 
 pub struct Groups<'a> {
@@ -321,6 +326,9 @@ pub struct Model {
     pub arrived: Vec<(SessionId, Message)>,
     pub view: View,
     pub viewing: bool,
+    tab: Tab,
+    aside: Option<Tab>,
+    can: HashMap<RunId, Abilities>,
     beside: HashSet<SessionId>,
     pub active: Option<JobId>,
     pub selected: Option<NodeKey>,
@@ -331,7 +339,7 @@ pub struct Model {
     tools: Option<Followed>,
     answering: Vec<NodeKey>,
     pub notice: Option<Notice>,
-    pub confirming: Option<JobId>,
+    pub confirming: Option<(JobId, Loss)>,
     discarding: Vec<JobId>,
     pub attended: BTreeSet<SessionId>,
     pub alerts: Vec<Alert>,
@@ -367,6 +375,9 @@ impl Model {
             arrived: vec![],
             view: View::Welcome,
             viewing: false,
+            tab: Tab::Talk,
+            aside: None,
+            can: HashMap::new(),
             beside: HashSet::new(),
             active: None,
             selected: None,
@@ -405,6 +416,63 @@ impl Model {
         let (job, node) = self.selection()?;
         let last = self.worktree_of(job.id)?;
         Some(last.path.with_file_name(job.folder_of(&node.spec.id).as_str()))
+    }
+
+    pub fn can(&self, run: impl Into<RunId>) -> Abilities {
+        self.can.get(&run.into()).copied().unwrap_or_default()
+    }
+
+    fn enable(&mut self, run: &Run) {
+        let can = if run.connected() { run.can() } else { Abilities::default() };
+        self.can.insert(run.id(), can);
+    }
+
+    pub fn run(&self) -> Option<RunId> {
+        match self.view {
+            View::Workflow => self.active.map(RunId::from),
+            View::Session(id) => Some(id.into()),
+            _ => None,
+        }
+    }
+
+    pub fn tabs(&self) -> Vec<Tab> {
+        let any = |found: bool, tab| found.then_some(tab);
+        let extra = match self.view {
+            View::Session(_) => {
+                let open = self.open.as_ref();
+                let used = open.and_then(Open::talk).is_some_and(|talk| {
+                    talk.entries.iter().any(|entry| matches!(entry.content, Content::Tool(_)))
+                });
+                let changed = open.is_some_and(|open| open.diff.is_some());
+                [None, any(used, Tab::Activity), any(changed, Tab::Changes)]
+            }
+            View::Workflow => {
+                let nodes = self.active_job().map_or(&[][..], |job| &job.nodes);
+                let has = |tab| any(nodes.iter().any(|n| step_tabs(n).contains(&tab)), tab);
+                [Some(Tab::Graph), has(Tab::Activity), has(Tab::Changes)]
+            }
+            _ => return vec![],
+        };
+        [Some(Tab::Talk)].into_iter().chain(extra).flatten().collect()
+    }
+
+    pub fn tab(&self) -> Tab {
+        let known = self.tabs();
+        if known.contains(&self.tab) { self.tab } else { Tab::Talk }
+    }
+
+    pub fn aside(&self) -> Option<Tab> {
+        let (_, node) = self.selection()?;
+        let tab = self.aside.filter(|_| self.view == View::Workflow && self.tab() == Tab::Graph)?;
+        Some(if step_tabs(node).contains(&tab) { tab } else { Tab::Talk })
+    }
+
+    fn step_tab(&self) -> Option<Tab> {
+        match self.tab() {
+            _ if self.view != View::Workflow => None,
+            Tab::Graph => self.aside(),
+            tab => Some(tab),
+        }
     }
 
     fn worktree_of(&self, job: JobId) -> Option<&Worktree> {
@@ -465,6 +533,10 @@ impl Model {
         self.sessions_in(project).filter(|s| s.archived)
     }
 
+    pub fn jobs_of(&self, project: Option<ProjectId>) -> impl Iterator<Item = &Job> {
+        self.jobs.iter().rev().filter(move |job| self.project_of(&job.spec.repo) == project)
+    }
+
     pub fn pending_sessions(&self) -> impl Iterator<Item = &Session> {
         let pending =
             |s: &&Session| s.status.waiting() && !s.archived && !self.attended.contains(&s.id);
@@ -512,16 +584,17 @@ impl Model {
 
     fn job_alert(&mut self, new: &Job) {
         let Some(old) = self.job(new.id) else { return };
-        let asks = |job: &Job| job.attention().map(|a| (a.node, a.kind));
-        let (before, now) = (asks(old), asks(new));
+        let before = old.attentions();
+        let known = |a: &Attention| before.iter().any(|b| (&b.node, b.kind) == (&a.node, a.kind));
+        let asks = new.attentions();
+        let now = asks.iter().find(|a| !known(a)).map(|a| (&a.node, a.kind));
         let finished = |job: &Job| job.status() == JobStatus::Completed;
         let reason = match &now {
-            Some(_) if now == before => return,
             Some((node, _)) if new.node(node).is_ok_and(|n| stopped(n) || rejected(n)) => return,
             Some((_, AttentionKind::Decide)) => Reason::Decide,
             Some((_, AttentionKind::Review)) => Reason::Review,
             Some((_, AttentionKind::Repair)) => Reason::Failed,
-            None if finished(new) && !finished(old) => Reason::Finished,
+            None if asks.is_empty() && finished(new) && !finished(old) => Reason::Finished,
             None => return,
         };
         self.alert(Target::Job(new.id), &new.spec.name, reason);
@@ -575,10 +648,11 @@ impl Model {
     pub fn groups(&self) -> Groups<'_> {
         let mut groups = Groups { needs: vec![], running: vec![], done: vec![] };
         for wf in &self.jobs {
-            match wf.attention() {
-                Some(attention) => groups.needs.push((wf, attention)),
-                None if wf.status() == JobStatus::Completed => groups.done.push(wf),
-                None => groups.running.push(wf),
+            let asks = wf.attentions();
+            match asks.is_empty() {
+                false => groups.needs.extend(asks.into_iter().map(|attention| (wf, attention))),
+                true if wf.status() == JobStatus::Completed => groups.done.push(wf),
+                true => groups.running.push(wf),
             }
         }
         let stopped = |w: &Job, a: &Attention| w.node(&a.node).is_ok_and(stopped);
@@ -665,6 +739,8 @@ impl Model {
                         runs.iter().filter_map(|outline| Session::read(&outline.run)).collect();
                     self.changes |= Changes::SESSIONS;
                     self.unattend(|m, id| m.session(id).is_none_or(|s| !s.status.waiting()));
+                    self.can.clear();
+                    runs.iter().for_each(|outline| self.enable(&outline.run));
                     self.reopen();
                     self.jobs = runs.into_iter().filter_map(Outline::job).map(sanitized).collect();
                     self.tools = None;
@@ -685,12 +761,14 @@ impl Model {
                 }
             }
             ServerMessage::Run(outline) if outline.plan.is_some() => {
+                self.enable(&outline.run);
                 let Some(job) = outline.job().map(sanitized) else { return };
                 self.job_alert(&job);
                 self.put_job(job);
                 self.reconcile();
             }
             ServerMessage::RunRemoved { run: RunId::Workflow(job) } => {
+                self.can.remove(&job.into());
                 self.jobs.retain(|w| w.id != job);
                 self.changes |= Changes::JOBS;
                 self.reconcile();
@@ -711,6 +789,7 @@ impl Model {
                 }
             }
             ServerMessage::Run(outline) => {
+                self.enable(&outline.run);
                 let Some(mut session) = Session::read(&outline.run) else { return };
                 if let Some(chosen) = self.chosen_engine(session.id) {
                     session.engine = chosen;
@@ -731,6 +810,7 @@ impl Model {
                 self.read_session_diff();
             }
             ServerMessage::RunRemoved { run } => {
+                self.can.remove(&run);
                 let RunId::Session(session) = run else { return };
                 let worktree = self.session(session).and_then(|s| self.worktree(s.worktree));
                 let project = worktree.and_then(|w| self.project_of(&w.repo));
@@ -826,7 +906,7 @@ impl Model {
     }
 
     fn follow_tools(&mut self) {
-        let seen = self.selection().filter(|_| self.view == View::Job(Tab::Activity));
+        let seen = self.selection().filter(|_| self.step_tab().is_some());
         let started = seen.filter(|(_, node)| node.started_at.is_some() && self.online());
         let source = started.map(|(job, node)| ((job.id, node.spec.id.clone()), node.attempt));
         if self.tools.as_ref().map(|tools| &tools.source) == source.as_ref() {
@@ -906,18 +986,18 @@ impl Model {
         let mut discarding = std::mem::take(&mut self.discarding);
         discarding.retain(|id| self.job(*id).is_some());
         self.discarding = discarding;
-        let asked = self.confirming.filter(|id| self.job(*id).is_some());
-        if asked.is_none_or(|id| self.delivery_of(id).is_some()) {
-            self.confirming = None;
-        }
+        self.confirming = self.confirming.filter(|(id, loss)| match loss {
+            Loss::Stop => self.job(*id).is_some_and(runs),
+            Loss::Discard => self.job(*id).is_some() && self.delivery_of(*id).is_none(),
+        });
 
         if self.active.is_some_and(|id| self.job(id).is_none()) {
             self.active = None;
-            if matches!(self.view, View::Job(_) | View::Graph) {
+            if self.view == View::Workflow {
                 self.show(View::Work);
             }
         }
-        let follow = self.follow && self.view != View::Job(Tab::Changes);
+        let follow = self.follow && self.step_tab() != Some(Tab::Changes);
         let valid = |key: &NodeKey| Some(key.0) == self.active && self.node(key).is_some();
         if follow || !self.selected.as_ref().is_some_and(valid) {
             let current = self.active_job().map(|w| (w.id, current(w).spec.id.clone()));
@@ -1204,10 +1284,7 @@ impl Model {
     }
 
     pub fn show(&mut self, view: View) {
-        if view == View::Job(Tab::Changes) {
-            return self.open_diff();
-        }
-        if matches!(view, View::Job(_) | View::Graph) && self.active_job().is_none() {
+        if view == View::Workflow && self.active_job().is_none() {
             return;
         }
         self.diff = None;
@@ -1215,8 +1292,29 @@ impl Model {
         self.leave_session();
         self.viewing = false;
         self.view = view;
+        self.tab = if view == View::Workflow { Tab::Graph } else { Tab::Talk };
+        self.aside = None;
         self.changes |= Changes::VIEW | Changes::DIFF;
         self.follow_tools();
+    }
+
+    pub fn show_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.look_at_step();
+    }
+
+    pub fn show_aside(&mut self, tab: Option<Tab>) {
+        self.follow &= tab.is_none();
+        self.aside = tab;
+        self.look_at_step();
+    }
+
+    fn look_at_step(&mut self) {
+        self.changes |= Changes::VIEW | Changes::DIFF;
+        self.follow_tools();
+        if self.step_tab() == Some(Tab::Changes) {
+            self.read_diff();
+        }
     }
 
     fn leave_session(&mut self) {
@@ -1586,18 +1684,33 @@ impl Model {
     pub fn open_job(&mut self, id: JobId) {
         let Some(node) = self.job(id).map(|w| current(w).spec.id.clone()) else { return };
         self.active = Some(id);
-        self.show(View::Job(Tab::Summary));
+        self.show(View::Workflow);
         self.select((id, node));
         self.follow = true;
     }
 
-    pub fn open_node(&mut self, key: NodeKey, tab: Tab) {
+    pub fn open_step(&mut self, key: NodeKey, tab: Tab) {
         if self.node(&key).is_none() {
             return;
         }
-        self.open_job(key.0);
+        if self.run() != Some(key.0.into()) || self.viewing {
+            self.open_job(key.0);
+        }
         self.select(key);
-        self.show(View::Job(tab));
+        match self.tab() {
+            Tab::Graph => self.show_aside(Some(tab)),
+            _ => self.show_tab(tab),
+        }
+    }
+
+    pub fn next_need(&mut self) {
+        let Some(job) = self.active_job() else { return };
+        let asks: Vec<_> = job.attentions().into_iter().map(|a| (a.node, a.kind)).collect();
+        let here = self.selected.as_ref().filter(|_| self.step_tab().is_some());
+        let at = here.and_then(|(_, node)| asks.iter().position(|(asks, _)| asks == node));
+        let Some((node, kind)) = asks.get(at.map_or(0, |at| (at + 1) % asks.len())) else { return };
+        let tab = if *kind == AttentionKind::Review { Tab::Changes } else { Tab::Talk };
+        self.open_step((job.id, node.clone()), tab);
     }
 
     pub fn back(&mut self) {
@@ -1618,8 +1731,9 @@ impl Model {
             | View::Project(_)
             | View::Settings => {}
             View::NewProject => self.show(View::Home),
-            View::Graph => self.show(View::Job(Tab::Summary)),
-            View::Job(_) => self.show(View::Work),
+            View::Workflow if self.tab() != Tab::Graph => self.show_tab(Tab::Graph),
+            View::Workflow if self.aside.is_some() => self.show_aside(None),
+            View::Workflow => self.show(View::Work),
         }
     }
 
@@ -1637,17 +1751,14 @@ impl Model {
         self.changes |= Changes::VIEW;
         self.follow_log();
         self.follow_tools();
-        if self.view == View::Job(Tab::Changes) {
-            self.open_diff();
+        match self.step_tab() {
+            Some(Tab::Changes) => self.read_diff(),
+            _ => self.diff = None,
         }
     }
 
-    pub fn open_diff(&mut self) {
-        self.leave_session();
-        self.viewing = false;
-        self.view = View::Job(Tab::Changes);
-        self.changes |= Changes::VIEW | Changes::DIFF;
-        self.follow_tools();
+    pub fn read_diff(&mut self) {
+        self.changes |= Changes::DIFF;
         let Some((key, commit)) = self
             .selection()
             .and_then(|(w, n)| Some(((w.id, n.spec.id.clone()), n.commit.clone()?)))
@@ -1679,13 +1790,14 @@ impl Model {
         }
     }
 
-    pub fn approval(&self) -> Approval {
-        let Some((job, node)) = self.selection() else { return Approval::None };
+    pub fn approval(&self, key: &NodeKey) -> Approval {
+        let Some(node) = self.node(key).filter(|_| self.can(key.0).approve) else {
+            return Approval::None;
+        };
         if node.spec.kind != NodeKind::Gate || node.status != NodeStatus::Checkpoint {
             return Approval::None;
         }
-        let key = (job.id, node.spec.id.clone());
-        if self.approving.iter().any(|(sent, _)| *sent == key) {
+        if self.approving.iter().any(|(sent, _)| sent == key) {
             return Approval::Sent;
         }
         match &self.diff {
@@ -1695,19 +1807,19 @@ impl Model {
                 commit,
                 state: DiffState::Ready { truncated, .. },
                 accept_truncated,
-            }) if *shown == key && node.commit.as_ref() == Some(commit) => {
+            }) if shown == key && node.commit.as_ref() == Some(commit) => {
                 if *truncated && !accept_truncated {
                     Approval::NeedsAccept
                 } else {
-                    Approval::Ready { node: key, commit: commit.clone() }
+                    Approval::Ready { node: key.clone(), commit: commit.clone() }
                 }
             }
             _ => Approval::NeedsDiff,
         }
     }
 
-    pub fn approve(&mut self) {
-        let Approval::Ready { node, commit } = self.approval() else { return };
+    pub fn approve(&mut self, key: &NodeKey) {
+        let Approval::Ready { node, commit } = self.approval(key) else { return };
         let approved = Some(commit.clone());
         let command =
             self.decision(&node, |step, need| Order::Approve { step, need, commit: approved });
@@ -1746,8 +1858,8 @@ impl Model {
         }
     }
 
-    pub fn confirm_discard(&mut self, job: JobId) {
-        self.confirming = Some(job);
+    pub fn ask(&mut self, job: JobId, loss: Loss) {
+        self.confirming = Some((job, loss));
         if self.notice.as_ref().is_some_and(|n| !n.error) {
             self.dismiss_notice();
         }
@@ -1817,6 +1929,18 @@ impl Model {
     pub fn tick(&mut self) {
         self.changes |= Changes::CLOCK;
     }
+}
+
+pub fn step_tabs(node: &Node) -> Vec<Tab> {
+    let gate = node.spec.kind == NodeKind::Gate;
+    let changed = node.commit.is_some() && (gate || node.diff.files > 0);
+    let active = !gate || node.log_lines > 0;
+    let all = [(true, Tab::Talk), (active, Tab::Activity), (changed, Tab::Changes)];
+    all.into_iter().filter(|(has, _)| *has).map(|(_, tab)| tab).collect()
+}
+
+pub fn runs(job: &Job) -> bool {
+    job.nodes.iter().any(|n| n.status == NodeStatus::Running)
 }
 
 pub fn current(job: &Job) -> &Node {
@@ -1981,38 +2105,45 @@ mod tests {
         rx.try_iter().map(|l| serde_json::from_slice(&l).unwrap()).collect()
     }
 
+    fn look(model: &mut Model, rx: &Receiver<Vec<u8>>) -> u64 {
+        model.open_step(gate(), Tab::Changes);
+        let asked = sent(rx).into_iter().find(|r| matches!(r.command, Command::ReadDiff { .. }));
+        asked.expect("se piden los cambios").id
+    }
+
     fn review(model: &mut Model, rx: &Receiver<Vec<u8>>, truncated: bool) {
-        model.open_diff();
-        let [request] = &sent(rx)[..] else { panic!("se esperaba una petición") };
-        assert!(matches!(request.command, Command::ReadDiff { .. }));
+        let id = look(model, rx);
         let commit = model.diff.as_ref().unwrap().commit.clone();
-        reply(model, request.id, Ok(Reply::Diff { commit, text: "+x".into(), truncated }));
+        reply(model, id, Ok(Reply::Diff { commit, text: "+x".into(), truncated }));
     }
 
     #[test]
     fn approval_needs_the_diff_and_sends_the_commit_shown() {
         let (mut model, rx) = model(at_gate("aaa1"));
         assert_eq!(model.selected, Some(gate()), "se abre por lo que espera a la persona");
-        assert_eq!(model.approval(), Approval::NeedsDiff);
-        model.approve();
+        assert_eq!(model.approval(&gate()), Approval::NeedsDiff);
+        model.approve(&gate());
         assert!(sent(&rx).is_empty());
 
         review(&mut model, &rx, false);
-        assert_eq!(model.approval(), Approval::Ready { node: gate(), commit: "aaa1".into() });
-        model.approve();
-        model.approve();
+        assert_eq!(
+            model.approval(&gate()),
+            Approval::Ready { node: gate(), commit: "aaa1".into() }
+        );
+        model.approve(&gate());
+        model.approve(&gate());
         let [request] = &sent(&rx)[..] else { panic!("debe salir una sola aprobación") };
         assert!(matches!(&request.command, Command::Order {
             order: Order::Approve { commit: Some(commit), .. }, ..
         } if commit == "aaa1"));
-        assert_eq!(model.approval(), Approval::Sent);
+        assert_eq!(model.approval(&gate()), Approval::Sent);
 
         reply(&mut model, request.id, Ok(Reply::Done));
-        assert_eq!(model.approval(), Approval::Sent, "bloqueado hasta ver el nuevo estado");
+        assert_eq!(model.approval(&gate()), Approval::Sent, "bloqueado hasta ver el nuevo estado");
         let mut merged = at_gate("aaa1");
         merged.approve(&gate().1, 3).unwrap();
         update(&mut model, merged);
-        assert_eq!(model.approval(), Approval::None);
+        assert_eq!(model.approval(&gate()), Approval::None);
     }
 
     #[test]
@@ -2052,50 +2183,48 @@ mod tests {
         review(&mut model, &rx, false);
         update(&mut model, at_gate("bbb2"));
         assert!(matches!(model.diff.as_ref().unwrap().state, DiffState::Outdated));
-        assert_eq!(model.approval(), Approval::NeedsDiff);
-        model.approve();
+        assert_eq!(model.approval(&gate()), Approval::NeedsDiff);
+        model.approve(&gate());
         assert!(sent(&rx).is_empty());
 
         update(&mut model, at_gate("aaa1"));
-        assert_eq!(model.approval(), Approval::NeedsDiff);
+        assert_eq!(model.approval(&gate()), Approval::NeedsDiff);
         review(&mut model, &rx, false);
-        assert!(matches!(model.approval(), Approval::Ready { .. }));
+        assert!(matches!(model.approval(&gate()), Approval::Ready { .. }));
     }
 
     #[test]
     fn a_late_diff_does_not_count_for_the_new_commit() {
         let (mut model, rx) = model(at_gate("aaa1"));
-        model.open_diff();
-        let old = sent(&rx)[0].id;
+        let old = look(&mut model, &rx);
         update(&mut model, at_gate("bbb2"));
-        model.open_diff();
+        model.open_step(gate(), Tab::Changes);
         let diff =
             |text: &str| Reply::Diff { commit: "aaa1".into(), text: text.into(), truncated: false };
         reply(&mut model, old, Ok(diff("+viejo")));
         assert!(matches!(model.diff.as_ref().unwrap().state, DiffState::Loading));
-        assert_eq!(model.approval(), Approval::NeedsDiff);
+        assert_eq!(model.approval(&gate()), Approval::NeedsDiff);
     }
 
     #[test]
     fn a_diff_of_another_commit_cannot_be_approved() {
         let (mut model, rx) = model(at_gate("aaa1"));
-        model.open_diff();
-        let id = sent(&rx)[0].id;
+        let id = look(&mut model, &rx);
         let diff = Reply::Diff { commit: "bbb2".into(), text: "+x".into(), truncated: false };
         reply(&mut model, id, Ok(diff));
         assert!(matches!(model.diff.as_ref().unwrap().state, DiffState::Outdated));
-        assert_eq!(model.approval(), Approval::NeedsDiff);
+        assert_eq!(model.approval(&gate()), Approval::NeedsDiff);
     }
 
     #[test]
     fn a_truncated_diff_needs_explicit_acceptance() {
         let (mut model, rx) = model(at_gate("aaa1"));
         review(&mut model, &rx, true);
-        assert_eq!(model.approval(), Approval::NeedsAccept);
-        model.approve();
+        assert_eq!(model.approval(&gate()), Approval::NeedsAccept);
+        model.approve(&gate());
         assert!(sent(&rx).is_empty());
         model.accept_truncated(true);
-        assert!(matches!(model.approval(), Approval::Ready { .. }));
+        assert!(matches!(model.approval(&gate()), Approval::Ready { .. }));
         update(&mut model, at_gate("bbb2"));
         assert!(!model.diff.as_ref().unwrap().accept_truncated);
     }
@@ -2104,14 +2233,14 @@ mod tests {
     fn a_failed_approval_can_be_repeated() {
         let (mut model, rx) = model(at_gate("aaa1"));
         review(&mut model, &rx, false);
-        model.approve();
+        model.approve(&gate());
         reply(&mut model, sent(&rx)[0].id, Err(Failure::other("checkout con cambios")));
         assert!(model.notice.as_ref().unwrap().error);
-        assert!(matches!(model.approval(), Approval::Ready { .. }));
+        assert!(matches!(model.approval(&gate()), Approval::Ready { .. }));
 
-        model.approve();
+        model.approve(&gate());
         model.receive(Incoming::Status(Status::Offline("x".into())));
-        assert_eq!(model.approval(), Approval::Offline);
+        assert_eq!(model.approval(&gate()), Approval::Offline);
     }
 
     #[test]
@@ -2151,7 +2280,7 @@ mod tests {
         assert!(wf.nodes[0].summary.starts_with("a‹U+0007›\nx"));
         assert!(wf.nodes[0].summary.chars().count() < BLOCK_CHARS + 50);
         assert_eq!(wf.nodes.last().unwrap().commit, None);
-        model.open_diff();
+        model.open_step(gate(), Tab::Changes);
         assert!(model.diff.is_none(), "sin commit fiable no hay diff que aprobar");
     }
 
@@ -2183,12 +2312,12 @@ mod tests {
     fn a_discard_is_confirmed_sent_once_and_leaves_the_job() {
         let id = JobId(1);
         let (mut model, rx) = model(failed(Failure::other("código 1")));
-        model.confirm_discard(id);
+        model.ask(id, Loss::Discard);
         assert!(sent(&rx).is_empty(), "preguntar no descarta");
         model.keep();
         assert_eq!(model.confirming, None);
 
-        model.confirm_discard(id);
+        model.ask(id, Loss::Discard);
         model.discard(id);
         model.discard(id);
         let [request] = &sent(&rx)[..] else { panic!("debe salir un solo descarte") };
@@ -2211,7 +2340,7 @@ mod tests {
         let other = Job::new(JobId(2), job("/r"), 0).unwrap();
         update(&mut model, other);
         model.receive(Incoming::Message(ServerMessage::RunRemoved { run: JobId(2).into() }));
-        assert_eq!((model.view, &model.selected), (View::Job(Tab::Summary), &Some(gate())));
+        assert_eq!((model.view, &model.selected), (View::Workflow, &Some(gate())));
     }
 
     #[test]
@@ -2299,13 +2428,17 @@ mod tests {
     #[test]
     fn back_goes_up_one_level_at_a_time() {
         let (mut model, _rx) = model(at_gate("aaa1"));
-        model.show(View::Graph);
+        model.open_step(gate(), Tab::Talk);
+        model.show_tab(Tab::Changes);
         let mut views = vec![];
         for _ in 0..4 {
+            views.push((model.view, model.tab(), model.aside()));
             model.back();
-            views.push(model.view);
         }
-        assert_eq!(views, [View::Job(Tab::Summary), View::Work, View::Work, View::Work]);
+        let graph = |aside| (View::Workflow, Tab::Graph, aside);
+        let whole = (View::Workflow, Tab::Changes, None);
+        let work = (View::Work, Tab::Talk, None);
+        assert_eq!(views, [whole, graph(Some(Tab::Talk)), graph(None), work]);
     }
 
     #[test]
@@ -2504,7 +2637,7 @@ mod tests {
             model.pending.iter().find_map(asked)
         };
         assert_eq!(asked(&model), None, "nadie la mira");
-        model.open_node((job.id, first.clone()), Tab::Activity);
+        model.open_step((job.id, first.clone()), Tab::Activity);
         assert!(model.tools().is_none());
         let id = asked(&model).unwrap();
         let transcript = job.nodes[0].transcript();
@@ -2592,8 +2725,59 @@ mod tests {
         model.show(View::Home);
         assert_eq!(asked(), ["a", "-a"]);
         model.open_subagent(id, own("a"));
-        model.show(View::Job(Tab::Changes));
-        assert_eq!(asked(), ["a", "-a"], "ver los cambios de un workflow también lo deja");
+        model.open_step(gate(), Tab::Changes);
+        assert_eq!(asked(), ["a", "-a", "aprobacion"], "ver un workflow también lo deja");
+    }
+
+    #[test]
+    fn each_run_opens_where_it_should_and_only_offers_what_it_has() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        model.open_job(model.jobs[0].id);
+        assert_eq!((model.tab(), model.aside()), (Tab::Graph, None));
+        assert_eq!(model.tabs(), [Tab::Talk, Tab::Graph, Tab::Activity, Tab::Changes]);
+        model.open_step(gate(), Tab::Activity);
+        assert_eq!(model.aside(), Some(Tab::Talk), "una aprobación no tiene actividad");
+        assert_eq!(step_tabs(model.node(&gate()).unwrap()), [Tab::Talk, Tab::Changes]);
+
+        model.receive(Incoming::Message(ServerMessage::Run(session().run().into())));
+        model.open_session(SessionId(3));
+        assert_eq!((model.tab(), model.tabs()), (Tab::Talk, vec![Tab::Talk]));
+        model.show_tab(Tab::Changes);
+        assert_eq!(model.tab(), Tab::Talk, "sin cambios no se queda en una pestaña que no está");
+    }
+
+    #[test]
+    fn several_petitions_wait_at_once_and_each_one_warns() {
+        let mut wf = at_gate("aaa1");
+        let (mut model, _rx) = model(wf.clone());
+        model.alerts.clear();
+        for ix in [0, 1] {
+            wf.nodes[ix].status = NodeStatus::Failed;
+            wf.nodes[ix].questions = vec!["¿Cuál?".into()];
+            update(&mut model, wf.clone());
+            assert_eq!(model.alerts.len(), ix + 1);
+        }
+        assert_eq!((model.groups().needs.len(), model.pending()), (3, 3));
+        model.open_job(wf.id);
+        let mut seen = vec![];
+        for _ in 0..4 {
+            model.next_need();
+            seen.push((model.selected.clone().unwrap().1.to_string(), model.aside()));
+        }
+        assert_eq!(seen[0], seen[3]);
+        assert_eq!(seen.iter().filter(|s| s.1 == Some(Tab::Changes)).count(), 1);
+        assert_eq!(seen[..3].iter().collect::<std::collections::HashSet<_>>().len(), 3);
+    }
+
+    #[test]
+    fn what_a_run_cannot_do_is_not_offered() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        review(&mut model, &rx, false);
+        assert!(model.can(gate().0).approve);
+        model.can.clear();
+        assert_eq!(model.approval(&gate()), Approval::None);
+        model.approve(&gate());
+        assert!(sent(&rx).is_empty());
     }
 
     #[test]

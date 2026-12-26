@@ -1,13 +1,16 @@
 mod accounts;
+mod activity;
 mod answer;
+mod changes;
 mod clone_form;
 mod comets;
 mod commands;
+mod composer;
 mod context_menu;
+mod conversation;
 mod dag;
 mod desk;
 mod diff_list;
-mod diff_view;
 mod discard;
 mod dock;
 mod effort;
@@ -22,7 +25,6 @@ mod galaxy;
 mod home;
 mod inline;
 mod input;
-mod job;
 mod limits;
 mod log_view;
 mod manager;
@@ -30,10 +32,11 @@ mod markdown;
 mod monitor;
 mod notify;
 mod palette;
+mod pane;
 mod phases;
 mod project;
+mod run;
 mod select;
-mod session;
 mod session_start;
 mod settings;
 mod shell;
@@ -140,7 +143,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("home", explorer::First, Some("DiffList")),
         KeyBinding::new("end", explorer::Last, Some("DiffList")),
         KeyBinding::new("enter", Confirm, Some("DiffList")),
-        KeyBinding::new("enter", session::Send, Some("Composer > TextArea")),
+        KeyBinding::new("enter", composer::Send, Some("Composer > TextArea")),
         KeyBinding::new("shift-enter", input::Newline, Some("Composer > TextArea")),
         KeyBinding::new("up", SelectUp, Some("Commands > TextArea")),
         KeyBinding::new("down", SelectDown, Some("Commands > TextArea")),

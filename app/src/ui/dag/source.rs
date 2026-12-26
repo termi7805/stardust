@@ -7,19 +7,34 @@ use stardust_core::{
 use stardust_texts::t;
 
 use crate::{
-    graph::{Graph, Link, State, Step, Try},
+    graph::{Asks, Graph, Link, State, Step, Try},
     model::{Model, Tab, View, stopped},
     text::first_line,
     theme::{node_label, role_icon},
-    ui::phases::{activity, engine_label, phase_name},
+    ui::phases::{activity, delivery, engine_label, phase_name},
 };
 
 pub fn shown(model: &Model) -> bool {
-    model.view == View::Graph
+    model.view == View::Workflow && model.tab() == Tab::Graph
 }
 
 pub fn graph(model: &Model) -> Option<Graph> {
-    model.active_job().map(from_job)
+    let job = model.active_job()?;
+    let (mut graph, can) = (from_job(job), model.can(job.id));
+    for step in &mut graph.steps {
+        if step.asks == Some(Asks::Approve) {
+            let delivers = NodeId::try_from(&*step.id).is_ok_and(|id| job.delivers_on_approve(&id));
+            step.note = match delivers {
+                true => delivery(job).into(),
+                false => t!(review.goes_on).into(),
+            };
+        }
+        step.asks.take_if(|asks| match asks {
+            Asks::Answer(_) => !can.answer,
+            Asks::Approve => !can.approve,
+        });
+    }
+    Some(graph)
 }
 
 pub fn selected(model: &Model) -> Option<SharedString> {
@@ -27,13 +42,13 @@ pub fn selected(model: &Model) -> Option<SharedString> {
     (Some(*job) == model.active).then(|| text(node.as_str()))
 }
 
-pub fn select(model: &mut Model, step: &str, open: bool) {
+pub fn select(model: &mut Model, step: &str) {
     let top = step.split(['/', ':']).next().unwrap_or(step);
     let Some((job, node)) = model.active.zip(NodeId::try_from(top).ok()) else { return };
-    match open {
-        true => model.open_node((job, node), Tab::Summary),
-        false => model.select((job, node)),
-    }
+    let key = (job, node);
+    let review = model.node(&key).is_some_and(|n| n.status == NodeStatus::Checkpoint);
+    let tab = if review { Tab::Changes } else { model.aside().unwrap_or(Tab::Talk) };
+    model.open_step(key, tab);
 }
 
 fn text(s: &str) -> SharedString {
@@ -91,6 +106,11 @@ fn step(node: &Node) -> Step {
         engine: engine.into(),
         note: note.into(),
         waits: node.spec.kind == NodeKind::Gate,
+        asks: match state {
+            State::Waiting if node.questions.is_empty() => Some(Asks::Approve),
+            State::Waiting => Some(Asks::Answer(node.questions.clone())),
+            _ => None,
+        },
         diff: node.diff,
         attempt: node.attempt,
         tries: tries(node, state),
@@ -120,6 +140,7 @@ fn branch(node: &Node) -> impl Iterator<Item = Step> {
             engine: "".into(),
             note: "".into(),
             waits: false,
+            asks: None,
             diff: DiffStat::default(),
             attempt: 1,
             tries: vec![Try { name: name.into(), ..now }],

@@ -143,7 +143,7 @@ impl Render for EventBus {
                                     move |_, _, cx| {
                                         act(&model, cx, |m| {
                                             if m.node(&key).is_some() {
-                                                m.open_node(key.clone(), Tab::Summary)
+                                                m.open_step(key.clone(), Tab::Talk)
                                             }
                                         })
                                     },
