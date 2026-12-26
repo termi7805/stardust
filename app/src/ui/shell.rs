@@ -33,7 +33,7 @@ use super::{
     sidebar::Sidebar,
     sign_in::{Outcome, SignIn},
     titlebar::{self, Side},
-    tray::AttachFile,
+    tray::{AttachFile, BringFiles},
     watch,
     welcome::Welcome,
     widgets::*,
@@ -366,6 +366,24 @@ impl Root {
         }
     }
 
+    fn bring_files(&mut self, ask: &BringFiles, window: &mut Window, cx: &mut Context<Self>) {
+        match ask.to {
+            View::Session(id) => act(&self.model, cx, |m| m.open_session(id)),
+            to => {
+                act(&self.model, cx, |m| m.show(to));
+                self.new_session(&NewSession, window, cx);
+            }
+        }
+        let (this, paths) = (cx.weak_entity(), ask.paths.clone());
+        window.defer(cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                for path in paths {
+                    this.attach_file(&AttachFile(path), window, cx);
+                }
+            });
+        });
+    }
+
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
         let from = self.model.read(cx).view;
@@ -567,6 +585,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::open_sign_in))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::attach_file))
+            .on_action(cx.listener(Self::bring_files))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))

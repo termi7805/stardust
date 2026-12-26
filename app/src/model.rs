@@ -523,6 +523,19 @@ impl Model {
         self.worktrees.iter().find(|w| w.id == id)
     }
 
+    pub fn copies(&self, repo: &Path) -> Vec<PathBuf> {
+        let apart = self.worktrees.iter().filter(|w| w.repo == repo).map(|w| w.path.clone());
+        apart.chain([repo.to_owned()]).collect()
+    }
+
+    pub fn repo(&self) -> Option<PathBuf> {
+        match self.view {
+            View::Session(id) => Some(self.worktree(self.session(id)?.worktree)?.repo.clone()),
+            View::Workflow => Some(self.active_job()?.spec.repo.clone()),
+            _ => None,
+        }
+    }
+
     pub fn commands(&self, backend: Backend, repo: &Path) -> Vec<&AgentCommand> {
         let lists: Vec<_> = self.commands.iter().filter(|c| c.backend == backend).collect();
         if let Some(own) = lists.iter().find(|c| c.repo == repo) {

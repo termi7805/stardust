@@ -29,6 +29,7 @@ use super::{
     Dismiss, OpenWindow, ToggleChanges, act,
     context_menu::{ContextMenu, OpenMenu},
     desk::Desk,
+    drag::{Dragged, draggable},
     input::{Backspace, Copy, Cut, Delete, DeleteWord, Newline, Paste, PasteText, SelectAll},
     shortcuts::shortcut,
     widgets::*,
@@ -950,7 +951,8 @@ impl FileView {
                         this.close(ix, window, cx);
                     }));
             let label = doc.name(&name);
-            tab(("tab", doc.id), "", ix == self.active)
+            let carried = Dragged { root: doc.root.clone(), path: doc.path.clone(), folder: false };
+            draggable(tab(("tab", doc.id), "", ix == self.active), carried)
                 .aria_label(label.clone())
                 .child(file_glyph(&doc.path, 16.))
                 .child(label)

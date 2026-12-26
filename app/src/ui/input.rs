@@ -113,6 +113,17 @@ impl TextInput {
         self.changed(cx);
     }
 
+    pub fn add_word(&mut self, word: &str, cx: &mut Context<Self>) {
+        let (before, after) = self.content.split_at(self.cursor());
+        let gap = |clear: bool| if clear { "" } else { " " };
+        let lead = gap(before.is_empty() || before.ends_with(char::is_whitespace));
+        let trail = gap(after.starts_with(char::is_whitespace));
+        let at = self.cursor();
+        let new = self.replace(Some(at..at), &format!("{lead}{word}{trail}"));
+        (self.selection, self.reversed, self.marked) = (new.end..new.end, false, None);
+        self.changed(cx);
+    }
+
     pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         (self.selection, self.reversed) = (range, false);
         cx.notify();

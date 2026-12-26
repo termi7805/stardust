@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Pixels, Point,
-    ScrollStrategy, Stateful, Subscription, Window, div, prelude::*, px,
+    ScrollStrategy, Stateful, StyleRefinement, Subscription, Window, div, prelude::*, px,
 };
 use stardust_core::WorktreeStatus;
 use stardust_system::trash;
@@ -19,6 +19,7 @@ use crate::{
         Confirm, FocusNext, FocusPrevious, act,
         context_menu::{Choice, Closed, ContextMenu},
         desk,
+        drag::{Dragged, draggable},
         file_changes::{self, FileChanges},
         input::{Changed, Copy, Cut, Paste, TextInput},
         shortcuts::shortcut,
@@ -52,6 +53,7 @@ enum Ask {
     Trash,
     Forever,
     Shift,
+    Drop,
     Taken,
 }
 
@@ -308,6 +310,46 @@ impl Explorer {
         self.submit(order, window, cx);
     }
 
+    pub(super) fn carried(&self, line: Stateful<Div>, path: &Path) -> Stateful<Div> {
+        let Some(root) = self.root.clone().filter(|_| !self.is_gone(path)) else { return line };
+        let folder = self.is_folder(path);
+        let path = path.to_owned();
+        draggable(line, Dragged { root, path, folder })
+    }
+
+    pub(super) fn lands<E: InteractiveElement>(
+        &self,
+        place: E,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> E {
+        let into = if self.is_folder(path) { Some(path) } else { path.parent() };
+        let into = into.unwrap_or(Path::new("")).to_owned();
+        let (root, to) = (self.root.clone(), into.clone());
+        let lit = if path == Path::new("") { 0.03 } else { 0.16 };
+        place
+            .drag_over(move |style: StyleRefinement, dragged: &Dragged, _, _| {
+                match root.as_ref() == Some(&dragged.root) && moves(&dragged.path, &to) {
+                    true => style.bg(fade(COLOR_ACCENT_CERENKOV, lit)),
+                    false => style,
+                }
+            })
+            .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
+                let here = this.root.as_ref() == Some(&dragged.root);
+                if here && moves(&dragged.path, &into) && !this.manage.working {
+                    let (from, into) = (dragged.path.clone(), into.clone());
+                    this.ask(Ask::Drop, Order::Move { from, into, clash: Clash::Ask }, window, cx);
+                }
+            }))
+    }
+
+    fn dropped_text(&self, order: &Order) -> String {
+        let Order::Move { from, into, .. } = order else { return String::new() };
+        let root = self.root.as_ref().map(Root::path).unwrap_or(into);
+        let into = if into == Path::new("") { root } else { into };
+        t!(explorer.ask_drop, name = name(from), folder = name(into))
+    }
+
     fn discard(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_gone(path) && !self.manage.working {
             self.ask(Ask::Trash, Order::Discard { path: path.to_owned() }, window, cx);
@@ -471,7 +513,7 @@ impl Explorer {
         let handle = || cx.focus_handle().tab_stop(true);
         let question = Question { ask, order, no: handle(), both: handle(), yes: handle() };
         let focus = match ask {
-            Ask::Trash | Ask::Shift => &question.yes,
+            Ask::Trash | Ask::Shift | Ask::Drop => &question.yes,
             Ask::Forever => &question.no,
             Ask::Taken => &question.both,
         };
@@ -649,6 +691,7 @@ impl Explorer {
             Ask::Trash => (t!(explorer.ask_trash, name = about), t!(explorer.delete)),
             Ask::Forever => (t!(explorer.ask_forever, name = about), t!(explorer.delete_forever)),
             Ask::Shift => (t!(explorer.ask_move, name = about), t!(explorer.go_on)),
+            Ask::Drop => (self.dropped_text(order), t!(explorer.move_it)),
             Ask::Taken => (t!(explorer.ask_replace, name = about), t!(explorer.replace)),
         };
         let deletes = matches!(ask, Ask::Trash | Ask::Forever);
@@ -662,10 +705,11 @@ impl Explorer {
         let unsaved = lost.is_some_and(|path| {
             desk::views(cx).any(|files| files.read(cx).unsaved_under(root, &path))
         });
-        let busy = *ask == Ask::Shift || (deletes && self.agent_here(cx));
+        let busy = *ask == Ask::Shift || ((deletes || *ask == Ask::Drop) && self.agent_here(cx));
         let color = match ask {
             Ask::Trash | Ask::Forever => COLOR_SEMANTIC_FAULT,
             Ask::Shift | Ask::Taken => COLOR_SEMANTIC_CHECKPOINT,
+            Ask::Drop => COLOR_ACCENT_CERENKOV,
         };
         let line = |text: &'static str| {
             let sign = glyph("alert", 15., COLOR_SEMANTIC_CHECKPOINT);
@@ -772,6 +816,10 @@ fn carry(root: &Root, order: &Order, done: &Result<PathBuf, Trouble>, cx: &mut A
     });
 }
 
+fn moves(from: &Path, into: &Path) -> bool {
+    from.is_relative() && from.parent() != Some(into) && !into.starts_with(from)
+}
+
 type Reply = fn(&mut Explorer, &mut Window, &mut Context<Explorer>);
 
 fn field(input: &Entity<TextInput>) -> Div {
@@ -784,4 +832,25 @@ fn field(input: &Entity<TextInput>) -> Div {
         .border_1()
         .border_color(COLOR_ACCENT_CERENKOV)
         .child(input.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drop_moves_only_to_another_folder() {
+        for (from, into, does) in [
+            ("a.rs", "src", true),
+            ("src/a.rs", "", true),
+            ("src/web", "docs", true),
+            ("src/a.rs", "src", false),
+            ("a.rs", "", false),
+            ("src", "src", false),
+            ("src", "src/web", false),
+            ("/etc/passwd", "src", false),
+        ] {
+            assert_eq!(moves(Path::new(from), Path::new(into)), does, "{from} → {into}");
+        }
+    }
 }

@@ -405,6 +405,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         ask_forever(name) = "Aquí no hay papelera. Si sigues, «{name}» se borra para siempre.";
         delete_forever = "Borrar para siempre";
         ask_move(name) = "¿Mover o cambiar de nombre «{name}»?";
+        ask_drop(name, folder) = "¿Mover «{name}» a «{folder}»?";
+        move_it = "Mover";
         go_on = "Seguir";
         ask_replace(name) = "Ya existe «{name}» en esa carpeta. Al sustituirlo, el que hay va a la papelera.";
         replace = "Sustituir";

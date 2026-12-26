@@ -13,6 +13,7 @@ mod desk;
 mod diff_list;
 mod discard;
 mod dock;
+mod drag;
 mod effort;
 mod engine;
 mod explorer;
