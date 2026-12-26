@@ -98,7 +98,7 @@ impl Render for FileChanges {
                     root: Some(self.root.clone()),
                 };
                 let width = self.desk.width(window);
-                self.list.update(cx, |list, _| list.show(shown, width, window));
+                self.list.update(cx, |list, cx| list.show(shown, width, window, cx));
                 div().size_full().child(self.list.clone())
             }
         };

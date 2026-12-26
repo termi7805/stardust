@@ -23,6 +23,7 @@ use crate::{
     agent::{Limits, agent},
     attach::Message,
     client::{Incoming, Link, SUBSCRIBE_ID, Status},
+    comments::{Anchor, Comment, Comments, MAX_COMMENTS, Placed},
     diff::DiffText,
     log::LogStore,
     talk::{Session, SessionStatus, Talk, clean_call},
@@ -44,7 +45,7 @@ const USAGE_LOOK_MS: u64 = 60 * 1000;
 pub type NodeKey = (JobId, NodeId);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Changes(u16);
+pub struct Changes(u32);
 
 impl Changes {
     pub const JOBS: Self = Self(1);
@@ -64,6 +65,7 @@ impl Changes {
     pub const TALK: Self = Self(1 << 12);
     pub const ATTENDED: Self = Self(1 << 14);
     pub const ALERTS: Self = Self(1 << 15);
+    pub const COMMENTS: Self = Self(1 << 16);
 
     pub fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -358,6 +360,7 @@ pub struct Model {
     pub confirming: Option<(JobId, Loss)>,
     discarding: Vec<JobId>,
     pub attended: BTreeSet<SessionId>,
+    comments: Comments,
     pub alerts: Vec<Alert>,
     pub copied: Option<String>,
 }
@@ -412,6 +415,7 @@ impl Model {
             confirming: None,
             discarding: vec![],
             attended: BTreeSet::new(),
+            comments: Comments::default(),
             alerts: vec![],
             copied: None,
         }
@@ -602,6 +606,69 @@ impl Model {
         }
     }
 
+    pub fn comments(&self) -> &Comments {
+        &self.comments
+    }
+
+    pub fn recall(&mut self, comments: Comments) {
+        self.comments = comments;
+    }
+
+    pub fn comments_of(&self, session: SessionId) -> &[Comment] {
+        self.comments.of(session)
+    }
+
+    fn commented(&mut self, changed: bool) {
+        if changed {
+            self.changes |= Changes::COMMENTS;
+        }
+    }
+
+    pub fn can_comment(&mut self, session: SessionId) -> bool {
+        let fits = self.comments_of(session).len() < MAX_COMMENTS;
+        if !fits {
+            self.fail(live!(comments.too_many, max = MAX_COMMENTS));
+        }
+        fits
+    }
+
+    pub fn comment(&mut self, session: SessionId, anchor: Anchor, text: String) {
+        let known = self.open.as_ref().filter(|open| open.id == session);
+        let diff = known.and_then(|open| open.diff.as_ref()).map(|(_, text, _)| text.clone());
+        let nothing = Rc::new(RefCell::new(DiffText::parse("")));
+        self.comments.add(session, anchor, text, &diff.unwrap_or(nothing).borrow());
+        self.commented(true);
+    }
+
+    pub fn edit_comment(&mut self, session: SessionId, id: u32, text: String) -> bool {
+        let found = self.comments.edit(session, id, text);
+        self.commented(found);
+        found
+    }
+
+    pub fn remove_comments(&mut self, session: SessionId, gone: impl Fn(&Comment) -> bool) {
+        let changed = self.comments.remove(session, gone);
+        self.commented(changed);
+    }
+
+    pub fn place_comments(&mut self, session: SessionId, written: &str) -> String {
+        let Placed { text, left_out } = self.comments.place(session, written);
+        if left_out > 0 {
+            self.inform(live!(comments.left_out, n = left_out));
+        }
+        self.commented(true);
+        text
+    }
+
+    fn follow_comments(&mut self, session: SessionId) {
+        let Some(open) = self.open.as_ref().filter(|open| open.id == session) else { return };
+        let changed = match &open.diff {
+            Some((_, text, _)) => self.comments.follow(session, &text.borrow()),
+            None => self.comments.follow(session, &DiffText::parse("")),
+        };
+        self.commented(changed);
+    }
+
     fn alert(&mut self, target: Target, title: &str, reason: Reason) {
         self.alerts.push(Alert { target, title: title.to_owned(), reason });
         self.changes |= Changes::ALERTS;
@@ -788,6 +855,10 @@ impl Model {
                         runs.iter().filter_map(|outline| Session::read(&outline.run)).collect();
                     self.changes |= Changes::SESSIONS;
                     self.unattend(|m, id| m.session(id).is_none_or(|s| !s.status.waiting()));
+                    let sessions = &self.sessions;
+                    let gone = |id| !sessions.iter().any(|s| s.id == id);
+                    let forgot = self.comments.forget(gone);
+                    self.commented(forgot);
                     self.can.clear();
                     runs.iter().for_each(|outline| self.enable(&outline.run));
                     self.reopen();
@@ -877,6 +948,8 @@ impl Model {
                 let project = worktree.and_then(|w| self.project_of(&w.repo));
                 self.sessions.retain(|s| s.id != session);
                 self.unattend(|_, id| id == session);
+                let forgot = self.comments.forget(|id| id == session);
+                self.commented(forgot);
                 self.changes |= Changes::SESSIONS;
                 if self.view == View::Session(session) {
                     self.show(project.map_or(View::NewSession, View::Project));
@@ -1263,6 +1336,10 @@ impl Model {
                 for unsure in self.unsure.extract_if(.., |u| u.session == session) {
                     if said(&unsure) {
                         self.unsent.retain(|u| *u != (session, unsure.message.clone()));
+                        let sent = self.comments.sent(session, &unsure.message.text);
+                        if sent {
+                            self.changes |= Changes::COMMENTS;
+                        }
                         self.arrived.push((session, unsure.message));
                     }
                 }
@@ -1281,13 +1358,17 @@ impl Model {
                     Err(e) => self.fail(e),
                 }
             }
-            Pending::Say { session, message, .. } => {
-                if let Err(e) = result {
+            Pending::Say { session, message, .. } => match result {
+                Ok(_) => {
+                    let sent = self.comments.sent(session, &message.text);
+                    self.commented(sent);
+                }
+                Err(e) => {
                     self.unsent.push((session, message));
                     self.changes |= Changes::TALK;
                     self.fail(live!(toast.not_sent, error = e));
                 }
-            }
+            },
             Pending::EditQueued { session, text } => {
                 if let Err(e) = result {
                     self.give_back(session, text);
@@ -1305,6 +1386,7 @@ impl Model {
                         let text = Rc::new(RefCell::new(DiffText::parse(&text)));
                         open.diff = Some((compared, text, truncated));
                         self.changes |= Changes::TALK;
+                        self.follow_comments(session);
                         self.read_session_diff();
                     }
                     Ok(_) => self.fail(live!(link.unexpected_reply)),
@@ -1548,6 +1630,7 @@ impl Model {
         let Some(commit) = commit else {
             self.open.as_mut().expect("está abierta").diff = None;
             self.changes |= Changes::TALK;
+            self.follow_comments(id);
             return;
         };
         let pending = Pending::SessionDiff { session: id, commit: commit.clone() };
@@ -3048,6 +3131,40 @@ mod tests {
             read(&mut model, after);
             assert_eq!((model.unsent.is_empty(), model.arrived.len()), (arrives, arrives as usize));
         }
+    }
+
+    #[test]
+    fn comments_last_until_their_message_is_known_to_have_arrived() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        model.receive(Incoming::Message(ServerMessage::Run(session().run().into())));
+        let id = SessionId(3);
+        model.open_session(id);
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1,2 @@\n\
+            +first();\n+second();\n";
+        let text = Rc::new(RefCell::new(DiffText::parse(diff)));
+        let anchor = Anchor::at(&text.borrow(), 4..5).unwrap();
+        model.open.as_mut().unwrap().diff = Some(("aaa".into(), text, false));
+        model.comment(id, anchor.clone(), "¿por qué?".into());
+        assert_eq!(model.comments_of(id)[0].lines, Some(4..5));
+        assert!(model.take_changes().intersects(Changes::COMMENTS));
+
+        let text = model.place_comments(id, "");
+        for (answer, left) in [(Err(Problem::NotQueued.into()), 1), (Ok(Reply::Done), 0)] {
+            rx.try_iter().for_each(drop);
+            let message = Message { text: text.clone(), files: Default::default() };
+            assert!(model.say(id, message));
+            assert_eq!(model.comments_of(id).len(), 1, "sigue hasta que llega");
+            let asked = sent(&rx)[0].id;
+            reply(&mut model, asked, answer);
+            assert_eq!(model.comments_of(id).len(), left);
+        }
+
+        model.comment(id, anchor, "otra".into());
+        model.open.as_mut().unwrap().diff = None;
+        model.follow_comments(id);
+        assert!(model.comments_of(id)[0].outdated);
+        model.receive(Incoming::Message(ServerMessage::RunRemoved { run: id.into() }));
+        assert!(model.comments_of(id).is_empty());
     }
 
     #[test]

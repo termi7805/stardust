@@ -43,7 +43,7 @@ pub struct ChangesPanel {
 impl ChangesPanel {
     pub fn new(model: Entity<Model>, files: Entity<FileView>, cx: &mut Context<Self>) -> Self {
         let mask = Changes::DIFF | Changes::VIEW | Changes::STATUS | Changes::JOBS;
-        let mask = mask | Changes::SESSIONS | Changes::TALK;
+        let mask = mask | Changes::SESSIONS | Changes::TALK | Changes::COMMENTS;
         watch(&model, mask, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
             if changes.intersects(Changes::VIEW)
@@ -303,10 +303,14 @@ impl ChangesPanel {
     }
 
     fn drawn(&self, shown: Shown, window: &Window, cx: &mut Context<Self>) -> Div {
-        if shown.text.borrow().lines() == 0 {
+        let commented = match shown.owner {
+            Owner::Session(session) => !self.model.read(cx).comments_of(session).is_empty(),
+            _ => false,
+        };
+        if shown.text.borrow().lines() == 0 && !commented {
             return placeholder(t!(changes.none));
         }
-        self.list.update(cx, |list, _| list.show(shown, self.width, window));
+        self.list.update(cx, |list, cx| list.show(shown, self.width, window, cx));
         div().size_full().child(self.list.clone())
     }
 

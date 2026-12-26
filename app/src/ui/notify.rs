@@ -4,6 +4,7 @@ use stardust_texts::t;
 
 use super::{Root, act, desk};
 use crate::{
+    comments::Comments,
     model::{Alert, Changes, Model, Reason, Target},
     settings::Settings,
     text::live,
@@ -46,6 +47,7 @@ pub fn watch(model: &Entity<Model>, cx: &mut App) {
         let Settings { attended, usage, .. } = Settings::load();
         m.attended = attended;
         m.remember_usage(usage);
+        m.recall(Comments::load());
     });
     cx.subscribe(model, |model, changes, cx| {
         if changes.intersects(Changes::ATTENDED) {
@@ -53,6 +55,11 @@ pub fn watch(model: &Entity<Model>, cx: &mut App) {
             if let Err(e) = (Settings { attended, ..Settings::load() }).save() {
                 act(&model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
             }
+        }
+        if changes.intersects(Changes::COMMENTS)
+            && let Err(e) = model.read(cx).comments().save()
+        {
+            act(&model, cx, |m| m.fail(live!(comments.not_saved, error = e)));
         }
         if changes.intersects(Changes::USAGE) {
             let usage = model.read(cx).usage_reads();
