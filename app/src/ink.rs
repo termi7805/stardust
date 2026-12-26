@@ -10,7 +10,7 @@ use gpui::{App, EntityId, HighlightStyle, Rgba, Task, prelude::*};
 
 use crate::{
     page::Page,
-    syntax::{Lang, Spans, State, Tint},
+    syntax::{Here, Lang, Remark, Spans, State, Tint},
     theme::*,
 };
 
@@ -302,6 +302,41 @@ impl<S: Source> Ink<S> {
 }
 
 impl Ink<Code> {
+    pub fn paint(&self, lines: Range<usize>) -> Vec<Spans> {
+        let ink = self.0.borrow();
+        let (at, state) = ink.colors.mark(lines.start);
+        let (at, state) = match lines.start - at <= EVERY {
+            true => (at, Some(state)),
+            false => (lines.start.saturating_sub(MARGIN), None),
+        };
+        Job { source: ink.source.clone(), at, state, goal: lines }.run().lines
+    }
+
+    fn before(&self, line: usize) -> State {
+        let ink = self.0.borrow();
+        let (at, state) = ink.colors.mark(line);
+        let (at, mut state) = match line - at <= EVERY {
+            true => (at, state),
+            false => (line.saturating_sub(MARGIN), ink.source.begin(line)),
+        };
+        let mut spans = vec![];
+        for line in at..line {
+            ink.source.paint(line, &mut state, &mut spans);
+            spans.clear();
+        }
+        state
+    }
+
+    pub fn here(&self, at: usize) -> Here {
+        let page = self.source().page.clone();
+        let line = page.line_of(at);
+        self.before(line).here(&page.text[page.start_of(line)..at])
+    }
+
+    pub fn remark(&self, line: usize) -> Option<Remark> {
+        self.before(line).remark()
+    }
+
     pub fn shows(&self, text: &str, lang: Lang) -> bool {
         let source = &self.0.borrow().source;
         source.lang == lang && source.page.text == text

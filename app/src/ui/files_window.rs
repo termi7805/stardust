@@ -1,8 +1,8 @@
 use gpui::{Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px};
 
 use super::{
-    CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, ReplaceText, ShowFiles,
-    act,
+    CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, ReopenFile, ReplaceText,
+    ShowFiles, act,
     desk::{self, Desk, Post},
     explorer::{Explorer, OpenFolder, Restaged, ShowInTree},
     farewell::Farewell,
@@ -16,6 +16,7 @@ use crate::{
     files::Root,
     frame::{self, Which},
     model::{Changes, Model},
+    text::live,
     theme::*,
 };
 
@@ -91,6 +92,16 @@ impl FilesWindow {
 
     pub fn open(&mut self, ask: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
         self.files.update(cx, |files, cx| files.open(ask, None, window, cx));
+    }
+
+    fn reopen(&mut self, _: &ReopenFile, window: &mut Window, cx: &mut Context<Self>) {
+        match self.files.update(cx, |files, _| files.last_closed()) {
+            Some((ask, place)) => {
+                self.open(&ask, window, cx);
+                self.files.update(cx, |files, cx| files.return_to(&ask, place, cx));
+            }
+            None => act(&self.model, cx, |m| m.inform(live!(viewer.nothing_closed))),
+        }
     }
 
     pub fn stay(&mut self, cx: &mut Context<Self>) -> bool {
@@ -175,6 +186,7 @@ impl Render for FilesWindow {
                 }
             })
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::reopen))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
                 this.explorer.update(cx, |explorer, cx| explorer.enter(window, cx))

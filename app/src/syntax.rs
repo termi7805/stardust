@@ -128,7 +128,53 @@ struct Scan<'a> {
     next: Option<Mode>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remark {
+    Line(&'static str),
+    Block(&'static str, &'static str),
+}
+
+pub struct Here {
+    pub inside: bool,
+    lang: Option<Lang>,
+}
+
+impl Here {
+    pub fn plain() -> Self {
+        Self { inside: false, lang: None }
+    }
+
+    pub fn has_quote(&self, quote: char) -> bool {
+        let quotes = self.lang.map_or(&[][..], |lang| lang.grammar().quotes);
+        quotes.iter().any(|own| own.open.len() == 1 && own.open.starts_with(quote))
+    }
+
+    pub fn takes_prefix(&self, word: &str) -> bool {
+        let prefixes = self.lang.map_or("", |lang| lang.grammar().prefixes);
+        prefixes.split(' ').any(|own| own.eq_ignore_ascii_case(word))
+    }
+}
+
 impl State {
+    pub fn here(mut self, before: &str) -> Here {
+        let mut spans = vec![];
+        self.paint(&format!("{before}x"), &mut spans);
+        let inside = spans.last().is_some_and(|(range, tint)| {
+            range.end as usize > before.len() && matches!(tint, Tint::String | Tint::Comment)
+        });
+        Here { inside, lang: self.lang() }
+    }
+
+    pub fn remark(&self) -> Option<Remark> {
+        let grammar = self.lang()?.grammar();
+        let line = grammar.line.first().map(|mark| Remark::Line(mark));
+        match self.modes.last() {
+            Some(Mode::Markup) => Some(Remark::Block("{/*", "*/}")),
+            Some(Mode::Comment(_) | Mode::Tag { .. }) => line,
+            _ => line.or(grammar.block.map(|(open, close)| Remark::Block(open, close))),
+        }
+    }
+
     pub fn new(lang: Lang) -> Self {
         Self { lang, modes: vec![] }
     }
@@ -915,6 +961,35 @@ mod tests {
     fn only(tint: Tint, name: &str, text: &str) -> Vec<Text> {
         let all = tinted(name, text).into_iter();
         all.filter(|(found, _)| *found == tint).map(|(_, text)| text).collect()
+    }
+
+    #[test]
+    fn each_language_comments_with_its_own_mark() {
+        let remark = |name: &str, before: &str| {
+            let mut state = State::new(lang(name));
+            before.lines().for_each(|line| state.paint(line, &mut vec![]));
+            state.remark()
+        };
+        for (names, mark) in [
+            ("rust js ts tsx c cpp go java scss json", "//"),
+            ("python toml yaml shell", "#"),
+            ("sql", "--"),
+        ] {
+            for name in names.split(' ') {
+                assert_eq!(remark(name, ""), Some(Remark::Line(mark)), "{name}");
+            }
+        }
+        assert_eq!(remark("css", ""), Some(Remark::Block("/*", "*/")));
+        assert_eq!(remark("css", "/* a"), None, "ya está dentro de uno");
+        for name in ["html", "markdown"] {
+            assert_eq!(remark(name, ""), Some(Remark::Block("<!--", "-->")), "{name}");
+        }
+        assert_eq!(remark("html", "<script>"), Some(Remark::Line("//")));
+        assert_eq!(remark("html", "<style>"), Some(Remark::Block("/*", "*/")));
+        assert_eq!(remark("html", "<p"), None, "no cabe dentro de una etiqueta");
+        assert_eq!(remark("markdown", "```py"), Some(Remark::Line("#")));
+        assert_eq!(remark("markdown", "```nada"), None);
+        assert_eq!(remark("tsx", "a = <p>"), Some(Remark::Block("{/*", "*/}")));
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub struct Edit {
     pub removed: String,
     pub inserted: String,
     pub before: Caret,
+    pub after: Option<Caret>,
     pub composing: bool,
 }
 
@@ -84,7 +85,7 @@ impl Edit {
             self.removed.insert_str(0, &next.removed);
             self.at = next.at;
         }
-        self.composing = next.composing;
+        (self.after, self.composing) = (next.after, next.composing);
     }
 }
 
@@ -145,9 +146,9 @@ impl History {
 
     pub fn redo(&mut self) -> Option<Change> {
         let step = self.undone.pop()?;
-        let Edit { at, removed, inserted, .. } = &step.edit;
+        let Edit { at, removed, inserted, after, .. } = &step.edit;
         let end = at + inserted.len();
-        let caret = Caret { anchor: end, head: end };
+        let caret = after.unwrap_or(Caret { anchor: end, head: end });
         let change = Change { range: *at..at + removed.len(), text: inserted.clone(), caret };
         self.done.push(step);
         Some(change)
@@ -172,7 +173,7 @@ mod tests {
             let (at, before) = (range.start, Caret { anchor: range.start, head: range.end });
             let (removed, inserted) = (self.text[range.clone()].into(), text.into());
             self.text.replace_range(range, text);
-            self.history.record(Edit { at, removed, inserted, before, composing });
+            self.history.record(Edit { at, removed, inserted, before, after: None, composing });
         }
 
         fn write(&mut self, text: &str) {

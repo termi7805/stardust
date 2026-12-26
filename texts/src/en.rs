@@ -588,6 +588,9 @@ The agents work with it: if you do not want them to have access to your account,
         preview_too_big(max) = "Shown as code: the preview is for files of up to {max} MB.";
         preview_too_much = "Shown as code: it has too many parts for the preview.";
         no_picture(name) = "The image {name} cannot be shown";
+        reopen = "Reopen the last closed";
+        nothing_closed = "There is no closed file left to reopen.";
+        way_out(keys) = "{keys} to leave the text";
     }
 
     home {
@@ -714,6 +717,11 @@ The agents work with it: if you do not want them to have access to your account,
         job = "Job";
         none = "No matches.";
         help = "↑ ↓ to move · Enter to choose · Esc to close";
+        comment = "Comment or uncomment the lines";
+        move_up = "Move the line or the selection up";
+        move_down = "Move the line or the selection down";
+        duplicate = "Duplicate the line or the selection";
+        leave_text = "Leave the text of the file with the keyboard";
     }
 
     account {
@@ -845,6 +853,10 @@ The agents work with it: if you do not want them to have access to your account,
         language_note = "Automatic uses the system language. Agents get their instructions in Spanish and reply in the language you write to them in.";
         automatic = "Automatic";
         not_saved(error) = "The settings could not be saved: {error}";
+        pairs = "Brackets and quotes in the editor";
+        pairs_note = "Typing one also adds the one that closes it, and the pair of the one next to the cursor is highlighted.";
+        pairs_on = "On";
+        pairs_off = "Off";
     }
 
     changes {

@@ -104,6 +104,7 @@ actions!(
         FindText,
         ReplaceText,
         OpenWindow,
+        ReopenFile,
         ToggleEvents,
         ToggleChanges,
         FocusNext,

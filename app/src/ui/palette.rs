@@ -8,11 +8,11 @@ use stardust_core::{JobId, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
-    Confirm, FindFile, FindText, NewProject, NewSession, OpenWindow, ReplaceText, SelectDown,
-    SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents,
-    act,
+    Confirm, FindFile, FindText, NewProject, NewSession, OpenWindow, ReopenFile, ReplaceText,
+    SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges,
+    ToggleEvents, act,
     explorer::OpenFolder,
-    file_view::OpenFile,
+    file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
     input::{Changed, TextInput},
     phases::phase_name,
     shortcuts::shortcut,
@@ -59,19 +59,26 @@ pub struct Palette {
     scroll: UniformListScrollHandle,
 }
 
+#[derive(Clone, Copy)]
+pub struct Offer {
+    pub text: bool,
+    pub closed: bool,
+}
+
 impl EventEmitter<Picked> for Palette {}
 
 impl Palette {
     pub fn new(
         model: Entity<Model>,
         root: Option<Root>,
+        offer: Offer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let query = cx.new(|cx| TextInput::new(|| t!(nav.search_hint), 1, cx).bare());
         window.focus(&query.focus_handle(cx), cx);
         cx.subscribe(&query, |this, _, _: &Changed, cx| this.filter(cx)).detach();
-        let items = items(model.read(cx), cx);
+        let items = items(model.read(cx), offer, cx);
         let known = items.len();
         let matches = (0..known).collect();
         let scroll = UniformListScrollHandle::new();
@@ -133,7 +140,7 @@ impl Palette {
     }
 }
 
-fn items(model: &Model, cx: &App) -> Vec<Item> {
+fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
     let action = |icon, label: &str, action: Box<dyn Action>| Item {
         label: label.into(),
         hint: shortcut(&*action, cx),
@@ -154,6 +161,18 @@ fn items(model: &Model, cx: &App) -> Vec<Item> {
         action("settings", t!(nav.settings), Box::new(ShowSettings)),
         action("activity", t!(palette.events), Box::new(ToggleEvents)),
     ];
+    if offer.text {
+        items.extend([
+            action("edit", t!(palette.comment), Box::new(ToggleComment)),
+            action("chevron-up", t!(palette.move_up), Box::new(Up)),
+            action("chevron", t!(palette.move_down), Box::new(Down)),
+            action("duplicate", t!(palette.duplicate), Box::new(Duplicate)),
+            action("back", t!(palette.leave_text), Box::new(LeaveText)),
+        ]);
+    }
+    if offer.closed {
+        items.push(action("file", t!(viewer.reopen), Box::new(ReopenFile)));
+    }
     if model.active.is_some() {
         items.push(action("graph", t!(palette.graph), Box::new(ShowGraph)));
     }
