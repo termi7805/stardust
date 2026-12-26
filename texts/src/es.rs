@@ -366,7 +366,25 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         added_to_new(name) = "{name} añadido al mensaje de la nueva sesión.";
         picker_failed = "No se ha podido abrir el selector de archivos. Arrástralos a la conversación o pégalos.";
     }
+    stardome {
+        title = "Seguridad";
+        note = "Stardome revisa en tu equipo los cambios de cada proyecto, sin IA. Es opcional: si lo desactivas, no se ejecuta.";
+        on = "Sí";
+        off = "No";
+        looking = "Buscando…";
+        installed(version) = "Instalado, versión {version}";
+        severity = "Gravedad";
+        severity_note = "Qué avisos se enseñan";
+        every = "Todas";
+        from_medium = "Media y alta";
+        only_high = "Solo alta";
+        in_code = "En el código";
+        in_code_note = "Señala la línea y explica qué pasa";
+        in_tree = "En el árbol de archivos";
+        in_tree_note = "Marca los archivos y carpetas con avisos";
+    }
     findings {
+        left_out(n) = "{n} no se ven por la gravedad elegida en Ajustes.";
         high = "Alta";
         medium = "Media";
         low = "Baja";
@@ -722,8 +740,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         notifications_note = "Te avisa en el escritorio cuando un agente termina o te necesita y no estás en la app.";
         notify_on = "Activadas";
         notify_off = "Desactivadas";
-        findings = "Avisos de seguridad";
-        findings_note = "Stardome revisa en tu equipo los cambios del proyecto y los avisos aparecen en los archivos.";
         off_path = "El comando stardust no está en tu PATH";
         off_path_note = "Añádelo para usar Stardust desde cualquier terminal.";
         add_path = "Añadir";

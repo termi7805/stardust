@@ -366,7 +366,25 @@ The agents work with it: if you do not want them to have access to your account,
         added_to_new(name) = "{name} added to the message of the new session.";
         picker_failed = "The file picker could not be opened. Drag the files into the conversation or paste them.";
     }
+    stardome {
+        title = "Security";
+        note = "Stardome reviews the changes of each project on your computer, without AI. It is optional: if you turn it off, it does not run.";
+        on = "Yes";
+        off = "No";
+        looking = "Looking for it…";
+        installed(version) = "Installed, version {version}";
+        severity = "Severity";
+        severity_note = "Which findings are shown";
+        every = "All";
+        from_medium = "Medium and high";
+        only_high = "Only high";
+        in_code = "In the code";
+        in_code_note = "Marks the line and explains what happens";
+        in_tree = "In the file tree";
+        in_tree_note = "Marks the files and folders with findings";
+    }
     findings {
+        left_out(n) = "{n} not shown because of the severity chosen in Settings.";
         high = "High";
         medium = "Medium";
         low = "Low";
@@ -722,8 +740,6 @@ The agents work with it: if you do not want them to have access to your account,
         notifications_note = "Tells you on the desktop when an agent finishes or needs you and you are not in the app.";
         notify_on = "On";
         notify_off = "Off";
-        findings = "Security findings";
-        findings_note = "Stardome reviews the changes of the project on your computer, and the findings appear in the files.";
         off_path = "The stardust command is not on your PATH";
         off_path_note = "Add it to use Stardust from any terminal.";
         add_path = "Add it";
