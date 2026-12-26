@@ -46,6 +46,7 @@ mod shell;
 mod shortcuts;
 mod sidebar;
 mod sign_in;
+mod stardome;
 mod titlebar;
 mod tray;
 mod welcome;
@@ -96,6 +97,7 @@ actions!(
         ShowWork,
         ShowGraph,
         ShowSettings,
+        ShowStardome,
         ShowFiles,
         FindFile,
         OpenWindow,

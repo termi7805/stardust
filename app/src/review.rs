@@ -17,11 +17,11 @@ use crate::text::clean;
 
 const NAME: &str = "stardome";
 const FORMAT: u32 = 1;
-const MAX_TEXT: usize = 1000;
-const MAX_NAME: usize = 40;
+pub const MAX_TEXT: usize = 1000;
+pub const MAX_NAME: usize = 40;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const LIMIT: Duration = Duration::from_secs(300);
-const SHORT_LIMIT: Duration = Duration::from_secs(10);
+pub const SHORT_LIMIT: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -35,6 +35,7 @@ pub enum Level {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
+    pub id: Option<String>,
     pub path: PathBuf,
     pub line: Option<usize>,
     pub columns: Option<(usize, Option<usize>)>,
@@ -48,6 +49,7 @@ pub struct Finding {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Review {
     pub title: String,
+    pub base: String,
     pub note: Option<String>,
     pub findings: Vec<Finding>,
     pub left_out: usize,
@@ -96,6 +98,7 @@ struct Alike {
 
 #[derive(Deserialize)]
 struct Place {
+    id: Option<String>,
     path: PathBuf,
     line: Option<usize>,
     column: Option<usize>,
@@ -120,19 +123,16 @@ impl Review {
     }
 
     fn ask(program: &Path, folder: &Path, base: &str, limit: Duration) -> Result<Self, Trouble> {
-        let locale = match lang() {
-            Lang::Es => "es_ES.UTF-8",
-            Lang::En => "en_US.UTF-8",
-        };
         let mut command = Command::new(program);
         command
             .args(["check", "--changes", "--format", "summary", "--base", base])
             .current_dir(folder)
-            .env("LC_ALL", locale);
+            .env("LC_ALL", locale());
         let failed = |e: io::Error| Trouble::Failed(e.to_string());
         let (status, answer, errors) = run(command, limit).map_err(failed)?;
         if matches!(status.code(), Some(0 | 1 | 3)) {
-            return Self::parse(&answer);
+            let review = Self::parse(&answer)?;
+            return Ok(Self { base: base.to_owned(), ..review });
         }
         let reason = String::from_utf8_lossy(&errors);
         Err(Trouble::Failed(clean(reason.lines().last().unwrap_or_default(), MAX_TEXT)))
@@ -157,10 +157,11 @@ impl Review {
             };
             for place in group.places.into_iter().filter(inside) {
                 let columns = place.columns();
-                let Place { path, line, removed, .. } = place;
+                let Place { id, path, line, removed, .. } = place;
                 let level = review.files.entry(path.clone()).or_insert(group.severity);
                 *level = group.severity.max(*level);
                 review.findings.push(Finding {
+                    id: id.filter(|id| is_id(id)),
                     path,
                     line: line.filter(|line| *line > 0 && !removed),
                     columns,
@@ -226,7 +227,18 @@ fn version_of(mut command: Command, limit: Duration) -> Result<String, Trouble> 
     }
 }
 
-fn run(mut command: Command, limit: Duration) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+pub fn locale() -> &'static str {
+    match lang() {
+        Lang::Es => "es_ES.UTF-8",
+        Lang::En => "en_US.UTF-8",
+    }
+}
+
+pub fn is_id(text: &str) -> bool {
+    (8..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub fn run(mut command: Command, limit: Duration) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let (answer, errors) = (tempfile::tempfile()?, tempfile::tempfile()?);
     own_group(&mut command);
     let mut child = command
@@ -285,7 +297,7 @@ mod tests {
         "findings": [
             {"rule": "x/key", "severity": "high", "blocks": true, "text": "A key.", "fix": "Out.",
              "name": "Key\u202e", "morePlaces": 0, "places": [
-                {"id": "1", "path": "src/a.rs", "line": 3, "column": 5, "endLine": 3,
+                {"id": "0123456789ab", "path": "src/a.rs", "line": 3, "column": 5, "endLine": 3,
                  "endColumn": 9, "removed": false},
                 {"id": "2", "path": "src/b.rs", "line": 9, "removed": true}]},
             {"rule": "x/test", "severity": "low", "blocks": false, "text": "A test.", "fix": "Back.",
@@ -307,6 +319,8 @@ mod tests {
             (3, 2)
         );
         let first = &review.findings[0];
+        assert_eq!(first.id.as_deref(), Some("0123456789ab"));
+        assert_eq!(review.findings[1].id, None, "no es una huella");
         assert_eq!((first.columns, first.blocks), (Some((5, Some(9))), true));
         assert!(first.name.as_ref().is_some_and(|name| !name.contains('\u{202e}')));
         assert_eq!((review.findings[2].columns, &review.findings[2].name), (None, &None));
@@ -317,6 +331,7 @@ mod tests {
     #[test]
     fn a_fragment_ends_in_its_first_line() {
         let place = |column, end_line, end_column| Place {
+            id: None,
             path: "a".into(),
             line: Some(3),
             column,

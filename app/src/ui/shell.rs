@@ -11,8 +11,8 @@ use stardust_texts::t;
 
 use super::{
     CloseWindow, Dismiss, FindFile, FocusNext, FocusPrevious, NewProject, NewSession, OpenPalette,
-    OpenSignIn, OpenWindow, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges,
-    ToggleEvents, act,
+    OpenSignIn, OpenWindow, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowStardome, ShowWork,
+    ToggleChanges, ToggleEvents, act,
     answer::Answers,
     desk::{self, Desk, Post},
     dock::Dock,
@@ -32,6 +32,7 @@ use super::{
     shortcuts::shortcut,
     sidebar::Sidebar,
     sign_in::{Outcome, SignIn},
+    stardome::StardomeView,
     titlebar::{self, Side},
     tray::{AttachFile, BringFiles},
     watch,
@@ -67,6 +68,7 @@ pub struct Root {
     run: Entity<RunView>,
     project: Entity<ProjectView>,
     settings: Entity<SettingsView>,
+    stardome: Entity<StardomeView>,
     files: Entity<FileView>,
     explorer: Entity<Explorer>,
     manager: Entity<Manager>,
@@ -117,6 +119,7 @@ impl Root {
         cx.subscribe(&explorer, |_, _, _: &Restaged, cx| cx.notify()).detach();
         let manager = cx.new(|cx| Manager::new(model.clone(), window, cx));
         cx.observe(&manager, |_, _, cx| cx.notify()).detach();
+        let stardome = cx.new(|cx| StardomeView::new(model.clone(), cx));
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
@@ -131,7 +134,8 @@ impl Root {
                 RunView::new(model.clone(), answers, files, manager, window, cx)
             }),
             project: cx.new(|cx| ProjectView::new(model.clone(), cx)),
-            settings: cx.new(|cx| SettingsView::new(model.clone(), cx)),
+            settings: cx.new(|cx| SettingsView::new(model.clone(), stardome.clone(), cx)),
+            stardome,
             files,
             explorer,
             manager,
@@ -586,6 +590,7 @@ impl Render for Root {
                 self.project.clone().cached(fill()).into_any_element()
             }
             View::Settings => self.settings.clone().cached(fill()).into_any_element(),
+            View::Stardome => self.stardome.clone().cached(fill()).into_any_element(),
             View::NewSession => self.start.clone().cached(fill()).into_any_element(),
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone().into_any_element());
@@ -627,6 +632,10 @@ impl Render for Root {
                 this.close_palette(window, cx);
                 this.show(View::Settings, cx);
                 this.settings.update(cx, |settings, cx| settings.enter(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ShowStardome, _, cx| {
+                this.show(View::Stardome, cx);
+                this.stardome.update(cx, |stardome, cx| stardome.enter(cx));
             }))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
                 let root = this.explorer.read(cx).somewhere(cx);
