@@ -21,7 +21,7 @@ pub const MAX_TEXT: usize = 1000;
 pub const MAX_NAME: usize = 40;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const LIMIT: Duration = Duration::from_secs(300);
-pub const SHORT_LIMIT: Duration = Duration::from_secs(10);
+const SHORT_LIMIT: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

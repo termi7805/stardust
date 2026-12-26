@@ -13,7 +13,7 @@ use super::{
 use crate::{
     model::{Changes, Model},
     review::{self, Level, MAX_TEXT, Trouble},
-    rules::{Action, Change, Dismissal, Module, Profile, Rules, Snag, Tool},
+    rules::{Action, Change, Dismissal, Module, Profile, Rules, Snag},
     settings::Settings,
     text::{clean, live},
     theme::*,
@@ -28,10 +28,7 @@ pub struct StardomeView {
     model: Entity<Model>,
     findings: Findings,
     version: Option<Result<String, Trouble>>,
-    tool: Option<Result<Tool, Snag>>,
     looking: Option<Task<()>>,
-    downloading: Option<Task<()>>,
-    undelivered: Option<Snag>,
     project: Option<ProjectId>,
     rules: Option<Result<Rules, Snag>>,
     reading: Option<Task<()>>,
@@ -57,15 +54,6 @@ impl Findings {
             in_tree: !settings.findings_off_tree,
         }
     }
-}
-
-fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.)
-}
-
-fn capital(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
 }
 
 fn title_of(profile: Profile) -> (&'static str, &'static str) {
@@ -113,10 +101,7 @@ impl StardomeView {
             model,
             findings: Findings::of(&Settings::load()),
             version: None,
-            tool: None,
             looking: None,
-            downloading: None,
-            undelivered: None,
             project: None,
             rules: None,
             reading: None,
@@ -134,16 +119,11 @@ impl StardomeView {
     }
 
     pub fn look(&mut self, cx: &mut Context<Self>) {
-        let on = self.findings.on;
-        let answers = cx.background_spawn(async move {
-            let version = review::version();
-            let tool = (on && version.is_ok()).then(Tool::read);
-            (version, tool)
-        });
+        let version = cx.background_spawn(async { review::version() });
         self.looking = Some(cx.spawn(async move |this, cx| {
-            let (version, tool) = answers.await;
+            let version = version.await;
             let _ = this.update(cx, |this, cx| {
-                (this.version, this.tool, this.looking) = (Some(version), tool, None);
+                (this.version, this.looking) = (Some(version), None);
                 cx.notify();
             });
         }));
@@ -207,23 +187,6 @@ impl StardomeView {
 
     fn change(&mut self, change: Change, cx: &mut Context<Self>) {
         self.write(move |folder| Rules::change(&folder, &change), cx);
-    }
-
-    fn download(&mut self, cx: &mut Context<Self>) {
-        if self.downloading.is_some() {
-            return;
-        }
-        self.undelivered = None;
-        let done = cx.background_spawn(async { (Tool::download(), Tool::read()) });
-        self.downloading = Some(cx.spawn(async move |this, cx| {
-            let (downloaded, tool) = done.await;
-            let _ = this.update(cx, |this, cx| {
-                (this.undelivered, this.tool) = (downloaded.err(), Some(tool));
-                this.downloading = None;
-                cx.notify();
-            });
-        }));
-        cx.notify();
     }
 
     fn set(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
@@ -307,33 +270,6 @@ impl StardomeView {
             code.child(self.switch("code", in_code, set_code, cx)),
             tree.child(self.switch("tree", in_tree, set_tree, cx)),
         ])
-    }
-
-    fn betterleaks(&self, tool: &Tool, cx: &mut Context<Self>) -> Div {
-        let busy = self.downloading.is_some();
-        let detail = match &tool.detail {
-            _ if busy => t!(stardome.downloading_note).to_owned(),
-            _ if tool.ready => t!(stardome.ready, version = tool.version),
-            Some(detail) => capital(detail),
-            None => t!(stardome.not_ready).to_owned(),
-        };
-        let color = if tool.ready { COLOR_SEMANTIC_VERIFIED } else { COLOR_SEMANTIC_CHECKPOINT };
-        let row = line(dot(color).into_any_element(), "Betterleaks", detail);
-        let size = tool.download.filter(|_| !tool.ready);
-        let row = row.children(size.map(|size| {
-            let label = match busy {
-                true => t!(stardome.downloading).to_owned(),
-                false => t!(stardome.download, size = megabytes(size)),
-            };
-            button("download", label, Look::Soft, !busy)
-                .on_click(cx.listener(|this, _, _, cx| this.download(cx)))
-        }));
-        let failed = self
-            .undelivered
-            .as_ref()
-            .filter(|_| !tool.ready)
-            .map(|snag| div().p_3().child(warning(snag.to_string())));
-        lines(std::iter::once(row).chain(failed).collect())
     }
 
     fn projects(&self, cx: &mut Context<Self>) -> Div {
@@ -532,14 +468,9 @@ impl StardomeView {
         if !self.findings.on {
             return vec![];
         }
-        let tool = match (&self.version, &self.tool) {
-            (Some(Ok(_)), Some(tool)) => tool,
-            _ => return vec![shown],
-        };
-        let tool = match tool {
-            Err(snag) => return vec![div().child(warning(snag.to_string())), shown],
-            Ok(tool) => tool,
-        };
+        if !matches!(self.version, Some(Ok(_))) {
+            return vec![shown];
+        }
         let rules = match self.project {
             Some(_) => self.rules(cx),
             None => lines(vec![plain(t!(stardome.no_projects))]),
@@ -549,12 +480,7 @@ impl StardomeView {
             let body = self.dismissals(rules, cx);
             section(t!(stardome.dismissals), t!(stardome.dismissals_note), body)
         });
-        let tool = self.betterleaks(tool, cx);
-        let mut all = vec![
-            shown,
-            section(t!(stardome.tools), t!(stardome.tools_note), tool),
-            section(t!(stardome.rules), t!(stardome.rules_note), rules),
-        ];
+        let mut all = vec![shown, section(t!(stardome.rules), t!(stardome.rules_note), rules)];
         all.extend(dismissals);
         all
     }
