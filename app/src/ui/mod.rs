@@ -100,6 +100,7 @@ actions!(
         ShowStardome,
         ShowFiles,
         FindFile,
+        FindText,
         OpenWindow,
         ToggleEvents,
         ToggleChanges,

@@ -2,11 +2,14 @@ use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Modifiers, Share
 use stardust_texts::t;
 
 use super::{
-    CloseWindow, Confirm, Dismiss, FindFile, FocusNext, FocusPrevious, Hide, HideOthers, Minimize,
-    NewSession, OpenPalette, Quit, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome,
+    CloseWindow, Confirm, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, Hide, HideOthers,
+    Minimize, NewSession, OpenPalette, Quit, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome,
     ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, composer,
     context_menu::OpenMenu,
-    explorer::{self, Discard, Enter, First, Last, Leave, Refresh, Rename},
+    explorer::{
+        self, Discard, Enter, First, Last, Leave, Refresh, Rename,
+        contents::{MatchCase, UseExpression, WholeWord},
+    },
     file_view::{
         CloseFile, DeleteNextWord, Find, GoToLine, Indent, Move, Next, NextFile, Previous,
         PreviousFile, Redo, Save, SwitchReading, Undo,
@@ -44,6 +47,7 @@ fn common() -> Vec<Shortcut> {
             "secondary-g" => ShowGraph,
             "secondary-e" => ShowFiles,
             "secondary-p" => FindFile,
+            "secondary-shift-f" => FindText,
             "secondary-j" => ToggleEvents,
             "secondary-d" => ToggleChanges,
             "tab" => FocusNext,
@@ -138,6 +142,16 @@ fn common() -> Vec<Shortcut> {
             "menu" => OpenMenu,
             "f2" => Rename,
         }
+        "Contents" {
+            "up" => SelectUp,
+            "down" => SelectDown,
+            "pageup" => explorer::PageUp,
+            "pagedown" => explorer::PageDown,
+            "f5" => Refresh,
+        }
+        "Contents > TextInput" {
+            "enter" => Confirm,
+        }
         "Tree" {
             "secondary-x" => Cut,
             "secondary-c" => Copy,
@@ -208,6 +222,11 @@ fn mac() -> Vec<Shortcut> {
             "cmd-up" => Move(Motion::Top, false),
             "cmd-down" => Move(Motion::Bottom, false),
         }
+        "Contents" {
+            "alt-cmd-c" => MatchCase,
+            "alt-cmd-w" => WholeWord,
+            "alt-cmd-r" => UseExpression,
+        }
         "Tree" {
             "cmd-backspace" => Discard,
             "delete" => Discard,
@@ -231,6 +250,11 @@ fn others() -> Vec<Shortcut> {
         "FilePage" {
             "ctrl-home" => Move(Motion::Top, false),
             "ctrl-end" => Move(Motion::Bottom, false),
+        }
+        "Contents" {
+            "alt-c" => MatchCase,
+            "alt-w" => WholeWord,
+            "alt-r" => UseExpression,
         }
         "Tree" {
             "delete" => Discard,
@@ -380,6 +404,8 @@ mod tests {
         assert_eq!([Mac, Linux].map(|os| on(os, &ShowSettings)), ["⌘,", "Ctrl ,"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Discard)), ["⌘⌫", t!(explorer.delete_key)]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Refresh)), ["F5", "F5"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &FindText)), ["⇧⌘F", "Ctrl Shift F"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &MatchCase)), ["⌥⌘C", "Alt C"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Redo)), ["⇧⌘Z", "Ctrl Shift Z"]);
     }
 }

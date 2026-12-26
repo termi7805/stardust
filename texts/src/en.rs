@@ -476,6 +476,9 @@ The agents work with it: if you do not want them to have access to your account,
         new_file = "New file";
         new_folder = "New folder";
         find_within = "Find inside";
+        find_text_within = "Find text inside";
+        names = "Files";
+        text = "Text";
         cut_it = "Cut";
         copy = "Copy";
         paste = "Paste";
@@ -507,6 +510,23 @@ The agents work with it: if you do not want them to have access to your account,
         not_deleted(name, why) = "“{name}” could not be deleted. {why}";
         within(name) = "Only in {name}";
         changes_of(name) = "Changes of {name}";
+    }
+
+    contents {
+        search = "Find in all files…";
+        only = "Only in: src, *.rs, !tests";
+        case = "Match case";
+        word = "Whole word";
+        expression = "Regular expression";
+        hint = "Find text in all the files, except the ones that Git ignores.";
+        none = "No file contains that text.";
+        lines(n) = match n { 1 => "{n} line", _ => "{n} lines" };
+        files(n) = match n { 1 => "{n} file", _ => "{n} files" };
+        found(lines, files) = "{lines} in {files}";
+        cut = "There are more results than fit. Narrow the search to see them.";
+        unread(n) = match n { 1 => "{n} file was not searched: it is very large or cannot be read.", _ => "{n} files were not searched: they are very large or cannot be read." };
+        bad_expression(reason) = "The expression is not valid: {reason}";
+        bad_filter(reason) = "The filter is not valid: {reason}";
     }
 
     viewer {
@@ -666,6 +686,7 @@ The agents work with it: if you do not want them to have access to your account,
         graph = "View the job graph";
         files = "See the files of a project";
         find_file = "Find a file by name";
+        find_text = "Find text in all the files";
         window = "Open the files in another window";
         open_file(path) = "Open the file {path}";
         open_folder(path) = "Open the folder {path}";
