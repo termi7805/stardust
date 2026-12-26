@@ -4,7 +4,8 @@ use stardust_texts::t;
 use super::{
     CloseWindow, FindFile, FindText, Hide, HideOthers, Minimize, NewProject, NewSession,
     OpenPalette, OpenWindow, Quit, ReopenFile, ReplaceText, ShowAll, ShowFiles, ShowHome,
-    ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, Zoom, desk,
+    ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, ToggleProject, Zoom,
+    desk,
     file_view::{Down, Duplicate, Save, ToggleComment, Up},
     input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
 };
@@ -88,6 +89,7 @@ fn menus() -> [Menu; 5] {
             MenuItem::action(t!(nav.files), ShowFiles),
             line(),
             MenuItem::action(t!(palette.changes), ToggleChanges),
+            MenuItem::action(t!(palette.project_output), ToggleProject),
             MenuItem::action(t!(palette.events), ToggleEvents),
             line(),
             MenuItem::action(t!(menu.full_screen), ToggleFullScreen),

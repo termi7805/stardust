@@ -1,3 +1,5 @@
+use stardust_core::TaskKind;
+
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7,6 +9,8 @@ pub enum Deed {
     Again,
     Rename,
     Stop,
+    Start,
+    Halt,
     Archive,
     Unarchive,
     Retire,
@@ -30,13 +34,18 @@ impl Model {
             change.push(Deed::Stop);
         }
         change.push(archive);
+        let project = match self.running(id) {
+            Some(_) => Some(Deed::Halt),
+            None => self.command(id, TaskKind::Start).map(|_| Deed::Start),
+        };
         let mut end = vec![];
         if own {
             change.push(Deed::Retire);
             end.push(Deed::Discard);
         }
         end.push(Deed::Delete);
-        [vec![Deed::Open, Deed::Files, Deed::Again], change, end]
+        let go = [Some(Deed::Open), Some(Deed::Files), Some(Deed::Again), project];
+        [go.into_iter().flatten().collect(), change, end]
     }
 
     pub fn allows(&self, id: SessionId, deed: Deed) -> bool {
@@ -49,6 +58,8 @@ impl Model {
             Deed::Again => worktree.is_some_and(|w| self.enters(w)),
             Deed::Rename => online,
             Deed::Stop => online && !idle,
+            Deed::Start => self.starts(id),
+            Deed::Halt => self.stops(id),
             Deed::Archive => online && idle && !session.archived,
             Deed::Unarchive => online && session.archived,
             Deed::Retire => worktree.is_some_and(|w| self.retires(w)),
@@ -84,6 +95,8 @@ impl Model {
         match deed {
             Deed::Open => self.open_session(id),
             Deed::Stop => self.interrupt(id),
+            Deed::Start => self.start_task(id, TaskKind::Start),
+            Deed::Halt => self.stop_task(id, TaskKind::Start),
             Deed::Archive => self.archive_session(id, true),
             Deed::Unarchive => self.archive_session(id, false),
             Deed::Retire => self.retire_worktree(worktree),

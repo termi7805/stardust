@@ -34,6 +34,7 @@ mod markdown;
 mod menus;
 mod monitor;
 mod notify;
+mod output_view;
 mod palette;
 mod pane;
 mod phases;
@@ -43,6 +44,7 @@ mod run;
 mod select;
 mod session_start;
 mod settings;
+mod setup;
 mod shell;
 mod shortcuts;
 mod sidebar;
@@ -106,6 +108,9 @@ actions!(
         OpenWindow,
         ReopenFile,
         ToggleEvents,
+        ToggleProject,
+        StartProject,
+        StopProject,
         ToggleChanges,
         FocusNext,
         FocusPrevious,

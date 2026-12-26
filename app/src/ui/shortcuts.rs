@@ -5,7 +5,7 @@ use super::{
     CloseWindow, Confirm, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, Hide, HideOthers,
     Minimize, NewSession, OpenPalette, Quit, ReopenFile, ReplaceText, SelectDown, SelectUp,
     ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents,
-    ToggleFullScreen, composer,
+    ToggleFullScreen, ToggleProject, composer,
     context_menu::OpenMenu,
     diff_list::{Annotate, ExtendDown, ExtendUp},
     explorer::{
@@ -53,6 +53,7 @@ fn common() -> Vec<Shortcut> {
             "secondary-shift-f" => FindText,
             "secondary-shift-t" => ReopenFile,
             "secondary-j" => ToggleEvents,
+            "secondary-r" => ToggleProject,
             "secondary-d" => ToggleChanges,
             "tab" => FocusNext,
             "shift-tab" => FocusPrevious,

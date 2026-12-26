@@ -24,6 +24,8 @@ Other programs can show their work here and receive your decisions with `stardus
 
 A new project comes from a folder on your computer or from GitHub. Cloning uses the authentication `git` already has (SSH, its credential manager or `gh auth login`); Stardust never asks for a token. Git LFS files are left as pointers until you run `git lfs pull`.
 
+Each project can have three optional commands, in its preferences: one that prepares every new worktree before its agent starts, one that checks a job and one that starts the project. In a session, `Ctrl+R` (`Cmd+R` on macOS) opens the panel with Start, Stop and the output; it is also in the menu of the session and in the palette. Each session gets a free port of its own in the `PORT` variable, so that several can run at once: use it in the command if the tool does not read it by itself (`vite --port $PORT`). The project can be opened from this computer at `http://localhost:<port>`.
+
 It needs `git`, `bwrap`, `pasta` (package `passt`), `iproute2`, `util-linux` and a systemd user session; also `gh`, signed in, for issues and pull requests. Each tool needs its own session for Stardust: start it from Settings, from the agents menu or with `stardust login claude|codex|agy`, which accepts `--api-key`. Before using it with an important repository, read the [accepted risks](./docs/security.md#risks-accepted-in-the-prototype). Architecture decisions: [`docs/adr`](./docs/adr).
 
 ### Install and update

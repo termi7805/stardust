@@ -26,6 +26,7 @@ use crate::{
     comments::{Anchor, Comment, Comments, MAX_COMMENTS, Placed},
     diff::DiffText,
     log::LogStore,
+    output,
     talk::{Session, SessionStatus, Talk, clean_call},
     text::{BLOCK_CHARS, LINE_CHARS, Live, NAME_CHARS, clean, clean_block, live, now_ms, reveal},
 };
@@ -33,10 +34,13 @@ use crate::{
 mod clone;
 mod external;
 mod manage;
+mod tasks;
 
 pub use clone::Cloning;
 pub use external::{Decision, Outside, program};
 pub use manage::Deed;
+pub use tasks::DockTab;
+use tasks::Tasks;
 
 pub const MAX_EVENTS: usize = 1000;
 const USAGE_GLANCE_MS: u64 = 5 * 60 * 1000;
@@ -66,6 +70,8 @@ impl Changes {
     pub const ATTENDED: Self = Self(1 << 14);
     pub const ALERTS: Self = Self(1 << 15);
     pub const COMMENTS: Self = Self(1 << 16);
+    pub const DOCK: Self = Self(1 << 17);
+    pub const OUTPUT: Self = Self(1 << 18);
 
     pub fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -137,6 +143,7 @@ pub enum Reason {
     Turn,
     Failed,
     Limit,
+    Unprepared,
     Decide,
     Review,
     Finished,
@@ -255,6 +262,7 @@ enum Pending {
     Approve { node: NodeKey },
     Diff { node: NodeKey, commit: String },
     Log { source: (NodeKey, u32), start: u64 },
+    Output(output::Source),
     Answer { node: NodeKey },
     Discard { job: JobId },
     Copy { session: SessionId, step: Id },
@@ -354,6 +362,7 @@ pub struct Model {
     pub diff: Option<Diff>,
     approving: Vec<(NodeKey, String)>,
     pub log: LogStore,
+    tasks: Tasks,
     tools: Option<Followed>,
     answering: Vec<NodeKey>,
     pub notice: Option<Notice>,
@@ -409,6 +418,7 @@ impl Model {
             diff: None,
             approving: vec![],
             log: LogStore::default(),
+            tasks: Tasks::default(),
             tools: None,
             answering: vec![],
             notice: None,
@@ -581,8 +591,10 @@ impl Model {
     }
 
     pub fn pending_sessions(&self) -> impl Iterator<Item = &Session> {
-        let pending =
-            |s: &&Session| s.status.waiting() && !s.archived && !self.attended.contains(&s.id);
+        let pending = |s: &&Session| {
+            let turn = s.status.waiting() && !self.attended.contains(&s.id);
+            (turn || self.setup_waits(s.id)) && !s.archived
+        };
         self.sessions.iter().rev().filter(pending)
     }
 
@@ -826,6 +838,7 @@ impl Model {
             self.decided.clear();
             self.discarding.clear();
             self.log.disconnected();
+            self.tasks.output.disconnected();
             if let Some(diff) = &mut self.diff
                 && let DiffState::Loading = diff.state
             {
@@ -840,7 +853,7 @@ impl Model {
         match message {
             ServerMessage::Hello { .. } => {}
             ServerMessage::Reply { id: SUBSCRIBE_ID, result } => match result {
-                Ok(Reply::State { events, system, runs, projects, worktrees, commands }) => {
+                Ok(Reply::State { events, system, runs, projects, worktrees, commands, tasks }) => {
                     self.commands = commands.into_iter().map(clean_commands).collect();
                     self.projects = projects.into_iter().map(clean_project).collect();
                     self.changes |= Changes::PROJECTS;
@@ -874,6 +887,7 @@ impl Model {
                     self.changes |= Changes::JOBS | Changes::EVENTS;
                     self.changes |= Changes::SYSTEM;
                     self.reconcile();
+                    self.tasks_read(tasks);
                 }
                 Ok(_) => self.fail(live!(link.unexpected_reply)),
                 Err(e) => self.fail(e.into()),
@@ -947,6 +961,7 @@ impl Model {
                 let worktree = self.session(session).and_then(|s| self.worktree(s.worktree));
                 let project = worktree.and_then(|w| self.project_of(&w.repo));
                 self.sessions.retain(|s| s.id != session);
+                self.forget_tasks(session);
                 self.unattend(|_, id| id == session);
                 let forgot = self.comments.forget(|id| id == session);
                 self.commented(forgot);
@@ -1008,6 +1023,7 @@ impl Model {
             ServerMessage::Cloning { dest, stage, percent } => {
                 self.clone_progress(&dest, stage, percent);
             }
+            ServerMessage::Task { task } => self.put_task(task),
             ServerMessage::Event { event } => {
                 self.push_event(event);
                 self.changes |= Changes::EVENTS;
@@ -1202,6 +1218,7 @@ impl Model {
                     self.changes |= Changes::LOG;
                 }
             }
+            Pending::Output(source) => self.output_read(source, result),
             Pending::Answer { node } => match result {
                 Ok(_) => self.inform(live!(toast.answered)),
                 Err(e) => {
@@ -2292,6 +2309,7 @@ mod tests {
                 projects: vec![],
                 worktrees: vec![],
                 commands: vec![],
+                tasks: vec![],
             }),
         );
         model.open_job(JobId(1));
@@ -2737,6 +2755,7 @@ mod tests {
             projects: vec![],
             worktrees: vec![],
             commands: vec![],
+            tasks: vec![],
         };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));
         assert_eq!((model.view, &model.selected), (View::Work, &None));

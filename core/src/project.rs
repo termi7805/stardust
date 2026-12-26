@@ -22,6 +22,7 @@ impl fmt::Display for ProjectId {
 pub struct ProjectDefaults {
     pub setup: String,
     pub check: String,
+    pub start: String,
     pub engine: Option<Engine>,
 }
 
@@ -34,6 +35,7 @@ impl ProjectDefaults {
         };
         command(&self.setup)
             && command(&self.check)
+            && command(&self.start)
             && self.engine.as_ref().is_none_or(Engine::valid)
     }
 }

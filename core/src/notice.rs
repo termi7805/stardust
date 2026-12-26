@@ -32,6 +32,7 @@ pub enum Notice {
     SessionRestored,
     ConversationDeleted { title: String },
     TurnFailed,
+    NotPrepared,
     LimitReached,
     TurnStopped,
     AgentReplaced,

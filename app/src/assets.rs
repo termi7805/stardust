@@ -56,6 +56,7 @@ impl AssetSource for Assets {
             "back" => include_bytes!("../icons/back.svg"),
             "send" => include_bytes!("../icons/send.svg"),
             "stop" => include_bytes!("../icons/stop.svg"),
+            "play" => include_bytes!("../icons/play.svg"),
             "activity" => include_bytes!("../icons/activity.svg"),
             "file" => include_bytes!("../icons/file.svg"),
             "edit" => include_bytes!("../icons/edit.svg"),

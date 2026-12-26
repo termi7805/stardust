@@ -291,6 +291,7 @@ fn worktrees(jobs: &[Job]) -> Vec<Worktree> {
     let tree = |project: Project| Worktree {
         id: WorktreeId(project.id.0),
         in_place: project.id.0 == 1,
+        unprepared: false,
         path: if project.id.0 == 1 { project.repo.clone() } else { project.repo.join("copia") },
         branch: if project.id.0 == 1 { "main" } else { "stardust/token" }.into(),
         repo: project.repo,
@@ -448,6 +449,7 @@ impl State {
                         offered(Backend::Claude, "payments-api", commands()),
                         offered(Backend::Claude, "web", commands().split_off(4)),
                     ],
+                    tasks: vec![],
                 });
             }
             Command::Create { spec } => {
@@ -721,6 +723,10 @@ impl State {
             | Command::ReadLog { .. }
             | Command::ReadDiff { .. }
             | Command::Deliver { .. }
+            | Command::StartTask { .. }
+            | Command::StopTask { .. }
+            | Command::SkipSetup { .. }
+            | Command::ReadOutput { .. }
             | Command::Archive { .. } => {
                 return Err("el daemon de mentira no tiene proyectos ni sesiones".into());
             }

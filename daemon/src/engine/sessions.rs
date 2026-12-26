@@ -1,17 +1,20 @@
 use anyhow::ensure;
 use stardust_core::{
-    Engine as Tool, Pause, Place, SessionId, Spent, WorktreeEntry, WorktreeId,
+    Engine as Tool, Pause, Place, SessionId, Spent, TaskKind, Worktree as Tree, WorktreeEntry,
+    WorktreeId,
     protocol::AgentCommand,
     run::{Outcome, Run as Outline, Transcript},
 };
 use stardust_runtime::{
     git::{Checkout as Folder, OWN, Worktree as Checkout},
     session::{self, Input, Message, SessionEvent, SessionRequest},
+    task::TaskRequest,
 };
 
 use super::{
     projects::open_repo,
     subagents::{Subagents, call},
+    tasks::{TaskMsg, perform},
     worktrees::worktree_target,
     *,
 };
@@ -44,6 +47,18 @@ struct Live {
     started_at: u64,
     input: mpsc::Sender<Input>,
     cancel: CancellationToken,
+    setup: Option<mpsc::Sender<Decision>>,
+}
+
+enum Decision {
+    Retry(u32, TaskRequest),
+    Skip,
+}
+
+struct Setup {
+    run: u32,
+    request: TaskRequest,
+    decisions: mpsc::Receiver<Decision>,
 }
 
 pub(super) struct Chat {
@@ -303,7 +318,7 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    fn room_for_agent(&self) -> Result<()> {
+    pub(super) fn room_for_agent(&self) -> Result<()> {
         ensure!(self.backend.isolates(), Problem::NoIsolation);
         let needed = self.config.reserve_mb + self.config.per_node_mb;
         let free = self.free_mb();
@@ -465,6 +480,8 @@ impl<B: Backend> Engine<B> {
         let (state, attachments) = (self.session_state(id), self.attachments_of(id));
         let worktree = self.sessions.chats[&id].record.worktree();
         let worktree = self.worktrees.get(worktree).expect("acaba de entrar en él").clone();
+        let cancel = CancellationToken::new();
+        let (decide, setup) = self.setup(id, &worktree, &entry, &cancel).unzip();
         let trees = self.trees_of(&worktree);
         let backend = self.sessions.chats[&id].record.engine().backend;
         let known = self.commands.iter().find(|c| c.backend == backend && c.repo == worktree.repo);
@@ -475,8 +492,8 @@ impl<B: Backend> Engine<B> {
         let engine = chat.record.engine().clone();
         let _ = input.try_send(Input::Engine(engine.clone()));
         let _ = input.try_send(Input::Message(message));
-        let cancel = CancellationToken::new();
-        chat.live = Some(Live { run, started_at: now_ms(), input, cancel: cancel.clone() });
+        let started_at = now_ms();
+        chat.live = Some(Live { run, started_at, input, cancel: cancel.clone(), setup: decide });
         let request = SessionRequest {
             name: format!("sesion{}-{run}-{}", id.0, now_ms()),
             engine: chat.record.accepted.clone().unwrap_or(engine),
@@ -502,6 +519,7 @@ impl<B: Backend> Engine<B> {
             }),
             git_limit: self.config.git_limit,
             tx: self.tx.clone(),
+            setup,
         };
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
@@ -510,6 +528,66 @@ impl<B: Backend> Engine<B> {
             let msg = SessionMsg::Ended { session: id, run, result };
             let _ = tx.send(Msg::Session(msg)).await;
         });
+    }
+
+    fn setup(
+        &mut self,
+        id: SessionId,
+        worktree: &Tree,
+        entry: &WorktreeEntry,
+        cancel: &CancellationToken,
+    ) -> Option<(mpsc::Sender<Decision>, Setup)> {
+        let needed = *entry == WorktreeEntry::Create || worktree.unprepared;
+        let command = self.command_of(&worktree.repo, TaskKind::Setup).filter(|_| needed);
+        if let Ok(found) = self.worktree(worktree.id)
+            && found.unprepared != command.is_some()
+        {
+            found.unprepared = command.is_some();
+            self.worktree_changed(worktree.id);
+        }
+        let place = (None, cancel.clone());
+        let (run, request) = self.new_task((id, TaskKind::Setup), command?, worktree, place);
+        let (decide, decisions) = mpsc::channel(1);
+        Some((decide, Setup { run, request, decisions }))
+    }
+
+    pub(super) fn prepare_again(
+        &mut self,
+        id: SessionId,
+        command: String,
+        worktree: &Tree,
+    ) -> Result<()> {
+        let (decide, cancel) = self.deciding(id)?;
+        let place = (None, cancel);
+        let (run, request) = self.new_task((id, TaskKind::Setup), command, worktree, place);
+        let _ = decide.try_send(Decision::Retry(run, request));
+        Ok(())
+    }
+
+    pub(super) fn skip_setup(&mut self, id: SessionId) -> Result<()> {
+        let (decide, _) = self.deciding(id)?;
+        let worktree = self.chat(id)?.record.worktree();
+        self.prepared(id, worktree);
+        self.setup_waits(id, false);
+        let _ = decide.try_send(Decision::Skip);
+        Ok(())
+    }
+
+    fn deciding(&mut self, id: SessionId) -> Result<(mpsc::Sender<Decision>, CancellationToken)> {
+        ensure!(self.tasks.waits(id), Problem::NothingToPrepare);
+        let live = self.chat(id)?.live.as_ref();
+        let decide = live.and_then(|live| Some((live.setup.clone()?, live.cancel.clone())));
+        decide.because(Problem::NothingToPrepare)
+    }
+
+    pub(super) fn prepared(&mut self, id: SessionId, worktree: WorktreeId) {
+        if let Some(live) = self.sessions.chats.get_mut(&id).and_then(|c| c.live.as_mut()) {
+            live.setup = None;
+        }
+        if let Ok(found) = self.worktree(worktree) {
+            found.unprepared = false;
+            self.worktree_changed(worktree);
+        }
     }
 
     fn session_state(&self, id: SessionId) -> PathBuf {
@@ -522,7 +600,8 @@ impl<B: Backend> Engine<B> {
             bail!(Problem::NotWorking);
         }
         let live = chat.live.as_ref().because(Problem::AgentStarting)?;
-        if chat.stopping || live.input.try_send(Input::Interrupt).is_err() {
+        let preparing = live.setup.is_some();
+        if chat.stopping || preparing || live.input.try_send(Input::Interrupt).is_err() {
             live.cancel.cancel();
         }
         chat.stopping = true;
@@ -707,6 +786,7 @@ impl<B: Backend> Engine<B> {
             Ok(()) => Problem::AgentClosed.into(),
             Err(e) => failure(e),
         };
+        self.setup_over(id);
         self.end_turn(id, Some(error));
         self.advance(id);
         if closing {
@@ -791,6 +871,9 @@ impl<B: Backend> Engine<B> {
         if archived && let Some(live) = &chat.live {
             live.cancel.cancel();
         }
+        if archived {
+            self.stop_tasks_of(id);
+        }
         self.session_changed(id);
         let notice = if archived { Notice::SessionArchived } else { Notice::SessionRestored };
         self.event(id, EventKind::System, notice);
@@ -805,6 +888,7 @@ impl<B: Backend> Engine<B> {
             return waiting.push(respond);
         }
         chat.closing = Some(vec![respond]);
+        self.stop_tasks_of(id);
         self.close_now(id);
     }
 
@@ -840,6 +924,7 @@ impl<B: Backend> Engine<B> {
         let Some(chat) = self.sessions.chats.remove(&id) else { return };
         self.sessions.unsaved.remove(&id);
         self.sessions.removed.push(id);
+        self.forget_tasks(id);
         self.broadcast(|| ServerMessage::RunRemoved { run: id.into() });
         let title = chat.record.run.title().to_owned();
         self.event(id, EventKind::System, Notice::ConversationDeleted { title });
@@ -859,15 +944,45 @@ struct Agent {
     create: Option<Checkout>,
     git_limit: Duration,
     tx: mpsc::Sender<Msg>,
+    setup: Option<Setup>,
 }
 
 impl Agent {
+    async fn prepare<B: Backend>(
+        &self,
+        backend: &B,
+        Setup { mut run, mut request, mut decisions }: Setup,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let (session, kind) = (self.session, TaskKind::Setup);
+        loop {
+            let who = (session, kind, run);
+            let result = perform(backend, request, who, self.tx.clone(), cancel.clone()).await;
+            let ready = matches!(result, Ok(Some(0)));
+            let ended = TaskMsg::Ended { session, kind, run, result };
+            let _ = self.tx.send(Msg::Task(ended)).await;
+            if ready && !cancel.is_cancelled() {
+                return Ok(());
+            }
+            let decision = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                decision = decisions.recv() => decision,
+            };
+            match decision {
+                Some(Decision::Retry(next, again)) => (run, request) = (next, again),
+                Some(Decision::Skip) => return Ok(()),
+                None => bail!(Problem::Cancelled),
+            }
+        }
+    }
+
     async fn tell(&self, msg: SessionMsg) {
         let _ = self.tx.send(Msg::Session(msg)).await;
     }
 
     async fn run<B: Backend>(
-        self,
+        mut self,
         backend: &B,
         request: SessionRequest,
         inputs: mpsc::Receiver<Input>,
@@ -879,6 +994,9 @@ impl Agent {
             limited(self.git_limit, Action::PrepareWorktree, prepare).await?;
             let created = WorktreeMsg::Created { worktree: self.worktree };
             let _ = self.tx.send(Msg::Worktree(created)).await;
+        }
+        if let Some(setup) = self.setup.take() {
+            self.prepare(backend, setup, &cancel).await?;
         }
         let (events, mut heard) = mpsc::channel(256);
         let agent = backend.converse(request, inputs, events, cancel);

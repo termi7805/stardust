@@ -278,6 +278,42 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         confirm = "Descartar el job";
     }
 
+    serving {
+        title = "Proyecto";
+        go = "Iniciar";
+        stop = "Parar";
+        stopping = "Parando…";
+        stopped = "Parado";
+        ended(code) = "Ha terminado con el código {code}";
+        ended_alone = "Ha terminado";
+        running_at(url) = "El proyecto está en marcha en {url}";
+        open_it = "Abrir en el navegador";
+        start_it = "Iniciar el proyecto";
+        stop_it = "Parar el proyecto";
+        nothing_set = "Este proyecto no tiene orden de arranque. Ponla en sus preferencias";
+        no_session = "Abre una sesión para iniciar su proyecto";
+        not_now = "Ahora no se puede iniciar el proyecto en esta sesión";
+        ended_well(name) = "El proyecto de «{name}» ha terminado";
+        ended_badly(name) = "El proyecto de «{name}» se ha parado con un error";
+        ready = "Inícialo para ver aquí su salida. Su puerto está en la variable PORT.";
+        silent = "Todavía no hay salida.";
+        no_output = "Ha terminado sin escribir nada.";
+        cut = "Las líneas más antiguas no se guardan";
+    }
+
+    setup {
+        title = "Preparación";
+        working = "Preparando el proyecto";
+        stopping = "Parando la preparación";
+        failed = "No se ha podido preparar el proyecto";
+        failed_code(code) = "La preparación ha fallado con el código {code}";
+        waits = "El agente no ha empezado. Tú decides si sigue.";
+        asks = "Sin preparar";
+        see = "Ver salida";
+        again = "Reintentar";
+        skip = "Seguir igualmente";
+    }
+
     events {
         title = "Eventos";
         shrink = "Reducir";
@@ -703,6 +739,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         work = "Ir a Pendientes";
         events = "Mostrar u ocultar los eventos";
         changes = "Mostrar u ocultar los cambios";
+        project_output = "Mostrar u ocultar la salida del proyecto";
         graph = "Ver el grafo del job";
         files = "Ver los ficheros de un proyecto";
         find_file = "Buscar un fichero por su nombre";
@@ -832,6 +869,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         turn = "Ha terminado: te toca";
         failed = "Ha fallado";
         limit = "Ha llegado al límite de uso";
+        unprepared = "No se ha podido preparar el proyecto";
         decide = "Necesita que decidas algo";
         review = "Está listo para que lo revises";
         finished = "Ha terminado";
@@ -913,6 +951,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         name = "Nombre del proyecto";
         setup_hint = "Por ejemplo, pnpm install";
         check_hint = "Por ejemplo, pnpm check";
+        start_hint = "Por ejemplo, pnpm dev --port $PORT";
         model_hint = "Modelo: vacío para el predeterminado";
         effort_hint = "Esfuerzo, por ejemplo high: vacío para el predeterminado";
         needs_name = "El proyecto necesita un nombre";
@@ -920,9 +959,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         last_used = "El último usado";
         agent = "Agente por defecto";
         setup = "Preparación";
-        setup_note = "Orden que deja listo el worktree de un job antes de empezar.";
+        setup_note = "Orden que deja listo cada worktree nuevo antes de que empiece el agente.";
         check = "Comprobación";
         check_note = "Orden que debe pasar un job para poder entregarse.";
+        start = "Arranque";
+        start_note = "Orden que inicia el proyecto en una sesión cuando tú lo pides. Cada sesión recibe un puerto libre en la variable PORT.";
         save = "Guardar";
         creating = "Creando…";
         create = "Crear proyecto";
@@ -1312,7 +1353,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         project_name(max) = "el nombre del proyecto debe tener entre 1 y {max} caracteres";
         same_project(name) = "esa carpeta ya es del proyecto «{name}»";
         too_many_projects = "hay demasiados proyectos: quita alguno";
-        bad_defaults = "la preparación, la comprobación o el modelo no son válidos";
+        bad_defaults = "el modelo o alguna de las órdenes no son válidos";
         unknown_project(project) = "no existe el proyecto {project}";
         unknown_worktree(worktree) = "no existe el worktree {worktree}";
         unknown_session(session) = "no existe la sesión {session}";
@@ -1323,6 +1364,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         no_memory(free, needed) = "no hay memoria para otro agente: quedan {free} MB libres y hacen falta {needed}. Cierra alguna sesión u otro programa";
         agent_closing = "el agente se está cerrando: inténtalo de nuevo en un momento";
         agent_starting = "el agente aún está arrancando";
+        command_changed = "la orden ya no es la que hay en las preferencias del proyecto y no se ha ejecutado. Revísala y vuelve a probar";
+        already_started = "el proyecto ya está en marcha en esta sesión";
+        nothing_running_here = "el proyecto no está en marcha en esta sesión";
+        nothing_to_prepare = "esta sesión no espera a que se prepare su worktree";
+        no_free_port = "no se ha encontrado un puerto libre para el proyecto";
         other_agent(tool) = "{tool} es el agente de esta sesión y no se puede cambiar";
         empty_title = "el título no puede estar vacío";
         not_working = "el agente no está trabajando";
@@ -1583,6 +1629,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         session_restored = "sesión recuperada";
         conversation_deleted(title) = "conversación borrada: {title}";
         turn_failed = "el turno ha fallado";
+        not_prepared = "no se ha podido preparar el proyecto y el agente espera tu decisión";
         limit_reached = "se ha agotado el uso de la cuenta";
         model_refused(tool, refused, kept) = "{tool} no ha aceptado {refused}. Tu mensaje ha seguido con {kept}.";
         turn_stopped = "Has parado aquí.";

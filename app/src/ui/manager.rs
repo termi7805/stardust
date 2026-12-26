@@ -85,6 +85,8 @@ impl Manager {
                 Deed::Again => ("plus", t!(session.same_worktree)),
                 Deed::Rename => ("edit", t!(explorer.rename)),
                 Deed::Stop => ("stop", t!(session.stop)),
+                Deed::Start => ("play", t!(serving.start_it)),
+                Deed::Halt => ("stop", t!(serving.stop_it)),
                 Deed::Archive => ("archive", t!(session.archive)),
                 Deed::Unarchive => ("archive", t!(session.unarchive)),
                 Deed::Retire => ("folder", t!(session.retire)),

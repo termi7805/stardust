@@ -32,6 +32,7 @@ use stardust_runtime::{
     github::{Issue, PullRequest},
     run::{self, Outcome, RunEvent, RunRequest},
     session::{Input, SessionEvent, SessionRequest},
+    task::{Output, TaskRequest},
 };
 use stardust_system::{
     link::waiting::{self as link, ReadHalf, WriteHalf},
@@ -58,6 +59,7 @@ use crate::{
 
 mod externals;
 mod queue;
+mod tasks;
 
 const WF: JobId = JobId(1);
 const GIT_LIMIT: Duration = Duration::from_secs(3);
@@ -126,6 +128,8 @@ struct Fake {
     review: RefCell<Option<String>>,
     read_only: RefCell<Vec<String>>,
     exposed: Cell<bool>,
+    performed: RefCell<Vec<TaskRequest>>,
+    performing: Cell<u32>,
 }
 
 impl Fake {
@@ -404,6 +408,31 @@ impl Backend for Fake {
         let diff = DiffStat { files: 1, added: 2, removed: 0 };
         let tip = format!("visto{}", self.looks.get());
         Ok(Snapshot { branch: "main".into(), base: "base".into(), tip, diff })
+    }
+
+    async fn perform(
+        &self,
+        request: TaskRequest,
+        output: mpsc::Sender<Output>,
+        cancel: CancellationToken,
+    ) -> Result<Option<i32>> {
+        self.performed.borrow_mut().push(request.clone());
+        self.performing.set(self.performing.get() + 1);
+        let mut told = Output::default();
+        told.push(format!("$ {}", request.command));
+        let _ = output.send(told).await;
+        let stays = request.command.contains("sirve") || request.command.contains("tarda");
+        let code = tokio::select! {
+            () = cancel.cancelled() => Err(Problem::Cancelled.into()),
+            () = pending(), if stays => unreachable!(),
+            () = sleep(Duration::from_millis(5)), if !stays => {
+                Ok(Some(i32::from(request.command.contains("falla"))))
+            }
+        };
+        sleep(Duration::from_millis(20)).await;
+        self.performing.set(self.performing.get() - 1);
+        assert!(request.worktree.exists(), "la carpeta se ha borrado con algo en marcha");
+        code
     }
 
     async fn commit(&self, _: &Target, wt: &Worktree, _: &str) -> Result<Committed> {
@@ -2622,6 +2651,7 @@ async fn a_project_groups_sessions_and_outlives_them() {
             let defaults = ProjectDefaults {
                 setup: "pnpm install".into(),
                 check: "pnpm check".into(),
+                start: "pnpm dev".into(),
                 engine: Some(Engine::new(Tool::Codex, None)),
             };
             let bad = ProjectDefaults { check: "a\u{202e}b".into(), ..defaults.clone() };

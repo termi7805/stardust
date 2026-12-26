@@ -9,8 +9,8 @@ use stardust_texts::t;
 
 use super::{
     Confirm, FindFile, FindText, NewProject, NewSession, OpenWindow, ReopenFile, ReplaceText,
-    SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges,
-    ToggleEvents, act,
+    SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, StartProject,
+    StopProject, ToggleChanges, ToggleEvents, ToggleProject, act,
     explorer::OpenFolder,
     file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
     input::{Changed, TextInput},
@@ -22,7 +22,7 @@ use crate::{
     file_icon,
     files::Root,
     fuzzy,
-    model::{Model, NodeKey, Tab, View},
+    model::{DockTab, Model, NodeKey, Tab, View},
     page::split_lines,
     text::clean,
     theme::*,
@@ -179,6 +179,17 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
     if !model.viewing && model.open_one().is_some_and(|(_, open)| open.diff.is_some()) {
         items.push(action("panel", t!(palette.changes), Box::new(ToggleChanges)));
     }
+    if let View::Session(session) = model.view {
+        if model.starts(session) {
+            items.push(action("play", t!(serving.start_it), Box::new(StartProject)));
+        }
+        if model.stops(session) {
+            items.push(action("stop", t!(serving.stop_it), Box::new(StopProject)));
+        }
+        if model.dock_tabs().contains(&DockTab::Project) {
+            items.push(action("terminal", t!(palette.project_output), Box::new(ToggleProject)));
+        }
+    }
     items.extend(model.projects.iter().map(|p| Item {
         label: p.name.clone(),
         hint: t!(palette.project).into(),
@@ -190,7 +201,7 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
         label: s.title.clone(),
         hint: t!(palette.session).into(),
         icon: None,
-        color: session_look(s).1,
+        color: look(model, s).1,
         target: Target::Session(s.id),
     }));
     items.extend(model.jobs.iter().map(|w| Item {

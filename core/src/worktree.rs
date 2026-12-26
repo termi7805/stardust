@@ -47,6 +47,8 @@ pub struct Worktree {
     #[serde(default)]
     pub in_place: bool,
     #[serde(default)]
+    pub unprepared: bool,
+    #[serde(default)]
     pub deliveries: Vec<Delivery>,
     pub created_at: u64,
 }
@@ -119,6 +121,7 @@ impl Worktree {
             ready: false,
             unsaved: false,
             in_place: false,
+            unprepared: false,
             deliveries: vec![],
             created_at: now,
         }
@@ -183,7 +186,7 @@ impl Worktree {
             return Err(WorktreeError::Gone);
         }
         match self.free() {
-            Err(WorktreeError::Busy) if self.ready => Ok(()),
+            Err(WorktreeError::Busy) if self.ready && !self.unprepared => Ok(()),
             Err(WorktreeError::Busy) => Err(WorktreeError::Creating),
             other => other,
         }

@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Access, Backend, DeliveryKind, Engine, Event, Failure, JobSpec, Place, Project,
-    ProjectDefaults, ProjectId, Queue, QueueChange, UsageRead, Worktree, WorktreeId,
+    ProjectDefaults, ProjectId, ProjectTask, Queue, QueueChange, SessionId, TaskKind, UsageRead,
+    Worktree, WorktreeId,
     run::{Id, Order, Outline, RunId, Transcript, Write},
 };
 
-pub const VERSION: u32 = 25;
+pub const VERSION: u32 = 26;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -133,6 +134,24 @@ pub enum Command {
     DiscardWorktree {
         worktree: WorktreeId,
     },
+    StartTask {
+        session: SessionId,
+        kind: TaskKind,
+        command: String,
+    },
+    StopTask {
+        session: SessionId,
+        kind: TaskKind,
+    },
+    SkipSetup {
+        session: SessionId,
+    },
+    ReadOutput {
+        session: SessionId,
+        kind: TaskKind,
+        run: u32,
+        start: u64,
+    },
     Shutdown,
 }
 
@@ -150,6 +169,7 @@ pub enum Reply {
         projects: Vec<Project>,
         worktrees: Vec<Worktree>,
         commands: Vec<AgentCommands>,
+        tasks: Vec<ProjectTask>,
     },
     ProjectCreated {
         project: ProjectId,
@@ -272,6 +292,7 @@ pub enum ServerMessage {
     Queue { run: RunId, queue: Queue },
     Worktree { worktree: Worktree },
     WorktreeRemoved { worktree: WorktreeId },
+    Task { task: ProjectTask },
     Commands { offered: AgentCommands },
     Event { event: Event },
     System { system: System },

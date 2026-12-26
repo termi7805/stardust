@@ -9,7 +9,7 @@ use stardust_core::{AttentionKind, Job, JobId, Node, NodeKind, NodeStatus, Sessi
 use stardust_texts::t;
 
 use super::{
-    ShowFiles, act,
+    ShowFiles, ToggleProject, act,
     activity::Activity,
     answer::Answers,
     changes::ChangesPanel,
@@ -18,6 +18,7 @@ use super::{
     conversation::{Conversation, TEXT_W},
     dag::Dag,
     discard::discard_button,
+    dock::address,
     engine,
     external::ExternalFoot,
     file_view::{FileView, Touched},
@@ -26,6 +27,7 @@ use super::{
     pane::{self, Resizing, fitted, roomy, side},
     phases::*,
     queue::{Left, QueuePanel},
+    setup::SetupPanel,
     shell::center_width,
     tray::drops,
     watch,
@@ -53,6 +55,7 @@ pub struct RunView {
     conversation: Entity<Conversation>,
     composer: Entity<Composer>,
     queue: Entity<QueuePanel>,
+    setup: Entity<SetupPanel>,
     changes: Entity<ChangesPanel>,
     activity: Entity<Activity>,
     dag: Entity<Dag>,
@@ -101,6 +104,7 @@ impl RunView {
             this.composer.update(cx, |composer, cx| composer.focus(window, cx));
         })
         .detach();
+        let setup = cx.new(|cx| SetupPanel::new(model.clone(), cx));
         let settings = Settings::load();
         let changes = cx.new(|cx| ChangesPanel::new(model.clone(), files.clone(), cx));
         let (asked, panel) = (answers.clone(), changes.clone());
@@ -113,6 +117,7 @@ impl RunView {
             conversation,
             composer,
             queue,
+            setup,
             answers,
             model,
             files,
@@ -269,8 +274,28 @@ impl RunView {
             View::External(_) => self.external_header(cx)?,
             View::Session(_) => {
                 let session = model.open_one()?.0.clone();
-                let (label, color) = session_look(&session);
-                let state = badge(label, color).text_size(SMALL).into_any_element();
+                let (label, color) = look(model, &session);
+                let on = model.running(session.id).and_then(address).map(|url| {
+                    let tip = t!(serving.running_at, url = url);
+                    div()
+                        .id("project-on")
+                        .aria_label(tip.clone())
+                        .flex_none()
+                        .size(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(veil(0.1)))
+                        .child(dot(COLOR_SEMANTIC_VERIFIED))
+                        .tooltip(move |_, cx| tip_view(tip.clone().into(), cx))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ToggleProject), cx);
+                        })
+                });
+                let state = div().flex_none().flex().items_center().gap_1().children(on);
+                let state = state.child(badge(label, color).text_size(SMALL)).into_any_element();
                 let under = self.place(&session, cx).map(IntoElement::into_any_element);
                 (session.title.clone(), under, Some(state), self.session_actions(&session, cx))
             }
@@ -652,7 +677,7 @@ impl RunView {
         let tray = self.composer.read(cx).tray().clone();
         let composer = div().flex_none().child(self.composer.clone());
         let comments = self.composer.update(cx, |composer, cx| composer.comments(cx));
-        let column = column.child(self.queue.clone()).children(comments);
+        let column = column.child(self.setup.clone()).child(self.queue.clone()).children(comments);
         drops(&tray, repo, column.child(composer)).into_any_element()
     }
 }

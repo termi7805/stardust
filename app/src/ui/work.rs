@@ -198,7 +198,11 @@ impl Work {
 
     fn waiting(&self, model: &Model, session: &Session) -> Stateful<Div> {
         let (target, id) = (self.model.clone(), session.id);
-        session_row(&self.model, model, session).child(
+        let row = session_row(&self.model, model, session);
+        if model.setup_waits(id) {
+            return row;
+        }
+        row.child(
             icon_button(("attend", id.0), "check", t!(work.set_aside), Look::Ghost, true).on_click(
                 move |_, _, cx| {
                     cx.stop_propagation();
@@ -354,7 +358,8 @@ impl Render for Work {
         }
         let count = model.pending();
         let waiting: Vec<_> = model.pending_sessions().map(|s| self.waiting(model, s)).collect();
-        let talking = model.sessions.iter().rev().filter(|s| !s.status.waiting());
+        let talking =
+            model.sessions.iter().rev().filter(|s| !s.status.waiting() && !model.setup_waits(s.id));
         let talking: Vec<_> = talking.map(|s| session_row(&self.model, model, s)).collect();
         let outside = self.outside(model);
         let groups = model.groups();
