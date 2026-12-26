@@ -1,17 +1,13 @@
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, FontWeight, Rgba, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 use stardust_core::{Attention, AttentionKind, Delivery, Job, Node, NodeStatus};
 use stardust_texts::t;
 
 use super::{
-    NewSession, accounts, act,
-    answer::Answers,
-    discard::{discard_button, discard_confirmation},
-    phases::*,
-    project::session_row,
-    watch,
-    widgets::*,
+    NewSession, accounts, act, answer::Answers, discard::discard_button, phases::*,
+    project::session_row, watch, widgets::*,
 };
 use crate::{
     model::{Changes, Model, Tab, current, github_url, rejected, stopped},
@@ -43,7 +39,7 @@ impl Work {
     ) -> Stateful<Div> {
         let (model, key) = (self.model.clone(), (wf.id, node.spec.id.clone()));
         button(id, label, look, true)
-            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_node(key.clone(), tab)))
+            .on_click(move |_, _, cx| act(&model, cx, |m| m.open_step(key.clone(), tab)))
     }
 
     fn needs(&self, wf: &Job, attention: &Attention, first: bool, cx: &mut App) -> Div {
@@ -53,7 +49,7 @@ impl Work {
         let phase = &phase_name(node);
         let look = || if first { Look::Solid(color) } else { Look::Soft };
         let on = (wf, node);
-        let detail = |label| self.open("detail", label, Look::Ghost, on, Tab::Summary);
+        let detail = |label| self.open("detail", label, Look::Ghost, on, Tab::Talk);
         let (sentence, mut buttons) = match attention.kind {
             AttentionKind::Decide => (
                 t!(work.needs_decision, phase = phase),
@@ -72,7 +68,7 @@ impl Work {
             AttentionKind::Repair if rejected(node) => (
                 t!(work.rejected).to_owned(),
                 vec![
-                    self.open("detail", t!(job_view.choose_phase), look(), on, Tab::Summary)
+                    self.open("detail", t!(job_view.choose_phase), look(), on, Tab::Talk)
                         .into_any_element(),
                 ],
             ),
@@ -118,10 +114,7 @@ impl Work {
             }
             _ => None,
         };
-        let confirmation = discard_confirmation(&self.model, wf, cx);
-        if confirmation.is_some() {
-            buttons.clear();
-        } else if attention.kind == AttentionKind::Repair {
+        if attention.kind == AttentionKind::Repair {
             buttons.insert(0, discard_button(&self.model, wf, cx));
             let ask = node.error.as_ref().and_then(accounts::sign_in);
             buttons.extend(ask.map(IntoElement::into_any_element));
@@ -151,9 +144,7 @@ impl Work {
                             .text_color(COLOR_SEMANTIC_FAULT)
                             .child(e)
                     })))
-                    .child(
-                        div().flex_none().flex().gap_2().children(buttons).children(confirmation),
-                    ),
+                    .child(div().flex_none().flex().gap_2().children(buttons)),
             )
             .children(form)
     }
@@ -341,7 +332,8 @@ impl Render for Work {
         let mut cards = vec![];
         for (ix, (wf, attention)) in needs.iter().enumerate() {
             let card = self.needs(wf, attention, ix == 0, cx);
-            cards.push(div().id(("needs", wf.id.0)).child(card));
+            let id = SharedString::from(format!("needs-{}-{}", wf.id, attention.node));
+            cards.push(div().id(id).child(card));
         }
         let block = || div().flex().flex_col().gap_2p5();
         let list = |rows: Vec<_>| (!rows.is_empty()).then(|| card().p_1().children(rows));

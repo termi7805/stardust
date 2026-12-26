@@ -349,3 +349,11 @@ pub fn chip(
         .child(glyph("chevron", 14., COLOR_TEXT_MUTED))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
+
+pub fn waiting_card() -> Div {
+    div()
+        .rounded(px(RADIUS_NODE_CARD))
+        .border_1()
+        .border_color(fade(COLOR_SEMANTIC_CHECKPOINT, 0.4))
+        .bg(fade(COLOR_SEMANTIC_CHECKPOINT, 0.07))
+}

@@ -10,10 +10,11 @@ use stardust_texts::t;
 use super::{
     Confirm, Dismiss, act,
     commands::{self, Asked, CommandMenu, Own},
+    composer::{Send, composer},
+    conversation::TEXT_W,
     engine::{self, EngineEvent, EnginePicker},
     folder_picker::{FolderPicker, Picked},
     input::TextInput,
-    session::{Send, TEXT_W, composer},
     tray::{Tray, drops},
     watch,
     widgets::*,

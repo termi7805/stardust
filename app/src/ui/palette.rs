@@ -123,7 +123,7 @@ impl Palette {
             Target::Project(id) => act(&self.model, cx, |m| m.show(View::Project(*id))),
             Target::Session(id) => act(&self.model, cx, |m| m.open_session(*id)),
             Target::Job(id) => act(&self.model, cx, |m| m.open_job(*id)),
-            Target::Node(key) => act(&self.model, cx, |m| m.open_node(key.clone(), Tab::Summary)),
+            Target::Node(key) => act(&self.model, cx, |m| m.open_step(key.clone(), Tab::Talk)),
         }
         cx.emit(Picked(action));
     }

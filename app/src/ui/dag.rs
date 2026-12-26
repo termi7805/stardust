@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    Context, Entity, MouseButton, MouseMoveEvent, Pixels, Point, Rgba, ScrollHandle, SharedString,
-    StyleRefinement, Subscription, Window, div, point, prelude::*, px,
+    App, Context, Entity, MouseButton, MouseMoveEvent, Pixels, Point, Rgba, ScrollHandle,
+    SharedString, StyleRefinement, Subscription, Window, div, point, prelude::*, px,
 };
 use stardust_texts::t;
 
@@ -16,12 +16,14 @@ use self::{
 };
 use super::{
     act,
+    answer::Answers,
+    changes::ChangesPanel,
     shell::center_width,
-    widgets::{Look as Tone, button, floating, muted, placeholder},
+    widgets::{Look as Tone, button, floating, muted, placeholder, text_width},
 };
 use crate::{
-    graph::{Graph, State, Step},
-    layout::{CARD_H, Chips, MARGIN, Places, SLOT_H, Side, chips, columns, levels, slot},
+    graph::{Asks, Graph, State, Step},
+    layout::{CARD_H, Chips, MARGIN, NODE_W, Places, SLOT_H, Side, chips, columns, levels},
     model::{Changes, Model},
     route::{Ends, Rect, Routes, Spot},
     text::now_ms,
@@ -36,9 +38,14 @@ mod timeline;
 const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=1.5;
 const CHROME: f32 = 260.;
 const FOOT: f32 = 72.;
-const HELPFUL: f32 = 620.;
+const HELPFUL: f32 = 900.;
 const SPARE: f32 = 120.;
 const STILL: f32 = 4.;
+const HEAD: f32 = 52.;
+const FIELD: f32 = 82.;
+const SEND: f32 = 30.;
+const CHOICE: f32 = 36.;
+const TALLEST: f32 = 440.;
 
 struct Scene {
     graph: Rc<Graph>,
@@ -94,6 +101,8 @@ pub struct Dag {
     board: Entity<Board>,
     sparks: Entity<Sparks>,
     timeline: Entity<Timeline>,
+    width: f32,
+    shown: Option<(SharedString, f32)>,
     _bounds: Subscription,
 }
 
@@ -135,9 +144,9 @@ impl Scene {
         let mut node = HashMap::new();
         let (mut cards, mut slots) = (vec![], vec![]);
         for ix in graph.main() {
-            let place = slot(places.spot(&steps[ix].id).unwrap_or((MARGIN, MARGIN)));
+            let Some(place) = places.slot(&steps[ix].id) else { continue };
             let lift = lift(steps[ix].state);
-            let card = Rect { y: place.y + lift, h: SLOT_H - 2. * lift, ..place };
+            let card = Rect { y: place.y + lift, h: place.h - 2. * lift, ..place };
             node.insert(ix, rects.len());
             rects.push(card);
             cards.push((ix, card));
@@ -226,18 +235,40 @@ fn seen(scroll: &ScrollHandle, zoom: f32) -> Option<Rect> {
     (w > 0. && h > 0.).then(|| Rect { x, y, w, h }.grown(SPARE))
 }
 
+fn tall(step: &Step, zoom: f32, window: &Window) -> f32 {
+    let room = (NODE_W - 24.) * zoom * 0.9;
+    match &step.asks {
+        None => SLOT_H,
+        Some(Asks::Answer(questions)) if zoom >= 1. => {
+            let lines = |text: &String| {
+                let lines = text.lines().map(|line| (text_width(line, window) / room).ceil());
+                lines.map(|n| n.max(1.)).sum::<f32>() * f32::from(LINE)
+            };
+            let fields: f32 = questions.iter().map(|text| lines(text) + FIELD).sum();
+            ((HEAD + fields + SEND) / zoom).min(TALLEST).ceil()
+        }
+        Some(_) => SLOT_H + CHOICE,
+    }
+}
+
 fn lift(state: State) -> f32 {
     if state.open() { 0. } else { (SLOT_H - CARD_H) / 2. }
 }
 
 impl Dag {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        answers: Answers,
+        changes: Entity<ChangesPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe_in(&model, window, |this, model, changes, window, cx| {
             let ticks = changes.intersects(Changes::CLOCK) && {
                 let moves = |s: &Step| matches!(s.state, State::Working | State::Waiting);
                 this.scene.graph.steps.iter().any(moves)
             };
-            let mask = Changes::JOBS | Changes::VIEW | Changes::STATUS;
+            let mask = Changes::JOBS | Changes::VIEW | Changes::STATUS | Changes::DIFF;
             if source::shown(model.read(cx)) && (ticks || changes.intersects(mask)) {
                 this.refresh(window, cx);
             } else if changes.intersects(Changes::VIEW) {
@@ -260,6 +291,7 @@ impl Dag {
             (0., 1.),
         );
         let (scene, dag, scroll) = (Rc::new(scene), cx.weak_entity(), ScrollHandle::new());
+        let asks = board::Asking { model: model.clone(), answers, changes };
         let mut this = Self {
             model,
             places: HashMap::new(),
@@ -267,11 +299,13 @@ impl Dag {
             open: HashSet::new(),
             drag: None,
             zoom: 1.,
-            board: cx.new(|_| Board::new(dag.clone(), scene.clone(), scroll.clone())),
+            board: cx.new(|_| Board::new(dag.clone(), asks, scene.clone(), scroll.clone())),
             sparks: cx.new(|cx| Sparks::new(scroll.clone(), window, cx)),
             scroll,
             timeline: cx.new(|_| Timeline::new(dag, graph)),
             scene,
+            width: center_width(window),
+            shown: None,
             _bounds,
         };
         this.refresh(window, cx);
@@ -287,7 +321,9 @@ impl Dag {
         let height = if seen > 0. { seen } else { guess };
         let width = center_width(window);
         let fresh = graph.id != self.scene.graph.id;
-        self.places.entry(graph.id.clone()).or_default().arrange(&graph, columns(width), height);
+        let places = self.places.entry(graph.id.clone()).or_default();
+        let tall = |ix: usize| tall(&graph.steps[ix], self.zoom, window);
+        places.arrange(&graph, tall, columns(width), height);
         self.rebuild(Rc::new(graph), selected, width, cx);
         if fresh {
             self.look_at_work(height);
@@ -311,7 +347,7 @@ impl Dag {
         let scene = self.scene.clone();
         self.board.update(cx, |board, cx| board.show(scene, cx));
         self.sparks.update(cx, |sparks, cx| sparks.show(streams, self.zoom, cx));
-        self.timeline.update(cx, |line, cx| line.show(graph, selected, width - 40., cx));
+        self.timeline.update(cx, |line, cx| line.show(graph, selected, self.width - 40., cx));
         cx.notify();
     }
 
@@ -327,8 +363,46 @@ impl Dag {
         self.scroll.set_offset(point(px(0.), px(-y)));
     }
 
-    fn select(&mut self, step: &str, open: bool, cx: &mut Context<Self>) {
-        act(&self.model, cx, |m| source::select(m, step, open));
+    pub fn answers(&self) -> bool {
+        self.zoom >= 1.
+    }
+
+    pub fn fit(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) {
+        if self.width != width {
+            self.width = width;
+            self.again(window, cx);
+        }
+        let open = self.model.read(cx).aside().and(self.scene.selected);
+        let open = open.map(|ix| (self.scene.graph.steps[ix].id.clone(), width));
+        if self.shown != open {
+            self.shown = open;
+            self.reveal(width);
+        }
+    }
+
+    fn reveal(&self, width: f32) {
+        let selected = self.scene.selected.filter(|_| self.shown.is_some());
+        let card = self.scene.cards.iter().find(|(ix, _)| Some(*ix) == selected);
+        let Some((_, card)) = card else { return };
+        let (z, offset) = (self.zoom, self.scroll.offset());
+        let height = f32::from(self.scroll.bounds().size.height);
+        let shift = |from: f32, to: f32, offset: Pixels, room: f32| {
+            let far = (room - MARGIN - to * z).min(f32::from(offset));
+            px(far.max(MARGIN - from * z).min(0.))
+        };
+        let x = shift(card.x, card.right(), offset.x, width);
+        let y = if height > 0. { shift(card.y, card.bottom(), offset.y, height) } else { offset.y };
+        self.scroll.set_offset(point(x, y));
+    }
+
+    fn select(&mut self, step: &str, cx: &mut App) {
+        act(&self.model, cx, |m| source::select(m, step));
+    }
+
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag.take().filter(|drag| !drag.moving) {
+            self.select(&drag.step, cx);
+        }
     }
 
     fn unfold(&mut self, step: &SharedString, window: &Window, cx: &mut Context<Self>) {
@@ -367,9 +441,10 @@ impl Dag {
         self.again(window, cx);
     }
 
-    fn set_zoom(&mut self, zoom: f32, window: &Window, cx: &mut Context<Self>) {
+    fn set_zoom(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
         self.zoom = ((zoom * 10.).round() / 10.).clamp(*ZOOM.start(), *ZOOM.end());
-        self.again(window, cx);
+        self.refresh(window, cx);
+        cx.notify();
     }
 
     fn zoom_controls(&self, help: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -412,7 +487,7 @@ impl Dag {
 }
 
 impl Render for Dag {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.scene.graph.steps.is_empty() {
             return placeholder(t!(graph.choose_job)).into_any_element();
         }
@@ -435,7 +510,7 @@ impl Render for Dag {
                     .min_h_0()
                     .relative()
                     .on_mouse_move(cx.listener(|this, ev, window, cx| this.on_move(ev, window, cx)))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.release(cx)))
                     .child(
                         div()
                             .id("stage")
@@ -444,7 +519,7 @@ impl Render for Dag {
                             .track_scroll(&self.scroll)
                             .child(stage),
                     )
-                    .child(self.zoom_controls(center_width(window) >= HELPFUL, cx)),
+                    .child(self.zoom_controls(self.width >= HELPFUL, cx)),
             )
             .child(div().flex_none().h(line).child(self.timeline.clone().cached(fill())))
             .into_any_element()

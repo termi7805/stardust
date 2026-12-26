@@ -4,7 +4,7 @@ use gpui::{
     App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, Stateful,
     Window, div, prelude::*, px,
 };
-use stardust_core::{SessionId, Worktree, run::Id};
+use stardust_core::{JobId, NodeStatus, SessionId, Worktree, run::Id};
 use stardust_texts::t;
 
 use super::{
@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     files::Root,
-    model::{Changes, Deed, Model},
+    model::{Changes, Deed, Loss, Model, runs},
     talk::Session,
     text::live,
     theme::*,
@@ -23,9 +23,14 @@ const QUESTION_W: f32 = 440.;
 
 pub struct Renaming(pub SessionId);
 
+#[derive(Clone, Copy, PartialEq)]
+enum About {
+    Session(SessionId, Deed),
+    Job(JobId, Loss),
+}
+
 struct Question {
-    session: SessionId,
-    deed: Deed,
+    about: About,
     no: FocusHandle,
     yes: FocusHandle,
     back: Option<FocusHandle>,
@@ -51,6 +56,9 @@ impl Manager {
                 && let Some(text) = model.update(cx, |m, _| m.copied.take())
             {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            if changes.intersects(Changes::JOBS | Changes::VIEW) {
+                this.follow(window, cx);
             }
             if changes.intersects(Changes::SESSIONS | Changes::STATUS) {
                 this.recheck(window, cx);
@@ -117,16 +125,16 @@ impl Manager {
             }
             (Deed::Again, Some(session), _) => start_again(&self.model, &session, window, cx),
             (Deed::Rename, Some(_), _) => cx.emit(Renaming(id)),
-            (_, Some(_), _) if deed.asks() => self.ask(id, deed, window, cx),
+            (_, Some(_), _) if deed.asks() => self.ask(About::Session(id, deed), window, cx),
             _ => act(&self.model, cx, |m| m.manage(id, deed)),
         }
     }
 
-    fn ask(&mut self, id: SessionId, deed: Deed, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
         let handle = || cx.focus_handle().tab_stop(true);
         let (no, yes, back) = (handle(), handle(), window.focused(cx));
         window.focus(&no, cx);
-        self.question = Some(Question { session: id, deed, no, yes, back });
+        self.question = Some(Question { about, no, yes, back });
         cx.notify();
     }
 
@@ -135,8 +143,27 @@ impl Manager {
         if let Some(back) = question.back.take() {
             window.focus(&back, cx);
         }
+        if let About::Job(id, loss) = question.about
+            && self.model.read(cx).confirming == Some((id, loss))
+        {
+            act(&self.model, cx, Model::keep);
+        }
         cx.notify();
         Some(question)
+    }
+
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.model.read(cx).confirming.map(|(id, loss)| About::Job(id, loss));
+        let shown = self.question.as_ref().map(|question| question.about);
+        if wanted == shown {
+            return;
+        }
+        if matches!(shown, Some(About::Job(..))) {
+            self.close(window, cx);
+        }
+        if let Some(about) = wanted {
+            self.ask(about, window, cx);
+        }
     }
 
     pub fn withdraw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -144,13 +171,18 @@ impl Manager {
     }
 
     fn answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Question { session, deed, .. }) = self.close(window, cx) {
-            act(&self.model, cx, |m| m.manage(session, deed));
-        }
+        let Some(question) = self.close(window, cx) else { return };
+        act(&self.model, cx, |m| match question.about {
+            About::Session(session, deed) => m.manage(session, deed),
+            About::Job(job, Loss::Stop) => m.cancel(job),
+            About::Job(job, Loss::Discard) => m.discard(job),
+        });
     }
 
     fn recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Question { session, deed, .. }) = self.question else { return };
+        let Some(About::Session(session, deed)) = self.question.as_ref().map(|q| q.about) else {
+            return;
+        };
         if !self.model.read(cx).allows(session, deed) {
             self.close(window, cx);
             act(&self.model, cx, |m| m.fail(live!(session.no_longer)));
@@ -165,26 +197,10 @@ impl Manager {
     }
 
     pub fn asked(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let Question { session, deed, no, yes, .. } = self.question.as_ref()?;
-        let model = self.model.read(cx);
-        let session = model.session(*session)?;
-        let (name, worktree) = (&session.title, model.worktree(session.worktree));
-        let branch = worktree.map(|w| w.branch.as_str()).unwrap_or_default();
-        let others = Some(model.sharing(session)).filter(|n| *deed == Deed::Discard && *n > 0);
-        let (ask, text, label) = match deed {
-            Deed::Discard => (
-                t!(session.ask_discard, name = name),
-                t!(worktree.discard_warning, branch = branch),
-                t!(worktree.discard_confirm),
-            ),
-            _ => (
-                t!(session.ask_delete, name = name),
-                match worktree.is_some_and(Worktree::keeps_work) {
-                    true => t!(session.delete_keeps, branch = branch),
-                    false => t!(session.delete_warning).into(),
-                },
-                t!(session.delete_confirm),
-            ),
+        let Question { about, no, yes, .. } = self.question.as_ref()?;
+        let (ask, text, others, label) = match *about {
+            About::Session(id, deed) => self.about_session(id, deed, cx)?,
+            About::Job(id, loss) => self.about_job(id, loss, cx)?,
         };
         let choice = |id, label, look, focus: &FocusHandle, run: Reply| -> Stateful<Div> {
             button(id, label, look, true)
@@ -222,6 +238,50 @@ impl Manager {
                 ),
         )
     }
+
+    fn about_job(&self, id: JobId, loss: Loss, cx: &App) -> Option<Asked> {
+        let job = self.model.read(cx).job(id)?;
+        let name = &job.spec.name;
+        let busy = job.nodes.iter().filter(|n| n.status == NodeStatus::Running).count();
+        Some(match loss {
+            Loss::Stop => (
+                t!(job_view.stop_question, name = name),
+                t!(job_view.stop_loses, n = busy),
+                None,
+                t!(job_view.stop),
+            ),
+            Loss::Discard => {
+                let text = if runs(job) { t!(discard.stops) } else { t!(discard.loses) };
+                (t!(discard.question, name = name), text.into(), None, t!(discard.confirm))
+            }
+        })
+    }
+
+    fn about_session(&self, id: SessionId, deed: Deed, cx: &App) -> Option<Asked> {
+        let model = self.model.read(cx);
+        let session = model.session(id)?;
+        let (name, worktree) = (&session.title, model.worktree(session.worktree));
+        let branch = worktree.map(|w| w.branch.as_str()).unwrap_or_default();
+        let others = Some(model.sharing(session)).filter(|n| deed == Deed::Discard && *n > 0);
+        Some(match deed {
+            Deed::Discard => (
+                t!(session.ask_discard, name = name),
+                t!(worktree.discard_warning, branch = branch),
+                others,
+                t!(worktree.discard_confirm),
+            ),
+            _ => (
+                t!(session.ask_delete, name = name),
+                match worktree.is_some_and(Worktree::keeps_work) {
+                    true => t!(session.delete_keeps, branch = branch),
+                    false => t!(session.delete_warning).into(),
+                },
+                others,
+                t!(session.delete_confirm),
+            ),
+        })
+    }
 }
 
+type Asked = (String, String, Option<usize>, &'static str);
 type Reply = fn(&mut Manager, &mut Window, &mut Context<Manager>);

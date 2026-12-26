@@ -1,33 +1,52 @@
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, BoxShadow, Context, Div, FontWeight, MouseButton, MouseDownEvent, PathBuilder, Pixels,
-    ScrollHandle, SharedString, Stateful, WeakEntity, Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, Bounds, BoxShadow, Context, Div, Entity, FontWeight, MouseButton,
+    MouseDownEvent, PathBuilder, Pixels, ScrollHandle, SharedString, Stateful, WeakEntity, Window,
+    canvas, div, point, prelude::*, px,
 };
-use stardust_core::DiffStat;
+use stardust_core::{DiffStat, NodeId};
 use stardust_texts::t;
 
 use super::{Cable, Dag, Group, Scene, seen, state_color};
 use crate::{
-    graph::{State, Step},
+    graph::{Asks, State, Step},
     layout::{CARD_H, Side},
+    model::{Approval, Model, NodeKey, Tab},
     route::{Rect, along, around_path, length},
     text,
     theme::*,
-    ui::widgets::*,
+    ui::{
+        act,
+        answer::Answers,
+        changes::{ChangesPanel, approve_button},
+        widgets::*,
+    },
 };
 
 const LABEL_W: f32 = 68.;
 
+pub struct Asking {
+    pub model: Entity<Model>,
+    pub answers: Answers,
+    pub changes: Entity<ChangesPanel>,
+}
+
 pub struct Board {
     dag: WeakEntity<Dag>,
+    asking: Asking,
     scene: Rc<Scene>,
     scroll: ScrollHandle,
 }
 
 impl Board {
-    pub fn new(dag: WeakEntity<Dag>, scene: Rc<Scene>, scroll: ScrollHandle) -> Self {
-        Self { dag, scene, scroll }
+    pub fn new(
+        dag: WeakEntity<Dag>,
+        asking: Asking,
+        scene: Rc<Scene>,
+        scroll: ScrollHandle,
+    ) -> Self {
+        Self { dag, asking, scene, scroll }
     }
 
     pub fn show(&mut self, scene: Rc<Scene>, cx: &mut Context<Self>) {
@@ -54,7 +73,64 @@ impl Board {
         }
     }
 
-    fn card(&self, ix: usize, rect: Rect) -> Stateful<Div> {
+    fn form(&self, step: &Step, cx: &mut App) -> Option<AnyElement> {
+        let Some(Asks::Answer(_)) = step.asks.as_ref().filter(|_| self.scene.zoom >= 1.) else {
+            return None;
+        };
+        let key = self.key(step, cx)?;
+        let form = self.asking.answers.form(&key, &self.asking.model, cx)?;
+        let form = div()
+            .id("form")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(form);
+        Some(form.into_any_element())
+    }
+
+    fn key(&self, step: &Step, cx: &App) -> Option<NodeKey> {
+        Some((self.asking.model.read(cx).active?, NodeId::try_from(&*step.id).ok()?))
+    }
+
+    fn choices(&self, step: &Step, cx: &App) -> Option<Div> {
+        let (asks, z) = (step.asks.as_ref()?, self.scene.zoom);
+        let model = self.asking.model.read(cx);
+        let key = self.key(step, cx)?;
+        let (wf, node) = (model.active_job()?, model.node(&key)?);
+        let fit = |button: Stateful<Div>| {
+            button.h(px(28. * z)).px(px(10. * z)).text_size(TEXT * z).line_height(LINE * z)
+        };
+        let open = |id, label, tab, reject: bool| {
+            let (model, changes, key) =
+                (self.asking.model.clone(), self.asking.changes.clone(), key.clone());
+            let look = if reject { Look::Soft } else { Look::Solid(COLOR_SEMANTIC_CHECKPOINT) };
+            fit(button(id, label, look, true)).on_click(move |_, _, cx| {
+                if reject {
+                    changes.update(cx, |changes, cx| changes.reject(key.clone(), cx));
+                }
+                act(&model, cx, |m| m.open_step(key.clone(), tab));
+            })
+        };
+        let row = div()
+            .flex()
+            .self_end()
+            .gap(px(8. * z))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        Some(match (asks, model.approval(&key)) {
+            (Asks::Answer(_), _) => row.child(open("reply", t!(job_view.answer), Tab::Talk, false)),
+            (_, Approval::Ready { .. } | Approval::Sent) => {
+                let short = Some(t!(review.approve_short));
+                let approve = approve_button(&self.asking.model, wf, node, short, cx);
+                row.child(open("reject", t!(review.reject_ask), Tab::Changes, true))
+                    .child(fit(approve))
+            }
+            _ => row.child(open("review", t!(job_view.review), Tab::Changes, false)),
+        })
+    }
+
+    fn card(&self, ix: usize, rect: Rect, cx: &mut App) -> Stateful<Div> {
         let step = &self.scene.graph.steps[ix];
         let z = self.scene.zoom;
         let s = |n: f32| px(n * z);
@@ -62,6 +138,9 @@ impl Board {
         let selected = self.scene.selected == Some(ix);
         let pending = step.state == State::Pending;
         let open = rect.h > CARD_H;
+        let form = self.form(step, cx);
+        let choices = self.choices(step, cx).filter(|_| form.is_none());
+        let asks = step.asks.is_some();
         let (dag, id) = (self.dag.clone(), step.id.clone());
         let border = match (step.state.open(), selected) {
             (true, _) => fade(color, if selected { 1. } else { 0.75 }),
@@ -140,19 +219,16 @@ impl Board {
             .border_1()
             .border_color(border)
             .bg(match (selected, pending) {
+                _ if asks => mix(COLOR_SURFACE_PANEL, color, if selected { 0.16 } else { 0.1 }),
                 (true, _) => COLOR_SURFACE_ELEVATED,
                 (_, true) => COLOR_SURFACE_CHROME,
                 _ => COLOR_SURFACE_PANEL,
             })
             .when(lit, |d| d.shadow(vec![glow(26., 0.2)]))
-            .hover(|s| s.bg(COLOR_SURFACE_ELEVATED))
-            .cursor_grab()
+            .when(!asks, |d| d.hover(|s| s.bg(COLOR_SURFACE_ELEVATED)))
+            .cursor_pointer()
             .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
-                dag.update(cx, |dag, cx| {
-                    dag.grab(&id, ev.position, rect);
-                    dag.select(&id, ev.click_count == 2, cx);
-                })
-                .ok();
+                dag.update(cx, |dag, _| dag.grab(&id, ev.position, rect)).ok();
             })
             .child(
                 div()
@@ -162,8 +238,9 @@ impl Board {
                     .flex()
                     .flex_col()
                     .justify_between()
+                    .when(form.is_some(), |d| d.gap(s(6.)))
                     .child(title)
-                    .when(open, |d| {
+                    .when(open && form.is_none(), |d| {
                         d.child(
                             div()
                                 .px(s(8.))
@@ -177,7 +254,9 @@ impl Board {
                                 .child(step.note.clone()),
                         )
                         .child(foot())
-                    }),
+                    })
+                    .children(form)
+                    .children(choices),
             )
     }
 
@@ -201,9 +280,8 @@ impl Board {
                     .child(step.name.clone()),
             )
             .child(small(z).child(self.time(step)))
-            .on_click(move |ev, _, cx| {
-                let open = ev.click_count() == 2;
-                dag.update(cx, |dag, cx| dag.select(&id, open, cx)).ok();
+            .on_click(move |_, _, cx| {
+                dag.update(cx, |dag, cx| dag.select(&id, cx)).ok();
             })
     }
 
@@ -317,13 +395,13 @@ fn draw(scene: &Scene, view: Option<Rect>, bounds: Bounds<Pixels>, window: &mut 
 }
 
 impl Render for Board {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scene = self.scene.clone();
         let z = scene.zoom;
         let view = seen(&self.scroll, z);
         let near = |rect: &Rect| view.is_none_or(|view| view.meets(rect));
-        let cards =
-            scene.cards.iter().filter(|c| near(&c.1)).map(|&(ix, rect)| self.card(ix, rect));
+        let cards = scene.cards.iter().filter(|c| near(&c.1));
+        let cards: Vec<_> = cards.map(|&(ix, rect)| self.card(ix, rect, cx)).collect();
         let mut chips = vec![];
         for group in scene.groups.iter().filter(|g| near(&g.chips.rect)) {
             if group.chips.side == Side::Over {

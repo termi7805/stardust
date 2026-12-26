@@ -219,11 +219,15 @@ fn commands() -> Vec<AgentCommand> {
     .into()
 }
 
+fn repo(name: &str) -> PathBuf {
+    PathBuf::from(env::var_os("REPOS").unwrap_or("/repos".into())).join(name)
+}
+
 fn projects() -> Vec<Project> {
     let project = |(id, name): (u32, &str)| Project {
         id: ProjectId(id),
         name: name.into(),
-        repo: PathBuf::from(env::var_os("REPOS").unwrap_or("/repos".into())).join(name),
+        repo: repo(name),
         created_at: 0,
         defaults: Default::default(),
     };
@@ -253,7 +257,7 @@ fn worktrees(jobs: &[Job]) -> Vec<Worktree> {
         created_at: 0,
     };
     let mut trees: Vec<_> = projects().into_iter().map(tree).collect();
-    let (id, repo) = (ProjectId(1), PathBuf::from("/repos/payments-api"));
+    let (id, repo) = (ProjectId(1), repo("payments-api"));
     let like = trees.first().cloned().unwrap_or_else(|| {
         tree(Project { id, name: String::new(), repo, created_at: 0, defaults: Default::default() })
     });
@@ -886,7 +890,7 @@ impl State {
             (6, "Publicar los tokens de diseño en cada fusión", DeliveryKind::PullRequest),
             (7, "Corregir la zona horaria de los informes", DeliveryKind::Merge),
         ] {
-            let mut wf = job(number, name, "design-system", delivery);
+            let mut wf = job(number, name, "web", delivery);
             for node in wf.nodes.iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>() {
                 let tokens = if node.as_str().starts_with("gate") { 0 } else { 6_200 };
                 pass(&mut wf, node.as_str(), 6_000, tokens, (4, 88, 12), "Hecho según el plan.");
@@ -895,6 +899,7 @@ impl State {
             state.jobs.push(wf);
         }
 
+        state.jobs.push(busy_job());
         if env::args().any(|a| a == "--pasos") {
             state.jobs.push(long_job());
         }
@@ -916,7 +921,7 @@ impl State {
 fn job(number: u32, name: &str, repo: &str, delivery: DeliveryKind) -> Job {
     let spec = JobSpec {
         name: name.into(),
-        repo: format!("/home/dev/{repo}").into(),
+        repo: self::repo(repo),
         base_branch: "main".into(),
         task: "…".into(),
         delivery,
@@ -954,13 +959,56 @@ fn custom_job(
         .collect();
     let spec = JobSpec {
         name: name.into(),
-        repo: "/home/dev/payments-api".into(),
+        repo: repo("payments-api"),
         base_branch: "main".into(),
         task: "…".into(),
         delivery: DeliveryKind::Merge,
         workflow: Workflow { name: "A medida".into(), nodes, edges },
     };
     Job::new(JobId(number), spec, now() - 300_000).unwrap()
+}
+
+fn busy_job() -> Job {
+    let nodes = [
+        ("plan", "Contexto", Role::Planner),
+        ("api", "Servidor", Role::Backend),
+        ("ui", "Interfaz", Role::Frontend),
+        ("datos", "Base de datos", Role::Schema),
+        ("textos", "Textos", Role::Backend),
+        ("alcance", "Alcance", Role::Gate),
+        ("cierre", "Aprobación", Role::Gate),
+    ];
+    let edges = [
+        ("plan", "api", "rutas"),
+        ("plan", "ui", "pantallas"),
+        ("plan", "datos", "tablas"),
+        ("plan", "textos", ""),
+        ("plan", "alcance", ""),
+        ("api", "cierre", ""),
+        ("ui", "cierre", ""),
+        ("datos", "cierre", ""),
+        ("textos", "cierre", ""),
+        ("alcance", "cierre", ""),
+    ];
+    let mut job = custom_job(9, "Cobros por suscripción", &nodes, &edges);
+    pass(&mut job, "plan", 9_100, 8_400, (1, 12, 0), "Cuatro partes que pueden ir a la vez.");
+    for (node, tool, detail) in
+        [("api", "Edit", "src/cobros/suscripcion.rs"), ("ui", "Bash", "pnpm test tarjetas")]
+    {
+        job.start(&id(node), now() - 48_000).unwrap();
+        let node = job.node_mut(&id(node)).unwrap();
+        node.steps.push(step("Read", "docs/cobros.md", now() - 40_000, Some(900)));
+        node.steps.push(step(tool, detail, now() - 12_000, None));
+    }
+    for (node, question) in [
+        ("datos", "¿Las suscripciones canceladas se borran o se archivan?"),
+        ("textos", "¿Se tutea a quien paga?"),
+    ] {
+        let attempt = job.start(&id(node), now() - 90_000).unwrap();
+        job.ask(&id(node), attempt, vec![question.into()], now() - 60_000).unwrap();
+    }
+    pass(&mut job, "alcance", 160, 0, (1, 12, 0), "Lista para revisar.");
+    job
 }
 
 fn long_job() -> Job {

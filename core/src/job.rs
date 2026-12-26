@@ -385,19 +385,26 @@ impl Job {
     }
 
     pub fn attention(&self) -> Option<Attention> {
+        self.attentions().into_iter().next()
+    }
+
+    pub fn attentions(&self) -> Vec<Attention> {
         let kind = |n: &Node| match n.status {
             NodeStatus::Checkpoint => Some(AttentionKind::Review),
             NodeStatus::Failed if !n.questions.is_empty() => Some(AttentionKind::Decide),
             NodeStatus::Failed => Some(AttentionKind::Repair),
             _ => None,
         };
-        self.nodes
-            .iter()
-            .filter_map(|n| {
-                let since = n.ended_at.or(n.started_at).unwrap_or(self.created_at);
-                Some(Attention { kind: kind(n)?, node: n.spec.id.clone(), since })
-            })
-            .min_by_key(|a| (a.kind, a.since))
+        let asks = self.nodes.iter().filter_map(|n| {
+            let since = n.ended_at.or(n.started_at).unwrap_or(self.created_at);
+            Some(Attention { kind: kind(n)?, node: n.spec.id.clone(), since })
+        });
+        let mut all: Vec<_> = asks.collect();
+        all.sort_by_key(|a| (a.kind, a.since));
+        if let Some(broken) = all.iter().position(|a| a.kind == AttentionKind::Repair) {
+            all.truncate(broken + 1);
+        }
+        all
     }
 
     fn checkpoint_mut(&mut self, id: &NodeId, action: Verb) -> Result<&mut Node> {

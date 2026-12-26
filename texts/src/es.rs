@@ -244,6 +244,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     discard {
+        question(name) = "¿Descartar «{name}»?";
         sending = "Descartando…";
         remove = "Quitar";
         ask = "Descartar…";
@@ -260,6 +261,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     nav {
+        workflows = "Workflows";
+        more_finished(n) = match n { 1 => "1 terminado más", _ => "{n} terminados más" };
         fold_subagents = "Plegar sus subagentes";
         unfold_subagents = "Desplegar sus subagentes";
         more_subagents(count) = "+{count} más";
@@ -272,7 +275,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         search_hint = "Buscar un proyecto, una sesión o una acción…";
         settings = "Ajustes";
         needs_you = "Te necesita";
-        finished = "Terminados";
         home = "Home";
         work = "Pendientes";
         files = "Ficheros";
@@ -434,48 +436,43 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         greeting_12 = "Las estrellas también empezaron siendo polvo";
     }
 
+    run {
+        talk = "Conversación";
+        graph = "Grafo";
+        tools = "Herramientas";
+        tokens = "tokens";
+        waiting(n) = match n { 1 => "Te espera 1", _ => "Te esperan {n}" };
+    }
+
     job_view {
         your_decision = "Tu decisión";
         will_merge(branch) = "se fusionará en {branch}";
         will_open_pull_request(branch) = "se abrirá un PR en borrador contra {branch}";
-        directive_hint = "Qué debe tener en cuenta…";
+        directive_hint = "Indicación para este paso…";
         answer = "Responder";
         review = "Revisar los cambios";
         choose_phase = "Elegir la fase";
         continue_job = "Continuar";
         retry_phase(phase) = "Reintentar «{phase}»";
         stop_ask = "Detener…";
-        stop_loses = "La fase en marcha se perderá.";
-        keep_going = "Seguir";
+        stop_question(name) = "¿Detener «{name}»?";
+        stop_loses(n) = match n { 1 => "Se perderá lo que lleva el paso en marcha.", _ => "Se perderá lo que llevan los {n} pasos en marcha." };
         stop = "Detener el job";
-        see_phases = "Ver las fases";
-        graph = "Grafo";
-        back = "Volver a Pendientes";
-        summary = "Resumen";
         activity = "Actividad";
         log = "Log";
         attempt_took(n, time) = "intento {n} · {time}";
-        now = "Ahora";
-        result = "Resultado";
-        agent = "Agente";
         command = "Orden";
         fixes(agent, n) = "Si falla, {agent} lo corrige y se repite, hasta {n} veces.";
         not_started = "Aún no ha empezado.";
         decide_delivery = "Mira los cambios y decide si se entregan.";
         no_summary = "No dejó ningún resumen.";
+        answer_in_card = "Te pregunta algo: contesta en su tarjeta del grafo.";
         needs_answers = "Para seguir, el agente necesita que decidas:";
-        why_rejected = "Por qué lo rechazaste";
-        what_failed = "Qué ha fallado";
-        stopped_by_you = "La detuviste tú";
         stopped_note = "Lo que llevaba este intento no se conserva. Al continuar, la fase empieza de nuevo.";
         fix_note = "Para corregirlo, elige la fase que debe cambiar, dale una instrucción y repítela.";
-        tokens = "Tokens";
-        commit = "Commit";
-        directives = "Instrucciones para el siguiente intento";
-        save_directive = "Guardar instrucción";
+        save_directive = "Guardar la indicación";
         directive_note = "No interrumpe el intento en marcha.";
         no_tools_yet = "El agente aún no ha usado ninguna herramienta.";
-        no_tools = "Esta fase no usa herramientas: mira su log.";
         gone = "Este job ya no existe.";
         repeat = "Repetir esta fase";
         repeat_with_next(n) = match n { 1 => "Repetir esta fase y la siguiente", _ => "Repetir esta fase y las {n} siguientes" };
@@ -644,7 +641,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         hide = "Ocultar los cambios";
         show = "Ver los cambios";
         too_many = "Son demasiados para verlos enteros: aquí no se pueden entregar.";
-        choose_phase = "Elige una fase para ver sus cambios.";
         delivered = "Todo lo que se entregó";
         to_deliver = "Todo lo que se entregaría";
         of_phase = "Lo que ha cambiado esta fase";
@@ -862,6 +858,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     review {
+        goes_on = "el job seguirá con la fase siguiente";
+        approve_short = "Aprobar";
         reason_hint = "Qué hay que corregir…";
         will_merge(branch, repo) = "Se fusionará en la rama «{branch}» de {repo}.";
         will_open_pull_request(branch) = "Se subirá una rama a GitHub y se abrirá un PR en borrador contra «{branch}».";
@@ -896,7 +894,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         you = "tú";
         choose_job = "Elige un job para ver su grafo.";
         reset = "Restablecer";
-        help = "Doble clic en una fase para abrirla";
+        help = "Pulsa un paso para abrirlo";
     }
 
     event {

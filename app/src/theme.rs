@@ -52,13 +52,19 @@ pub fn fade(color: Rgba, alpha: f32) -> Rgba {
     Rgba { a: color.a * alpha, ..color }
 }
 
+pub fn mix(under: Rgba, over: Rgba, part: f32) -> Rgba {
+    let blend = |a: f32, b: f32| a + (b - a) * part;
+    let [r, g, b] = [(under.r, over.r), (under.g, over.g), (under.b, over.b)];
+    Rgba { r: blend(r.0, r.1), g: blend(g.0, g.1), b: blend(b.0, b.1), a: under.a }
+}
+
 pub fn node_color(node: &Node) -> Rgba {
     match node.status {
         NodeStatus::Queued => COLOR_SEMANTIC_QUEUED,
         NodeStatus::Running => COLOR_SEMANTIC_RUNNING,
         NodeStatus::Checkpoint => COLOR_SEMANTIC_CHECKPOINT,
         NodeStatus::Verified => COLOR_SEMANTIC_VERIFIED,
-        NodeStatus::Failed if !node.questions.is_empty() => COLOR_ACCENT_CERENKOV,
+        NodeStatus::Failed if !node.questions.is_empty() => COLOR_SEMANTIC_CHECKPOINT,
         NodeStatus::Failed if stopped(node) => COLOR_TEXT_MUTED,
         NodeStatus::Failed => COLOR_SEMANTIC_FAULT,
     }
@@ -93,7 +99,7 @@ pub fn job_color(wf: &Job) -> Rgba {
 pub fn attention_look(wf: &Job, attention: &Attention) -> (&'static str, Rgba) {
     match attention.kind {
         _ if wf.node(&attention.node).is_ok_and(stopped) => (t!(job.stopped), COLOR_TEXT_MUTED),
-        AttentionKind::Decide => (t!(job.decide), COLOR_ACCENT_CERENKOV),
+        AttentionKind::Decide => (t!(job.decide), COLOR_SEMANTIC_CHECKPOINT),
         AttentionKind::Review => (t!(job.review), COLOR_SEMANTIC_CHECKPOINT),
         AttentionKind::Repair => (t!(job.repair), COLOR_SEMANTIC_FAULT),
     }

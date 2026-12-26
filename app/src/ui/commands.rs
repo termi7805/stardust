@@ -256,7 +256,7 @@ impl Render for CommandMenu {
         );
         floating()
             .w_full()
-            .max_w(px(super::session::TEXT_W))
+            .max_w(px(super::conversation::TEXT_W))
             .p_1p5()
             .occlude()
             .rounded(px(RADIUS_NODE_CARD))

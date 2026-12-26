@@ -19,9 +19,16 @@ pub struct Step {
     pub engine: SharedString,
     pub note: SharedString,
     pub waits: bool,
+    pub asks: Option<Asks>,
     pub diff: DiffStat,
     pub attempt: u32,
     pub tries: Vec<Try>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Asks {
+    Answer(Vec<String>),
+    Approve,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +108,7 @@ pub fn sample(steps: &[(&str, State, Option<&str>)], links: &[(&str, &str)]) -> 
         engine: "".into(),
         note: "".into(),
         waits: false,
+        asks: None,
         diff: DiffStat::default(),
         attempt: 1,
         tries: vec![],
