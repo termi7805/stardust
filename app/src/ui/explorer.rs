@@ -109,6 +109,8 @@ pub struct Explorer {
     review_again: bool,
     review: Option<Result<Arc<Review>, review::Trouble>>,
     toured: usize,
+    in_code: bool,
+    in_tree: bool,
 }
 
 struct Place {
@@ -210,6 +212,8 @@ impl Explorer {
             review_again: false,
             review: None,
             toured: 0,
+            in_code: true,
+            in_tree: true,
         }
     }
 
@@ -392,13 +396,20 @@ impl Explorer {
         }
         let base = here.filter(|w| !w.in_place).map_or("HEAD".to_owned(), |w| w.base.clone());
         let review = cx.background_spawn(async move {
-            let wanted = Settings::load().findings;
-            wanted.then(|| Review::read(root.path(), &base).map(Arc::new))
+            let settings = Settings::load();
+            let least = settings.findings_from;
+            let read = || Review::read(root.path(), &base).map(|review| review.from(least));
+            let review = settings.findings.then(|| read().map(Arc::new));
+            (review, [!settings.findings_off_code, !settings.findings_off_tree])
         });
         self.reviewing = Some(cx.spawn(async move |this, cx| {
-            let review = review.await;
+            let (review, [in_code, in_tree]) = review.await;
             let _ = this.update(cx, |this, cx| {
                 this.reviewing = None;
+                if (this.in_code, this.in_tree) != (in_code, in_tree) {
+                    (this.in_code, this.in_tree) = (in_code, in_tree);
+                    cx.notify();
+                }
                 this.reviewed(review, cx);
                 if this.review_again {
                     this.check(cx);
@@ -417,7 +428,7 @@ impl Explorer {
             cx.notify();
         }
         let good = self.review.as_ref().and_then(|review| review.as_ref().ok()).cloned();
-        let good = self.root.clone().zip(good);
+        let good = self.root.clone().zip(good).filter(|_| self.in_code);
         self.files.update(cx, |files, cx| files.reviewed(good, cx));
     }
 
@@ -431,7 +442,7 @@ impl Explorer {
     }
 
     fn alarm(&self, ix: usize, path: &Path) -> Option<Stateful<Div>> {
-        let review = self.review.as_ref()?.as_ref().ok()?;
+        let review = self.review.as_ref().filter(|_| self.in_tree)?.as_ref().ok()?;
         let level = review.level_in(path)?;
         let (count, color) = (review.count_in(path), color_of(level));
         let about = SharedString::from(summary_of(review.under(path)));
@@ -450,7 +461,11 @@ impl Explorer {
 
     fn verdict(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (title, note, level) = match self.review.as_ref()? {
-            Ok(review) => (review.title.clone(), review.note.clone(), review.level()),
+            Ok(review) => {
+                let left_out = Some(review.left_out).filter(|n| *n > 0);
+                let left_out = left_out.map(|n| t!(findings.left_out, n = n));
+                (review.title.clone(), review.note.clone().or(left_out), review.level())
+            }
             Err(trouble) => (trouble.to_string(), None, None),
         };
         let doubtful = note.is_some() || !matches!(self.review, Some(Ok(_)));

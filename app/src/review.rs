@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use stardust_system::process::{Group, is_program, own_group};
 use stardust_texts::{Lang, lang, t};
 
@@ -21,11 +21,13 @@ const MAX_TEXT: usize = 1000;
 const MAX_NAME: usize = 40;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const LIMIT: Duration = Duration::from_secs(300);
+const SHORT_LIMIT: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(20);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
+    #[default]
     Low,
     Medium,
     High,
@@ -48,6 +50,7 @@ pub struct Review {
     pub title: String,
     pub note: Option<String>,
     pub findings: Vec<Finding>,
+    pub left_out: usize,
     files: HashMap<PathBuf, Level>,
 }
 
@@ -172,6 +175,14 @@ impl Review {
         Ok(review)
     }
 
+    pub fn from(mut self, least: Level) -> Self {
+        let all = self.findings.len();
+        self.findings.retain(|finding| finding.level >= least);
+        self.files.retain(|_, level| *level >= least);
+        self.left_out = all - self.findings.len();
+        self
+    }
+
     pub fn of(&self, path: &Path) -> impl Iterator<Item = &Finding> {
         self.findings.iter().filter(move |finding| finding.path == path)
     }
@@ -191,6 +202,27 @@ impl Review {
     pub fn level_in(&self, path: &Path) -> Option<Level> {
         let inside = self.files.iter().filter(|(file, _)| file.starts_with(path));
         inside.map(|(_, level)| *level).max()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Info {
+    version: String,
+    summary_format: u32,
+}
+
+pub fn version() -> Result<String, Trouble> {
+    let command = Command::new(program(None).ok_or(Trouble::Missing)?);
+    version_of(command, SHORT_LIMIT)
+}
+
+fn version_of(mut command: Command, limit: Duration) -> Result<String, Trouble> {
+    command.arg("info");
+    let (_, answer, _) = run(command, limit).map_err(|e| Trouble::Failed(e.to_string()))?;
+    match serde_json::from_slice::<Info>(&answer) {
+        Ok(info) if info.summary_format == FORMAT => Ok(clean(&info.version, MAX_NAME)),
+        _ => Err(Trouble::OtherFormat),
     }
 }
 
@@ -301,6 +333,18 @@ mod tests {
     }
 
     #[test]
+    fn the_least_serious_can_be_left_out() {
+        let review = || Review::parse(ANSWER.as_bytes()).unwrap();
+        assert_eq!(review().from(Level::Low), review());
+        let serious = review().from(Level::High);
+        assert_eq!((serious.findings.len(), serious.left_out), (2, 1));
+        assert_eq!(serious.level_in(Path::new("src/a.rs")), Some(Level::High));
+        let none = ANSWER.replace("\"high\"", "\"medium\"");
+        let none = Review::parse(none.as_bytes()).unwrap().from(Level::High);
+        assert_eq!((none.level(), none.findings.len(), none.left_out), (None, 0, 3));
+    }
+
+    #[test]
     fn another_format_is_told_apart() {
         let other = ANSWER.replacen("\"format\": 1", "\"format\": 2", 1);
         for answer in [other.as_str(), "", "{}", "[]", r#"{"format": 1}"#] {
@@ -339,6 +383,16 @@ mod tests {
         let folders = [project.clone(), "relative".into(), link, bin.clone()];
         let found = find(folders.into_iter(), Some(&project)).unwrap();
         assert_eq!(found, bin.join(NAME));
+        let info = |body: &str| {
+            let folder = place("info", body);
+            version_of(Command::new(folder.join(NAME)), LIMIT)
+        };
+        let told = info(r#"[ "$1" = info ] && echo '{"version":"1.2.0","summaryFormat":1}'"#);
+        assert_eq!(told, Ok("1.2.0".into()));
+        let newer = info(r#"echo '{"version":"2.0.0","summaryFormat":2}'"#);
+        assert_eq!(newer, Err(Trouble::OtherFormat));
+        assert_eq!(info("exit 2"), Err(Trouble::OtherFormat));
+
         let failed = Review::ask(&found, &project, "HEAD", LIMIT);
         assert_eq!(failed, Err(Trouble::Failed("no".into())));
 
