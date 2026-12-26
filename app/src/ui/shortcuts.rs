@@ -3,17 +3,18 @@ use stardust_texts::t;
 
 use super::{
     CloseWindow, Confirm, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, Hide, HideOthers,
-    Minimize, NewSession, OpenPalette, Quit, ReplaceText, SelectDown, SelectUp, ShowFiles,
-    ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen,
-    composer,
+    Minimize, NewSession, OpenPalette, Quit, ReopenFile, ReplaceText, SelectDown, SelectUp,
+    ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents,
+    ToggleFullScreen, composer,
     context_menu::OpenMenu,
     explorer::{
         self, Discard, Enter, First, Last, Leave, Refresh, Rename,
         contents::{LeaveOut, MatchCase, ReplacePicked, UseExpression, WholeWord},
     },
     file_view::{
-        CloseFile, DeleteNextWord, Find, GoToLine, Indent, Next, NextFile, Previous, PreviousFile,
-        Save, SwitchReading,
+        CloseFile, DeleteNextWord, Down, Duplicate, DuplicateUp, Find, GoToLine, Indent, LeaveBack,
+        LeaveText, Next, NextFile, Outdent, Previous, PreviousFile, Save, SwitchReading,
+        ToggleComment, Up,
     },
     input::{
         Backspace, Copy, Cut, Delete, DeleteWord, Move, Newline, Paste, PasteText, Redo, SelectAll,
@@ -49,6 +50,7 @@ fn common() -> Vec<Shortcut> {
             "secondary-e" => ShowFiles,
             "secondary-p" => FindFile,
             "secondary-shift-f" => FindText,
+            "secondary-shift-t" => ReopenFile,
             "secondary-j" => ToggleEvents,
             "secondary-d" => ToggleChanges,
             "tab" => FocusNext,
@@ -111,6 +113,14 @@ fn common() -> Vec<Shortcut> {
             "enter" => Newline,
             "shift-enter" => Newline,
             "tab" => Indent,
+            "shift-tab" => Outdent,
+            "f6" => LeaveText,
+            "shift-f6" => LeaveBack,
+            "secondary-/" => ToggleComment,
+            "alt-up" => Up,
+            "alt-down" => Down,
+            "shift-alt-down" => Duplicate,
+            "shift-alt-up" => DuplicateUp,
         }
         "FilePage" {
             "secondary-c" => Copy,
@@ -347,6 +357,8 @@ fn label(modifiers: &Modifiers, key: &str, is_mac: bool) -> String {
         "backspace" if is_mac => "⌫".into(),
         "delete" if is_mac => "⌦".into(),
         "delete" => t!(explorer.delete_key).into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
         key => key.to_uppercase(),
     };
     let mut parts: Vec<_> = names.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
@@ -461,5 +473,10 @@ mod tests {
         assert_eq!([Mac, Linux].map(|os| on(os, &ReplaceText)), ["⇧⌘R", "Ctrl Shift H"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &MatchCase)), ["⌥⌘C", "Alt C"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Redo)), ["⇧⌘Z", "Ctrl Shift Z"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &ReopenFile)), ["⇧⌘T", "Ctrl Shift T"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &ToggleComment)), ["⌘/", "Ctrl /"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &Up)), ["⌥↑", "Alt ↑"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &Duplicate)), ["⌥⇧↓", "Alt Shift ↓"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &LeaveText)), ["F6", "F6"]);
     }
 }

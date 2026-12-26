@@ -5,7 +5,7 @@ use super::{CloseFile, Doc, FileView};
 use crate::{
     text::live,
     ui::{
-        act,
+        ReopenFile, act,
         context_menu::{Choice, Closed, ContextMenu},
         explorer::ShowInTree,
         shortcuts::shortcut,
@@ -43,6 +43,11 @@ impl FileView {
                 choice("close", t!(viewer.close_all), |this, _, window, cx| {
                     this.close_all(|_| true, window, cx)
                 }),
+                choice("file", t!(viewer.reopen), |_, _, window, cx| {
+                    window.dispatch_action(Box::new(ReopenFile), cx);
+                })
+                .keys(shortcut(&ReopenFile, cx))
+                .enabled(self.has_closed()),
             ],
             vec![
                 choice("copy", t!(explorer.copy_path), |this, id, _, cx| {
@@ -69,7 +74,7 @@ impl FileView {
         cx.notify();
     }
 
-    fn close_all(
+    pub(super) fn close_all(
         &mut self,
         wanted: impl Fn(&Doc) -> bool,
         window: &mut Window,

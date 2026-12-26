@@ -61,6 +61,7 @@ pub struct Settings {
     pub files_window: Option<Frame>,
     pub path_notice_closed: bool,
     pub notifications_off: bool,
+    pub pairs_off: bool,
     pub findings: bool,
     pub findings_from: Level,
     pub findings_off_code: bool,

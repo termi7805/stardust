@@ -1,8 +1,13 @@
 use gpui::{Context, Div, div, prelude::*, px};
 use stardust_texts::t;
 
-use super::{Ask, Doc, FileView};
-use crate::{sheet::Conflict, text::clean, theme::*, ui::widgets::*};
+use super::{Ask, Doc, FileView, LeaveText};
+use crate::{
+    sheet::Conflict,
+    text::clean,
+    theme::*,
+    ui::{shortcuts::shortcut, widgets::*},
+};
 
 impl FileView {
     fn saver(&self, doc: &Doc, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -94,6 +99,7 @@ impl FileView {
                 .on_click(cx.listener(|this, _, window, cx| this.show_bar(Ask::Line, window, cx)))
         });
         let lossy = sheet.lossy.then(|| badge(t!(viewer.lossy), COLOR_SEMANTIC_CHECKPOINT));
+        let way_out = self.stuck.then(|| t!(viewer.way_out, keys = shortcut(&LeaveText, cx)));
         muted()
             .min_h(px(28.))
             .flex_none()
@@ -108,6 +114,7 @@ impl FileView {
             .text_size(SMALL)
             .child(div().flex_1().min_w_0().truncate().child(path))
             .children(lossy)
+            .children(way_out)
             .children(self.readings(doc, cx))
             .children(self.saver(doc, cx))
             .children(line)

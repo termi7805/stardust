@@ -3,7 +3,7 @@ use stardust_core::Backend;
 use stardust_system::process::LINKS;
 use stardust_texts::t;
 
-use super::{OpenSignIn, accounts, act, menus, stardome::StardomeView, watch, widgets::*};
+use super::{OpenSignIn, accounts, act, desk, menus, stardome::StardomeView, watch, widgets::*};
 use crate::{
     client::Status,
     launch,
@@ -22,6 +22,7 @@ pub struct SettingsView {
     language: Language,
     off_path: bool,
     notifies: bool,
+    pairs: bool,
     stardome: Entity<StardomeView>,
 }
 
@@ -69,7 +70,7 @@ impl SettingsView {
         cx.observe(&stardome, |_, _, cx| cx.notify()).detach();
         let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::JOBS;
         watch(&model, mask, cx);
-        let Settings { language, notifications_off, .. } = Settings::load();
+        let Settings { language, notifications_off, pairs_off, .. } = Settings::load();
         let notifies = !notifications_off;
         Self {
             model,
@@ -78,6 +79,7 @@ impl SettingsView {
             language,
             off_path: false,
             notifies,
+            pairs: !pairs_off,
             stardome,
         }
     }
@@ -153,6 +155,23 @@ impl SettingsView {
                 move |this, _, _, cx| {
                     this.notifies = on;
                     this.save(Settings { notifications_off: !on, ..Settings::load() }, cx);
+                    cx.notify();
+                },
+            ))
+        }))
+    }
+
+    fn pairs(&self, cx: &mut Context<Self>) -> Div {
+        let options = [(true, t!(settings.pairs_on)), (false, t!(settings.pairs_off))];
+        card().p_2().flex().gap_1().children(options.map(|(on, label)| {
+            tab(("pairs", on as usize), label, self.pairs == on).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.pairs = on;
+                    this.save(Settings { pairs_off: !on, ..Settings::load() }, cx);
+                    let views: Vec<_> = desk::views(cx).cloned().collect();
+                    for files in views {
+                        files.update(cx, |files, cx| files.close_pairs(on, cx));
+                    }
                     cx.notify();
                 },
             ))
@@ -295,6 +314,7 @@ impl Render for SettingsView {
         let service = self.service(cx);
         let languages = self.languages(cx);
         let notifications = self.notifications(cx);
+        let pairs = self.pairs(cx);
         let stardome = self.stardome.update(cx, |stardome, cx| stardome.card(cx));
         let path = self.off_path.then(|| self.path_notice(cx));
         div().id("settings").size_full().overflow_y_scroll().child(
@@ -321,6 +341,7 @@ impl Render for SettingsView {
                     t!(settings.notifications_note),
                     notifications,
                 ))
+                .child(section(t!(settings.pairs), t!(settings.pairs_note), pairs))
                 .child(section(t!(stardome.title), t!(stardome.note), stardome))
                 .child(section(t!(settings.accounts), t!(settings.accounts_note), lines(accounts)))
                 .child(section(

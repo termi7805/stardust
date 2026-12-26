@@ -5,7 +5,7 @@ use std::{
 
 use gpui::{Context, Window};
 
-use super::{Doc, FileView, Touched};
+use super::{Closed, Doc, FileView, Touched};
 use crate::{
     files::Root,
     ink::{Code, Ink},
@@ -26,6 +26,7 @@ impl Doc {
 pub struct Moving {
     docs: Vec<Doc>,
     active: Option<usize>,
+    closed: Vec<Closed>,
 }
 
 impl FileView {
@@ -70,7 +71,8 @@ impl FileView {
         let mine = |doc: &mut Doc| doc.root == *root;
         let docs: Vec<_> = self.docs.extract_if(.., mine).map(Doc::loose).collect();
         let at = |docs: &[Doc]| docs.iter().position(|doc| Some(doc.id) == active);
-        let moving = Moving { active: at(&docs), docs };
+        let closed = self.closed.extract_if(.., |closed| closed.root == *root).collect();
+        let moving = Moving { active: at(&docs), docs, closed };
         self.seat(at(&self.docs).unwrap_or(self.docs.len()), cx);
         cx.emit(Touched);
         moving
@@ -78,6 +80,7 @@ impl FileView {
 
     pub fn receive(&mut self, moving: Moving, window: &mut Window, cx: &mut Context<Self>) {
         let first = self.docs.len();
+        self.closed.extend(moving.closed);
         for mut doc in moving.docs {
             self.next_id += 1;
             doc.id = self.next_id;
@@ -113,6 +116,10 @@ impl FileView {
                 let page = doc.sheet.page.as_ref().map(|(page, _)| page);
                 doc.ink = page.and_then(|page| Code::of(page, &doc.path)).map(Ink::new);
             }
+        }
+        for closed in &mut self.closed {
+            let whole = follow(&closed.root.join(&closed.path), &old, &root.join(to));
+            closed.path = closed.root.inside(&whole).unwrap_or(whole);
         }
         cx.emit(Touched);
         self.reload(cx);

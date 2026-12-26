@@ -3,9 +3,9 @@ use stardust_texts::t;
 
 use super::{
     CloseWindow, FindFile, FindText, Hide, HideOthers, Minimize, NewProject, NewSession,
-    OpenPalette, OpenWindow, Quit, ReplaceText, ShowAll, ShowFiles, ShowHome, ShowSettings,
-    ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, Zoom, desk,
-    file_view::Save,
+    OpenPalette, OpenWindow, Quit, ReopenFile, ReplaceText, ShowAll, ShowFiles, ShowHome,
+    ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, Zoom, desk,
+    file_view::{Down, Duplicate, Save, ToggleComment, Up},
     input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
 };
 
@@ -61,6 +61,7 @@ fn menus() -> [Menu; 5] {
             MenuItem::action(t!(palette.find_text), FindText),
             MenuItem::action(t!(palette.replace_text), ReplaceText),
             MenuItem::action(t!(palette.window), OpenWindow),
+            MenuItem::action(t!(viewer.reopen), ReopenFile),
             MenuItem::action(t!(viewer.save), Save),
             line(),
             MenuItem::action(t!(menu.close_window), CloseWindow),
@@ -73,6 +74,11 @@ fn menus() -> [Menu; 5] {
             MenuItem::os_action(t!(explorer.copy), Copy, OsAction::Copy),
             MenuItem::os_action(t!(explorer.paste), Paste, OsAction::Paste),
             MenuItem::os_action(t!(menu.select_all), SelectAll, OsAction::SelectAll),
+            line(),
+            MenuItem::action(t!(palette.comment), ToggleComment),
+            MenuItem::action(t!(palette.move_up), Up),
+            MenuItem::action(t!(palette.move_down), Down),
+            MenuItem::action(t!(palette.duplicate), Duplicate),
         ]),
         Menu::new(t!(menu.view)).items([
             MenuItem::action(t!(nav.search), OpenPalette),

@@ -1,6 +1,6 @@
 use std::{cell::Cell, fs, rc::Rc};
 
-use gpui::{AnyWindowHandle, AsyncApp, EntityInputHandler, QuitMode};
+use gpui::{AnyWindowHandle, AsyncApp, EntityInputHandler, Focusable, Keystroke, QuitMode};
 use tempfile::TempDir;
 
 use super::*;
@@ -456,5 +456,82 @@ fn replacing_respects_what_is_open_and_can_be_undone() {
         assert_eq!(stage.text("uno/a.txt"), "+z\na2\na3\n");
         let whole = stage.root("uno").join("a.txt".as_ref());
         cx.update(|cx| assert!(!files.read(cx).is_open_and_busy(&whole), "vuelve a quedar libre"));
+    });
+}
+
+#[test]
+fn the_text_of_a_file_is_edited_with_the_keyboard() {
+    play(async |stage, cx| {
+        stage.write("uno/f.rs", "\nfn a() {\n    b();\n}\n");
+        let page = |cx: &mut AsyncApp| {
+            stage.on(cx, |main, _, cx| main.files.read(cx).seen()).unwrap_or_default()
+        };
+        stage.edit("uno", "f.rs", "(", cx).await;
+        assert_eq!(page(cx), "(|)\nfn a() {\n    b();\n}\n");
+        let press = |cx: &mut AsyncApp, keys: &str| {
+            for keys in keys.split(' ') {
+                let os = cx.update(|cx| cx.platform_info().os);
+                let keys = Keystroke::parse_with_os(keys, os).unwrap();
+                let press = |_, window: &mut Window, cx: &mut App| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(keys, cx);
+                };
+                AnyWindowHandle::from(stage.main).update(cx, press).unwrap();
+            }
+        };
+        press(cx, "backspace");
+        assert_eq!(page(cx), "|\nfn a() {\n    b();\n}\n");
+        press(cx, "down down");
+        press(cx, "secondary-/");
+        assert_eq!(page(cx), "\nfn a() {\n|    // b();\n}\n");
+        press(cx, "secondary-z");
+        press(cx, "alt-up");
+        assert_eq!(page(cx), "\n|    b();\nfn a() {\n}\n");
+        press(cx, "alt-down shift-alt-down");
+        assert_eq!(page(cx), "\nfn a() {\n    b();\n|    b();\n}\n");
+        press(cx, "shift-tab");
+        assert_eq!(page(cx), "\nfn a() {\n    b();\n|b();\n}\n");
+        let focused = |cx: &mut AsyncApp| {
+            stage.on(cx, |main, window, cx| main.files.focus_handle(cx).is_focused(window))
+        };
+        press(cx, "shift-tab");
+        assert!(focused(cx), "sin sangría que quitar no se escapa");
+        press(cx, "f6");
+        assert!(!focused(cx));
+    });
+}
+
+#[test]
+fn closed_files_open_again_from_the_last_one() {
+    play(async |stage, cx| {
+        for name in ["a.txt", "b.txt", "dentro/c.txt"] {
+            stage.edit("uno", name, "x", cx).await;
+        }
+        let files = stage.on(cx, |main, _, _| main.files.clone());
+        stage.on(cx, |_, window, cx| files.update(cx, |files, cx| files.save_all(window, cx)));
+        let saved = files.clone();
+        until(cx, "guardar", move |cx| saved.read(cx).unsaved().is_empty()).await;
+        stage.on(cx, |_, window, cx| files.update(cx, |files, cx| files.shut(window, cx)));
+        fs::remove_file(stage.dir.path().join("uno/b.txt")).unwrap();
+        let reopen = |cx: &mut AsyncApp| {
+            stage.on(cx, |main, window, cx| main.reopen(&ReopenFile, window, cx))
+        };
+        let seen = |text: &'static str| {
+            let files = files.clone();
+            async move |cx: &mut AsyncApp| {
+                until(cx, text, move |cx| files.read(cx).seen().as_deref() == Some(text)).await
+            }
+        };
+        let root = stage.root("uno");
+        let open = |cx: &mut AsyncApp| files.read_with(cx, |files, _| files.open_in(&root));
+        assert_eq!(open(cx), 0);
+        reopen(cx);
+        seen("x|c\n")(cx).await;
+        reopen(cx);
+        seen("x|a1\na2\na3\n")(cx).await;
+        assert_eq!(open(cx), 2, "el borrado se salta");
+        reopen(cx);
+        assert_eq!(open(cx), 2);
+        assert!(stage.on(cx, |main, _, cx| main.model.read(cx).notice.is_some()));
     });
 }

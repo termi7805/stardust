@@ -4,6 +4,7 @@ pub mod findings;
 mod moves;
 mod preview;
 mod tabs;
+mod typing;
 
 use std::{
     collections::HashMap,
@@ -27,6 +28,7 @@ use self::{
     bar::{Ask, Bar},
     findings::{Dismissing, Flag, Told},
     preview::Preview,
+    typing::{Closed, Pair},
 };
 use super::{
     Dismiss, OpenWindow, ToggleChanges, act,
@@ -43,6 +45,7 @@ use super::{
 use crate::{
     files::{self, Reach, Root, Trouble},
     ink::{Code, Colors, Ink, Splice, clip},
+    lines::Way,
     model::{Changes, Model, View},
     page::{Lines, Page},
     review::Review,
@@ -54,6 +57,7 @@ use crate::{
 };
 pub use moves::Moving;
 pub use preview::OpenSection;
+pub use typing::is_for_text;
 
 const PAD: Pixels = px(20.);
 const GAP: usize = 2;
@@ -81,6 +85,14 @@ actions!(
         CloseFile,
         Save,
         Indent,
+        Outdent,
+        LeaveText,
+        LeaveBack,
+        ToggleComment,
+        Up,
+        Down,
+        Duplicate,
+        DuplicateUp,
         DeleteNextWord,
         SwitchReading,
     ]
@@ -101,6 +113,7 @@ struct Doc {
     preview: Option<Entity<Preview>>,
     paced: Option<f64>,
     section: Option<String>,
+    closers: Vec<usize>,
 }
 
 struct Painted {
@@ -136,6 +149,10 @@ pub struct FileView {
     tags: Vec<(Bounds<Pixels>, usize)>,
     told: Option<Told>,
     dismissing: Option<Dismissing>,
+    pairs: bool,
+    pair: Option<Pair>,
+    stuck: bool,
+    closed: Vec<Closed>,
 }
 
 pub struct Shown(pub Option<(Root, PathBuf)>);
@@ -203,6 +220,7 @@ impl FileView {
             }
         })
         .detach();
+        let Settings { markdown, pairs_off, .. } = Settings::load();
         Self {
             desk,
             focus: cx.focus_handle().tab_stop(true),
@@ -223,11 +241,15 @@ impl FileView {
             asking: None,
             leaving: vec![],
             menu: None,
-            reading: Settings::load().markdown,
+            reading: markdown,
             review: None,
             tags: vec![],
             told: None,
             dismissing: None,
+            pairs: !pairs_off,
+            pair: None,
+            stuck: false,
+            closed: vec![],
         }
     }
 
@@ -264,6 +286,7 @@ impl FileView {
                 preview: None,
                 paced: None,
                 section: None,
+                closers: vec![],
             });
             self.docs.len() - 1
         });
@@ -410,6 +433,7 @@ impl FileView {
         if ix < self.docs.len() {
             let none = self.is_empty();
             let gone = self.docs.remove(ix);
+            self.remember(&gone);
             cx.emit(Touched);
             if !self.desk.is_own()
                 && self.open_in(&gone.root) == 0
@@ -468,6 +492,7 @@ impl FileView {
                 let news = doc.sheet.receive(stamp, reading, &before);
                 if news.replaced {
                     doc.wrapping = None;
+                    doc.closers.clear();
                     doc.ink = code.map(|(code, colors)| Ink::with(code, colors));
                     if ix == this.active {
                         this.bar.matches = Matches::default();
@@ -502,6 +527,11 @@ impl FileView {
         if let (Some(ink), Some((new, _))) = (&doc.ink, &doc.sheet.page) {
             ink.edit(new.clone(), &Splice::new(&old, new, &range, added));
         }
+        doc.closers.retain(|at| *at < range.start || *at >= range.end);
+        for at in doc.closers.iter_mut().filter(|at| **at >= range.end) {
+            *at = *at - range.len() + added;
+        }
+        self.stuck = false;
         doc.wrapping = None;
         let reading = doc.loading.take().is_some();
         let turned = was != doc.sheet.dirty();
@@ -544,19 +574,6 @@ impl FileView {
             self.seal();
             self.write_here(&text, cx);
             self.seal();
-        }
-    }
-
-    fn newline(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.sheet().and_then(Sheet::newline) {
-            self.write_here(&text, cx);
-        }
-    }
-
-    fn indent(&mut self, cx: &mut Context<Self>) {
-        match self.sheet().and_then(Sheet::editable).map(|page| page.indent()) {
-            Some(indent) => self.write_here(indent, cx),
-            None => cx.propagate(),
         }
     }
 
@@ -696,6 +713,7 @@ impl FileView {
 
     fn travel(&mut self, Move(motion, extend): &Move, cx: &mut Context<Self>) {
         let height = (self.height() as usize).saturating_sub(1).max(1);
+        self.stuck = false;
         if let Some(sheet) = self.sheet_mut() {
             sheet.travel(*motion, *extend, height);
             cx.notify();
@@ -798,6 +816,7 @@ impl FileView {
         self.bounds = bounds;
         let height = self.height();
         let flagged = self.flagged();
+        let pair = if self.focus.is_focused(window) { self.matching() } else { None };
         let Some(doc) = self.docs.get_mut(self.active) else { return vec![] };
         doc.settle(|sheet| sheet.place(height));
         let (sheet, ink) = (&doc.sheet, &doc.ink);
@@ -854,6 +873,9 @@ impl FileView {
                 if found != selected {
                     cover(found, fade(COLOR_SEMANTIC_CHECKPOINT, 0.28));
                 }
+            }
+            for at in pair.into_iter().flatten() {
+                cover(at..at + 1, fade(COLOR_TEXT_MUTED, 0.35));
             }
             cover(selected.clone(), fade(COLOR_ACCENT_CERENKOV, 0.35));
             if let Some(marked) = &sheet.marked {
@@ -953,7 +975,15 @@ impl FileView {
             )
             .on_action(cx.listener(|this, _: &Newline, _, cx| this.newline(cx)))
             .on_action(cx.listener(|this, _: &Indent, _, cx| this.indent(cx)))
-            .on_action(cx.listener(|this, _: &Backspace, _, cx| this.erase(Page::before, cx)))
+            .on_action(cx.listener(|this, _: &Outdent, _, cx| this.outdent(cx)))
+            .on_action(cx.listener(|this, _: &ToggleComment, _, cx| this.toggle_comment(cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.shift(Way::Up, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.shift(Way::Down, cx)))
+            .on_action(cx.listener(|this, _: &Duplicate, _, cx| this.duplicate(Way::Down, cx)))
+            .on_action(cx.listener(|this, _: &DuplicateUp, _, cx| this.duplicate(Way::Up, cx)))
+            .on_action(|_: &LeaveText, window, cx| window.focus_next(cx))
+            .on_action(|_: &LeaveBack, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &Backspace, _, cx| this.backspace(cx)))
             .on_action(cx.listener(|this, _: &Delete, _, cx| this.erase(Page::after, cx)))
             .on_action(cx.listener(|this, _: &DeleteWord, _, cx| this.erase(Page::word_before, cx)))
             .on_action(
@@ -1233,6 +1263,9 @@ impl EntityInputHandler for FileView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if range.is_none() && self.type_pair(text, cx) {
+            return;
+        }
         if let Some(range) = self.sheet().map(|sheet| sheet.written(range)) {
             self.write(range, text, cx);
         }

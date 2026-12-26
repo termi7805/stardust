@@ -588,6 +588,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         preview_too_big(max) = "Se muestra como código: la vista previa es para ficheros de hasta {max} MB.";
         preview_too_much = "Se muestra como código: tiene demasiadas partes para la vista previa.";
         no_picture(name) = "No se puede mostrar la imagen {name}";
+        reopen = "Reabrir el último cerrado";
+        nothing_closed = "No queda ningún fichero cerrado que se pueda volver a abrir.";
+        way_out(keys) = "{keys} para salir del texto";
     }
 
     home {
@@ -714,6 +717,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         job = "Job";
         none = "Nada coincide.";
         help = "↑ ↓ para moverte · Intro para elegir · Esc para cerrar";
+        comment = "Comentar o descomentar las líneas";
+        move_up = "Subir la línea o la selección";
+        move_down = "Bajar la línea o la selección";
+        duplicate = "Duplicar la línea o la selección";
+        leave_text = "Salir del texto del fichero con el teclado";
     }
 
     account {
@@ -845,6 +853,10 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         language_note = "Automático usa el idioma del sistema. Los agentes reciben sus instrucciones en español y responden en el idioma en que les escribas.";
         automatic = "Automático";
         not_saved(error) = "No se han podido guardar los ajustes: {error}";
+        pairs = "Paréntesis y comillas en el editor";
+        pairs_note = "Al escribir uno se pone también el que lo cierra, y se resalta la pareja del que tienes al lado.";
+        pairs_on = "Activado";
+        pairs_off = "Desactivado";
     }
 
     changes {

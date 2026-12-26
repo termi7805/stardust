@@ -56,6 +56,14 @@ pub struct Sheet {
     history: History,
     digest: u64,
     adopting: bool,
+    place: Option<Place>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    top: (usize, usize),
+    anchor: (usize, usize),
+    head: (usize, usize),
 }
 
 pub struct Fresh {
@@ -175,7 +183,29 @@ impl Sheet {
     }
 
     pub fn aim_line(&self) -> Option<usize> {
-        self.aim.as_ref().map(|lines| lines.start().saturating_sub(1))
+        let aimed = self.aim.as_ref().map(|lines| lines.start().saturating_sub(1));
+        aimed.or(self.place.map(|place| place.top.0))
+    }
+
+    pub fn leave(&self) -> Option<Place> {
+        let (page, rows) = self.page.as_ref()?;
+        let spot = |at: usize| (page.line_of(at), at - page.start_of(page.line_of(at)));
+        let top = rows.start_of(self.top as usize);
+        Some(Place { top: spot(top), anchor: spot(self.anchor), head: spot(self.head) })
+    }
+
+    pub fn return_to(&mut self, place: Place) {
+        let Some((page, rows)) = &self.page else {
+            self.place = Some(place);
+            return;
+        };
+        let at = |(line, column): (usize, usize)| {
+            let line = page.line(line.min(page.len() - 1));
+            page.text.floor_char_boundary((line.start + column).min(line.end))
+        };
+        self.top = rows.row_of(at(place.top)) as f64;
+        (self.anchor, self.head) = (at(place.anchor), at(place.head));
+        (self.column, self.show) = (None, None);
     }
 
     pub fn marked_lines(&self) -> Option<RangeInclusive<usize>> {
@@ -337,22 +367,42 @@ impl Sheet {
         Some(removed)
     }
 
-    fn record(&mut self, range: Range<usize>, text: &str, composing: bool) -> Option<usize> {
-        let before = Caret { anchor: self.anchor, head: self.head };
+    pub fn caret(&self) -> Caret {
+        Caret { anchor: self.anchor, head: self.head }
+    }
+
+    fn record(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        after: Option<Caret>,
+        composing: bool,
+    ) -> Option<usize> {
+        let before = self.caret();
         if range.is_empty() && text.is_empty() {
             return None;
         }
         let removed = self.put(&range, text)?;
         let (at, inserted) = (range.start, text.to_owned());
-        self.history.record(Edit { at, removed, inserted, before, composing });
+        self.history.record(Edit { at, removed, inserted, before, after, composing });
         let end = at + text.len();
-        self.select(end..end, Show::Near);
+        let caret = after.unwrap_or(Caret { anchor: end, head: end });
+        self.select(caret.anchor..caret.head, Show::Near);
         Some(text.len())
+    }
+
+    pub fn change(&mut self, change: Change) -> Option<(Range<usize>, usize)> {
+        let Change { range, text, caret } = change;
+        self.marked = None;
+        self.seal();
+        let added = self.record(range.clone(), &text, Some(caret), false)?;
+        self.seal();
+        Some((range, added))
     }
 
     pub fn write(&mut self, range: Range<usize>, text: &str) -> Option<usize> {
         self.marked = None;
-        self.record(range, text, false)
+        self.record(range, text, None, false)
     }
 
     pub fn compose(
@@ -363,7 +413,7 @@ impl Sheet {
     ) -> Option<usize> {
         self.marked = None;
         let start = range.start;
-        let added = self.record(range, text, true)?;
+        let added = self.record(range, text, None, true)?;
         if added > 0 {
             self.marked = Some(start..start + added);
             if let Some(selected) = selected {
@@ -442,7 +492,8 @@ impl Sheet {
                 at: 0,
                 removed: old.text.clone(),
                 inserted: page.text.clone(),
-                before: Caret { anchor: self.anchor, head: self.head },
+                before: self.caret(),
+                after: None,
                 composing: false,
             }),
             None => self.history = History::default(),
@@ -455,6 +506,9 @@ impl Sheet {
         }
         (self.column, self.lossy, self.marked) = (None, lossy, None);
         self.page = Some((page, rows));
+        if let Some(place) = self.place.take() {
+            self.return_to(place);
+        }
         if let Some(lines) = self.aim.take() {
             self.go(&lines);
         }
@@ -646,6 +700,73 @@ mod tests {
         sheet.turn(false).unwrap();
         assert_eq!((shown(&sheet), sheet.selected()), ("uno ñ😀\n", 10..10));
         assert_eq!(sheet.write(10..10, ""), None);
+    }
+
+    #[test]
+    fn each_line_action_is_one_step_and_comes_back_with_its_selection() {
+        use crate::{
+            lines::{Way, comment, duplicate, indent, outdent, shift},
+            pairs::{Typed, opened, typed},
+            syntax::{Here, Remark},
+        };
+        type Run = fn(&Page, Caret) -> Option<Change>;
+        let actions: [(Run, &str); 10] = [
+            (|p, c| comment(p, c, Remark::Line("//")), "a\r\n\t// b\r\n\t// c\r\nd"),
+            (|p, c| comment(p, c, Remark::Block("/*", "*/")), "a\r\n\t/* b\r\n\tc */\r\nd"),
+            (indent, "a\r\n\t\tb\r\n\t\tc\r\nd"),
+            (outdent, "a\r\nb\r\nc\r\nd"),
+            (|p, c| shift(p, c, Way::Up), "\tb\r\n\tc\r\na\r\nd"),
+            (|p, c| shift(p, c, Way::Down), "a\r\nd\r\n\tb\r\n\tc"),
+            (|p, c| duplicate(p, c, Way::Up), "a\r\n\tb\r\n\tc\r\n\tb\r\n\tc\r\nd"),
+            (|p, c| duplicate(p, c, Way::Down), "a\r\n\tb\r\n\tc\r\n\tb\r\n\tc\r\nd"),
+            (
+                |p, c| match typed(p, c, "(", &[], Here::plain)? {
+                    Typed::Around(change) => Some(change),
+                    _ => None,
+                },
+                "a\r\n\t(b\r\n\t)c\r\nd",
+            ),
+            (|_, _| opened(&Page::new("{}".into()), 1), "a\n    \n\r\n\tb\r\n\tc\r\nd"),
+        ];
+        for (action, wanted) in actions {
+            let mut sheet = sheet("a\r\n\tb\r\n\tc\r\nd");
+            at(&mut sheet, 8, 4);
+            let change = action(sheet.editable().unwrap(), sheet.caret()).unwrap();
+            sheet.change(change).unwrap();
+            assert_eq!(shown(&sheet), wanted);
+            let after = sheet.caret();
+            write(&mut sheet, "x");
+            sheet.turn(true).unwrap();
+            assert_eq!((shown(&sheet), sheet.caret()), (wanted, after));
+            sheet.turn(true).unwrap();
+            assert_eq!(shown(&sheet), "a\r\n\tb\r\n\tc\r\nd");
+            assert_eq!((sheet.anchor, sheet.head, sheet.dirty()), (8, 4, false));
+            sheet.turn(false).unwrap();
+            assert_eq!((shown(&sheet), sheet.caret()), (wanted, after), "rehacer lo deja igual");
+        }
+    }
+
+    #[test]
+    fn a_closed_text_opens_again_where_it_was() {
+        let long: String = (0..60).map(|n| format!("línea {n}\n")).collect();
+        let mut old = sheet(&long);
+        old.show_top(long.find("línea 30").unwrap() as f64, 10.);
+        let word = long.find("línea 33").unwrap();
+        at(&mut old, word + 6, word);
+        let place = old.leave().unwrap();
+        let back = |content: &str| {
+            let mut new = Sheet::default();
+            new.return_to(place);
+            assert_eq!(new.aim_line(), Some(30));
+            hear(&mut new, content);
+            new.place(10.);
+            new
+        };
+        let new = back(&long);
+        assert_eq!((new.top, new.anchor, new.head), (30., word + 6, word));
+        let short = back("ñ\nñ");
+        assert_eq!((short.top, short.anchor, short.head), (0., 5, 3), "ahora es más corto");
+        assert_eq!(Sheet::default().leave(), None);
     }
 
     #[test]

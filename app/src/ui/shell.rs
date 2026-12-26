@@ -11,20 +11,20 @@ use stardust_texts::t;
 
 use super::{
     CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, NewProject, NewSession,
-    OpenPalette, OpenSignIn, OpenWindow, ReplaceText, ShowFiles, ShowGraph, ShowHome, ShowSettings,
-    ShowStardome, ShowWork, ToggleChanges, ToggleEvents, act,
+    OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText, ShowFiles, ShowGraph, ShowHome,
+    ShowSettings, ShowStardome, ShowWork, ToggleChanges, ToggleEvents, act,
     answer::Answers,
     desk::{self, Desk, Post},
     dock::Dock,
     explorer::{Explorer, OpenFolder, Restaged, ShowInTree, session_in},
     farewell::Farewell,
-    file_view::{FileView, OpenFile, findings::AskAgent, folder},
+    file_view::{FileView, OpenFile, findings::AskAgent, folder, is_for_text},
     files_window::FilesWindow,
     home::Home,
     limits::Limits,
     manager::Manager,
     monitor::Monitor,
-    palette::{Palette, Picked},
+    palette::{Offer, Palette, Picked},
     project::ProjectView,
     run::RunView,
     session_start::SessionStart,
@@ -170,10 +170,17 @@ impl Root {
 
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.explorer.read(cx).here(cx);
-        let palette = cx.new(|cx| Palette::new(self.model.clone(), root, window, cx));
+        let files = self.files.read(cx);
+        let model = self.model.read(cx);
+        let shown = model.viewing || model.file_beside().is_some();
+        let offer = Offer { text: shown && files.is_editable(), closed: files.has_closed() };
+        let palette = cx.new(|cx| Palette::new(self.model.clone(), root, offer, window, cx));
         let picked = cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
             this.close_palette(window, cx);
             if let Some(action) = &picked.0 {
+                if is_for_text(&**action) {
+                    this.files.update(cx, |files, cx| files.focus(window, cx));
+                }
                 window.dispatch_action(action.boxed_clone(), cx);
             }
         });
@@ -219,6 +226,16 @@ impl Root {
             self.came_from = window.focused(cx);
         }
         self.files.update(cx, |files, cx| files.open(ask, beside, window, cx));
+    }
+
+    fn reopen(&mut self, _: &ReopenFile, window: &mut Window, cx: &mut Context<Self>) {
+        match self.files.update(cx, |files, _| files.last_closed()) {
+            Some((ask, place)) => {
+                self.open_file(&ask, window, cx);
+                self.files.update(cx, |files, cx| files.return_to(&ask, place, cx));
+            }
+            None => act(&self.model, cx, |m| m.inform(live!(viewer.nothing_closed))),
+        }
     }
 
     fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -617,6 +634,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_sign_in))
             .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::reopen))
             .on_action(cx.listener(Self::attach_file))
             .on_action(cx.listener(|this, ask: &AskAgent, window, cx| {
                 this.ask_from(ask, &ask.root, window, cx);
