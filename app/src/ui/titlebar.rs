@@ -1,10 +1,11 @@
 use gpui::{
-    App, BoxShadow, CursorStyle, Decorations, Div, MouseButton, OperatingSystem, ResizeEdge,
-    Stateful, Tiling, Window, WindowButton, WindowControlArea, black, div, prelude::*, px, svg,
+    App, BoxShadow, CursorStyle, Decorations, Div, FontWeight, MouseButton, OperatingSystem,
+    ResizeEdge, Stateful, Tiling, Window, WindowButton, WindowControlArea, black, div, prelude::*,
+    px, svg,
 };
 use stardust_texts::t;
 
-use super::CloseWindow;
+use super::{CloseWindow, widgets::brand};
 use crate::theme::*;
 
 const MARGIN: f32 = 10.;
@@ -91,6 +92,15 @@ fn handles(tiled: Tiling) -> impl Iterator<Item = Div> {
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, move |_, window, _| window.start_window_resize(edge))
     })
+}
+
+pub fn signature() -> Div {
+    let name = div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child("Stardust");
+    div().flex_none().flex().items_center().gap_3().child(brand(20.)).child(name)
+}
+
+pub fn title(place: &str) -> String {
+    if place.is_empty() { "Stardust".into() } else { format!("{place} — Stardust") }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -232,4 +242,10 @@ fn control(button: WindowButton, window: &Window) -> Stateful<Div> {
                 .text_color(COLOR_TEXT_MUTED)
                 .group_hover(name, |s| s.text_color(COLOR_TEXT_PRIMARY)),
         )
+}
+
+#[test]
+fn every_window_says_whose_it_is() {
+    assert_eq!(title("api · main"), "api · main — Stardust");
+    assert_eq!(title(""), "Stardust");
 }
