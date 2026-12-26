@@ -2,56 +2,56 @@
 
 **Agentic Development Environment (ADE)** designed for orchestrating multiple concurrent AI workflows across isolated git worktrees.
 
-## Prototipo funcional (Linux)
+## Working prototype (Linux)
 
-Programa nativo en Rust: `stardustd` ejecuta los jobs en segundo plano, `stardust-app` es la ventana y `stardust` la terminal. Cada job sigue estas fases, en su propio worktree y dentro de un sandbox:
+A native program in Rust: `stardustd` runs the jobs in the background, `stardust-app` is the window and `stardust` the terminal. Each job goes through these phases, in its own worktree and inside a sandbox:
 
-Contexto → Preflight → Implementar → Gate → Revisión → Ajustes → Gate final → Aprobación
+Context → Preflight → Implement → Gate → Review → Fixes → Final gate → Approval
 
-Los agentes pueden ser Claude Code, Codex, OpenCode o Antigravity (`agy`). Al aprobar, se fusiona en local o se abre un pull request en borrador.
+The agents can be Claude Code, Codex, OpenCode or Antigravity (`agy`). On approval, the work is merged locally or a draft pull request is opened.
 
 ```sh
-scripts/setup-toolchain.sh                      # Rust, dentro del repositorio
+scripts/setup-toolchain.sh                      # Rust, inside the repository
 scripts/cargo build --release -p stardustd -p stardust-app
-target/release/stardust-app                     # arranca el daemon si hace falta
-target/release/stardust backends                # agentes disponibles
-target/release/stardust clone dueño/repo        # clona de GitHub y crea el proyecto
+target/release/stardust-app                     # starts the daemon if needed
+target/release/stardust backends                # available agents
+target/release/stardust clone owner/repo        # clones from GitHub and creates the project
 ```
 
-Otros programas pueden enseñar aquí su trabajo y recibir tus decisiones con `stardust report`, incluso desde un script de shell: [`docs/external.md`](./docs/external.md).
+Other programs can show their work here and receive your decisions with `stardust report`, even from a shell script: [`docs/external.md`](./docs/external.md).
 
-Un proyecto nuevo sale de una carpeta del equipo o de GitHub. Al clonar se usa la autenticación que ya tenga `git` (SSH, su gestor de credenciales o `gh auth login`); Stardust nunca pide un token. Los archivos de Git LFS quedan como punteros hasta ejecutar `git lfs pull`.
+A new project comes from a folder on your computer or from GitHub. Cloning uses the authentication `git` already has (SSH, its credential manager or `gh auth login`); Stardust never asks for a token. Git LFS files are left as pointers until you run `git lfs pull`.
 
-Requiere `git`, `bwrap`, `pasta` (paquete `passt`), `iproute2`, `util-linux` y systemd de usuario; `gh` con sesión para issues y pull requests. Cada herramienta necesita su propia sesión para Stardust: se inicia desde Ajustes, desde el menú de agentes o con `stardust login claude|codex|agy`, y admite `--api-key`. Antes de usarlo con un repositorio importante, lee los [riesgos aceptados](./docs/security.md#riesgos-aceptados-en-el-prototipo). Decisiones de arquitectura: [`docs/adr`](./docs/adr).
+It needs `git`, `bwrap`, `pasta` (package `passt`), `iproute2`, `util-linux` and a systemd user session; also `gh`, signed in, for issues and pull requests. Each tool needs its own session for Stardust: start it from Settings, from the agents menu or with `stardust login claude|codex|agy`, which accepts `--api-key`. Before using it with an important repository, read the [accepted risks](./docs/security.md#risks-accepted-in-the-prototype). Architecture decisions: [`docs/adr`](./docs/adr).
 
-### Instalar y actualizar
+### Install and update
 
-| Sistema | Guion, en ese sistema | Resultado en `dist/` | Estado |
+| System | Script, on that system | Result in `dist/` | State |
 |---|---|---|---|
-| Linux (Debian, Ubuntu y derivados) | `packaging/linux.sh` | `stardust_<versión>_<arquitectura>.deb` | Funciona |
-| macOS | `packaging/macos.sh` | `.dmg` sin firmar | Sin probar en un equipo real; aún no puede ejecutar agentes |
-| Windows | `packaging/windows.ps1` | Instalador `.exe` sin firmar | Sin probar en un equipo real; aún no puede ejecutar agentes |
+| Linux (Debian, Ubuntu and derivatives) | `packaging/linux.sh` | `stardust_<version>_<architecture>.deb` | Works |
+| macOS | `packaging/macos.sh` | Unsigned `.dmg` | Not tested on a real machine; it cannot run agents yet |
+| Windows | `packaging/windows.ps1` | Unsigned `.exe` installer | Not tested on a real machine; it cannot run agents yet |
 
-Los guiones usan el Rust del repositorio (`CARGO` elige otro) y la fecha del último commit, para que el mismo código dé el mismo paquete de Linux. Los de macOS y Windows no están firmados y su nombre lo dice: el sistema avisa al abrirlos.
+The scripts use the Rust of the repository (`CARGO` chooses another one) and the date of the last commit, so that the same code gives the same Linux package. The macOS and Windows ones are not signed and their name says so: the system warns when they are opened.
 
 ```sh
-sudo apt install ./dist/stardust_0.1.0_amd64.deb    # instala y también actualiza
-scripts/test-update anterior.deb nuevo.deb # comprueba, sin instalar, que se conserva todo
+sudo apt install ./dist/stardust_0.1.0_amd64.deb    # installs, and also updates
+scripts/test-update old.deb new.deb                 # checks, without installing, that everything is kept
 ```
 
-Actualizar o desinstalar no toca las sesiones, los ajustes ni las cuentas, que están fuera del programa: `~/.local/share/stardust` y `~/.local/state/stardust` en Linux, `~/Library/Application Support/stardust` en macOS y `%LOCALAPPDATA%\stardust` en Windows. En Linux y macOS, el servicio anterior sigue en marcha hasta que se reinicia: desde Ajustes o con `stardust shutdown`.
+Updating or uninstalling does not touch the sessions, the settings or the accounts, which live outside the program: `~/.local/share/stardust` and `~/.local/state/stardust` on Linux, `~/Library/Application Support/stardust` on macOS and `%LOCALAPPDATA%\stardust` on Windows. On Linux and macOS, the previous service keeps running until it is restarted: from Settings or with `stardust shutdown`.
 
-`scripts/icons` rehace los iconos de macOS y Windows a partir de `app/icons/app.svg`.
+`scripts/icons` rebuilds the macOS and Windows icons from `app/icons/app.svg`.
 
-| Carpeta | Qué es |
+| Folder | What it is |
 |---|---|
-| `app/` | La ventana (GPUI) y sus tokens de diseño |
-| `daemon/` | `stardustd`, que guarda el estado y dirige el trabajo, y la terminal `stardust` |
-| `runtime/` | Git, sandbox, GitHub y las herramientas de agente |
-| `core/` | Dominio y protocolo, sin E/S |
-| `system/` | Lo propio de cada sistema: Linux, macOS y Windows |
-| `packaging/` | Los paquetes e instaladores de cada sistema |
-| `texts/` | Los textos visibles, con un catálogo por idioma (`es.rs` y `en.rs`) |
+| `app/` | The window (GPUI) and its design tokens |
+| `daemon/` | `stardustd`, which keeps the state and directs the work, and the `stardust` terminal |
+| `runtime/` | Git, sandbox, GitHub and the agent tools |
+| `core/` | Domain and protocol, without I/O |
+| `system/` | What is specific to each system: Linux, macOS and Windows |
+| `packaging/` | The packages and installers of each system |
+| `texts/` | The visible texts, with one catalog per language (`es.rs` and `en.rs`) |
 
 ## Visual Identity & Design Prototype
 

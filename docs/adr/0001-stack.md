@@ -1,72 +1,72 @@
-# ADR 0001: Rust, GPUI y daemon separado
+# ADR 0001: Rust, GPUI and a separate daemon
 
-- **Estado:** propuesto (se acepta al fusionarlo en `main`)
-- **Fecha:** 2026-12-24
+- **Status:** proposed (accepted once merged into `main`)
+- **Date:** 2026-12-24
 
-## Contexto
+## Context
 
-Stardust es un ADE de escritorio que orquesta varios workflows de agentes en worktrees de git aislados. Agentes, builds y tests compiten por la RAM y la CPU del mismo equipo, así que la prioridad es que **Stardust gaste lo mínimo y deje el resto a los worktrees**. El equipo de referencia tiene 7,6 GB de RAM y gráfica integrada.
+Stardust is a desktop ADE that orchestrates several agent workflows in isolated git worktrees. Agents, builds and tests compete for the RAM and CPU of the same machine, so the priority is that **Stardust uses as little as possible and leaves the rest to the worktrees**. The reference machine has 7.6 GB of RAM and integrated graphics.
 
-Debe ser un programa nativo, sin navegador ni webview. El prototipo de `docs/prototype/` define el aspecto y la UX, no la tecnología.
+It must be a native program, without a browser or a webview. The prototype in `docs/prototype/` defines the look and the UX, not the technology.
 
-## Decisión
+## Decision
 
-1. **Rust** para todo el producto.
-2. **GPUI** para la interfaz, con la versión fijada. Requiere Rust ≥ 1.100, que se fijará en `rust-toolchain.toml`.
-3. **Dos procesos y un núcleo compartido:**
+1. **Rust** for the whole product.
+2. **GPUI** for the interface, with a pinned version. It needs Rust ≥ 1.100, which will be pinned in `rust-toolchain.toml`.
+3. **Two processes and a shared core:**
 
-| Crate | Responsabilidad | No debe |
+| Crate | Responsibility | Must not |
 | --- | --- | --- |
-| `stardust-core` | Dominio, máquina de estados y reglas de planificación | Hacer E/S ni depender de GPUI |
-| `stardustd` | Agentes, worktrees, límites de recursos y persistencia | Depender de la UI |
-| `stardust-app` | Ventana GPUI: muestra el estado y envía órdenes | Ser dueña del estado de los workflows |
+| `stardust-core` | Domain, state machine and scheduling rules | Do I/O or depend on GPUI |
+| `stardustd` | Agents, worktrees, resource limits and persistence | Depend on the UI |
+| `stardust-app` | GPUI window: shows the state and sends orders | Own the state of the workflows |
 
-4. **Socket Unix** entre app y daemon, con un protocolo versionado y accesible solo para el usuario. Cerrar la ventana libera su memoria y los workflows continúan.
-5. **SQLite** para estado y eventos. La salida extensa de los agentes va a ficheros y la app carga solo lo visible.
-6. **Linux primero.** Los límites por worktree usarán cgroups v2 y el aislamiento, `bubblewrap`.
-7. **Planificación según recursos libres**, no solo por un número fijo de slots.
+4. **Unix socket** between app and daemon, with a versioned protocol that only the user can reach. Closing the window frees its memory and the workflows go on.
+5. **SQLite** for state and events. The long output of the agents goes to files and the app loads only what is visible.
+6. **Linux first.** The limits per worktree will use cgroups v2, and the isolation `bubblewrap`.
+7. **Scheduling by free resources**, not only by a fixed number of slots.
 
-## Presupuesto de recursos
+## Resource budget
 
-| Componente | Objetivo | Estado |
+| Component | Target | State |
 | --- | --- | --- |
-| `stardustd` en reposo | < 30 MB y ~0 % de CPU | Por validar |
-| `stardust-app` en reposo | < 150 MiB, GPU incluida, y < 1 % de un núcleo | El spike cumple; falta la app real |
-| `stardust-app` en uso | 60 fps, o 30 en modo ahorro | El spike cumple; falta la app real |
+| `stardustd` idle | < 30 MB and ~0 % CPU | To be validated |
+| `stardust-app` idle | < 150 MiB, GPU included, and < 1 % of a core | The spike meets it; the real app is missing |
+| `stardust-app` in use | 60 fps, or 30 in power-saving mode | The spike meets it; the real app is missing |
 
-## Evidencia
+## Evidence
 
-El spike de GPUI (rama `spike/gpui`, commit `851c56c`) movió un DAG de 6 nodos y un log de 100.000 líneas en una Intel HD 630:
+The GPUI spike (branch `spike/gpui`, commit `851c56c`) moved a DAG of 6 nodes and a log of 100,000 lines on an Intel HD 630:
 
-- 60 fps al arrastrar y al hacer scroll; 24–28 % y 43–45 % de un núcleo, respectivamente.
-- 0,7–0,8 % de un núcleo en reposo.
-- 97 MiB de PSS más 44 MiB reservados en la GPU, que pueden solaparse en parte.
+- 60 fps while dragging and scrolling; 24–28 % and 43–45 % of a core, respectively.
+- 0.7–0.8 % of a core when idle.
+- 97 MiB of PSS plus 44 MiB reserved on the GPU, which may partly overlap.
 
-La interacción fue simulada. No se midieron logs en vivo de varios agentes, Wayland ni sesiones largas. Tampoco se ha compilado aún con Rust 1.100: se usó 1.99.1 con un ajuste temporal.
+The interaction was simulated. Live logs from several agents, Wayland and long sessions were not measured. It has not been built with Rust 1.100 yet either: 1.99.1 was used with a temporary change.
 
-## Alternativas descartadas
+## Rejected alternatives
 
-- **TypeScript con UI web:** desarrollo más rápido, pero más consumo y no es un programa nativo.
-- **Electron o Tauri:** dependen de Chromium o de un webview.
-- **egui:** rápido para prototipar, pero exige más trabajo para lograr un acabado y un editor de texto pulidos.
-- **iced:** es el plan B si GPUI falla; habría que construir más piezas propias de un IDE. No se ha medido.
-- **Un solo proceso:** más simple, pero cerrar la ventana detendría los workflows o mantendría ocupada su memoria.
+- **TypeScript with a web UI:** faster to develop, but it uses more resources and is not a native program.
+- **Electron or Tauri:** they depend on Chromium or on a webview.
+- **egui:** fast for prototypes, but a polished finish and text editor take more work.
+- **iced:** it is plan B if GPUI fails; more of the pieces of an IDE would have to be built. It has not been measured.
+- **A single process:** simpler, but closing the window would stop the workflows or keep its memory in use.
 
-## Consecuencias
+## Consequences
 
-- El daemon se puede desarrollar y probar sin interfaz, y un fallo de la app no detiene los workflows.
-- Hay que mantener un protocolo y gestionar el arranque, la reconexión y las versiones distintas entre app y daemon.
-- GPUI es pre-1.0: habrá cambios incompatibles al actualizar. Su uso queda limitado a `stardust-app`.
-- Compilar desde cero tarda unos 10 minutos en el equipo de referencia.
-- GPUI es Apache-2.0, pero otros crates de Zed son GPL: hay que revisar la licencia antes de reutilizar cualquiera.
-- El HTML y el CSS del prototipo no se reutilizan. Los tokens del prototipo están ahora en `app/tokens.json`, que es la fuente y genera constantes de Rust, por lo que hay que cambiar el criterio de la issue #1 que pide variables CSS.
+- The daemon can be developed and tested without an interface, and a failure of the app does not stop the workflows.
+- A protocol has to be maintained, and starting, reconnecting and differing versions of app and daemon have to be handled.
+- GPUI is pre-1.0: updating will bring breaking changes. Its use is limited to `stardust-app`.
+- Building from scratch takes about 10 minutes on the reference machine.
+- GPUI is Apache-2.0, but other Zed crates are GPL: the license has to be checked before reusing any of them.
+- The HTML and CSS of the prototype are not reused. Its tokens are now in `app/tokens.json`, which is the source and generates Rust constants, so the criterion of issue #1 that asks for CSS variables has to change.
 
-## Cuándo revisarla
+## When to review it
 
-- La app real supera el presupuesto y no se corrige con optimización.
-- Los logs en vivo de 8 agentes no mantienen una interacción fluida.
-- Actualizar GPUI cuesta más que migrar a iced.
+- The real app exceeds the budget and optimizing does not fix it.
+- The live logs of 8 agents do not allow a smooth interaction.
+- Updating GPUI costs more than migrating to iced.
 
-## Fuera de este ADR
+## Outside this ADR
 
-Modelo de dominio, formato del protocolo, integración con los agentes, terminal, editor de código y soporte de macOS o Windows.
+Domain model, protocol format, integration with the agents, terminal, code editor and support for macOS or Windows.

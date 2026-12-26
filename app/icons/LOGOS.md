@@ -1,3 +1,3 @@
-Los `logo-*.svg`, menos el de GitHub, salen de [`@lobehub/icons-static-svg`](https://github.com/lobehub/lobe-icons) 1.107.0, con licencia MIT (© LobeHub). Las marcas son de sus dueños: aquí solo identifican a cada agente. Al de Codex le falta el cuadro blanco de fondo.
+The `logo-*.svg` files, except the GitHub one, come from [`@lobehub/icons-static-svg`](https://github.com/lobehub/lobe-icons) 1.107.0, under the MIT license (© LobeHub). The trademarks belong to their owners: here they only identify each agent. The Codex one lacks its white background square.
 
-`logo-github.svg` es el Invertocat oficial de [brand.github.com](https://brand.github.com/foundations/logo), con el lienzo cuadrado y sin tocar el trazo. Solo indica que se clona de GitHub, siempre en blanco, negro o gris.
+`logo-github.svg` is the official Invertocat from [brand.github.com](https://brand.github.com/foundations/logo), with a square canvas and its outline untouched. It only shows that something is cloned from GitHub, always in white, black or gray.

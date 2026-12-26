@@ -1,98 +1,98 @@
-# Modelo de amenazas
+# Threat model
 
-**Se protege:** el equipo y las credenciales del usuario, su repositorio y la decisión humana en los gates.
+**What is protected:** the user's computer and credentials, their repository and the human decision at the gates.
 
-**No es de confianza:** lo que escribe o ejecuta un agente, el contenido del repositorio (puede llevar prompt injection), la salida de los procesos y cualquier otro usuario del equipo.
+**What is not trusted:** what an agent writes or runs, the content of the repository (it may carry prompt injection), the output of the processes and any other user of the computer.
 
-**Es de confianza:** el usuario, sus programas fuera del sandbox, y los binarios de `git`, `gh`, `bwrap`, `systemd` y las herramientas de agente instaladas.
+**What is trusted:** the user, their programs outside the sandbox, and the installed binaries of `git`, `gh`, `bwrap`, `systemd` and the agent tools.
 
-| # | Riesgo | Control exigido |
+| # | Risk | Required control |
 | --- | --- | --- |
-| 1 | Un agente modifica archivos fuera de su worktree | `bwrap`: sistema en solo lectura y escritura solo en el worktree y un `/tmp` privado |
-| 2 | Un agente lee secretos del usuario (`~/.ssh`, tokens, otros repos) | `$HOME` y el checkout original ocultos; configuración de git sin remotos ni credenciales; cuenta aparte para Stardust en cada herramienta, no la que la persona usa a diario, o una clave de API; entorno vacío también para `systemd-run` y `bwrap` (`/proc/1/environ`); sin descriptores heredados; seccomp impide usar el llavero del kernel |
-| 3 | Un agente aprueba su propio gate | `$XDG_RUNTIME_DIR` y el socket no existen dentro del sandbox |
-| 4 | Persistencia mediante `~/.claude` (hooks, ajustes) | Configuración privada por intento; la del usuario nunca es escribible |
-| 5 | Git ejecuta código del agente fuera del sandbox (hooks, `.git` manipulado, `fsmonitor`) | `.git` en solo lectura para el agente; el daemon usa `--git-dir`/`--work-tree` explícitos, sin hooks ni fsmonitor. Las operaciones que leen el worktree corren en un sandbox sin red ni `$HOME`, y se rechazan repositorios anidados, gitlinks nuevos, tuberías y dispositivos |
-| 6 | Se aprueba algo distinto de lo revisado | La aprobación incluye el commit visto y se entrega exactamente ese. Cada diff indica el commit comparado, y avisa de binarios, enlaces, submódulos y permisos |
-| 7 | Se pierden cambios del usuario al fusionar | Solo sobre un checkout limpio; si no, error y el gate sigue abierto. La base del job debe seguir en la rama, para no devolver commits retirados |
-| 8 | Un proceso agota RAM, procesos o disco | cgroups con límite de memoria y procesos, tiempo máximo, tope de log y de eventos; también para git, con bloqueo por repositorio |
-| 9 | Quedan procesos huérfanos | Espacio de PID propio que muere con el intento |
-| 10 | Otro usuario usa el socket | Directorio 0700, socket 0600 y comprobación del UID del cliente |
-| 11 | Un cliente agota la memoria del daemon | Líneas, colas y respuestas acotadas |
-| 12 | Inyección por ids, ramas o rutas | Validación en `stardust-core`; argumentos separados, nunca shell |
-| 13 | Texto engañoso en la UI (ANSI, controles, bidi) | Se neutraliza antes de mostrarlo |
-| 14 | Un agente controla el escritorio o servicios del equipo por la red local | Cada ejecución tiene su propio espacio de red (`pasta`): dentro no existen el localhost del equipo ni sus sockets abstractos, y se bloquean la red local y las VPN |
-| 15 | Un pull request publica algo no aprobado o arrastra texto dañino | Nada sale antes de aprobar; rama nueva, sin `--force`, siempre en borrador; un único commit con el árbol aprobado, sin la historia intermedia; la base debe estar ya en GitHub; menciones, órdenes de cierre y HTML oculto desactivados |
-| 16 | Clonar un repositorio ejecuta algo, lo trae de otro sitio o pisa archivos | Solo `dueño/repo` de github.com, validado, por https o SSH y detrás de `--`; sin submódulos, hooks, plantillas ni atributos del repositorio (y por tanto sin filtros). Se clona en una carpeta temporal junto al destino, que solo puede sustituir a una carpeta vacía; si falla, se cancela o tarda más de una hora, mueren todos los procesos y se borra solo lo que creó |
-| 17 | Otro programa se hace pasar por uno conectado, o cambia su trabajo | Clave de 256 bits por ejecución, entregada una sola vez; solo se guarda su SHA-256 y se compara en tiempo constante. Una ejecución que no existe y una clave equivocada dan la misma respuesta |
-| 18 | Un programa externo toca lo de Stardust | Entrada aparte, que no entiende las órdenes de la app. Una conexión es una ejecución: no puede nombrar otra. No admite proyectos, worktrees, commits ni archivos |
-| 19 | Un programa externo agota el servicio o esconde el trabajo propio | Límites de tamaño, cantidad, ritmo y conservación. En el estado que se envía a la app, lo propio va antes |
-| 20 | Se aprueba algo de otro programa creyendo que es de Stardust | Origen y nombre del programa siempre a la vista, también en los avisos y en el botón de aprobar. Solo se ofrece lo que el programa declara, y sus enlaces solo se abren si son `https` |
-| 21 | Un agente de Stardust entra como programa externo | El socket está en la misma carpeta privada que el de la app, que no existe dentro del sandbox |
+| 1 | An agent changes files outside its worktree | `bwrap`: read-only system, with writing only in the worktree and a private `/tmp` |
+| 2 | An agent reads the user's secrets (`~/.ssh`, tokens, other repos) | `$HOME` and the original checkout hidden; git settings without remotes or credentials; an account for Stardust in each tool, separate from the one the person uses every day, or an API key; empty environment also for `systemd-run` and `bwrap` (`/proc/1/environ`); no inherited descriptors; seccomp prevents the use of the kernel keyring |
+| 3 | An agent approves its own gate | `$XDG_RUNTIME_DIR` and the socket do not exist inside the sandbox |
+| 4 | Persistence through `~/.claude` (hooks, settings) | Private settings for each attempt; the user's are never writable |
+| 5 | Git runs the agent's code outside the sandbox (hooks, tampered `.git`, `fsmonitor`) | `.git` is read-only for the agent; the daemon uses explicit `--git-dir`/`--work-tree`, without hooks or fsmonitor. The operations that read the worktree run in a sandbox without network or `$HOME`, and nested repositories, new gitlinks, pipes and devices are rejected |
+| 6 | Something other than what was reviewed is approved | The approval includes the commit that was seen, and exactly that one is delivered. Each diff states the commit it compares, and warns about binaries, links, submodules and permissions |
+| 7 | The user's changes are lost when merging | Only on a clean checkout; otherwise, an error, and the gate stays open. The base of the job must still be in the branch, so that withdrawn commits do not come back |
+| 8 | A process exhausts RAM, processes or disk | cgroups with a memory and process limit, maximum time, caps on the log and on events; also for git, with a lock per repository |
+| 9 | Orphan processes are left behind | Its own PID namespace, which dies with the attempt |
+| 10 | Another user uses the socket | 0700 directory, 0600 socket and a check of the client's UID |
+| 11 | A client exhausts the daemon's memory | Bounded lines, queues and responses |
+| 12 | Injection through ids, branches or paths | Validation in `stardust-core`; separate arguments, never a shell |
+| 13 | Deceptive text in the UI (ANSI, control characters, bidi) | Neutralized before it is shown |
+| 14 | An agent controls the desktop or services of the computer through the local network | Each run has its own network namespace (`pasta`): inside it, neither the computer's localhost nor its abstract sockets exist, and the local network and VPNs are blocked |
+| 15 | A pull request publishes something that was not approved or carries harmful text | Nothing leaves before approval; a new branch, without `--force`, always a draft; a single commit with the approved tree, without the intermediate history; the base must already be on GitHub; mentions, closing keywords and hidden HTML disabled |
+| 16 | Cloning a repository runs something, brings it from somewhere else or overwrites files | Only `owner/repo` from github.com, validated, over https or SSH and behind `--`; without submodules, hooks, templates or attributes of the repository (and therefore without filters). It is cloned into a temporary folder next to the destination, which can only replace an empty folder; if it fails, is cancelled or takes more than an hour, all the processes die and only what it created is deleted |
+| 17 | Another program poses as a connected one, or changes its work | A 256-bit key per run, given only once; only its SHA-256 is kept, and it is compared in constant time. A run that does not exist and a wrong key give the same response |
+| 18 | An external program touches what belongs to Stardust | A separate entrance, which does not understand the app's orders. A connection is a run: it cannot name another one. It does not accept projects, worktrees, commits or files |
+| 19 | An external program exhausts the service or hides Stardust's own work | Limits of size, amount, pace and retention. In the state sent to the app, Stardust's own work goes first |
+| 20 | Something from another program is approved in the belief that it is Stardust's | The origin and name of the program are always in sight, also in the notifications and on the approve button. Only what the program declares is offered, and its links only open if they are `https` |
+| 21 | A Stardust agent enters as an external program | The socket is in the same private folder as the app's, which does not exist inside the sandbox |
 
-Al clonar, `git` usa la autenticación que ya tenga el usuario: su clave SSH, su gestor de credenciales o la sesión de `gh`. Stardust no pide, lee, guarda ni registra tokens, y rechaza las direcciones que lleven uno. Nada puede quedarse esperando una respuesta: sin terminal ni ventanas, y SSH con `BatchMode`.
+When cloning, `git` uses the authentication the user already has: their SSH key, their credential manager or the `gh` session. Stardust does not ask for, read, keep or log tokens, and it rejects addresses that carry one. Nothing can be left waiting for an answer: no terminal or windows, and SSH with `BatchMode`.
 
-## Dónde trabaja una sesión
+## Where a session works
 
-Una sesión trabaja **en la carpeta y la rama de la persona**, salvo que elija un worktree nuevo en el selector de ramas. Los jobs siempre usan worktrees propios. Los riesgos 1, 2, 5, 6 y 7 se cumplen enteros en los worktrees; en la carpeta de la persona cambia esto:
+A session works **in the person's folder and branch**, unless they choose a new worktree in the branch picker. Jobs always use worktrees of their own. The controls for risks 1, 2, 5, 6 and 7 hold in full in the worktrees; in the person's folder this changes:
 
-- El agente escribe directamente en ella. Puede modificar o borrar cambios sin confirmar, y no hay copia ni gate antes. Stardust no hace commits, no fusiona, no retira ni borra nada allí: al acabar el turno solo enseña las diferencias con `HEAD`.
-- Ve también lo que git ignora, como un `.env`, y sale a Internet. El resto de `$HOME` sigue oculto.
-- `.git` es escribible, para que pueda hacer commits y crear worktrees. Puede, por tanto, reescribir o borrar ramas e historia locales. No tiene credenciales de los remotos.
-- Quedan en solo lectura `config`, `config.worktree`, `hooks`, `modules` y los worktrees ajenos que ya existían. También `commondir`, que Stardust crea con `.` si no existe: sin él, un agente podría escribirlo y hacer que un simple `git status` de la persona usara otra configuración y ejecutara código. Si alguno es un enlace simbólico, la sesión no arranca.
-- El agente solo puede crear worktrees en `worktrees/agentes/<carpeta>`, dentro de los datos de Stardust. Stardust no los borra.
-- Lo que la persona ejecute después en esa carpeta puede haberlo escrito el agente: scripts, `Makefile`, hooks guardados en el repositorio (`core.hooksPath`), configuración incluida desde él, repositorios anidados, un rebase a medias o un worktree creado mientras el agente trabajaba. Para trabajo que no sea de confianza, un worktree nuevo.
-- Elegir otra rama cambia la carpeta con `git switch`, sin hooks y sin forzar: si pisara cambios, git se niega. No se cambia mientras haya otro agente trabajando en ella.
+- The agent writes directly to it. It can change or delete uncommitted changes, with no copy or gate beforehand. Stardust does not commit, merge, remove or delete anything there: at the end of the turn it only shows the differences from `HEAD`.
+- It also sees what git ignores, such as a `.env`, and it has access to the Internet. The rest of `$HOME` stays hidden.
+- `.git` is writable, so that it can commit and create worktrees. It can therefore rewrite or delete local branches and history. It has no credentials for the remotes.
+- `config`, `config.worktree`, `hooks`, `modules` and other worktrees that already existed are read-only. So is `commondir`, which Stardust creates with `.` if it does not exist: without it, an agent could write it and make a simple `git status` by the person use other settings and run code. If any of them is a symbolic link, the session does not start.
+- The agent can only create worktrees in `worktrees/agentes/<folder>`, inside Stardust's data. Stardust does not delete them.
+- What the person runs later in that folder may have been written by the agent: scripts, a `Makefile`, hooks kept in the repository (`core.hooksPath`), settings included from it, nested repositories, a half-done rebase or a worktree created while the agent was working. For work that is not trusted, use a new worktree.
+- Choosing another branch changes the folder with `git switch`, without hooks and without forcing: if it would overwrite changes, git refuses. It does not change while another agent is working in it.
 
-Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
+If the sandbox is not available, the node **fails**: it is never run without it.
 
-## Programas externos
+## External programs
 
-Un programa del equipo puede enseñar su trabajo y recibir lo que pide la persona. El protocolo y sus límites están en [external.md](./external.md). Lo que cuenta no es de confianza: el nombre lo elige él, y Stardust no comprueba que sea cierto ni que haga lo que dice.
+A program on the computer can show its work and receive what the person asks for. The protocol and its limits are in [external.md](./external.md). What it tells is not trusted: it chooses its own name, and Stardust does not check that the name is true or that the program does what it says.
 
-**Los agentes de Stardust no llegan a esta entrada:**
+**Stardust's agents cannot reach this entrance:**
 
-- En Linux, `bwrap` no monta `$XDG_RUNTIME_DIR`, así que el socket no existe dentro, y el sandbox se niega a arrancar si alguna carpeta que tenga que montar lo contiene. Lo comprueba `an_agent_cannot_use_this_entrance` (`daemon/tests/externals.rs`), con el mismo programa que fuera sí entra.
-- En macOS y Windows no hay todavía sandbox, y sin él Stardust no arranca ningún agente. No hay, por tanto, agentes que puedan usarla. No es una protección del socket: **quien añada un sandbox en esos sistemas tiene que ocultar también `external.sock`** y repetir allí la prueba.
+- On Linux, `bwrap` does not mount `$XDG_RUNTIME_DIR`, so the socket does not exist inside, and the sandbox refuses to start if any folder it has to mount contains it. `an_agent_cannot_use_this_entrance` (`daemon/tests/externals.rs`) checks it, with the same program that does get in from outside.
+- On macOS and Windows there is no sandbox yet, and without it Stardust does not start any agent. There are therefore no agents that could use it. This does not protect the socket: **whoever adds a sandbox on those systems has to hide `external.sock` too** and repeat the test there.
 
-**Fuera de alcance:** un programa malicioso que ya se ejecute como la misma persona. Puede abrir ejecuciones con cualquier nombre, y también usar el socket de la app o leer sus archivos. La clave separa a los conectores entre sí, no de la persona. En Linux y macOS se comprueba además el UID del cliente; en Windows solo protegen los permisos de la carpeta del perfil.
+**Out of scope:** a malicious program that already runs as the same person. It can open runs with any name, and also use the app's socket or read their files. The key separates connectors from each other, not from the person. On Linux and macOS the client's UID is also checked; on Windows only the permissions of the profile folder protect it.
 
-## Cómo se usa cada herramienta
+## How each tool is used
 
-Stardust ejecuta siempre el programa oficial sin modificar, por la interfaz que el proveedor documenta para otros programas. Nunca llama a la API de un proveedor con la sesión de la persona.
+Stardust always runs the official program, unmodified, through the interface that the provider documents for other programs. It never calls a provider's API with the person's session.
 
-| Herramienta | Interfaz | Condiciones consultadas el 2026-12-24 |
+| Tool | Interface | Terms, consulted on 2026-12-24 |
 | --- | --- | --- |
-| Claude Code | Headless: `claude --print` con `stream-json` | [Anthropic](https://code.claude.com/docs/en/legal-and-compliance) no permite que otro programa ofrezca el inicio de sesión de Claude.ai ni que recoja, guarde o intermedie credenciales. No impide que la persona inicie sesión con su suscripción en el programa sin modificar. Para productos de terceros pide clave de API |
-| Codex | Headless: `codex exec --json` | [OpenAI](https://learn.chatgpt.com/docs/non-interactive-mode) documenta que reutiliza la sesión guardada y recomienda clave de API para automatizar. No habla de aplicaciones de escritorio de terceros |
-| OpenCode | Headless: `opencode run --format=json` | Solo con claves de API |
-| Antigravity | [ACP](https://agentclientprotocol.com): `agy acp` | [Google](https://antigravity.google/terms) permite usar el programa sin modificar desde otra interfaz por ACP. Prohíbe usar sus tokens fuera de él y emplearlo como simple proxy del modelo |
+| Claude Code | Headless: `claude --print` with `stream-json` | [Anthropic](https://code.claude.com/docs/en/legal-and-compliance) does not allow another program to offer the Claude.ai login, nor to collect, keep or broker credentials. It does not prevent the person from signing in with their subscription in the unmodified program. For third-party products it asks for an API key |
+| Codex | Headless: `codex exec --json` | [OpenAI](https://learn.chatgpt.com/docs/non-interactive-mode) documents that it reuses the saved session and recommends an API key for automation. It does not mention third-party desktop applications |
+| OpenCode | Headless: `opencode run --format=json` | Only with API keys |
+| Antigravity | [ACP](https://agentclientprotocol.com): `agy acp` | [Google](https://antigravity.google/terms) allows the unmodified program to be used from another interface through ACP. It forbids using its tokens outside it and using it as a mere proxy to the model |
 
-`agy` también inicia la sesión con su método de ACP para terminales (`agy acp --login`), y Stardust la confirma con `agy login --status`. Fuera del sandbox no se ejecuta `agy acp` sobre esa cuenta: convierte `plugins` y `skills` en enlaces, y Stardust los rechaza.
+`agy` also signs in with its ACP method for terminals (`agy acp --login`), and Stardust confirms it with `agy login --status`. `agy acp` is not run on that account outside the sandbox: it turns `plugins` and `skills` into links, and Stardust rejects them.
 
-En ACP, `agy` cuenta los fallos de la API como un mensaje que empieza por `⚠` y da el turno por bueno. Stardust trata como error un turno que acaba así.
+In ACP, `agy` tells the failures of the API as a message that starts with `⚠` and considers the turn good. Stardust treats a turn that ends that way as an error.
 
-### Uso disponible
+### Available usage
 
-El uso de cada cuenta se pregunta al programa oficial, en el sandbox y sin leer sus tokens. Claude Code y Codex se consultan al abrir una sesión y al acabar un turno, como mucho cada cinco minutos. Antigravity, por ACP, solo al abrir el panel de uso o al pulsar actualizar: nunca de forma periódica.
+The usage of each account is asked of the official program, in the sandbox and without reading its tokens. Claude Code and Codex are queried when a session opens and when a turn ends, every five minutes at most. Antigravity, through ACP, only when the usage panel opens or refresh is pressed: never periodically.
 
-## Riesgos aceptados en el prototipo
+## Risks accepted in the prototype
 
-- Los agentes salen a Internet por IPv4, porque las herramientas la necesitan y las órdenes descargan dependencias. Pueden enviar fuera el contenido de su worktree y la sesión de la herramienta que los ejecuta.
-- Cada sesión guarda su conversación en `sesiones/<N>`, dentro de los datos de Stardust, para poder reanudarla. El agente puede leer y escribir esa carpeta, pero no las de otras sesiones. Se borra al borrar la conversación.
-- **Cuentas.** Varios proveedores prohíben que otro programa lea, copie o guarde sus tokens de sesión, así que Stardust no lo hace. `stardust login` ejecuta el programa oficial sin modificar, que inicia la sesión y la guarda y renueva él mismo en `cuentas/<herramienta>`, dentro de los datos de Stardust. Esa carpeta se monta en el sandbox. La ventana de inicio de sesión de la app ejecuta esa misma orden en un pseudoterminal: muestra la dirección y el código que da el programa, abre en el navegador solo páginas https del proveedor y, si la persona pega un código, lo pasa a la entrada del programa sin guardarlo ni registrarlo. Al terminar, y al mostrar los agentes disponibles, Stardust pregunta al propio programa oficial si la sesión sigue abierta; no mira el contenido de sus archivos. A cambio:
-  - El agente tiene a su alcance la sesión completa, también lo que sirve para renovarla. Si la filtrara, valdría hasta cerrarla con `stardust logout`. No afecta a la sesión que la persona usa fuera de Stardust.
-  - Los agentes de una misma herramienta comparten esa carpeta para turnarse al renovar la sesión. Se tapa lo conocido que podría influir en otro agente: ajustes, instrucciones, hooks, plugins, órdenes y conversaciones. Otros ficheros de estado de la herramienta sí se comparten, y una versión nueva puede añadir más.
-- Con clave de API no se monta ninguna cuenta (salvo en Codex, que la guarda en la suya), pero el agente recibe la clave completa, que no caduca sola. El log de los jobs lo avisa. Conviene una clave propia para Stardust con límite de gasto.
-- OpenCode solo se usa con claves de API: de las sesiones de otros servicios que tenga guardadas solo se mira el tipo; sus tokens se descartan al leer y no se usan ni se copian.
-- La historia intermedia de un job queda en las ramas locales de sus nodos hasta que se eliminan.
-- Leen todo el historial de git: un secreto confirmado alguna vez, o guardado en un stash, es recuperable.
-- Varias sesiones pueden usar un mismo worktree a la vez si la persona lo pide. Sus agentes ven y pueden pisar los cambios de los demás: el aislamiento es entre worktrees, no entre los agentes de uno.
-- Las fases de un job comparten worktree para no reinstalar dependencias. Un agente puede alterar archivos ignorados por git, como `node_modules`, y falsear un gate sin que se vea en el diff. **Un gate en verde es una ayuda, no una garantía**: para eso está el CI del pull request.
-- El texto de una issue o del propio repositorio puede dar instrucciones a los agentes: el sandbox limita el daño, no lo evita dentro del worktree.
-- No hay cuota de disco: un agente puede llenarlo desde su worktree.
-- Los atributos de git se ignoran, así que Git LFS no funciona. En un repositorio clonado desde Stardust sus archivos quedan como punteros; `git lfs pull` los descarga.
-- No hay límite de tamaño al clonar: un repositorio enorme puede llenar el disco. Se ve el progreso y se puede cancelar.
-- Si el daemon muere de golpe mientras clona, puede quedar una carpeta `.stardust-*` junto al destino.
-- Comparten kernel con el usuario: `bwrap` no protege de vulnerabilidades del kernel.
-- El código fusionado se ejecuta después con los permisos del usuario: la revisión del gate es la última barrera.
+- Agents have access to the Internet over IPv4, because the tools need it and the commands download dependencies. They can send out the content of their worktree and the session of the tool that runs them.
+- Each session keeps its conversation in `sesiones/<N>`, inside Stardust's data, so that it can be resumed. The agent can read and write that folder, but not those of other sessions. It is deleted when the conversation is deleted.
+- **Accounts.** Several providers forbid another program to read, copy or keep their session tokens, so Stardust does not. `stardust login` runs the official program, unmodified, which signs in and keeps and renews the session itself in `cuentas/<tool>`, inside Stardust's data. That folder is mounted in the sandbox. The app's login window runs that same command in a pseudoterminal: it shows the address and the code that the program gives, opens in the browser only https pages of the provider and, if the person pastes a code, passes it to the program's input without keeping or logging it. When it ends, and when showing the available agents, Stardust asks the official program itself whether the session is still open; it does not look at the content of its files. In exchange:
+  - The agent has the whole session within reach, including what is used to renew it. If it leaked it, it would be valid until closed with `stardust logout`. It does not affect the session that the person uses outside Stardust.
+  - The agents of the same tool share that folder so that they take turns to renew the session. What is known to be able to influence another agent is covered: settings, instructions, hooks, plugins, commands and conversations. Other state files of the tool are shared, and a new version may add more.
+- With an API key no account is mounted (except in Codex, which keeps the key in its own), but the agent receives the whole key, which does not expire by itself. The log of the jobs warns about it. A key of its own for Stardust, with a spending limit, is advisable.
+- OpenCode is only used with API keys: of the sessions of other services it may have saved, only the type is looked at; their tokens are discarded on reading and are neither used nor copied.
+- The intermediate history of a job stays in the local branches of its nodes until they are deleted.
+- Agents read the whole git history: a secret that was ever committed, or kept in a stash, can be recovered.
+- Several sessions can use the same worktree at once if the person asks for it. Their agents see, and can overwrite, each other's changes: the isolation is between worktrees, not between the agents of one.
+- The phases of a job share a worktree so that dependencies are not reinstalled. An agent can alter files ignored by git, such as `node_modules`, and fake a gate without it showing in the diff. **A green gate is a help, not a guarantee**: that is what the CI of the pull request is for.
+- The text of an issue or of the repository itself can give instructions to the agents: the sandbox limits the damage, but does not prevent it inside the worktree.
+- There is no disk quota: an agent can fill the disk from its worktree.
+- Git attributes are ignored, so Git LFS does not work. In a repository cloned from Stardust its files are left as pointers; `git lfs pull` downloads them.
+- There is no size limit when cloning: a huge repository can fill the disk. The progress is shown and it can be cancelled.
+- If the daemon dies suddenly while cloning, a `.stardust-*` folder may be left next to the destination.
+- They share the kernel with the user: `bwrap` does not protect from kernel vulnerabilities.
+- The merged code is later run with the user's permissions: the review at the gate is the last barrier.
