@@ -9,6 +9,7 @@ use stardust_texts::t;
 
 use crate::{
     agent::{Agent, agent},
+    file_icon,
     talk::{Session, SessionStatus},
     theme::*,
 };
@@ -90,6 +91,17 @@ pub fn icon_button(
 
 pub fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(name).flex_none().size(px(size)).text_color(color)
+}
+
+pub fn painted(name: &'static str, size: f32) -> AnyElement {
+    img(name).flex_none().size(px(size)).into_any_element()
+}
+
+pub fn file_glyph(path: &Path, size: f32) -> AnyElement {
+    match file_icon::of(path) {
+        Some(icon) => painted(icon, size),
+        None => glyph("file", size, COLOR_TEXT_MUTED).into_any_element(),
+    }
 }
 
 pub fn brand(size: f32) -> impl IntoElement {

@@ -612,7 +612,7 @@ impl Explorer {
         if let What::New(kind) = &row.what {
             let icon = if *kind == Kind::Folder { "folder" } else { "file" };
             let line = line.child(div().size(px(12.)).flex_none());
-            return line.child(glyph(icon, 14., COLOR_TEXT_MUTED)).children(self.new_field());
+            return line.child(glyph(icon, 16., COLOR_TEXT_MUTED)).children(self.new_field());
         }
         let What::Entry { kind, ignored, open, change, touched } = &row.what else {
             let (text, color) = match &row.what {
@@ -636,7 +636,10 @@ impl Explorer {
             Kind::Folder => Some("chevron-right"),
             _ => None,
         };
-        let icon = if *kind == Kind::Folder { "folder" } else { "file" };
+        let icon = match kind {
+            Kind::Folder => glyph("folder", 16., COLOR_TEXT_MUTED).into_any_element(),
+            _ => file_glyph(&row.path, 16.),
+        };
         let gone = *change == Some(Change::Deleted);
         let line = line
             .child(
@@ -645,7 +648,7 @@ impl Explorer {
                     .flex_none()
                     .children(chevron.map(|name| glyph(name, 12., COLOR_TEXT_MUTED))),
             )
-            .child(glyph(icon, 14., COLOR_TEXT_MUTED));
+            .child(div().flex_none().when(quiet || gone, |d| d.opacity(0.5)).child(icon));
         if let Some(field) = self.field(&row.path) {
             return line.child(field);
         }
@@ -719,7 +722,7 @@ impl Explorer {
                 this.search.picked = ix;
                 this.confirm(window, cx);
             }))
-            .child(glyph("file", 14., COLOR_TEXT_MUTED))
+            .child(file_glyph(path, 16.))
             .child(div().flex_none().max_w(px(190.)).truncate().text_color(color).child(name(path)))
             .child(
                 muted()

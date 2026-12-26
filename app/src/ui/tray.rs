@@ -108,7 +108,8 @@ pub fn drops<E: InteractiveElement>(tray: &Entity<Tray>, place: E) -> E {
 }
 
 fn chip(name: String, path: &Path) -> Div {
-    let icon = || {
+    let whole = path.to_path_buf();
+    let icon = move || {
         div()
             .size(px(SIDE))
             .flex_none()
@@ -117,7 +118,7 @@ fn chip(name: String, path: &Path) -> Div {
             .justify_center()
             .rounded(px(RADIUS_BADGE))
             .bg(veil(0.05))
-            .child(glyph("file", 16., COLOR_TEXT_MUTED))
+            .child(file_glyph(&whole, 16.))
             .into_any_element()
     };
     let picture: AnyElement = match is_picture(path) {
