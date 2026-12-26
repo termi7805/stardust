@@ -691,10 +691,7 @@ impl Render for TopBar {
                     .items_center()
                     .gap_3()
                     .children(left)
-                    .child(brand(20.))
-                    .child(
-                        div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child("Stardust"),
-                    ),
+                    .child(titlebar::signature()),
             )
             .child(
                 button("palette", "", Look::Soft, true)

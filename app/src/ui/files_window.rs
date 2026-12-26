@@ -1,4 +1,4 @@
-use gpui::{Context, Entity, FocusHandle, FontWeight, Subscription, Window, div, prelude::*, px};
+use gpui::{Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px};
 
 use super::{
     CloseWindow, Dismiss, FindFile, FocusNext, FocusPrevious, ShowFiles, act,
@@ -118,7 +118,7 @@ impl FilesWindow {
     fn name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.explorer.read(cx).title(cx).unwrap_or_default();
         if self.title != title {
-            window.set_window_title(&title);
+            window.set_window_title(&titlebar::title(&title));
             self.title = title;
         }
     }
@@ -139,12 +139,13 @@ impl Render for FilesWindow {
             .flex_none()
             .gap_3()
             .children(titlebar::controls(Side::Left, window, cx))
+            .child(titlebar::signature())
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(COLOR_TEXT_MUTED)
                     .child(self.title.clone()),
             )
             .children(titlebar::controls(Side::Right, window, cx));
