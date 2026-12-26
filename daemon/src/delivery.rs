@@ -54,7 +54,7 @@ pub fn body(wf: &Job, gate: &NodeId) -> String {
         if let NodeKind::Command { run, .. } = &n.spec.kind {
             let run = clip(&reveal(run), 1000).replace('\n', "\n      ");
             let name = inert(&visible_line(&n.spec.name));
-            let _ = write!(checks, "\n- {name}: superada\n\n      {run}\n");
+            let _ = write!(checks, "\n- {name}: passed\n\n      {run}\n");
         }
     }
     let mut out = String::new();
@@ -64,11 +64,11 @@ pub fn body(wf: &Job, gate: &NodeId) -> String {
         }
     };
     let writes = |n: &Node| matches!(n.spec.kind, NodeKind::Agent { .. }) && !is_read_only(n);
-    section("Qué cambia", agents(writes));
-    section("Criterios y plan", agents(|n| is_read_only(n) && n.spec.role == Role::Planner));
-    section("Revisión", agents(|n| is_read_only(n) && n.spec.role == Role::Verifier));
-    section("Comprobaciones", checks);
-    out.push_str("---\nPreparado por agentes con Stardust y aprobado por una persona.\n");
+    section("What changes", agents(writes));
+    section("Criteria and plan", agents(|n| is_read_only(n) && n.spec.role == Role::Planner));
+    section("Review", agents(|n| is_read_only(n) && n.spec.role == Role::Verifier));
+    section("Checks", checks);
+    out.push_str("---\nPrepared by agents with Stardust and approved by a person.\n");
     out
 }
 

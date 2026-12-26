@@ -717,7 +717,7 @@ impl<B: Backend> Engine<B> {
         let target = record.job.node_mut(node)?;
         if matches!(target.spec.kind, NodeKind::Agent { .. }) {
             for (_, reason) in rejections.into_iter().filter(|(gate, _)| affected.contains(gate)) {
-                target.directives.push(format!("La revisión anterior se rechazó: {reason}"));
+                target.directives.push(format!("The previous review was rejected: {reason}"));
             }
             keep_last(&mut target.directives, MAX_DIRECTIVES);
         }

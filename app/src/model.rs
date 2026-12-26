@@ -2111,7 +2111,7 @@ mod tests {
         System { running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
 
     fn gate() -> NodeKey {
-        (JobId(1), "aprobacion".try_into().unwrap())
+        (JobId(1), "approval".try_into().unwrap())
     }
 
     fn job(repo: &str) -> JobSpec {
@@ -2787,7 +2787,7 @@ mod tests {
         assert_eq!(asked(), ["a", "-a"]);
         model.open_subagent(id, own("a"));
         model.open_step(gate(), Tab::Changes);
-        assert_eq!(asked(), ["a", "-a", "aprobacion"], "ver un workflow también lo deja");
+        assert_eq!(asked(), ["a", "-a", "approval"], "ver un workflow también lo deja");
     }
 
     #[test]

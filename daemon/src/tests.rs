@@ -905,7 +905,7 @@ fn happy_path_until_merge() {
         assert!(d.fake.merges.borrow().is_empty(), "nada se fusiona sin aprobación");
 
         let work = d.fake.prompt("wf1-work-1");
-        assert!(work.contains("resumen de plan") && work.contains("no fiables"));
+        assert!(work.contains("resumen de plan") && work.contains("untrusted data"));
         assert_eq!(d.fake.prompt("wf1-verify-1"), "cargo test");
         let expected = [
             (true, "plan", "stardust/wf-1/plan", "base"),
@@ -1401,22 +1401,21 @@ fn job_runs_every_phase_in_one_worktree() {
         let mut c = d.client().await;
         c.create(d.job(DeliveryKind::PullRequest)).await;
         let wf = c.until_status(JobStatus::Checkpoint).await;
-        let phases =
-            ["contexto", "preflight", "implementar", "gate", "revision", "ajustes", "gate-final"];
+        let phases = ["context", "preflight", "implement", "gate", "review", "fixes", "final-gate"];
         assert_eq!(d.fake.runs(), phases.map(|p| format!("wf1-{p}-1")));
         let created = d.fake.worktrees.borrow().iter().filter(|w| w.0).count();
         assert_eq!(created, 1, "conserva lo que instaló preflight");
-        assert_eq!(node(&wf, "contexto").commit.as_deref(), Some("base"));
-        assert_eq!(node(&wf, "revision").commit, node(&wf, "gate").commit);
-        assert_eq!(node(&wf, "revision").diff, DiffStat::default());
+        assert_eq!(node(&wf, "context").commit.as_deref(), Some("base"));
+        assert_eq!(node(&wf, "review").commit, node(&wf, "gate").commit);
+        assert_eq!(node(&wf, "review").diff, DiffStat::default());
         let engines = d.fake.engines.borrow().clone();
-        assert_eq!(engines[0], ("wf1-contexto-1".into(), Engines::recommended().deep));
-        assert_eq!(engines[3], ("wf1-ajustes-1".into(), Engines::recommended().standard));
+        assert_eq!(engines[0], ("wf1-context-1".into(), Engines::recommended().deep));
+        assert_eq!(engines[3], ("wf1-fixes-1".into(), Engines::recommended().standard));
 
         assert!(d.fake.pull_requests.borrow().is_empty());
-        let commit = node(&wf, "aprobacion").commit.clone().unwrap();
+        let commit = node(&wf, "approval").commit.clone().unwrap();
         let approve = order(Order::Approve {
-            step: step("aprobacion"),
+            step: step("approval"),
             need: 1.into(),
             commit: Some(commit.clone()),
         });
@@ -1436,13 +1435,13 @@ fn job_runs_every_phase_in_one_worktree() {
             ("stardust/wf-1-anade-el-login", "Añade el login")
         );
         for text in [
-            "## Qué cambia",
-            "resumen de implementar",
-            "## Criterios y plan",
-            "resumen de contexto",
-            "## Revisión",
-            "resumen de revision",
-            "## Comprobaciones",
+            "## What changes",
+            "resumen de implement",
+            "## Criteria and plan",
+            "resumen de context",
+            "## Review",
+            "resumen de review",
+            "## Checks",
             "pnpm check",
         ] {
             assert!(body.contains(text), "{text}\n{body}");
@@ -1505,7 +1504,7 @@ fn failing_check_is_fixed_and_repeated() {
         assert_eq!(d.fake.engines.borrow()[2].1, Engine::new(Tool::Codex, Some("m")));
         let prompt = d.fake.prompt("wf1-verify-1-f1");
         assert!(prompt.contains("1 test falla") && prompt.contains("salida de wf1-verify-1"));
-        assert!(prompt.contains("No vale relajar") && prompt.contains("no fiables"));
+        assert!(prompt.contains("Do not loosen") && prompt.contains("untrusted data"));
 
         let verify = node(&wf, "verify");
         assert_eq!(
@@ -2260,7 +2259,7 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             assert!(first.0 != last.0 && last.1 == "cuelga");
             let (resume, history) = daemon.fake.resumed.borrow()[1].clone();
             assert_eq!(resume, Some(first.0.clone()));
-            assert!(history.contains("Persona: muere"));
+            assert!(history.contains("Person: muere"));
 
             daemon.restart().await;
             assert_eq!(daemon.fake.talking.get(), 0);

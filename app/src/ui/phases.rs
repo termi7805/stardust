@@ -97,14 +97,14 @@ pub fn activity(node: &Node) -> String {
 
 pub fn phase_name(node: &Node) -> String {
     let standard = match (node.spec.id.as_str(), node.spec.name.as_str()) {
-        ("contexto", "Contexto") => t!(step.context),
+        ("context", "Context") | ("contexto", "Contexto") => t!(step.context),
         ("preflight", "Preflight") => t!(step.preflight),
-        ("implementar", "Implementar") => t!(step.implement),
+        ("implement", "Implement") | ("implementar", "Implementar") => t!(step.implement),
         ("gate", "Gate") => t!(step.gate),
-        ("revision", "Revisión") => t!(step.review),
-        ("ajustes", "Ajustes") => t!(step.fixes),
-        ("gate-final", "Gate final") => t!(step.final_gate),
-        ("aprobacion", "Aprobación") => t!(step.approval),
+        ("review", "Review") | ("revision", "Revisión") => t!(step.review),
+        ("fixes", "Fixes") | ("ajustes", "Ajustes") => t!(step.fixes),
+        ("final-gate", "Final gate") | ("gate-final", "Gate final") => t!(step.final_gate),
+        ("approval", "Approval") | ("aprobacion", "Aprobación") => t!(step.approval),
         (_, name) => name,
     };
     standard.to_owned()
@@ -184,4 +184,38 @@ pub fn diff_stat(node: &Node) -> Div {
         d.child(div().text_color(COLOR_SEMANTIC_VERIFIED).child(format!("+{}", diff.added)))
             .child(div().text_color(COLOR_SEMANTIC_FAULT).child(format!("−{}", diff.removed)))
     })
+}
+
+#[test]
+fn phases_are_shown_the_same_in_old_and_new_jobs() {
+    use stardust_core::{Engines, JobId, JobSpec, Workflow};
+
+    stardust_texts::set_lang(stardust_texts::Lang::Es);
+    let old = [
+        ("contexto", "Contexto"),
+        ("preflight", "Preflight"),
+        ("implementar", "Implementar"),
+        ("gate", "Gate"),
+        ("revision", "Revisión"),
+        ("ajustes", "Ajustes"),
+        ("gate-final", "Gate final"),
+        ("aprobacion", "Aprobación"),
+    ];
+    let spec = JobSpec {
+        name: "x".into(),
+        repo: "/r".into(),
+        base_branch: "main".into(),
+        task: "x".into(),
+        delivery: DeliveryKind::Merge,
+        workflow: Workflow::standard("a", "b", &Engines::recommended()),
+    };
+    let mut job = Job::new(JobId(1), spec, 0).unwrap();
+    assert_eq!(job.nodes.len(), old.len());
+    for (node, (id, name)) in job.nodes.iter_mut().zip(old) {
+        let new = phase_name(node);
+        (node.spec.id, node.spec.name) = (id.try_into().unwrap(), name.into());
+        assert_eq!(phase_name(node), new, "{id}");
+    }
+    let shown: Vec<_> = job.nodes.iter().map(phase_name).collect();
+    assert_eq!(shown, old.map(|(_, name)| name));
 }

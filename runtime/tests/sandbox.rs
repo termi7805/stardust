@@ -729,7 +729,7 @@ async fn every_engine_runs_in_the_sandbox() {
             let engine = Engine::new(backend, Some("a/modelo"));
             f.request.job = Job::Agent { prompt: "haz algo".into(), engine, may_ask };
             let program = session(&f, backend);
-            let text = answer.replace("TEXTO", r#"<preguntas>\n[\"¿Cuál?\"]\n</preguntas>"#);
+            let text = answer.replace("TEXTO", r#"<questions>\n[\"¿Cuál?\"]\n</questions>"#);
             let listen = match backend {
                 Backend::Antigravity => {
                     "while read -r line; do printf '%s\\n' \"$line\" >> entrada; n=$((n+1)); \
@@ -754,12 +754,12 @@ async fn every_engine_runs_in_the_sandbox() {
 
             let outcome = f.run_with(CancellationToken::new()).await.0.unwrap();
             match (&expected, &outcome) {
-                (Outcome::Done(_), Outcome::Done(text)) => assert!(text.contains("<preguntas>")),
+                (Outcome::Done(_), Outcome::Done(text)) => assert!(text.contains("<questions>")),
                 _ => assert_eq!(outcome, expected),
             }
             let read = |name: &str| fs::read_to_string(f.request.worktree.join(name)).unwrap();
             assert!(read("entrada").contains("haz algo"));
-            assert_eq!(read("entrada").contains("<preguntas>"), may_ask);
+            assert_eq!(read("entrada").contains("<questions>"), may_ask);
             let chosen = match backend {
                 Backend::Antigravity => read("entrada").contains(r#""value":"a/modelo""#),
                 _ => read("args").lines().any(|a| a == "--model=a/modelo"),

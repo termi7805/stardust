@@ -3,18 +3,18 @@ use stardust_core::Problem;
 
 use crate::{problem::Because, run::Outcome, text};
 
-const OPEN: &str = "<preguntas>";
-const CLOSE: &str = "</preguntas>";
+const OPEN: &str = "<questions>";
+const CLOSE: &str = "</questions>";
 const MAX_QUESTIONS: usize = 5;
 const MAX_QUESTION: usize = 1000;
 
 pub fn instructions(prompt: &str) -> String {
     format!(
-        "{prompt}\n\n---\nSi no puedes continuar sin una decisión que solo puede tomar una \
-         persona, no la inventes: termina tu respuesta final con este bloque, sin nada detrás y \
-         sin comillas de código. Dentro va una lista JSON de 1 a {MAX_QUESTIONS} preguntas \
-         breves y completas.\n{OPEN}\n[\"¿Primera pregunta?\", \"¿Segunda pregunta?\"]\n{CLOSE}\n\
-         Si puedes continuar, no escribas el bloque."
+        "{prompt}\n\n---\nIf you cannot go on without a decision that only a person can make, do not \
+         make it up: end your final answer with this block, with nothing after it and without \
+         code quotes. Inside goes a JSON list of 1 to {MAX_QUESTIONS} short, complete questions, \
+         in the language of the task.\n{OPEN}\n[\"First question?\", \"Second question?\"]\n{CLOSE}\n\
+         If you can go on, do not write the block."
     )
 }
 
@@ -47,7 +47,7 @@ fn questions_are_strict_and_bounded() {
     assert_eq!(parse(&block(r#"["¿A?", " ¿B\u202e? "]"#)).unwrap(), asks(&["¿A?", "¿B‹U+202E›?"]));
     let long = parse(&block(&format!("[\"{}\"]", "x".repeat(5000)))).unwrap();
     assert!(matches!(long, Outcome::Asks(q) if q[0].len() == MAX_QUESTION));
-    for plain in ["Hecho", "uso <preguntas> en una frase </preguntas>", ""] {
+    for plain in ["Hecho", "uso <questions> en una frase </questions>", ""] {
         assert_eq!(parse(plain).unwrap(), Outcome::Done(plain.into()));
     }
     for bad in ["[]", "[\" \"]", "¿A?", "[1]", r#"["1","2","3","4","5","6"]"#] {
