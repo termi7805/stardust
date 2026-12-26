@@ -408,7 +408,7 @@ impl Repo {
                 diff: Default::default(),
             });
         }
-        let tip = repo.commit_tree(&tree, &[&head], "Cambios sin confirmar").await?;
+        let tip = repo.commit_tree(&tree, &[&head], "Uncommitted changes").await?;
         let diff = repo.diff_stat(&head, &tip).await?;
         Ok(Snapshot { branch, base: head, tip, diff })
     }

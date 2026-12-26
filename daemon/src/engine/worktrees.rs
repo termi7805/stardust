@@ -10,7 +10,7 @@ use stardust_system::files;
 
 use super::{sessions::shown, *};
 
-const COMMIT_MESSAGE: &str = "Sesión de Stardust";
+const COMMIT_MESSAGE: &str = "Stardust session";
 const FOLLOW_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub enum WorktreeMsg {
@@ -301,9 +301,8 @@ impl<B: Backend> Engine<B> {
             base: worktree.base.clone(),
             commit: seen.to_owned(),
             branch: format!("{}-{}", worktree.branch, seen.get(..8).unwrap_or(seen)),
-            title: title.unwrap_or_else(|| format!("Cambios de {}", worktree.branch)),
-            body: "Preparado por un agente en una sesión de Stardust y revisado por una persona.\n"
-                .into(),
+            title: title.unwrap_or_else(|| format!("Changes from {}", worktree.branch)),
+            body: "Prepared by an agent in a Stardust session and reviewed by a person.\n".into(),
         };
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         let (limit, commit) = (self.config.git_limit, seen.to_owned());

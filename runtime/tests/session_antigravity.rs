@@ -59,7 +59,7 @@ while read -r line; do
     *'"method":"session/prompt"'*)
       printf '%s\n' "$line" >> "$kept/$id.db"
       [ -n "$old" ] && [ -e parado ] && { rm parado; sleep 1000; }
-      relay=no; case "$line" in *"<conversacion>"*) relay=si;; esac
+      relay=no; case "$line" in *"<conversation>"*) relay=si;; esac
       text="$$ $(wc -l < "$kept/$id.db") $relay"
       say "\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"$n\",\"content\":{\"type\":\"text\",\"text\":\"$text\"}}}"
       case "$line" in *MUERE*) kill -9 $$;; *ESPERA*) [ $relay = no ] && sleep 1000;; esac
@@ -242,11 +242,8 @@ async fn a_dead_agent_continues_its_conversation() {
     .await;
     assert!(result.unwrap_err().contains("Antigravity"));
 
-    let request = SessionRequest {
-        resume: Some(id),
-        history: "Persona: uno\n\n".into(),
-        ..f.request.clone()
-    };
+    let request =
+        SessionRequest { resume: Some(id), history: "Person: uno\n\n".into(), ..f.request.clone() };
     let (result, ()) = with(&f, request.clone(), async |chat| {
         assert!(chat.turn("cuatro").await.ends_with(" 4 no"));
         assert!(!chat.relayed && chat.id.is_none());
@@ -295,7 +292,7 @@ async fn interrupting_kills_it_and_the_next_message_resumes() {
         assert!(chat.relayed);
         let kept = fs::read_dir(f.kept()).unwrap().next().unwrap().unwrap();
         let told = fs::read_to_string(kept.path()).unwrap();
-        assert!(told.contains("Persona: dos") && told.contains("Agente: "), "{told}");
+        assert!(told.contains("Person: dos") && told.contains("Agent: "), "{told}");
         assert_eq!(told.matches("tres").count(), 1, "{told}");
     })
     .await;
@@ -339,7 +336,7 @@ async fn images_go_as_images_in_every_message() {
         let text = prompt[0]["text"].as_str().unwrap();
         assert!(!text.contains("/a.png") && prompt[2].is_null(), "{text}");
         let path = path.map(|file| file.path.display().to_string());
-        assert_eq!(text.contains("Archivos adjuntos"), path.is_some());
+        assert_eq!(text.contains("Attached files"), path.is_some());
         assert!(path.is_none_or(|path| text.contains(&path)), "{text}");
     }
 }
@@ -355,7 +352,7 @@ async fn a_command_goes_alone_and_the_next_message_brings_the_context() {
         };
         fs::read_to_string(kept).unwrap().lines().map(text).collect()
     };
-    let history = "Persona: uno\n\n".to_owned();
+    let history = "Person: uno\n\n".to_owned();
     let request = SessionRequest { history, ..f.request.clone() };
     let (result, id) = with(&f, request.clone(), async |chat| {
         chat.turn("/compact").await;
@@ -378,8 +375,8 @@ async fn a_command_goes_alone_and_the_next_message_brings_the_context() {
     result.unwrap();
     let asked = asked();
     let late = &asked[2];
-    assert!(late.contains("worktree") && late.contains("Persona: uno"), "{late}");
-    assert!(late.ends_with("Mensaje nuevo:\n\n/home/x/a.rs está roto"), "{late}");
+    assert!(late.contains("worktree") && late.contains("Person: uno"), "{late}");
+    assert!(late.ends_with("New message:\n\n/home/x/a.rs está roto"), "{late}");
     assert_eq!(asked[3..], ["dos", "tres"]);
 }
 
@@ -393,7 +390,7 @@ async fn getting_stuck_while_resuming_ends_in_a_relay() {
     .await;
     let stuck = f.request.worktree.join("parado");
     fs::write(&stuck, "").unwrap();
-    let history = "Persona: uno\n\n".into();
+    let history = "Person: uno\n\n".into();
     let request = SessionRequest { resume: id, history, ..f.request.clone() };
     let (result, ()) = with(&f, request, async |chat| {
         chat.say("dos").await;
@@ -515,7 +512,7 @@ async fn the_real_program_resumes() {
     for entry in fs::read_dir(f.kept()).unwrap() {
         fs::write(entry.unwrap().path(), "dañado").unwrap();
     }
-    request.history = "Persona: PRIMERO\n\n".into();
+    request.history = "Person: PRIMERO\n\n".into();
     let (result, ()) = with(&f, request, async |chat| {
         assert_eq!(chat.turn("SEGUNDO").await.trim(), "PRIMERO+SEGUNDO");
         assert!(chat.relayed);

@@ -274,7 +274,7 @@ fn with_paths<'a>(text: &str, files: impl Iterator<Item = &'a Attachment>) -> St
     if list.is_empty() {
         return text.into();
     }
-    let list = format!("Archivos adjuntos, que puedes leer:\n{list}");
+    let list = format!("Attached files, which you can read:\n{list}");
     if text.is_empty() { list } else { format!("{text}\n\n{list}") }
 }
 
@@ -438,9 +438,9 @@ impl Talk<'_> {
         let history = match self.relay.whole() {
             history if history.is_empty() => history,
             history => format!(
-                "Continúas una conversación empezada con otro agente. Sus cambios siguen en este \
-                 directorio. Esto es lo hablado hasta ahora:\n\n<conversacion>\n\
-                 {history}</conversacion>\n\nMensaje nuevo:\n\n"
+                "You are continuing a conversation started with another agent. Its changes are \
+                 still in this directory. This is what has been said so far:\n\n<conversation>\n\
+                 {history}</conversation>\n\nNew message:\n\n"
             ),
         };
         match self.provider.knows_place() {

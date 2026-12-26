@@ -315,7 +315,7 @@ async fn each_message_continues_the_saved_conversation() {
     fs::remove_file(worktree.join("args")).unwrap();
     request.engine.effort = None;
     request.resume = Some(id.clone());
-    request.history = "Persona: uno\n".into();
+    request.history = "Person: uno\n".into();
     let (run, mut talk) = open(&tools, &request);
     let talking = async {
         assert!(
@@ -560,7 +560,7 @@ async fn the_real_program_runs_commands() {
         let id = started(&first).unwrap_or_else(|| panic!("{first:?}")).to_owned();
         assert_eq!(first[1], answer("OK PLANTILLA ana maria, b c"));
         assert_eq!(ended(first.last()).1, "");
-        assert!(last().2.starts_with("Trabajas en un worktree aislado"), "{:?}", last());
+        assert!(last().2.starts_with("You work in an isolated Stardust worktree"), "{:?}", last());
         let all = ["/compact", "/clau", "/concha", "/espera", "/gasta", "/mio", "/reparte"];
         assert_eq!(talk.offered, all);
 
@@ -691,7 +691,7 @@ async fn the_real_program_shows_images_to_the_model() {
         let first = talk.show("mira", &[&image]).await;
         let id = started(&first).unwrap_or_else(|| panic!("{first:?}")).to_owned();
         assert_eq!(ended(first.last()).1, "");
-        assert!(last().starts_with("Trabajas en un worktree aislado"), "{}", last());
+        assert!(last().starts_with("You work in an isolated Stardust worktree"), "{}", last());
         assert!(last().contains("mira") && last().ends_with(seen), "{}", last());
 
         for path in [&note, &pdf, &false_image] {

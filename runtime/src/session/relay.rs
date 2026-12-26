@@ -57,7 +57,7 @@ impl Relay {
     }
 
     pub fn asked(&mut self, message: &Message) {
-        self.note(&format!("Persona: {}\n\n", message.whole().trim_end()));
+        self.note(&format!("Person: {}\n\n", message.whole().trim_end()));
     }
 
     pub fn answered(&mut self, event: &SessionEvent) {
@@ -72,7 +72,7 @@ impl Relay {
         if self.speaking {
             self.remember(text);
         } else if !text.trim().is_empty() {
-            self.note(&format!("Agente: {}", text.trim_start()));
+            self.note(&format!("Agent: {}", text.trim_start()));
             self.speaking = true;
         }
     }
@@ -83,10 +83,12 @@ impl Relay {
 
     fn noticed(&mut self, notice: &Notice) {
         let text = match notice {
-            Notice::Merged { base, .. } => format!("Cambios fusionados en {base}."),
-            Notice::PullRequest { url } => format!("Pull request abierto: {url}"),
-            Notice::TurnStopped => "La persona ha parado aquí al agente.".into(),
-            Notice::AgentReplaced => "Aquí empezó otro agente, que recibió lo hablado.".into(),
+            Notice::Merged { base, .. } => format!("Changes merged into {base}."),
+            Notice::PullRequest { url } => format!("Pull request opened: {url}"),
+            Notice::TurnStopped => "The person stopped the agent here.".into(),
+            Notice::AgentReplaced => {
+                "Another agent started here, and was given what had been said.".into()
+            }
             Notice::Text { text } => text.clone(),
             _ => return,
         };
@@ -156,9 +158,9 @@ mod tests {
             Did::Added(stopped),
             Did::Asked("sigue".into(), vec![]),
         ]);
-        let expected = "Persona: mira\n\nArchivos adjuntos, que puedes leer:\n- /x/a.png\n\n\
-                        Agente: Voy.\n\n[Bash: ls]\nAgente: Hecho.\n\n\
-                        [La persona ha parado aquí al agente.]\nPersona: sigue\n\n";
+        let expected = "Person: mira\n\nAttached files, which you can read:\n- /x/a.png\n\n\
+                        Agent: Voy.\n\n[Bash: ls]\nAgent: Hecho.\n\n\
+                        [The person stopped the agent here.]\nPerson: sigue\n\n";
         assert_eq!(saved, expected);
 
         let mut live = Relay::default();
@@ -181,7 +183,7 @@ mod tests {
         let long = |n: usize| format!("{n} {}\n", "ñ".repeat(2000));
         let told = told((0..200).map(|n| Did::Asked(long(n), vec![])));
         assert!(told.len() <= MAX_BYTES + 2 && told.len() > MAX_BYTES / 2);
-        assert!(told.starts_with("Persona: ") || told.starts_with('\n'), "{}", &told[..40]);
-        assert!(told.contains("Persona: 199 ") && !told.contains("Persona: 100 "));
+        assert!(told.starts_with("Person: ") || told.starts_with('\n'), "{}", &told[..40]);
+        assert!(told.contains("Person: 199 ") && !told.contains("Person: 100 "));
     }
 }

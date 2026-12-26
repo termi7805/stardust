@@ -28,7 +28,7 @@ pub struct Workflow {
     pub edges: Vec<EdgeSpec>,
 }
 
-const TASK: &str = "{tarea}";
+const TASK: &str = "{task}";
 const MAX_GATE_FIXES: u8 = 3;
 
 impl Workflow {
@@ -44,18 +44,18 @@ impl Workflow {
         };
         let deep = &engines.deep;
         let mut steps = vec![(
-            "contexto",
-            "Contexto",
+            "context",
+            "Context",
             Role::Planner,
             agent(
-                "Lee la tarea y el código al que afecta, sin modificar nada. Responde con:\n\
-                     1. Criterios de aceptación comprobables, sacados de la tarea; no inventes \
-                     ninguno.\n\
-                     2. Supuestos razonables donde la tarea no sea clara.\n\
-                     3. Plan: qué cambiar y qué test demuestra cada criterio.\n\
-                     4. Mapa del código: archivos y rangos de líneas que importan.\n\n\
-                     Pregunta solo si falta una decisión que deba tomar una persona y que no tenga \
-                     una respuesta por defecto razonable.\n\nTarea:\n{tarea}",
+                "Read the task and the code it affects, without changing anything. Answer with:\n\
+                     1. Acceptance criteria that can be checked, taken from the task; do not \
+                     invent any.\n\
+                     2. Reasonable assumptions where the task is not clear.\n\
+                     3. Plan: what to change and which test proves each criterion.\n\
+                     4. Map of the code: files and line ranges that matter.\n\n\
+                     Ask only if a decision is missing that a person has to make and that has no \
+                     reasonable default.\n\nTask:\n{task}",
                 deep,
                 true,
             ),
@@ -67,50 +67,50 @@ impl Workflow {
         }
         steps.extend([
             (
-                "implementar",
-                "Implementar",
+                "implement",
+                "Implement",
                 Role::Backend,
                 agent(
-"Implementa la tarea siguiendo el análisis recibido. Escribe primero el \
-                         test de cada criterio y comprueba que falla por el motivo correcto. No \
-                         relajes ni saltes tests, y no cambies nada que la tarea no pida: lo que \
-                         encuentres fuera de alcance, cuéntalo en la respuesta. Termina con un \
-                         resumen breve de qué cambia y por qué.\n\nTarea:\n{tarea}",
+                    "Implement the task following the analysis you have received. First write the \
+                         test for each criterion and check that it fails for the right reason. Do \
+                         not loosen or skip tests, and do not change anything the task does not \
+                         ask for: if you find something out of scope, mention it in your answer. \
+                         End with a short summary of what changes and why.\n\nTask:\n{task}",
                     deep,
                     false,
                 ),
             ),
             ("gate", "Gate", Role::Verifier, verify()),
             (
-                "revision",
-                "Revisión",
+                "review",
+                "Review",
                 Role::Verifier,
                 agent(
-"Revisa los cambios de esta rama frente a la tarea buscando lo que esté \
-                         mal. No modifiques archivos: la comprobación ya pasó. Informa solo de lo \
-                         que puedas señalar: un criterio sin cumplir, una entrada que lo rompe o un \
-                         cambio que nadie pidió. Marca cada hallazgo como CRÍTICO o MEJORA, con \
-                         archivo y línea. Si no hay ninguno, dilo.\n\nTarea:\n{tarea}",
+                    "Review the changes of this branch against the task, looking for what is \
+                         wrong. Do not change files: the check has already passed. Report only what \
+                         you can point to: a criterion that is not met, an input that breaks it or \
+                         a change nobody asked for. Mark each finding as CRITICAL or IMPROVEMENT, \
+                         with its file and line. If there are none, say so.\n\nTask:\n{task}",
                     deep,
                     false,
                 ),
             ),
             (
-                "ajustes",
-                "Ajustes",
+                "fixes",
+                "Fixes",
                 Role::Backend,
                 agent(
-"Has recibido una revisión de los cambios de esta rama. Intenta refutar \
-                         cada hallazgo CRÍTICO leyendo el código. Corrige con un cambio mínimo solo \
-                         los que confirmes, empezando por el test. Responde con tres listas: \
-                         corregido, descartado con su motivo y en duda. No apliques las mejoras: \
-                         enuméralas.\n\nTarea:\n{tarea}",
+                    "You have received a review of the changes of this branch. Try to refute each \
+                         CRITICAL finding by reading the code. Fix only the ones you confirm, with \
+                         a minimal change and starting with the test. Answer with three lists: \
+                         fixed, dismissed with the reason, and in doubt. Do not apply the \
+                         improvements: list them.\n\nTask:\n{task}",
                     &engines.standard,
                     false,
                 ),
             ),
-            ("gate-final", "Gate final", Role::Verifier, verify()),
-            ("aprobacion", "Aprobación", Role::Gate, NodeKind::Gate),
+            ("final-gate", "Final gate", Role::Verifier, verify()),
+            ("approval", "Approval", Role::Gate, NodeKind::Gate),
         ]);
 
         let id = |s: &str| NodeId::try_from(s).expect("id constante");
@@ -122,7 +122,7 @@ impl Workflow {
             .into_iter()
             .map(|(key, name, role, kind)| NodeSpec { id: id(key), name: name.into(), role, kind })
             .collect();
-        Self { name: "Estándar".into(), nodes, edges }
+        Self { name: "Standard".into(), nodes, edges }
     }
 
     pub fn for_task(self, task: &str) -> Self {
@@ -158,7 +158,7 @@ mod tests {
             w.nodes.iter().filter(has).count()
         };
         assert_eq!(agents(&workflow, TASK), 4);
-        let job = workflow.for_task("  arregla {tarea} \n");
-        assert_eq!(agents(&job, "arregla {tarea}"), 4);
+        let job = workflow.for_task("  arregla {task} \n");
+        assert_eq!(agents(&job, "arregla {task}"), 4);
     }
 }

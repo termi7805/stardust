@@ -240,7 +240,7 @@ async fn each_message_continues_the_conversation() {
     assert!(args[0].ends_with("--model=un-modelo -") && !args[0].contains("resume"), "{args:?}");
     assert!(args[1..].iter().all(|a| a.ends_with(&format!("resume {ID} -"))), "{args:?}");
     assert!(!args.iter().any(|a| a.contains("effort")), "{args:?}");
-    assert_eq!(f.read("entrada").matches("worktree aislado").count(), 1);
+    assert_eq!(f.read("entrada").matches("isolated Stardust worktree").count(), 1);
     f.check_kept();
 }
 
@@ -249,7 +249,7 @@ async fn a_command_goes_alone_and_the_next_message_brings_the_place() {
     let f = Fixture::new("7305.41").await;
     f.talk(None, "", &["/revisar", "dos", "tres"]).await;
     let heard = f.read("entrada");
-    assert!(heard.starts_with("/revisar\nTrabajas en un worktree aislado"), "{heard}");
+    assert!(heard.starts_with("/revisar\nYou work in an isolated Stardust worktree"), "{heard}");
     assert!(heard.ends_with("\n\ndos\ntres\n"), "{heard}");
     f.check_kept();
 }
@@ -266,7 +266,7 @@ async fn the_skills_of_the_project_are_offered() {
         r#"Commands([AgentCommand { name: "$revisar", description: Some("Mira ‹U+202E›todo") }])"#;
     assert_eq!(said, [&format!("id {ID}"), offered, "van 1", "fin 2", offered, "van 2", "fin 2"]);
     let heard = f.read("entrada");
-    assert!(heard.starts_with("Trabajas en un worktree aislado"), "{heard}");
+    assert!(heard.starts_with("You work in an isolated Stardust worktree"), "{heard}");
     assert!(heard.ends_with("\n\n$revisar esto\ndos\n"), "{heard}");
 }
 
@@ -355,11 +355,13 @@ async fn a_subagent_is_heard_while_it_works() {
 #[tokio::test]
 async fn a_lost_conversation_is_relayed() {
     let f = Fixture::new("7303.41").await;
-    let said = f.talk(Some(ID), "Persona: lo de antes\n\n", &["sigue", "y más"]).await;
+    let said = f.talk(Some(ID), "Person: lo de antes\n\n", &["sigue", "y más"]).await;
     assert_eq!(said, ["relevo", &format!("id {ID}"), "van 1", "fin 2", "van 2", "fin 2"]);
     let heard = f.read("entrada");
     assert_eq!(heard.matches("lo de antes").count(), 1);
-    assert!(heard.starts_with("Trabajas en un worktree aislado") && heard.contains("sigue"));
+    assert!(
+        heard.starts_with("You work in an isolated Stardust worktree") && heard.contains("sigue")
+    );
     f.check_kept();
 }
 

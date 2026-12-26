@@ -398,7 +398,7 @@ fn live(state: &Mutex<State>) {
         thread::sleep(Duration::from_millis(300));
         let mut state = state.lock().unwrap();
         let Some(ix) = state.jobs.iter().position(|w| w.id == RUNNING) else { continue };
-        let node = state.jobs[ix].node_mut(&id("implementar")).unwrap();
+        let node = state.jobs[ix].node_mut(&id("implement")).unwrap();
         if node.status != NodeStatus::Running {
             continue;
         }
@@ -411,11 +411,11 @@ fn live(state: &Mutex<State>) {
             let mut writes: Vec<_> =
                 open.iter().filter_map(|id| node.end(id, tool_end(false))).collect();
             let next = step("Edit", &detail, now(), None);
-            writes.push(node.begin(format!("implementar:{}", node.tools()), next.call));
+            writes.push(node.begin(format!("implement:{}", node.tools()), next.call));
             let (run, attempt) = (RUNNING.into(), node.attempt);
-            let step = own("implementar");
+            let step = own("implement");
             state.broadcast(&ServerMessage::Writes { run, step, attempt, writes });
-            state.event(RUNNING.0, "implementar", EventKind::Tool, &detail);
+            state.event(RUNNING.0, "implement", EventKind::Tool, &detail);
         }
         state.system.available_mb = 2900 + i % 7 * 40;
         let system = state.system;
@@ -457,7 +457,7 @@ impl State {
                 let id = JobId(self.jobs.last().map_or(1, |w| w.id.0 + 1));
                 let job = Job::new(id, spec, now()).map_err(|e| e.to_string())?;
                 self.jobs.push(job);
-                self.event(id.0, "contexto", EventKind::Spawn, "job creado");
+                self.event(id.0, "context", EventKind::Spawn, "job creado");
                 self.broadcast_job(self.jobs.len() - 1);
                 return Ok(Reply::Created { run: id.into() });
             }
@@ -492,7 +492,7 @@ impl State {
                         for node in wf.recover(now()) {
                             wf.node_mut(&node).unwrap().error = Some(Problem::Stopped.into());
                         }
-                        self.event(job.0, "implementar", EventKind::Cancelled, "detenido por ti");
+                        self.event(job.0, "implement", EventKind::Cancelled, "detenido por ti");
                     }
                     Order::Answer { step, text, .. } => {
                         let wf = &mut self.jobs[ix];
@@ -813,7 +813,7 @@ impl State {
                 worktree.status = WorktreeStatus::Busy;
                 self.broadcast(&ServerMessage::Worktree { worktree });
             }
-            "subagentes" => self.delegate(RUNNING, "implementar", 3),
+            "subagentes" => self.delegate(RUNNING, "implement", 3),
             "reparte" => {
                 for (node, count) in [("api", 2), ("ui", 6)] {
                     self.delegate(JobId(9), node, count);
@@ -823,7 +823,7 @@ impl State {
             }
             "acaba" => {
                 let ix = self.running();
-                let node = self.jobs[ix].node_mut(&id("implementar")).unwrap();
+                let node = self.jobs[ix].node_mut(&id("implement")).unwrap();
                 let agents = node.steps.iter().filter(|s| s.call.kind == ToolKind::Subagent);
                 let open: Vec<_> = agents.filter(|s| s.call.ended.is_none()).collect();
                 if let Some(step) = open.first().map(|step| step.id.clone()) {
@@ -834,7 +834,7 @@ impl State {
             "paso" => {
                 let ix = self.running();
                 let job = &mut self.jobs[ix];
-                let mut node = job.node(&id("aprobacion")).unwrap().clone();
+                let mut node = job.node(&id("approval")).unwrap().clone();
                 node.spec.id = id(&format!("nuevo-{}", job.nodes.len()));
                 node.spec.name = format!("Paso {}", job.nodes.len());
                 let from = id("preflight");
@@ -943,18 +943,18 @@ impl State {
         let mut stripe =
             job(2, "Webhooks de Stripe duplicados", "payments-api", DeliveryKind::Merge);
         stripe.spec.name.push_str("\u{1b}[31m\u{202e}");
-        pass(&mut stripe, "contexto", 5_200, 4_100, (0, 0, 0), "Carrera reproducida en 12 ms.");
+        pass(&mut stripe, "context", 5_200, 4_100, (0, 0, 0), "Carrera reproducida en 12 ms.");
         pass(&mut stripe, "preflight", 5_200, 0, (0, 0, 0), "");
         let after = stripe.nodes.iter().filter_map(|n| n.ended_at).max().unwrap();
         for (from, ms, problem) in [
             (after + 1_000, 7_400, Problem::Stopped),
             (after + 12_000, 9_600, Problem::TimedOut { secs: 9 }),
         ] {
-            let attempt = stripe.start(&id("implementar"), from).unwrap();
-            stripe.fail(&id("implementar"), attempt, problem.into(), from + ms).unwrap();
-            stripe.retry(&id("implementar")).unwrap();
+            let attempt = stripe.start(&id("implement"), from).unwrap();
+            stripe.fail(&id("implement"), attempt, problem.into(), from + ms).unwrap();
+            stripe.retry(&id("implement")).unwrap();
         }
-        pass(&mut stripe, "implementar", 11_800, 9_400, (2, 31, 9), "Un cerrojo por evento.");
+        pass(&mut stripe, "implement", 11_800, 9_400, (2, 31, 9), "Un cerrojo por evento.");
         let attempt = stripe.start(&id("gate"), now() - 9_800).unwrap();
         stripe.node_mut(&id("gate")).unwrap().log_lines = 1_240;
         let tail = "ERR_DEADLOCK_TIMEOUT\n\
@@ -977,29 +977,29 @@ impl State {
 
         let mut export =
             job(3, "Exportar facturas a CSV", "payments-api", DeliveryKind::PullRequest);
-        let attempt = export.start(&id("contexto"), now() - 200_000).unwrap();
+        let attempt = export.start(&id("context"), now() - 200_000).unwrap();
         let questions = vec![
             "¿El CSV debe incluir las facturas anuladas? Hoy la pantalla las oculta, pero el \
              informe mensual las cuenta."
                 .into(),
             "¿Separador de coma o de punto y coma? Excel en español espera punto y coma.".into(),
         ];
-        export.ask(&id("contexto"), attempt, questions, now() - 125_000).unwrap();
+        export.ask(&id("context"), attempt, questions, now() - 125_000).unwrap();
         state.jobs.push(export);
 
         let mut limiter =
             job(4, "Límite de peticiones por cliente", "gateway", DeliveryKind::PullRequest);
         pass(
             &mut limiter,
-            "contexto",
+            "context",
             12_300,
             2_900,
             (0, 0, 0),
             "Plan en cuatro pasos. El límite va por clave de API.",
         );
         pass(&mut limiter, "preflight", 6_300, 0, (0, 0, 0), "");
-        limiter.start(&id("implementar"), now() - 42_000).unwrap();
-        let node = limiter.node_mut(&id("implementar")).unwrap();
+        limiter.start(&id("implement"), now() - 42_000).unwrap();
+        let node = limiter.node_mut(&id("implement")).unwrap();
         node.log_lines = 100_000;
         node.spent = Spent { tokens: Some(1_900), cost_usd: Some(0.02) };
         node.steps.push(step("Read", "src/http/limits.rs", now() - 40_000, Some(120)));
@@ -1013,7 +1013,7 @@ impl State {
         .enumerate()
         {
             let mut agent = step("Task", detail, now() - 28_000 + ix as u64 * 2_000, ms);
-            agent.id = format!("implementar:agente-{ix}");
+            agent.id = format!("implement:agente-{ix}");
             agent.call.kind = ToolKind::Subagent;
             node.steps.push(agent);
         }
@@ -1031,7 +1031,7 @@ impl State {
                 let tokens = if node.as_str().starts_with("gate") { 0 } else { 6_200 };
                 pass(&mut wf, node.as_str(), 6_000, tokens, (4, 88, 12), "Hecho según el plan.");
             }
-            wf.approve(&id("aprobacion"), now() - number as u64 * 1_500_000).unwrap();
+            wf.approve(&id("approval"), now() - number as u64 * 1_500_000).unwrap();
             state.jobs.push(wf);
         }
 
@@ -1041,12 +1041,12 @@ impl State {
         }
 
         for (wf, node, kind, message) in [
-            (6, "aprobacion", EventKind::Merged, "PR en borrador abierto"),
-            (4, "implementar", EventKind::Started, "intento 1"),
+            (6, "approval", EventKind::Merged, "PR en borrador abierto"),
+            (4, "implement", EventKind::Started, "intento 1"),
             (1, "datos", EventKind::Handoff, "Base de datos → Comprobación"),
             (2, "gate", EventKind::Fault, "ERR_DEADLOCK_TIMEOUT (50 entregas a la vez)"),
             (1, "firma", EventKind::Gate, "a la espera de revisión"),
-            (4, "implementar", EventKind::Tool, "Edit docs/rfc-09.md\u{1b}[2J\u{8}"),
+            (4, "implement", EventKind::Tool, "Edit docs/rfc-09.md\u{1b}[2J\u{8}"),
         ] {
             state.event(wf, node, kind, message);
         }

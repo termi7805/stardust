@@ -57,7 +57,7 @@ while read -r line; do
     echo '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate. API Error: 401","total_cost_usd":0}'
     continue;;
   esac
-  relay=; case "$line" in *'<conversacion>'*) relay=-relevo;; esac
+  relay=; case "$line" in *'<conversation>'*) relay=-relevo;; esac
   echo "{\"type\":\"stream_event\",\"event\":{\"delta\":{\"text\":\"$(wc -l < "$file")$relay\"}}}"
   case "$line" in *muere*) sleep MARCA & kill -9 $$;; esac
   cost=$((cost + 1))
@@ -127,7 +127,7 @@ impl Fixture {
     }
 
     fn resuming(&self, id: &str) -> SessionRequest {
-        let history = "Persona: antes\n".into();
+        let history = "Person: antes\n".into();
         SessionRequest { resume: Some(id.into()), history, ..self.request.clone() }
     }
 
@@ -242,7 +242,7 @@ async fn images_reach_a_new_a_live_and_a_resumed_conversation() {
     assert!(events.contains(&SessionEvent::Relayed));
     let heard = fs::read_to_string(&kept).unwrap();
     assert!(heard.lines().count() == 1 && heard.contains(r#""data":"R0lGODlhY3VhdHJv""#));
-    assert!(heard.contains("<conversacion>") && heard.contains(r#""media_type":"image/gif""#));
+    assert!(heard.contains("<conversation>") && heard.contains(r#""media_type":"image/gif""#));
 }
 
 #[tokio::test]

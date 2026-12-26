@@ -25,9 +25,9 @@ mod opencode;
 const MAX_STEPS: usize = 2000;
 const MAX_RESULT_LINES: usize = 40;
 
-pub(crate) const ISOLATED: &str = "Trabajas en un worktree aislado de Stardust. El directorio .git es de solo \
-                     lectura: no hagas commits ni cambies de rama; Stardust guarda tus cambios al \
-                     terminar.";
+pub(crate) const ISOLATED: &str = "You work in an isolated Stardust worktree. The .git directory is \
+                     read-only: do not commit or change branch; Stardust saves your changes when \
+                     you finish.";
 
 #[derive(Default)]
 pub struct Launch {
@@ -100,12 +100,11 @@ fn installed(tools: &Tools, backend: Backend) -> Result<()> {
 
 pub(crate) fn in_checkout(trees: &Path) -> String {
     format!(
-        "Trabajas directamente en la carpeta y en la rama del usuario, donde puede haber cambios \
-         suyos sin confirmar: no los descartes ni los reescribas. Haz commits o cambia de rama \
-         solo si te lo pide. Trabaja aquí salvo que la tarea necesite un worktree aparte o te lo \
-         pida; en ese caso créalo tú con git worktree add en {}/<nombre>, el único sitio fuera de \
-         esta carpeta donde puedes escribir. La configuración y los hooks de git son de solo \
-         lectura.",
+        "You work directly in the user's folder and branch, where there may be uncommitted changes \
+         of theirs: do not discard or rewrite them. Commit or change branch only if they ask you \
+         to. Work here unless the task needs a separate worktree or they ask you for one; in that \
+         case create it yourself with git worktree add in {}/<name>, the only place outside this \
+         folder where you can write. The git settings and hooks are read-only.",
         trees.display()
     )
 }
