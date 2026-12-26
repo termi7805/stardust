@@ -24,6 +24,7 @@ impl AssetSource for Assets {
             "refresh" => include_bytes!("../icons/refresh.svg"),
             "dust" => include_bytes!("../icons/dust.svg"),
             "dust-small" => include_bytes!("../icons/dust-small.svg"),
+            "dust-mini" => include_bytes!("../icons/dust-mini.svg"),
             "stardome" => include_bytes!("../icons/stardome.svg"),
             "dome" => include_bytes!("../icons/dome.svg"),
             "finding-high" => include_bytes!("../icons/finding-high.svg"),

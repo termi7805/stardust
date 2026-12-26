@@ -11,7 +11,10 @@ for program in $programs; do
     install -Dm755 "$built/$program" "$tree/usr/bin/$program"
 done
 install -Dm644 "$root/packaging/linux/dev.stardust.app.desktop" -t "$tree/usr/share/applications"
-install -Dm644 "$root/app/icons/app.png" "$tree/usr/share/icons/hicolor/256x256/apps/dev.stardust.app.png"
+for icon in "$root"/packaging/linux/icons/*.png; do
+    size=$(basename "$icon" .png)
+    install -Dm644 "$icon" "$tree/usr/share/icons/hicolor/${size}x$size/apps/dev.stardust.app.png"
+done
 install -Dm644 "$root/app/icons/app.svg" "$tree/usr/share/icons/hicolor/scalable/apps/dev.stardust.app.svg"
 
 mkdir -p "$work/debian" "$tree/DEBIAN"
