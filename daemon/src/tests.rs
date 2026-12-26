@@ -2800,14 +2800,14 @@ async fn sessions_share_memory() {
 
 const LONG: u32 = 9;
 
-fn worked(id: u32, spec: JobSpec, tools: u64) -> Record {
+fn worked(id: u32, spec: JobSpec) -> Record {
     let mut job = Job::new(JobId(id), spec, 0).unwrap();
     let names: Vec<_> = job.nodes.iter().map(|n| n.spec.id.clone()).collect();
     for name in names {
         let attempt = job.start(&name, 1).unwrap();
         let node = job.running_mut(&name, attempt).unwrap();
         node.log_lines = 3;
-        for n in 0..tools {
+        for n in 0..300u64 {
             let kind = if n % 5 == 0 { ToolKind::Subagent } else { ToolKind::Read };
             let detail = format!("{n} {}", "é".repeat(95));
             let tool = ToolCall {
@@ -2863,9 +2863,8 @@ async fn a_hundred_long_runs_fit_in_every_message() {
             (&mut d.task).await.unwrap().unwrap();
             {
                 let (mut store, _) = Store::open(&d.dir.path().join("data"), 10).unwrap();
-                let tools = |id| if id == LONG { 300 } else { 20 };
                 let answers = |id| if id == LONG { 10 } else { 1 };
-                let records: Vec<_> = (1..=100).map(|id| worked(id, d.spec(), tools(id))).collect();
+                let records: Vec<_> = (1..=100).map(|id| worked(id, d.spec())).collect();
                 store.save(records.iter(), &[], &[]).unwrap();
                 let sessions: Vec<_> =
                     (2..=100).map(|id| talked(id, tree.id, answers(id))).collect();
