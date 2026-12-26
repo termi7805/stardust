@@ -21,6 +21,7 @@ use super::{
 use crate::{
     files::Root,
     model::{Changes, Inside, Model, NodeKey, Open, View, github_url},
+    talk::Talk,
     text::{self, LINE_CHARS, Live, clean, told},
     theme::*,
 };
@@ -31,6 +32,7 @@ pub const TEXT_W: f32 = 760.;
 pub enum Place {
     Session(SessionId, Vec<Id>),
     Step(NodeKey, u32),
+    External(u32, Id, u32),
 }
 
 pub struct Conversation {
@@ -61,6 +63,7 @@ impl Conversation {
         let moved = match model.view {
             View::Session(_) => self.sync_session(model),
             View::Workflow => self.sync_step(model),
+            View::External(_) => self.sync_external(model),
             _ => return false,
         };
         if moved {
@@ -73,8 +76,19 @@ impl Conversation {
     fn sync_session(&mut self, model: &Model) -> bool {
         let Some(open) = &model.open else { return false };
         let inside = open.inside.iter().map(|inside| inside.id.clone()).collect();
-        let place = Place::Session(open.id, inside);
-        let now = open.talk().map_or((0, 0), |talk| (talk.first, talk.entries.len()));
+        self.sync_talk(Place::Session(open.id, inside), open.talk())
+    }
+
+    fn sync_external(&mut self, model: &Model) -> bool {
+        let Some(outside) = model.outside() else {
+            return self.place.take().is_some();
+        };
+        let place = Place::External(outside.run, outside.step.clone(), outside.attempt);
+        self.sync_talk(place, outside.talk.as_ref().map(Talk::said))
+    }
+
+    fn sync_talk(&mut self, place: Place, talk: Option<&Transcript>) -> bool {
+        let now = talk.map_or((0, 0), |talk| (talk.first, talk.entries.len()));
         let (forgotten, len) = std::mem::replace(&mut self.seen, now);
         let old = self.place.replace(place.clone());
         let moved = old.as_ref() != Some(&place);
@@ -158,6 +172,7 @@ impl Conversation {
         match self.place.as_ref()? {
             Place::Session(..) => self.model.read(cx).open.as_ref().and_then(Open::talk),
             Place::Step(..) => Some(&self.step),
+            Place::External(..) => self.model.read(cx).outside()?.talk.as_ref().map(Talk::said),
         }
     }
 
@@ -169,6 +184,7 @@ impl Conversation {
                 worktree.map(|worktree| worktree.path.clone())
             }
             Place::Step(..) => model.phase_folder(),
+            Place::External(..) => None,
         }
     }
 
@@ -255,6 +271,13 @@ impl Conversation {
                 _ => t!(job_view.no_summary).into(),
             });
         }
+        if let Some(Place::External(..)) = &self.place {
+            return match model.outside()?.talk.as_ref().map(|talk| talk.said().entries.is_empty()) {
+                None => Some(t!(session.reading).to_owned()),
+                Some(true) => Some(t!(external.silent).to_owned()),
+                Some(false) => None,
+            };
+        }
         let (session, open) = model.open_one()?;
         let inside = open.inside.last()?;
         match inside.conversation.as_ref().map(|c| c.said().entries.is_empty()) {
@@ -285,6 +308,7 @@ impl Render for Conversation {
         });
         let cache = match &self.place {
             Some(Place::Session(id, _)) => ("talk", u64::from(id.0)),
+            Some(Place::External(id, ..)) => ("external-talk", u64::from(*id)),
             _ => ("step-talk", 0),
         };
         image_cache(retain_all(cache)).size_full().child(

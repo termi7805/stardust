@@ -153,6 +153,7 @@ pub enum Problem {
     DeliveryRunning { job: JobId },
     UnknownStep { step: String },
     CannotDo { run: RunId },
+    UnknownRun { run: RunId },
     NotWaiting { node: NodeId },
     ContentChanged { node: NodeId },
     NoStartCommit,

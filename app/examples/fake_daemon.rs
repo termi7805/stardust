@@ -38,8 +38,61 @@ struct State {
     system: System,
     clients: Vec<Stream>,
     sessions: Vec<Run>,
+    externals: Vec<Run>,
     inside: HashMap<(SessionId, Id), Transcript>,
     truncated: bool,
+}
+
+fn externals() -> Vec<Run> {
+    if !env::args().any(|a| a == "--externos") {
+        return vec![];
+    }
+    let can = Abilities {
+        say: true,
+        interrupt: true,
+        answer: true,
+        approve: true,
+        retry: true,
+        cancel: true,
+    };
+    let deploy = r#"
+{"type":"step","step":{"id":"build","name":"Compilar la web","kind":"command"}}
+{"type":"step","step":{"id":"revisor","name":"Revisor","kind":"agent"}}
+{"type":"step","step":{"id":"web","name":"Publicar en producción","kind":"agent"}}
+{"type":"link","link":{"from":"build","to":"revisor"}}
+{"type":"link","link":{"from":"revisor","to":"web"}}
+{"type":"started","step":"build","attempt":1}
+{"type":"ended","step":"build","attempt":1,"outcome":"done","result":"42 páginas"}
+{"type":"started","step":"revisor","attempt":1}
+{"type":"need","step":"revisor","attempt":1,"need":{"id":"rama","ask":{"type":"questions","questions":["¿Qué rama comparo?"]}}}
+{"type":"started","step":"web","attempt":1}
+{"type":"write","step":"web","attempt":1,"write":{"type":"entry","position":0,"id":"m0","change":{"type":"add","content":{"type":"person","text":"Publica la versión nueva"}}}}
+{"type":"write","step":"web","attempt":1,"write":{"type":"entry","position":1,"id":"m1","change":{"type":"add","content":{"type":"agent","text":"Lista: [vista previa](https://example.com/previa), [local](file:///etc/passwd), [sin cifrar](http://example.com) y [ruta](src/main.rs)."}}}}
+{"type":"write","step":"web","attempt":1,"write":{"type":"entry","position":2,"id":"m2","change":{"type":"add","content":{"type":"tool","kind":"run","tool":"sh","detail":"make publicar --simular"}}}}
+{"type":"need","step":"web","attempt":1,"need":{"id":"publicar","ask":{"type":"approve"}}}"#;
+    let gone = r#"
+{"type":"step","step":{"id":"tests","name":"Pruebas","kind":"command"}}
+{"type":"started","step":"tests","attempt":1}
+{"type":"disconnected"}"#;
+    let all = [
+        (1, "ci", "Pruebas nocturnas", gone, Abilities::default()),
+        (2, "despliegue", "Publicar la web", deploy, can),
+    ];
+    let run = |(id, program, title, reports, can): (u32, &str, &str, &str, Abilities)| {
+        let at = now() - 90_000 * u64::from(3 - id);
+        let mut run =
+            Run::new(RunId::External(id), Some(program.into()), title.into(), can, at).unwrap();
+        for line in reports.trim().lines() {
+            let report: Report = serde_json::from_str(line).unwrap();
+            let report = match report {
+                Report::Started { step, attempt, .. } => Report::Started { step, attempt, at },
+                other => other,
+            };
+            run.apply(report).unwrap();
+        }
+        run
+    };
+    all.map(run).into()
 }
 
 fn sessions_wanted() -> bool {
@@ -386,6 +439,7 @@ impl State {
                         .sessions
                         .iter()
                         .map(|run| run.outline().into())
+                        .chain(self.externals.iter().map(|run| run.outline().into()))
                         .chain(self.jobs.iter().map(Into::into))
                         .collect(),
                     projects: projects(),
@@ -453,6 +507,32 @@ impl State {
                     }
                 }
                 changed = Some(ix);
+            }
+            Command::Order { run: run @ RunId::External(_), order } => {
+                let found = self.externals.iter_mut().find(|known| known.id() == run);
+                let known = found.ok_or("no existe")?;
+                known.accepts(&order).map_err(|e| e.to_string())?;
+                if let Order::Answer { step, need, .. }
+                | Order::Approve { step, need, .. }
+                | Order::Reject { step, need, .. } = order
+                {
+                    known
+                        .apply(Report::Settled { step, attempt: 1, need })
+                        .map_err(|e| e.to_string())?;
+                    let known = known.outline();
+                    self.broadcast(&ServerMessage::Run(known.into()));
+                }
+            }
+            Command::Follow { run: run @ RunId::External(_), step } => {
+                let known = self.externals.iter().find(|known| known.id() == run);
+                let known = known.and_then(|run| run.step(&step)).ok_or("no existe")?;
+                let transcript = known.current().and_then(|now| now.transcript()).cloned();
+                let (transcript, offered) = (transcript.unwrap_or_default(), true);
+                return Ok(Reply::Transcript { attempt: 1, transcript, offered });
+            }
+            Command::Delete { run: run @ RunId::External(_) } => {
+                self.externals.retain(|known| known.id() != run);
+                self.broadcast(&ServerMessage::RunRemoved { run });
             }
             Command::Delete { run: RunId::Workflow(job) } => {
                 let ix = position(&self.jobs, job)?;
@@ -638,11 +718,9 @@ impl State {
             | Command::SetEngine { .. }
             | Command::Instruct { .. }
             | Command::ReadLog { .. }
-            | Command::Follow { .. }
             | Command::ReadDiff { .. }
             | Command::Deliver { .. }
-            | Command::Archive { .. }
-            | Command::Delete { .. } => {
+            | Command::Archive { .. } => {
                 return Err("el daemon de mentira no tiene proyectos ni sesiones".into());
             }
             Command::Shutdown => std::process::exit(0),
@@ -821,6 +899,7 @@ impl State {
             system: System { running_nodes: 1, max_running: 3, available_mb: 3174, total_mb: 7782 },
             clients: vec![],
             sessions: talks(),
+            externals: externals(),
             inside: HashMap::new(),
             truncated: false,
         };

@@ -1,6 +1,7 @@
 use stardust_core::{
     Action, Engine, Failure, NodeStatus, Notice, Problem, SpecError, TransitionError, Verb,
     WorktreeError,
+    external::Denied,
     run::{Refused, Rejected},
 };
 
@@ -55,6 +56,7 @@ fn problem(problem: &Problem) -> String {
         Problem::Discarding { job } => t!(problem.discarding, job = job),
         Problem::DeliveryRunning { job } => t!(problem.delivery_running, job = job),
         Problem::UnknownStep { step } => t!(problem.unknown_step, step = step),
+        Problem::UnknownRun { run } => t!(cli.no_job, job = run),
         Problem::CannotDo { run } => t!(problem.cannot_do, run = run),
         Problem::NotWaiting { node } => t!(problem.not_waiting, node = node),
         Problem::ContentChanged { node } => t!(problem.content_changed, node = node),
@@ -367,6 +369,7 @@ fn refused(why: &Refused) -> String {
 
 fn rejected(why: &Rejected) -> String {
     match why {
+        Rejected::BadMessage => t!(rejected.bad_message),
         Rejected::BadId => t!(rejected.bad_id),
         Rejected::BadText => t!(rejected.bad_text),
         Rejected::BadAmount => t!(rejected.bad_amount),
@@ -385,6 +388,24 @@ fn rejected(why: &Rejected) -> String {
         Rejected::Conflict => t!(rejected.conflict),
         Rejected::NotAllowed => t!(rejected.not_allowed),
         Rejected::NotLoaded => t!(rejected.not_loaded),
+    }
+    .into()
+}
+
+pub fn denied(why: &Denied) -> String {
+    match why {
+        Denied::Version { expected } => return t!(denied.version, expected = expected),
+        Denied::BadMessage => t!(denied.bad_message),
+        Denied::BadText => t!(denied.bad_text),
+        Denied::BadKey => t!(denied.bad_key),
+        Denied::Busy => t!(denied.busy),
+        Denied::Closed => t!(denied.closed),
+        Denied::TooLate => t!(denied.too_late),
+        Denied::TooLong { max } => return t!(denied.too_long, max = max),
+        Denied::TooMany { max } => return t!(denied.too_many, max = max),
+        Denied::TooFast => t!(denied.too_fast),
+        Denied::NotSaved => t!(denied.not_saved),
+        Denied::Closing => t!(denied.closing),
     }
     .into()
 }

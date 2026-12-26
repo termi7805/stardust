@@ -230,10 +230,7 @@ fn tick(done: bool) -> Div {
 
 fn written(inline: &Inline, pieces: &mut Pieces, root: Option<&Root>) -> Selectable {
     let text = pieces.add(inline.text.clone(), inline.styles.clone()).icons(inline.icons.clone());
-    match root {
-        Some(root) => text.links(inline.links.clone(), root),
-        None => text,
-    }
+    text.links(inline.links.clone(), root)
 }
 
 pub fn within(block: &Block, pieces: &mut Pieces, root: Option<&Root>) -> Div {

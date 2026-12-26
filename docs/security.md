@@ -24,6 +24,11 @@
 | 14 | Un agente controla el escritorio o servicios del equipo por la red local | Cada ejecución tiene su propio espacio de red (`pasta`): dentro no existen el localhost del equipo ni sus sockets abstractos, y se bloquean la red local y las VPN |
 | 15 | Un pull request publica algo no aprobado o arrastra texto dañino | Nada sale antes de aprobar; rama nueva, sin `--force`, siempre en borrador; un único commit con el árbol aprobado, sin la historia intermedia; la base debe estar ya en GitHub; menciones, órdenes de cierre y HTML oculto desactivados |
 | 16 | Clonar un repositorio ejecuta algo, lo trae de otro sitio o pisa archivos | Solo `dueño/repo` de github.com, validado, por https o SSH y detrás de `--`; sin submódulos, hooks, plantillas ni atributos del repositorio (y por tanto sin filtros). Se clona en una carpeta temporal junto al destino, que solo puede sustituir a una carpeta vacía; si falla, se cancela o tarda más de una hora, mueren todos los procesos y se borra solo lo que creó |
+| 17 | Otro programa se hace pasar por uno conectado, o cambia su trabajo | Clave de 256 bits por ejecución, entregada una sola vez; solo se guarda su SHA-256 y se compara en tiempo constante. Una ejecución que no existe y una clave equivocada dan la misma respuesta |
+| 18 | Un programa externo toca lo de Stardust | Entrada aparte, que no entiende las órdenes de la app. Una conexión es una ejecución: no puede nombrar otra. No admite proyectos, worktrees, commits ni archivos |
+| 19 | Un programa externo agota el servicio o esconde el trabajo propio | Límites de tamaño, cantidad, ritmo y conservación. En el estado que se envía a la app, lo propio va antes |
+| 20 | Se aprueba algo de otro programa creyendo que es de Stardust | Origen y nombre del programa siempre a la vista, también en los avisos y en el botón de aprobar. Solo se ofrece lo que el programa declara, y sus enlaces solo se abren si son `https` |
+| 21 | Un agente de Stardust entra como programa externo | El socket está en la misma carpeta privada que el de la app, que no existe dentro del sandbox |
 
 Al clonar, `git` usa la autenticación que ya tenga el usuario: su clave SSH, su gestor de credenciales o la sesión de `gh`. Stardust no pide, lee, guarda ni registra tokens, y rechaza las direcciones que lleven uno. Nada puede quedarse esperando una respuesta: sin terminal ni ventanas, y SSH con `BatchMode`.
 
@@ -40,6 +45,17 @@ Una sesión trabaja **en la carpeta y la rama de la persona**, salvo que elija u
 - Elegir otra rama cambia la carpeta con `git switch`, sin hooks y sin forzar: si pisara cambios, git se niega. No se cambia mientras haya otro agente trabajando en ella.
 
 Si el sandbox no está disponible, el nodo **falla**: nunca se ejecuta sin él.
+
+## Programas externos
+
+Un programa del equipo puede enseñar su trabajo y recibir lo que pide la persona. El protocolo y sus límites están en [external.md](./external.md). Lo que cuenta no es de confianza: el nombre lo elige él, y Stardust no comprueba que sea cierto ni que haga lo que dice.
+
+**Los agentes de Stardust no llegan a esta entrada:**
+
+- En Linux, `bwrap` no monta `$XDG_RUNTIME_DIR`, así que el socket no existe dentro, y el sandbox se niega a arrancar si alguna carpeta que tenga que montar lo contiene. Lo comprueba `an_agent_cannot_use_this_entrance` (`daemon/tests/externals.rs`), con el mismo programa que fuera sí entra.
+- En macOS y Windows no hay todavía sandbox, y sin él Stardust no arranca ningún agente. No hay, por tanto, agentes que puedan usarla. No es una protección del socket: **quien añada un sandbox en esos sistemas tiene que ocultar también `external.sock`** y repetir allí la prueba.
+
+**Fuera de alcance:** un programa malicioso que ya se ejecute como la misma persona. Puede abrir ejecuciones con cualquier nombre, y también usar el socket de la app o leer sus archivos. La clave separa a los conectores entre sí, no de la persona. En Linux y macOS se comprueba además el UID del cliente; en Windows solo protegen los permisos de la carpeta del perfil.
 
 ## Cómo se usa cada herramienta
 

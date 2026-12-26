@@ -16,6 +16,7 @@ mod dock;
 mod effort;
 mod engine;
 mod explorer;
+mod external;
 mod farewell;
 mod file_changes;
 mod file_view;

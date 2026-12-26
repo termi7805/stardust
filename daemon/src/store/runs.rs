@@ -4,11 +4,11 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
 use stardust_core::{
     Failure, Node, Problem, SessionId, ToolCall, ToolEnd, ToolStep,
-    run::{Content, Entry, Id, Transcript},
+    run::{Content, Entry, Id, RunId, Transcript},
 };
 use stardust_texts::t;
 
-use super::{Record, SCHEMA};
+use super::{ExternalRecord, Record, SCHEMA};
 use crate::chat::SessionRecord;
 
 pub const MAX_SUBAGENTS: u32 = 50;
@@ -18,6 +18,7 @@ const ONLY: u32 = 1;
 
 pub const SESSION: &str = "session";
 pub const WORKFLOW: &str = "workflow";
+pub const EXTERNAL: &str = "external";
 const CHAT: &str = "chat";
 
 pub const TABLES: &str = "
@@ -135,6 +136,58 @@ pub fn save_workflow(db: &Connection, record: &Record) -> Result<()> {
     let all = "SELECT id FROM steps WHERE origin = ? AND number = ?";
     let gone = ids(db, all, params![run.0, run.1])?.into_iter().filter(|id| !kept.contains(id));
     gone.into_iter().try_for_each(|id| delete_step(db, id))
+}
+
+pub fn save_external(
+    db: &Connection,
+    record: &ExternalRecord,
+    talks: &[(Id, u32, &Transcript)],
+) -> Result<()> {
+    let RunId::External(number) = record.run.id() else { return Ok(()) };
+    let run = (EXTERNAL, number.into());
+    save_run(db, run, &serde_json::to_string(record)?)?;
+    for (step, attempt, talk) in talks {
+        let step = &talk_name(step, *attempt);
+        let head = serde_json::to_string(&talk.head())?;
+        let id = save_step(db, Name { run, parent: "", step }, 0, &head)?;
+        save_entries(db, (id, *attempt), talk.first, &talk.entries)?;
+    }
+    Ok(())
+}
+
+fn talk_name(step: &Id, attempt: u32) -> String {
+    format!("{attempt}:{step}")
+}
+
+pub fn load_external(db: &Connection, number: i64) -> Result<Option<ExternalRecord>> {
+    let record: Option<ExternalRecord> =
+        serde_json::from_slice(&head(db, (EXTERNAL, number))?).ok();
+    let own = |id| matches!(id, RunId::External(id) if i64::from(id) == number);
+    Ok(record.filter(|record| own(record.run.id())))
+}
+
+pub fn load_external_talk(
+    db: &Connection,
+    number: u32,
+    step_id: &Id,
+    attempt: u32,
+) -> Result<Transcript> {
+    let run = (EXTERNAL, number.into());
+    let name = &talk_name(step_id, attempt);
+    let Some(step) = step(db, Name { run, parent: "", step: name })? else {
+        return Ok(Transcript::default());
+    };
+    let head = serde_json::from_slice(&step.data).ok();
+    let Some(head) = head.filter(|head: &Transcript| head.first < FAR) else {
+        set_aside_step(db, step.id)?;
+        return Ok(Transcript::default());
+    };
+    let (entries, lost) = entries(db, (step.id, attempt), head.first, unread_entry)?;
+    if lost > 0 {
+        let run = RunId::External(number);
+        eprintln!("stardustd: {}", stardust_texts::failure(&lost_entries(&run, lost)));
+    }
+    Ok(Transcript { entries, ..head })
 }
 
 pub fn delete(db: &Connection, run: Key) -> Result<()> {

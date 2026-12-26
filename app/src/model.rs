@@ -30,9 +30,11 @@ use crate::{
 };
 
 mod clone;
+mod external;
 mod manage;
 
 pub use clone::Cloning;
+pub use external::{Decision, Outside, program};
 pub use manage::Deed;
 
 pub const MAX_EVENTS: usize = 1000;
@@ -93,6 +95,7 @@ pub enum View {
     Work,
     Workflow,
     Session(SessionId),
+    External(u32),
     NewSession,
     Project(ProjectId),
     NewProject,
@@ -123,6 +126,7 @@ pub struct Groups<'a> {
 pub enum Target {
     Session(SessionId),
     Job(JobId),
+    External(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +268,9 @@ enum Pending {
     Say { session: SessionId, message: Message, after: u64 },
     SessionDiff { session: SessionId, commit: String },
     Engine { session: SessionId, before: Engine },
+    Outside { run: u32, step: Id, attempt: u32 },
+    SayOutside { run: u32, step: Id, text: String },
+    Decide(Decision),
     Action(Live),
 }
 
@@ -310,6 +317,7 @@ pub struct Model {
     pub system: Option<System>,
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
+    pub externals: Vec<Run>,
     pub worktrees: Vec<Worktree>,
     pub place: Option<(WorktreeId, Option<Engine>)>,
     pub backends: Option<Vec<BackendInfo>>,
@@ -318,6 +326,10 @@ pub struct Model {
     pub usage: HashMap<Backend, Meter>,
     pub branches: Option<Branches>,
     pub open: Option<Open>,
+    outside: Option<Outside>,
+    chosen_step: Option<Id>,
+    decided: Vec<Decision>,
+    pub unsaid: Vec<(u32, Id, String)>,
     pub starting: Create,
     pub creating: Create,
     pub cloning: Option<Cloning>,
@@ -359,9 +371,14 @@ impl Model {
             system: None,
             projects: vec![],
             sessions: vec![],
+            externals: vec![],
             worktrees: vec![],
             place: None,
             open: None,
+            outside: None,
+            chosen_step: None,
+            decided: vec![],
+            unsaid: vec![],
             starting: Create::Idle,
             creating: Create::Idle,
             cloning: None,
@@ -431,6 +448,7 @@ impl Model {
         match self.view {
             View::Workflow => self.active.map(RunId::from),
             View::Session(id) => Some(id.into()),
+            View::External(id) => Some(RunId::External(id)),
             _ => None,
         }
     }
@@ -450,6 +468,10 @@ impl Model {
                 let nodes = self.active_job().map_or(&[][..], |job| &job.nodes);
                 let has = |tab| any(nodes.iter().any(|n| step_tabs(n).contains(&tab)), tab);
                 [Some(Tab::Graph), has(Tab::Activity), has(Tab::Changes)]
+            }
+            View::External(_) => {
+                let steps = self.external_shown().map_or(0, |(_, run)| run.steps().len());
+                [any(steps > 1, Tab::Graph), None, None]
             }
             _ => return vec![],
         };
@@ -544,7 +566,7 @@ impl Model {
     }
 
     pub fn pending(&self) -> usize {
-        self.groups().needs.len() + self.pending_sessions().count()
+        self.groups().needs.len() + self.pending_sessions().count() + self.external_needs().count()
     }
 
     pub fn attend(&mut self, session: SessionId) {
@@ -611,7 +633,7 @@ impl Model {
                 let name = match run {
                     RunId::Session(id) => self.session(*id).map(|s| s.title.clone()),
                     RunId::Workflow(id) => self.job(*id).map(|j| j.spec.name.clone()),
-                    RunId::External(_) => None,
+                    RunId::External(id) => self.external(*id).map(|r| clean(r.title(), NAME_CHARS)),
                 };
                 Some(name.unwrap_or_else(|| run.to_string()))
             }
@@ -696,6 +718,11 @@ impl Model {
                         self.changes |= Changes::TALK;
                         self.fail(live!(toast.dropped_while_sending));
                     }
+                    Pending::SayOutside { run, step, text } => {
+                        self.unsaid.push((run, step, text));
+                        self.changes |= Changes::TALK;
+                        self.fail(live!(toast.dropped_while_sending));
+                    }
                     Pending::CloneProject => self.clone_lost(),
                     Pending::Copy { .. } => self.fail(live!(link.dropped)),
                     Pending::Usage { backend } => {
@@ -708,6 +735,7 @@ impl Model {
             }
             self.approving.clear();
             self.answering.clear();
+            self.decided.clear();
             self.discarding.clear();
             self.log.disconnected();
             if let Some(diff) = &mut self.diff
@@ -742,6 +770,9 @@ impl Model {
                     self.can.clear();
                     runs.iter().for_each(|outline| self.enable(&outline.run));
                     self.reopen();
+                    let outside = runs.iter().map(|outline| &outline.run);
+                    let outside = outside.filter(|run| matches!(run.id(), RunId::External(_)));
+                    self.externals_read(outside.cloned().collect());
                     self.jobs = runs.into_iter().filter_map(Outline::job).map(sanitized).collect();
                     self.tools = None;
                     self.jobs.sort_by_key(|w| w.id);
@@ -759,6 +790,15 @@ impl Model {
                 if let Some(pending) = self.pending.remove(&id) {
                     self.reply(pending, result.map_err(Live::from));
                 }
+            }
+            ServerMessage::Run(outline) if matches!(outline.run.id(), RunId::External(_)) => {
+                self.enable(&outline.run);
+                let RunId::External(id) = outline.run.id() else { return };
+                self.put_external(id, outline.run);
+            }
+            ServerMessage::RunRemoved { run: RunId::External(id) } => {
+                self.can.remove(&RunId::External(id));
+                self.external_gone(id);
             }
             ServerMessage::Run(outline) if outline.plan.is_some() => {
                 self.enable(&outline.run);
@@ -856,7 +896,9 @@ impl Model {
                     self.follow_tools();
                 }
             }
-            ServerMessage::Writes { .. } => {}
+            ServerMessage::Writes { run: RunId::External(run), step, attempt, writes } => {
+                self.external_writes(run, step, attempt, writes);
+            }
             ServerMessage::Commands { offered } => {
                 let of = (offered.backend, &offered.repo);
                 self.commands.retain(|c| (c.backend, &c.repo) != of);
@@ -1247,6 +1289,23 @@ impl Model {
                     self.fail(e);
                 }
             }
+            Pending::Outside { run, step, attempt } => {
+                self.external_told((run, step, attempt), result);
+            }
+            Pending::SayOutside { run, step, text } => {
+                if let Err(e) = result {
+                    self.unsaid.push((run, step, text));
+                    self.changes |= Changes::TALK;
+                    self.fail(live!(toast.not_sent, error = e));
+                }
+            }
+            Pending::Decide(decision) => {
+                if let Err(e) = result {
+                    self.decided.retain(|decided| *decided != decision);
+                    self.changes |= Changes::SESSIONS;
+                    self.fail(live!(toast.not_sent, error = e));
+                }
+            }
             Pending::Action(done) => match result {
                 Ok(_) => self.inform(done),
                 Err(e) => self.fail(e),
@@ -1296,6 +1355,7 @@ impl Model {
         self.aside = None;
         self.changes |= Changes::VIEW | Changes::DIFF;
         self.follow_tools();
+        self.follow_external();
     }
 
     pub fn show_tab(&mut self, tab: Tab) {
@@ -1727,6 +1787,7 @@ impl Model {
             | View::Home
             | View::Work
             | View::Session(_)
+            | View::External(_)
             | View::NewSession
             | View::Project(_)
             | View::Settings => {}

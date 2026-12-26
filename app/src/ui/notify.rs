@@ -13,6 +13,7 @@ fn tag(target: Target) -> SharedString {
     match target {
         Target::Session(SessionId(id)) => format!("session-{id}"),
         Target::Job(JobId(id)) => format!("job-{id}"),
+        Target::External(id) => format!("external-{id}"),
     }
     .into()
 }
@@ -23,6 +24,7 @@ fn target(tag: &str) -> Option<Target> {
     match kind {
         "session" => Some(Target::Session(SessionId(id))),
         "job" => Some(Target::Job(JobId(id))),
+        "external" => Some(Target::External(id)),
         _ => None,
     }
 }
@@ -86,7 +88,8 @@ pub fn answer(model: &Entity<Model>, window: WindowHandle<Root>, cx: &mut App) {
         act(&model, cx, |m| match target {
             Target::Session(id) if m.session(id).is_some() => m.open_session(id),
             Target::Job(id) => m.open_job(id),
-            Target::Session(_) => {}
+            Target::External(id) if m.external(id).is_some() => m.open_external(id),
+            Target::Session(_) | Target::External(_) => {}
         });
         let _ = window.update(cx, |_, window, _| window.activate_window());
     });
@@ -98,7 +101,7 @@ mod tests {
 
     #[test]
     fn a_notification_leads_back_to_what_it_is_about() {
-        for about in [Target::Session(SessionId(7)), Target::Job(JobId(3))] {
+        for about in [Target::Session(SessionId(7)), Target::Job(JobId(3)), Target::External(2)] {
             assert_eq!(target(&tag(about)), Some(about));
         }
         assert_eq!(target("otra-cosa"), None);

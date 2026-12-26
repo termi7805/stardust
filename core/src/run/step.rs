@@ -150,8 +150,10 @@ pub struct Changes {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Need {
     pub id: Id,
+    #[serde(default)]
     pub at: u64,
     pub ask: Ask,
+    #[serde(default)]
     pub settled: bool,
 }
 

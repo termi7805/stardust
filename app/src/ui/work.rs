@@ -6,8 +6,14 @@ use stardust_core::{Attention, AttentionKind, Delivery, Job, Node, NodeStatus};
 use stardust_texts::t;
 
 use super::{
-    NewSession, accounts, act, answer::Answers, discard::discard_button, phases::*,
-    project::session_row, watch, widgets::*,
+    NewSession, accounts, act,
+    answer::Answers,
+    discard::discard_button,
+    external::{self, origin},
+    phases::*,
+    project::session_row,
+    watch,
+    widgets::*,
 };
 use crate::{
     model::{Changes, Model, Tab, current, github_url, rejected, stopped},
@@ -202,6 +208,29 @@ impl Work {
         )
     }
 
+    fn outside(&self, model: &Model) -> Vec<AnyElement> {
+        let needs = model.external_needs().enumerate();
+        let card = needs.map(|(ix, (id, run, step, need))| {
+            let asks = external::asks(run, step, need);
+            let (target, step) = (self.model.clone(), step.info.id.clone());
+            let look = Look::Soft;
+            let open = button(("external-need", ix), t!(external.review), look, true).on_click(
+                move |_, _, cx| {
+                    act(&target, cx, |m| {
+                        m.open_external(id);
+                        m.choose_external_step(step.clone());
+                    });
+                },
+            );
+            let name = div().flex_1().min_w_0().truncate().text_size(TITLE);
+            let name = name.font_weight(FontWeight::SEMIBOLD);
+            let name = name.child(text::clean(run.title(), text::NAME_CHARS));
+            let row = div().flex().items_center().gap_3().child(origin(run)).child(name);
+            panel().child(row.child(open)).child(muted().truncate().child(asks)).into_any_element()
+        });
+        card.collect()
+    }
+
     fn calm(&self, cx: &App) -> Div {
         let model = self.model.read(cx);
         let (name, color, text, detail) = if !model.online() {
@@ -319,13 +348,15 @@ impl Render for Work {
                 .child(content.mx_auto().w_full().max_w(px(1000.)).px_6().py_6())
         };
         let ready = model.online() && model.system.is_some();
-        if ready && model.jobs.is_empty() && model.sessions.is_empty() {
+        if ready && model.jobs.is_empty() && model.sessions.is_empty() && model.externals.is_empty()
+        {
             return page(self.first_time());
         }
         let count = model.pending();
         let waiting: Vec<_> = model.pending_sessions().map(|s| self.waiting(model, s)).collect();
         let talking = model.sessions.iter().rev().filter(|s| !s.status.waiting());
         let talking: Vec<_> = talking.map(|s| session_row(&self.model, model, s)).collect();
+        let outside = self.outside(model);
         let groups = model.groups();
         let running: Vec<_> = groups.running.iter().map(|w| self.running(w)).collect();
         let needs: Vec<_> = groups.needs.into_iter().map(|(w, a)| (w.clone(), a)).collect();
@@ -348,6 +379,7 @@ impl Render for Work {
                         .child(section(t!(nav.needs_you), count, COLOR_SEMANTIC_CHECKPOINT))
                         .when(count == 0, |d| d.child(self.calm(cx)))
                         .children(cards)
+                        .children(outside)
                         .children(list(waiting)),
                 )
                 .when(working > 0, |d| {

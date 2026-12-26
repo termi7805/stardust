@@ -46,7 +46,7 @@ impl<B: Backend> Engine<B> {
                     Err(anyhow!(Problem::CannotDo { run }))
                 }
             },
-            RunId::External(_) => Err(anyhow!(Problem::CannotDo { run })),
+            RunId::External(id) => self.order_external(id, order),
         };
         respond.send(done.map(|()| Reply::Done).map_err(failure));
     }
@@ -63,7 +63,10 @@ impl<B: Backend> Engine<B> {
         match run {
             RunId::Session(id) => self.delete_session(respond, id),
             RunId::Workflow(id) => self.discard(respond, id),
-            RunId::External(_) => respond.send(Err(Problem::CannotDo { run }.into())),
+            RunId::External(id) => {
+                let done = self.delete_external(id);
+                respond.send(done.map(|()| Reply::Done).map_err(failure));
+            }
         }
     }
 

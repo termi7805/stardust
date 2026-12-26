@@ -1,7 +1,6 @@
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, io, rc::Rc, sync::Arc, time::Duration};
 
-use anyhow::{Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use stardust_core::{
     Failure, Problem,
     protocol::{self, MAX_LINE_BYTES, Reply, Request, ServerMessage},
@@ -17,12 +16,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::Msg;
 
-const MAX_CONNECTIONS: usize = 32;
+pub const MAX_CONNECTIONS: usize = 32;
 const MAX_IN_FLIGHT: usize = 8;
 const MAX_QUEUED_LINES: usize = 1024;
 const MAX_QUEUED_BYTES: usize = 4 * MAX_LINE_BYTES;
 
-pub async fn accept(mut door: Listener, engine: mpsc::Sender<Msg>, closing: CancellationToken) {
+pub async fn accept<F: Future<Output = ()> + 'static>(
+    mut door: Listener,
+    max: usize,
+    closing: CancellationToken,
+    serve: impl Fn(Stream) -> F,
+) {
     let mut connections = JoinSet::new();
     loop {
         let stream = tokio::select! {
@@ -37,14 +41,14 @@ pub async fn accept(mut door: Listener, engine: mpsc::Sender<Msg>, closing: Canc
                 }
             },
         };
-        if connections.len() < MAX_CONNECTIONS {
-            connections.spawn_local(connection(stream, engine.clone(), closing.clone()));
+        if connections.len() < max {
+            connections.spawn_local(serve(stream));
         }
     }
     while connections.join_next().await.is_some() {}
 }
 
-async fn connection(stream: Stream, engine: mpsc::Sender<Msg>, closing: CancellationToken) {
+pub async fn connection(stream: Stream, engine: mpsc::Sender<Msg>, closing: CancellationToken) {
     let (read, write) = stream.into_split();
     let (outbox, lines) = Outbox::new();
     outbox.send(&ServerMessage::Hello { version: protocol::VERSION });
@@ -93,17 +97,25 @@ async fn read_requests(
     }
 }
 
-pub async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Vec<u8>>> {
-    let mut line = vec![];
-    let n = reader.take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', &mut line).await?;
-    if n == 0 {
-        return Ok(None);
-    }
-    ensure!(line.pop() == Some(b'\n'), "línea incompleta o demasiado larga");
-    Ok(Some(line))
+pub async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
+    read_line_within(reader, MAX_LINE_BYTES).await
 }
 
-async fn write_lines(
+pub async fn read_line_within(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    max: usize,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut line = vec![];
+    let n = reader.take(max as u64 + 1).read_until(b'\n', &mut line).await?;
+    match line.pop() {
+        None => Ok(None),
+        Some(b'\n') => Ok(Some(line)),
+        Some(_) if n > max => Err(io::ErrorKind::FileTooLarge.into()),
+        Some(_) => Err(io::ErrorKind::UnexpectedEof.into()),
+    }
+}
+
+pub async fn write_lines(
     mut socket: WriteHalf,
     mut lines: mpsc::Receiver<Arc<str>>,
     queued: Rc<Cell<usize>>,
@@ -129,11 +141,15 @@ impl Outbox {
         (Self { lines, queued: Rc::default(), gone: CancellationToken::new() }, rx)
     }
 
-    fn clone_state(&self) -> Rc<Cell<usize>> {
+    pub fn clone_state(&self) -> Rc<Cell<usize>> {
         self.queued.clone()
     }
 
-    pub fn send(&self, message: &ServerMessage) -> bool {
+    pub fn gone(&self) -> &CancellationToken {
+        &self.gone
+    }
+
+    pub fn send(&self, message: &impl Serialize) -> bool {
         self.send_line(&encode(message))
     }
 
@@ -159,7 +175,7 @@ impl Outbox {
     }
 }
 
-pub fn encode(message: &ServerMessage) -> Arc<str> {
+pub fn encode(message: &impl Serialize) -> Arc<str> {
     let mut line = serde_json::to_string(message).expect("los mensajes siempre son serializables");
     line.push('\n');
     line.into()

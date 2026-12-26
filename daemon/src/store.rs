@@ -8,12 +8,15 @@ use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
 use stardust_core::{
     Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults, ProjectId, SessionId,
-    Worktree, WorktreeId, protocol::AgentCommands, run::Transcript,
+    Worktree, WorktreeId,
+    protocol::AgentCommands,
+    run::{Id, Report, Run, RunId, Transcript},
 };
 
 use stardust_runtime::problem::{Because, failure};
+use stardust_texts::t;
 
-use self::runs::{Found, SESSION, WORKFLOW};
+use self::runs::{EXTERNAL, Found, SESSION, WORKFLOW};
 use crate::{chat::SessionRecord, config};
 
 mod copy;
@@ -42,6 +45,19 @@ pub struct Record {
     pub delivered: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExternalRecord {
+    pub run: Run,
+    pub key: [u8; 32],
+    pub touched_at: u64,
+    pub written: u64,
+}
+
+pub struct Kept<'a> {
+    pub record: &'a ExternalRecord,
+    pub talks: Vec<(Id, u32, &'a Transcript)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub title: Option<String>,
@@ -59,11 +75,13 @@ pub struct Saved {
     pub sessions: Vec<SessionRecord>,
     pub worktrees: Vec<Worktree>,
     pub projects: Vec<Project>,
+    pub externals: Vec<ExternalRecord>,
     pub events: Vec<Event>,
     pub commands: Vec<AgentCommands>,
     pub next_job: u32,
     pub next_session: u32,
     pub next_worktree: u32,
+    pub next_external: u32,
     pub next_event: u64,
     pub warnings: Vec<Failure>,
 }
@@ -173,6 +191,25 @@ impl Store {
             remember(&tx, "last_worktree", id.0)?;
         }
         Ok(tx.commit()?)
+    }
+
+    pub fn save_externals(&mut self, kept: Vec<Kept>, removed: &[u32]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for Kept { record, talks } in kept {
+            runs::save_external(&tx, record, &talks)?;
+        }
+        for id in removed {
+            runs::delete(&tx, (EXTERNAL, (*id).into()))?;
+            remember(&tx, "last_external", *id)?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    pub fn external_talk(&self, id: u32, step: &Id, attempt: u32) -> Result<Transcript> {
+        let tx = self.db.unchecked_transaction()?;
+        let found = runs::load_external_talk(&tx, id, step, attempt)?;
+        tx.commit()?;
+        Ok(found)
     }
 
     pub fn subagent(&self, session: SessionId, id: &str) -> Result<Option<Transcript>> {
@@ -330,6 +367,20 @@ fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) ->
             warnings.push(unreadable());
         }
     }
+    let mut externals = vec![];
+    for number in runs::numbers(&tx, EXTERNAL)? {
+        match runs::load_external(&tx, number)? {
+            Some(mut record) => {
+                let _ = record.run.apply(Report::Disconnected);
+                externals.push(record);
+            }
+            None => {
+                runs::set_aside(&tx, (EXTERNAL, number))?;
+                let run = RunId::External(number as u32);
+                warnings.push(Failure::other(t!(daemon.unreadable_external, run = run)));
+            }
+        }
+    }
     let mut projects = vec![];
     let mut query =
         tx.prepare("SELECT id, name, repo, created_at, defaults FROM projects ORDER BY id")?;
@@ -363,6 +414,7 @@ fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) ->
     let next = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
     let next_job = runs::next(&tx, WORKFLOW, "last_discarded")?;
     let next_session = runs::next(&tx, SESSION, "last_session")?;
+    let next_external = runs::next(&tx, EXTERNAL, "last_external")?;
     let next_worktree = next(
         "SELECT 1 + coalesce(max(id), 0) FROM
              (SELECT id FROM worktrees
@@ -376,11 +428,13 @@ fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) ->
         sessions,
         worktrees,
         projects,
+        externals,
         events,
         commands,
         next_job,
         next_session,
         next_worktree: next_worktree as u32,
+        next_external,
         next_event: next_event as u64,
         warnings,
     })

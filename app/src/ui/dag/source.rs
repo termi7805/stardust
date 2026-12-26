@@ -2,7 +2,8 @@ use std::iter;
 
 use gpui::SharedString;
 use stardust_core::{
-    DiffStat, Job, Node, NodeId, NodeKind, NodeStatus, ToolKind, ToolStep, run::Outcome,
+    DiffStat, Job, Node, NodeId, NodeKind, NodeStatus, ToolKind, ToolStep,
+    run::{Id, Outcome},
 };
 use stardust_texts::t;
 
@@ -14,13 +15,18 @@ use crate::{
     ui::phases::{activity, delivery, engine_label, phase_name},
 };
 
+mod external;
+
 const UNNAMED: &str = "Agent";
 
 pub fn shown(model: &Model) -> bool {
-    model.view == View::Workflow && model.tab() == Tab::Graph
+    matches!(model.view, View::Workflow | View::External(_)) && model.tab() == Tab::Graph
 }
 
 pub fn graph(model: &Model) -> Option<Graph> {
+    if let Some((_, run)) = model.external_shown() {
+        return Some(external::graph(run));
+    }
     let job = model.active_job()?;
     let (mut graph, can) = (from_job(job), model.can(job.id));
     for step in &mut graph.steps {
@@ -40,11 +46,17 @@ pub fn graph(model: &Model) -> Option<Graph> {
 }
 
 pub fn selected(model: &Model) -> Option<SharedString> {
+    if let View::External(_) = model.view {
+        return model.external_step().map(|step| text(step.info.id.as_str()));
+    }
     let (job, node) = model.selected.as_ref()?;
     (Some(*job) == model.active).then(|| text(node.as_str()))
 }
 
 pub fn select(model: &mut Model, step: &str) {
+    if let View::External(_) = model.view {
+        return Id::try_from(step).map_or((), |step| model.choose_external_step(step));
+    }
     let top = step.split(['/', ':']).next().unwrap_or(step);
     let Some((job, node)) = model.active.zip(NodeId::try_from(top).ok()) else { return };
     let key = (job, node);

@@ -64,6 +64,7 @@ async fn run(args: &[&str]) -> Result<()> {
         ["run", flags @ ..] => return run_job(Flags::parse(flags)?).await,
         ["clone", repo, rest @ ..] => return clone(clone_command(repo, rest)?).await,
         ["backends"] => return backends().await,
+        ["report"] => return stardustd::report::report().await,
         [link] if link.starts_with("https://") => return offer(link),
         ["login", tool, extra @ ..] => return login(account(tool)?, extra),
         ["logout", tool] => {

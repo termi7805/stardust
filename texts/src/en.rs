@@ -50,6 +50,8 @@ Usage: stardust <command>
   login claude|codex|agy [options]   signs in with the official program, which takes the
                                      options (with --api-key, uses an API key)
   logout claude|codex|agy            signs out
+  report                             shows the work of another program: reads JSON messages
+                                     from its input and writes what you ask (docs/external.md)
   events                             recent events, then new ones as they arrive
   shutdown                           shuts down the daemon
 ";
@@ -69,6 +71,28 @@ Usage: stardust <command>
         cannot_connect(path) = "cannot connect to stardustd at {path}";
         other_protocol(theirs, ours) = "stardustd uses protocol {theirs} and this client uses {ours}: shut it down with “stardust shutdown” and open it again";
         diff_cut = "the diff is too large and has been cut short";
+    }
+
+    cli_report {
+        no_entrance = "the first message is missing: `open` or `resume`";
+        refused(reason) = "Stardust does not accept it: {reason}";
+        deleted = "this work has been removed from Stardust";
+        lost = "the connection to Stardust was lost and the end may be missing";
+    }
+
+    denied {
+        version(expected) = "it only understands version {expected} of the protocol";
+        bad_message = "the first message is not valid";
+        bad_text = "the name of the program or the title is not valid";
+        bad_key = "that run does not exist or the key is not its own";
+        busy = "another program is already connected to that run";
+        closed = "the run is already closed";
+        too_late = "the first message did not arrive in time";
+        too_long(max) = "a message is longer than {max} bytes";
+        too_many(max) = "this program already has {max} runs";
+        too_fast = "it opens runs too fast";
+        not_saved = "it could not be saved";
+        closing = "Stardust is closing";
     }
 
     cli_run {
@@ -453,6 +477,45 @@ The agents work with it: if you do not want them to have access to your account,
         greeting_10 = "Shall we pick up where you left off?";
         greeting_11 = "What do you feel like making?";
         greeting_12 = "Stars started out as dust too";
+    }
+
+    external {
+        badge(program) = "External · {program}";
+        alert(program, title) = "“{program}”, an external program: {title}";
+        section = "Other programs";
+        offline = "Disconnected";
+        offline_note(program) = "“{program}” is not connected. What it told is kept, and it can come back and go on from there.";
+        closed_note(program) = "“{program}” has finished its work.";
+        working = "Running";
+        waiting = "Waiting for you";
+        done = "Finished";
+        failed = "Failed";
+        stopped = "Stopped";
+        limit = "Limit";
+        skipped = "Skipped";
+        pending = "Pending";
+        silent = "This step has not told anything yet.";
+        no_steps = "The program has not told any steps yet.";
+        asks_approval(program, step) = "“{program}” asks for your approval in “{step}”";
+        asks_answer(program, step) = "“{program}” asks you in “{step}”";
+        approval = "Asks for your approval";
+        not_reviewed(program) = "It is an external program. Stardust has not reviewed what it will do: approve only if you know “{program}” and were expecting this.";
+        unanswerable = "The program does not take answers from here.";
+        approve(program) = "Approve “{program}”";
+        reject = "Reject";
+        reason = "Reason, if you reject it (optional)";
+        answer = "Answer";
+        sent = "Sent. The program still has to confirm it.";
+        say(program) = "A message for “{program}”…";
+        interrupt = "Interrupt";
+        retry = "Retry this step";
+        cancel = "Cancel everything";
+        asked = "The program has been asked";
+        remove = "Remove";
+        remove_connected = "Remove and disconnect?";
+        removed = "Removed from Stardust";
+        review = "See the request";
+        attempt(n) = "attempt {n}";
     }
 
     run {
@@ -1258,6 +1321,7 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     rejected {
+        bad_message = "invalid message";
         bad_id = "invalid identifier";
         bad_text = "empty or invalid text";
         bad_amount = "invalid amount";
@@ -1355,6 +1419,8 @@ The agents work with it: if you do not want them to have access to your account,
     daemon {
         unsaved(error) = "the state could not be saved: {error}";
         unsaved_sessions(error) = "the sessions could not be saved: {error}";
+        unsaved_externals(error) = "the work of other programs was not saved: {error}";
+        unreadable_external(run) = "{run}, from another program, cannot be read: it has been set aside";
         unreadable_entries(run, count) = "{run}: {count} messages could not be read; what was saved is kept aside";
         unreadable_subagent(session) = "{session}: the work of a subagent could not be read; what was saved is kept aside";
         unreadable_entry = "This message could not be read. What was saved is kept aside.";

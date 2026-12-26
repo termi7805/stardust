@@ -1,16 +1,20 @@
 use std::{cell::Cell, cmp::Reverse, collections::BTreeSet, rc::Rc, time::Duration};
 
 use gpui::{
-    Action, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Stateful, Subscription, Task, Transformation, Window, canvas, div,
-    percentage, prelude::*, px, svg,
+    Action, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Stateful, Subscription, Task, Transformation,
+    Window, canvas, div, percentage, prelude::*, px, svg,
 };
-use stardust_core::{Job, JobStatus, Project, ProjectId, SessionId, run::Id};
+use stardust_core::{
+    Job, JobStatus, Project, ProjectId, SessionId,
+    run::{Id, RunId},
+};
 use stardust_texts::t;
 
 use super::{
     Confirm, Dismiss, NewProject, NewSession, ShowFiles, ShowHome, ShowSettings, ShowWork, act,
     context_menu::{Closed, ContextMenu, OpenMenu},
+    external,
     input::TextInput,
     manager::{Manager, Renaming},
     phases::{dots, elapsed},
@@ -19,10 +23,10 @@ use super::{
     widgets::*,
 };
 use crate::{
-    model::{Changes, Model, View},
+    model::{Changes, Model, View, program},
     settings::Settings,
     talk::Session,
-    text::live,
+    text::{NAME_CHARS, clean, live},
     theme::*,
 };
 
@@ -56,6 +60,7 @@ pub struct Sidebar {
     menu: Option<Menu>,
     naming: Option<Naming>,
     archived: bool,
+    outside: bool,
     folded: BTreeSet<ProjectId>,
     quiet: BTreeSet<SessionId>,
     whole: BTreeSet<SessionId>,
@@ -131,6 +136,7 @@ impl Sidebar {
             menu: None,
             naming: None,
             archived: false,
+            outside: false,
             folded,
             quiet,
             whole,
@@ -450,6 +456,49 @@ impl Sidebar {
         (rows, more)
     }
 
+    fn externals(&self, model: &Model, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut runs: Vec<_> = model.externals.iter().collect();
+        runs.sort_by_key(|run| Reverse(run.created_at()));
+        let (mut done, mut rows) = (0, vec![]);
+        for run in runs {
+            let RunId::External(id) = run.id() else { continue };
+            let active = model.on(View::External(id));
+            let ended = run.closed_at().is_some();
+            done += usize::from(ended);
+            if ended && !self.outside && done > MAX_DONE && !active {
+                continue;
+            }
+            let target = self.model.clone();
+            let title = div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(!active, |d| d.text_color(COLOR_TEXT_MUTED))
+                .child(clean(run.title(), NAME_CHARS));
+            let program = muted().max_w(px(90.)).truncate().text_size(SMALL).child(program(run));
+            let row = row(("external", id), active)
+                .on_click(move |_, _, cx| act(&target, cx, |m| m.open_external(id)))
+                .child(dot(external::look(run).1))
+                .child(title)
+                .child(program);
+            rows.push(row.into_any_element());
+        }
+        let more = done.saturating_sub(MAX_DONE);
+        if more > 0 {
+            let text = match self.outside {
+                true => t!(nav.fewer_subagents).to_owned(),
+                false => t!(nav.more_finished, n = more),
+            };
+            let more = row("more-externals", false).h(px(26.)).text_size(SMALL);
+            let more = more.child(muted().child(text)).on_click(cx.listener(|this, _, _, cx| {
+                this.outside = !this.outside;
+                cx.notify();
+            }));
+            rows.push(more.into_any_element());
+        }
+        rows
+    }
+
     fn job(&self, wf: &Job, active: bool) -> Div {
         let (model, id) = (self.model.clone(), wf.id);
         let title = div()
@@ -489,6 +538,7 @@ impl Render for Sidebar {
             .archived_of(None)
             .map(|s| self.session(s, model.on(View::Session(s.id)), cx))
             .collect();
+        let externals = self.externals(model, cx);
         let pending = model.pending();
         let projects: Vec<_> = model.projects.iter().map(|p| self.project(p, model, cx)).collect();
         let add = icon_button("new-project", "plus", t!(nav.new_project), Look::Ghost, true)
@@ -586,7 +636,10 @@ impl Render for Sidebar {
                                 .children(shown),
                         )
                     })
-                    .when(!jobs.is_empty(), |d| d.child(section(t!(nav.workflows)).children(jobs))),
+                    .when(!jobs.is_empty(), |d| d.child(section(t!(nav.workflows)).children(jobs)))
+                    .when(!externals.is_empty(), |d| {
+                        d.child(section(t!(external.section)).children(externals))
+                    }),
             )
             .child(div().flex_none().child(place(
                 ("settings", "settings"),
