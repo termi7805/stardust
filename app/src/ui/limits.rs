@@ -6,7 +6,7 @@ use stardust_core::{Backend, Billing, UsageNote};
 use stardust_texts::t;
 
 use super::{
-    OpenSignIn, accounts, act,
+    act,
     monitor::{gauge, tone},
     watch,
     widgets::*,
@@ -38,10 +38,7 @@ impl Limits {
 
     fn panel(&self, cx: &Context<Self>) -> Div {
         let model = self.model.read(cx);
-        let shown: Vec<_> = Backend::ALL
-            .into_iter()
-            .filter(|b| model.problem(*b).is_none_or(|p| p.needs_sign_in()))
-            .collect();
+        let shown = model.ready_backends();
         let known = model.backends.is_some();
         let reading = shown.iter().any(|b| model.usage.get(b).is_some_and(|m| m.reading));
         let target = self.model.clone();
@@ -64,7 +61,7 @@ impl Limits {
             .gap_4()
             .when(!known, |d| d.child(muted().child(t!(usage.reading))))
             .when(known && shown.is_empty(), |d| d.child(muted().child(t!(usage.nobody))))
-            .children(shown.into_iter().filter(|_| known).enumerate().map(|(ix, backend)| {
+            .children(shown.into_iter().enumerate().map(|(ix, backend)| {
                 provider(backend, model)
                     .when(ix > 0, |d| d.pt_4().border_t_1().border_color(COLOR_BORDER_SUBTLE))
             }));
@@ -86,8 +83,7 @@ impl Limits {
 fn provider(backend: Backend, model: &Model) -> Div {
     let meter = model.usage.get(&backend);
     let read = meter.and_then(|meter| meter.read.as_ref());
-    let signed_out = model.problem(backend).is_some();
-    let about = read.filter(|_| !signed_out).map(|read| {
+    let about = read.map(|read| {
         let paid = (read.usage.billing == Billing::ApiKey).then(|| t!(usage.key).to_owned());
         let parts = [paid.or_else(|| read.usage.plan.clone()), Some(text::ago(read.at))];
         parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
@@ -100,17 +96,6 @@ fn provider(backend: Backend, model: &Model) -> Div {
         .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(backend.label()))
         .children(about.map(|about| muted().min_w_0().truncate().text_size(SMALL).child(about)));
     let base = div().flex().flex_col().gap_2p5().child(head);
-    if signed_out {
-        let login = accounts::tool(backend).map(|_| {
-            let look = Look::Solid(COLOR_ACCENT_CERENKOV);
-            button(("usage-login", backend as usize), t!(account.login), look, true).on_click(
-                move |_, window, cx| window.dispatch_action(Box::new(OpenSignIn(backend)), cx),
-            )
-        });
-        return base
-            .child(muted().child(t!(usage.signed_out)))
-            .children(login.map(|login| div().flex().child(login)));
-    }
     let small = |text: String| muted().text_size(SMALL).child(text);
     base.children(read.map(|read| windows(read, small))).children(meter.and_then(|meter| {
         match (&meter.error, meter.reading) {
@@ -165,6 +150,9 @@ fn preview(model: &Model) -> Option<(Backend, Option<u16>, bool)> {
     let View::Session(id) = model.view else { return None };
     let session = model.session(id)?;
     let backend = session.engine.backend;
+    if model.problem(backend).is_some() {
+        return None;
+    }
     let name = session.model.as_deref().or(session.engine.model.as_deref());
     let now = text::now_ms();
     let read = model.usage.get(&backend).and_then(|Meter { read, .. }| read.as_ref());

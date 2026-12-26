@@ -662,9 +662,8 @@ The agents work with it: if you do not want them to have access to your account,
         title = "Usage";
         refresh = "Refresh usage";
         reading = "Reading…";
-        nobody = "No agent is ready";
+        nobody = "You are not signed in to any agent. Do it from Settings.";
         key = "API key";
-        signed_out = "Sign in to see the usage";
         not_told = "It does not say how much is left";
         outdated = "Update Antigravity to see how much is left";
         unread = "The limits could not be read";
