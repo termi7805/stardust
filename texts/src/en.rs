@@ -405,6 +405,8 @@ The agents work with it: if you do not want them to have access to your account,
         ask_forever(name) = "There is no trash here. If you go on, “{name}” is deleted forever.";
         delete_forever = "Delete forever";
         ask_move(name) = "Move or rename “{name}”?";
+        ask_drop(name, folder) = "Move “{name}” to “{folder}”?";
+        move_it = "Move";
         go_on = "Go on";
         ask_replace(name) = "“{name}” already exists in that folder. If you replace it, the existing one goes to the trash.";
         replace = "Replace";

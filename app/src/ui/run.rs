@@ -626,6 +626,7 @@ impl RunView {
         let model = self.model.read(cx);
         let open = model.open_one();
         let inside = open.is_some_and(|(_, open)| !open.inside.is_empty());
+        let repo = model.repo();
         let says = open.is_some_and(|(session, _)| model.can(session.id).say);
         self.composer.update(cx, |composer, _| composer.fit(width));
         let column = div().size_full().flex().flex_col();
@@ -635,7 +636,7 @@ impl RunView {
         }
         let tray = self.composer.read(cx).tray().clone();
         let composer = div().flex_none().child(self.composer.clone());
-        drops(&tray, column.child(composer)).into_any_element()
+        drops(&tray, repo, column.child(composer)).into_any_element()
     }
 }
 

@@ -14,11 +14,13 @@ use stardust_texts::t;
 use super::{
     Confirm, Dismiss, NewProject, NewSession, ShowFiles, ShowHome, ShowSettings, ShowWork, act,
     context_menu::{Closed, ContextMenu, OpenMenu},
+    drag::takes,
     external,
     input::TextInput,
     manager::{Manager, Renaming},
     phases::{dots, elapsed},
     shortcuts::shortcut,
+    tray::BringFiles,
     watch,
     widgets::*,
 };
@@ -105,6 +107,12 @@ fn place(
         .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(label))
         .child(keys(shortcut))
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+}
+
+fn brings(row: Stateful<Div>, to: View) -> Stateful<Div> {
+    takes(row, 0.2, move |paths, window, cx| {
+        window.dispatch_action(Box::new(BringFiles { to, paths }), cx);
+    })
 }
 
 impl Sidebar {
@@ -271,7 +279,7 @@ impl Sidebar {
         let row = match self.field(id, cx) {
             Some(field) => row.child(field),
             None => self
-                .managed(row, Target { session: id, subagent: None }, cx)
+                .managed(brings(row, View::Session(id)), Target { session: id, subagent: None }, cx)
                 .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
                 .child(
                     div()
@@ -397,7 +405,7 @@ impl Sidebar {
             .flex_col()
             .gap_0p5()
             .child(
-                row(("project", id.0), active)
+                brings(row(("project", id.0), active), View::Project(id))
                     .on_click(move |_, _, cx| act(&target, cx, |m| m.show(View::Project(id))))
                     .child(glyph("folder", 16., color))
                     .child(div().flex_1().min_w_0().truncate().child(project.name.clone()))

@@ -96,7 +96,8 @@ impl Composer {
     }
 
     pub fn attach(&self, path: PathBuf, cx: &mut Context<Self>) -> bool {
-        self.tray.update(cx, |tray, cx| tray.add(vec![path], cx))
+        let repo = self.model.read(cx).repo();
+        self.tray.update(cx, |tray, cx| tray.add(vec![path], repo.as_deref(), cx))
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {

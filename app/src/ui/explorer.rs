@@ -652,7 +652,12 @@ impl Explorer {
         if let Some(field) = self.field(&row.path) {
             return line.child(field);
         }
-        line.cursor_pointer()
+        let line = match kind {
+            Kind::File | Kind::Folder if !gone => self.carried(line, &row.path),
+            _ => line,
+        };
+        self.lands(line, &row.path, cx)
+            .cursor_pointer()
             .when(self.is_cut(&row.path), |d| d.opacity(0.5))
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus, cx);
@@ -706,7 +711,7 @@ impl Explorer {
         let color = change.map_or(COLOR_TEXT_PRIMARY, |change| change_look(change).2);
         let picked = ix == self.search.picked;
         let target = path.clone();
-        line(ix, picked, true)
+        self.carried(line(ix, picked, true), path)
             .pl_2()
             .when(picked, |line| line.child(self.marker()))
             .on_mouse_down(
@@ -751,6 +756,7 @@ impl Explorer {
             let row = |ix| if searching { this.hit(ix, cx) } else { this.row(ix, focused, cx) };
             range.map(row).collect()
         });
+        let whole = if searching { whole } else { self.lands(whole, Path::new(""), cx) };
         whole.child(uniform_list("rows", len, rows).track_scroll(&self.scroll).size_full())
     }
 }

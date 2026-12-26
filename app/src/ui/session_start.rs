@@ -134,11 +134,16 @@ impl SessionStart {
     }
 
     pub fn attach(&self, path: PathBuf, cx: &mut Context<Self>) -> bool {
-        self.tray.update(cx, |tray, cx| tray.add(vec![path], cx))
+        let repo = self.repo(cx);
+        self.tray.update(cx, |tray, cx| tray.add(vec![path], Some(&repo), cx))
     }
 
     fn project<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Project> {
         self.model.read(cx).project(self.project?)
+    }
+
+    fn repo(&self, cx: &Context<Self>) -> PathBuf {
+        self.project(cx).map_or_else(|| PathBuf::from(&self.repo), |p| p.repo.clone())
     }
 
     pub fn choose_project(
@@ -546,10 +551,10 @@ impl Render for SessionStart {
         let send = send.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
         let composer = composer((self.input.clone(), &self.tray), self.pickers(cx), send, cx)
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)));
-        let repo = self.project(cx).map_or_else(|| PathBuf::from(&self.repo), |p| p.repo.clone());
+        let repo = self.repo(cx);
         let backend = self.engine.read(cx).engine().backend;
         let composer = commands::attach(&self.commands, (backend, &repo), composer, window, cx);
-        engine::closing(&self.engine, drops(&self.tray, div()), cx)
+        engine::closing(&self.engine, drops(&self.tray, Some(repo.clone()), div()), cx)
             .size_full()
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| match this.menu {
                 Some(_) => this.close(window, cx),

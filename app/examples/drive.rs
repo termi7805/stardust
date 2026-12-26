@@ -53,15 +53,18 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
             press(x, y, 1, window, cx);
             press(x, y, 2, window, cx);
         }
-        ("drag", &[x, y, x2, y2]) => {
+        ("drag" | "hold", &[x, y, x2, y2]) => {
             window.dispatch_event(down(x, y, 1), cx);
             for i in 1..=10 {
                 let t = i as f32 / 10.;
                 let at = (x + (x2 - x) * t, y + (y2 - y) * t);
                 window.dispatch_event(moved(at.0, at.1, Some(MouseButton::Left)), cx);
             }
-            window.dispatch_event(up(x2, y2, 1), cx);
+            if order == "drag" {
+                window.dispatch_event(up(x2, y2, 1), cx);
+            }
         }
+        ("release", &[x, y]) => drop(window.dispatch_event(up(x, y, 1), cx)),
         ("scroll", &[x, y, dy]) => {
             window.dispatch_event(moved(x, y, None), cx);
             let event = ScrollEvent {
