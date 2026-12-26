@@ -96,7 +96,7 @@ fn handles(tiled: Tiling) -> impl Iterator<Item = Div> {
 
 pub fn signature() -> Div {
     let name = div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child("Stardust");
-    div().flex_none().flex().items_center().gap_3().child(brand(20.)).child(name)
+    div().flex_none().flex().items_center().gap_3().child(brand(24.)).child(name)
 }
 
 pub fn title(place: &str) -> String {
