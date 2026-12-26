@@ -678,6 +678,84 @@ impl Focusable for TextInput {
 mod tests {
     use super::*;
 
+    fn play(
+        secret: bool,
+        scene: impl FnOnce(&mut TextInput, &mut Window, &mut Context<TextInput>) + 'static,
+    ) {
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let ended = done.clone();
+        let app = gpui_platform::headless().with_quit_mode(gpui::QuitMode::Explicit);
+        app.run(move |cx| {
+            let field = move |cx: &mut Context<TextInput>| {
+                let input = TextInput::new(|| "", 3, cx);
+                if secret { input.secret() } else { input }
+            };
+            let window = cx.open_window(Default::default(), move |_, cx| cx.new(field));
+            cx.spawn(async move |cx| {
+                window.await.unwrap().update(cx, scene).unwrap();
+                ended.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(done.get());
+    }
+
+    #[test]
+    fn accents_and_emoji_are_undone_whole() {
+        play(false, |input, window, cx| {
+            input.replace_text_in_range(None, "😀 ", window, cx);
+            for letter in ["c", "a", "f"] {
+                input.replace_text_in_range(None, letter, window, cx);
+            }
+            input.replace_and_mark_text_in_range(None, "´", Some(1..1), window, cx);
+            assert_eq!(input.marked_text_range(window, cx), Some(6..7));
+            input.replace_text_in_range(None, "é", window, cx);
+            assert_eq!((input.text(), input.marked_text_range(window, cx)), ("😀 café", None));
+            input.turn(true, cx);
+            assert_eq!(input.text(), "😀 ");
+            input.erase(Page::before, cx);
+            input.erase(Page::before, cx);
+            assert_eq!(input.text(), "");
+            input.turn(true, cx);
+            assert_eq!(input.text(), "😀 ");
+        });
+    }
+
+    #[test]
+    fn what_the_app_writes_can_be_undone_but_a_new_text_starts_again() {
+        play(false, |input, window, cx| {
+            input.replace_text_in_range(None, "hola", window, cx);
+            input.add_paragraph("arregla\testo", cx);
+            assert_eq!(input.text(), "hola\n\narregla\testo");
+            input.replace_text_in_range(None, "!", window, cx);
+            input.turn(true, cx);
+            input.turn(true, cx);
+            assert_eq!(input.text(), "hola");
+            input.add_word("src", cx);
+            assert_eq!(input.text(), "hola src ");
+            input.rewrite("/model ", cx);
+            input.turn(true, cx);
+            input.turn(true, cx);
+            assert_eq!(input.text(), "hola");
+            input.set_text("", cx);
+            input.turn(true, cx);
+            assert_eq!(input.text(), "", "lo enviado no vuelve");
+            input.turn(false, cx);
+            assert_eq!(input.text(), "");
+        });
+    }
+
+    #[test]
+    fn a_secret_field_remembers_nothing() {
+        play(true, |input, window, cx| {
+            input.replace_text_in_range(None, "codigo", window, cx);
+            input.erase(Page::word_before, cx);
+            input.turn(true, cx);
+            assert_eq!(input.text(), "");
+        });
+    }
+
     #[test]
     fn past_the_end_of_a_line_its_last_letter_counts() {
         let text = "uno añ\ndos\n";
