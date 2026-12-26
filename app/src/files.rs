@@ -235,6 +235,10 @@ impl Root {
         Ok(found)
     }
 
+    pub fn is_direct(&self, file: &Path) -> Result<bool, Trouble> {
+        Ok(self.open(file, Reach::Project)?.real == files::real(&self.0)?.join(file))
+    }
+
     pub fn list_now(&self, folder: &Path, reach: Reach) -> Result<Listing, Trouble> {
         let found = self.open(folder, reach)?;
         if !found.metadata()?.is_dir() {

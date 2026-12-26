@@ -102,6 +102,7 @@ actions!(
         ShowFiles,
         FindFile,
         FindText,
+        ReplaceText,
         OpenWindow,
         ToggleEvents,
         ToggleChanges,

@@ -20,6 +20,7 @@ impl AssetSource for Assets {
             "verifier" => include_bytes!("../icons/verifier.svg"),
             "star" => include_bytes!("../icons/star.svg"),
             "usage" => include_bytes!("../icons/usage.svg"),
+            "replace" => include_bytes!("../icons/replace.svg"),
             "refresh" => include_bytes!("../icons/refresh.svg"),
             "dust" => include_bytes!("../icons/dust.svg"),
             "dust-small" => include_bytes!("../icons/dust-small.svg"),

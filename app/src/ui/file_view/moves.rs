@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use gpui::{Context, Window};
 
@@ -40,6 +43,25 @@ impl FileView {
         let path = root.join(path);
         let busy = |doc: &Doc| doc.saving.is_some() || doc.held;
         self.docs.iter().any(|doc| busy(doc) && doc.whole().starts_with(&path))
+    }
+
+    pub fn is_open_and_busy(&self, whole: &Path) -> bool {
+        let busy = |doc: &Doc| doc.sheet.dirty() || doc.saving.is_some() || doc.held;
+        self.docs.iter().any(|doc| busy(doc) && doc.whole() == whole)
+    }
+
+    pub fn hold_all(&mut self, files: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+        for doc in self.docs.iter_mut().filter(|doc| files.contains(&doc.whole())) {
+            (doc.held, doc.loading) = (true, None);
+        }
+        self.watch(cx);
+    }
+
+    pub fn release_all(&mut self, files: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+        for doc in self.docs.iter_mut().filter(|doc| files.contains(&doc.whole())) {
+            doc.held = false;
+        }
+        self.reload(cx);
     }
 
     pub fn give(&mut self, root: &Root, cx: &mut Context<Self>) -> Moving {

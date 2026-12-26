@@ -4,11 +4,10 @@ use gpui::{
     App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Pixels, Point,
     ScrollStrategy, Stateful, StyleRefinement, Subscription, Window, div, prelude::*, px,
 };
-use stardust_core::WorktreeStatus;
 use stardust_system::trash;
 use stardust_texts::t;
 
-use super::{Discard, Explorer, NAME_CHARS, Refresh, Rename, Restaged, name, worktree};
+use super::{Discard, Explorer, NAME_CHARS, Refresh, Rename, Restaged, agent_in, name, worktree};
 use crate::{
     files::{Clash, Kind, Order, Root, Trouble, check_name},
     git::Change,
@@ -121,11 +120,7 @@ impl Explorer {
     }
 
     fn agent_here(&self, cx: &Context<Self>) -> bool {
-        let busy = |root: &Root| {
-            let mut all = self.desk.model.read(cx).worktrees.iter();
-            all.any(|w| w.path == root.path() && w.status == WorktreeStatus::Busy)
-        };
-        self.root.as_ref().is_some_and(busy)
+        self.root.as_ref().is_some_and(|root| agent_in(self.desk.model.read(cx), root))
     }
 
     pub(super) fn is_cut(&self, path: &Path) -> bool {
