@@ -149,17 +149,18 @@ impl Row {
         let marks: String = marks.collect();
         let wide = cell.flags.contains(Flags::WIDE_CHAR);
         let c = if cell.c == '\t' { ' ' } else { cell.c };
-        if joins(c) && marks.is_empty() && !wide {
-            if let Some(last) = self.pieces.last_mut()
-                && last.ink == ink
-                && !last.wide
-                && last.text.chars().all(joins)
-            {
-                let gap = column.checked_sub(last.column + last.text.chars().count());
-                if gap == Some(0) || gap == Some(1) && !ink.underline && !ink.strike {
-                    last.text.extend(gap.filter(|gap| *gap == 1).map(|_| ' '));
-                    return last.text.push(c);
-                }
+        if joins(c)
+            && marks.is_empty()
+            && !wide
+            && let Some(last) = self.pieces.last_mut()
+            && last.ink == ink
+            && !last.wide
+            && last.text.chars().all(joins)
+        {
+            let gap = column.checked_sub(last.column + last.text.chars().count());
+            if gap == Some(0) || gap == Some(1) && !ink.underline && !ink.strike {
+                last.text.extend(gap.filter(|gap| *gap == 1).map(|_| ' '));
+                return last.text.push(c);
             }
         }
         self.pieces.push(Piece { column, text: format!("{c}{marks}"), wide, ink });
