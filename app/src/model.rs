@@ -1588,7 +1588,7 @@ impl Model {
         self.usage.iter().filter_map(read).collect()
     }
 
-    fn ready_backends(&self) -> Vec<Backend> {
+    pub fn ready_backends(&self) -> Vec<Backend> {
         let known = self.backends.iter().flatten();
         known.filter(|b| b.session_problem.is_none()).map(|b| b.backend).collect()
     }
@@ -2563,6 +2563,24 @@ mod tests {
         assert_eq!(asked(Some(0), look), []);
         assert_eq!(asked(Some(2), look), [Backend::Claude, Backend::Codex, Backend::Opencode]);
         assert_eq!(asked(Some(6), look), Backend::ALL);
+    }
+
+    #[test]
+    fn only_the_signed_in_agents_show_their_usage() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        assert_eq!(model.ready_backends(), [], "todavía no se sabe");
+        let state = |backend, session_problem: Option<Failure>| BackendInfo {
+            backend,
+            problem: session_problem.clone(),
+            session_problem,
+        };
+        let out = |tool| Some(Problem::SessionExpired { tool }.into());
+        model.backends = Some(vec![
+            state(Backend::Claude, None),
+            state(Backend::Codex, out(Backend::Codex)),
+            state(Backend::Opencode, Some(Problem::CheckTimedOut.into())),
+        ]);
+        assert_eq!(model.ready_backends(), [Backend::Claude]);
     }
 
     #[test]

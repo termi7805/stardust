@@ -662,9 +662,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         title = "Uso";
         refresh = "Actualizar el uso";
         reading = "Leyendo…";
-        nobody = "No hay ningún agente listo";
+        nobody = "No has iniciado sesión en ningún agente. Hazlo desde Ajustes.";
         key = "clave de API";
-        signed_out = "Hay que iniciar sesión para ver el uso";
         not_told = "No dice cuánto queda";
         outdated = "Actualiza Antigravity para ver cuánto queda";
         unread = "No se han podido consultar los límites";
