@@ -8,7 +8,7 @@ use stardust_core::WorktreeStatus;
 use stardust_system::trash;
 use stardust_texts::t;
 
-use super::{Explorer, NAME_CHARS, Restaged, name, worktree};
+use super::{Discard, Explorer, NAME_CHARS, Refresh, Rename, Restaged, name, worktree};
 use crate::{
     files::{Clash, Kind, Order, Root, Trouble, check_name},
     git::Change,
@@ -20,7 +20,8 @@ use crate::{
         context_menu::{Choice, Closed, ContextMenu},
         desk,
         file_changes::{self, FileChanges},
-        input::{Changed, TextInput},
+        input::{Changed, Copy, Cut, Paste, TextInput},
+        shortcuts::shortcut,
         tray::AttachFile,
         widgets::*,
     },
@@ -181,11 +182,13 @@ impl Explorer {
                 this.create(path, Kind::File, window, cx)
             }),
         };
-        let paste = choice("paste", t!(explorer.paste), Self::paste).keys("Ctrl V").enabled(pastes);
+        let paste = choice("paste", t!(explorer.paste), Self::paste)
+            .keys(shortcut(&Paste, cx))
+            .enabled(pastes);
         let make = || vec![new(false).enabled(ready), new(true).enabled(ready)];
         if path == Path::new("") {
             let refresh = choice("refresh", t!(explorer.reread), |this, _, _, cx| this.refresh(cx));
-            return vec![make(), vec![paste], vec![refresh.keys("F5")]];
+            return vec![make(), vec![paste], vec![refresh.keys(shortcut(&Refresh, cx))]];
         }
         let open = choice("link", t!(explorer.open), Self::open_it).enabled(file || folder);
         let mut first = vec![open];
@@ -212,10 +215,10 @@ impl Explorer {
         }
         let clip = vec![
             choice("cut", t!(explorer.cut_it), |this, path, _, cx| this.pick_up(path, true, cx))
-                .keys("Ctrl X")
+                .keys(shortcut(&Cut, cx))
                 .enabled(ready),
             choice("copy", t!(explorer.copy), |this, path, _, cx| this.pick_up(path, false, cx))
-                .keys("Ctrl C")
+                .keys(shortcut(&Copy, cx))
                 .enabled(ready),
             paste,
             choice("duplicate", t!(explorer.duplicate), |this, path, window, cx| {
@@ -241,9 +244,11 @@ impl Explorer {
             .enabled(!gone),
         ];
         let last = vec![
-            choice("edit", t!(explorer.rename), Self::rename).keys("F2").enabled(ready),
+            choice("edit", t!(explorer.rename), Self::rename)
+                .keys(shortcut(&Rename, cx))
+                .enabled(ready),
             choice("trash", t!(explorer.delete), Self::discard)
-                .keys(t!(explorer.delete_key))
+                .keys(shortcut(&Discard, cx))
                 .enabled(ready),
         ];
         vec![first, inside, clip, paths, last]

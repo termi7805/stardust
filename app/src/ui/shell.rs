@@ -29,9 +29,10 @@ use super::{
     run::RunView,
     session_start::SessionStart,
     settings::SettingsView,
+    shortcuts::shortcut,
     sidebar::Sidebar,
     sign_in::{Outcome, SignIn},
-    titlebar,
+    titlebar::{self, Side},
     tray::AttachFile,
     watch,
     welcome::Welcome,
@@ -419,6 +420,12 @@ impl Root {
         });
     }
 
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_leave(window, cx) {
+            frame::close(Which::Main, window, cx);
+        }
+    }
+
     fn show(&mut self, view: View, cx: &mut Context<Self>) {
         act(&self.model, cx, |m| m.show(view));
     }
@@ -561,11 +568,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                if this.may_leave(window, cx) {
-                    frame::close(Which::Main, window, cx);
-                }
-            }))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
             .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.show(View::Work, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
@@ -667,7 +670,8 @@ impl TopBar {
 
 impl Render for TopBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let controls = titlebar::controls(window);
+        let [left, right] =
+            [Side::Left, Side::Right].map(|side| titlebar::controls(side, window, cx));
         let bar = titlebar::bar(window, cx);
         let model = self.model.read(cx);
         let (color, connection) = match model.status {
@@ -677,7 +681,6 @@ impl Render for TopBar {
             Status::Offline(_) => (COLOR_SEMANTIC_FAULT, t!(service.offline)),
         };
         bar.size_full()
-            .px_4()
             .gap_3()
             .child(
                 div()
@@ -685,7 +688,7 @@ impl Render for TopBar {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .children(controls.map(|c| c.ml(px(-FRAME))))
+                    .children(left)
                     .child(brand(20.))
                     .child(
                         div().text_size(TITLE).font_weight(FontWeight::SEMIBOLD).child("Stardust"),
@@ -702,20 +705,27 @@ impl Render for TopBar {
                     .text_color(COLOR_TEXT_MUTED)
                     .child(glyph("search", 15., COLOR_TEXT_MUTED))
                     .child(div().flex_1().min_w_0().truncate().child(t!(nav.search_hint)))
-                    .child(keys("Ctrl K"))
+                    .child(keys(shortcut(&OpenPalette, cx)))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx)),
             )
             .child(
-                div().flex_1().flex().items_center().justify_end().child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .text_color(COLOR_TEXT_MUTED)
-                        .child(dot(color))
-                        .child(connection),
-                ),
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_color(COLOR_TEXT_MUTED)
+                            .child(dot(color))
+                            .child(connection),
+                    )
+                    .children(right),
             )
     }
 }

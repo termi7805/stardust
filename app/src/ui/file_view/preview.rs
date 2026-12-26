@@ -6,8 +6,8 @@ use std::{
 
 use gpui::{
     Action, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    KeyBinding, ListAlignment, ListOffset, ListState, Pixels, Task, Window, canvas, div, img, list,
-    prelude::*, px,
+    ListAlignment, ListOffset, ListState, Pixels, Task, Window, canvas, div, img, list, prelude::*,
+    px,
 };
 use stardust_texts::t;
 
@@ -44,26 +44,6 @@ const EDGE: Pixels = px(24.);
 pub struct OpenSection {
     pub path: Option<PathBuf>,
     pub name: String,
-}
-
-pub fn init(cx: &mut App) {
-    let page = Some("FilePage");
-    cx.bind_keys([
-        KeyBinding::new("ctrl-c", Copy, page),
-        KeyBinding::new("ctrl-a", SelectAll, page),
-    ]);
-    for (key, motion) in [
-        ("up", Motion::Up),
-        ("down", Motion::Down),
-        ("pageup", Motion::PageUp),
-        ("pagedown", Motion::PageDown),
-        ("home", Motion::Top),
-        ("end", Motion::Bottom),
-        ("ctrl-home", Motion::Top),
-        ("ctrl-end", Motion::Bottom),
-    ] {
-        cx.bind_keys([KeyBinding::new(key, Move(motion, false), page)]);
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

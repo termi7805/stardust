@@ -11,7 +11,7 @@ use std::{
 
 use gpui::{
     Action, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, Stateful, Task,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, Stateful, Task,
     UniformListScrollHandle, Window, actions, canvas, div, prelude::*, px, uniform_list,
 };
 use stardust_core::{Worktree, WorktreeStatus};
@@ -24,6 +24,7 @@ use super::{
     desk::Desk,
     file_view::{FileView, OpenFile, Shown, Touched},
     input::{Changed, Copy, Cut, Paste, SelectAll, TextInput},
+    shortcuts::shortcut,
     tray::AttachFile,
     widgets::*,
 };
@@ -64,32 +65,6 @@ pub struct Restaged;
 impl EventEmitter<Restaged> for Explorer {}
 
 actions!(explorer, [Rename, Discard, Enter, Leave, PageUp, PageDown, First, Last, Refresh]);
-
-pub fn init(cx: &mut App) {
-    let (explorer, tree) = (Some("Explorer"), Some("Tree"));
-    cx.bind_keys([
-        KeyBinding::new("enter", Confirm, Some("Question")),
-        KeyBinding::new("up", SelectUp, explorer),
-        KeyBinding::new("down", SelectDown, explorer),
-        KeyBinding::new("pageup", PageUp, explorer),
-        KeyBinding::new("pagedown", PageDown, explorer),
-        KeyBinding::new("enter", Confirm, explorer),
-        KeyBinding::new("ctrl-f", FindFile, explorer),
-        KeyBinding::new("f5", Refresh, explorer),
-        KeyBinding::new("shift-f10", OpenMenu, explorer),
-        KeyBinding::new("menu", OpenMenu, explorer),
-        KeyBinding::new("f2", Rename, explorer),
-        KeyBinding::new("delete", Discard, tree),
-        KeyBinding::new("cmd-backspace", Discard, tree),
-        KeyBinding::new("ctrl-x", Cut, tree),
-        KeyBinding::new("ctrl-c", Copy, tree),
-        KeyBinding::new("ctrl-v", Paste, tree),
-        KeyBinding::new("right", Enter, tree),
-        KeyBinding::new("left", Leave, tree),
-        KeyBinding::new("home", First, tree),
-        KeyBinding::new("end", Last, tree),
-    ]);
-}
 
 #[derive(Default)]
 struct Search {
@@ -602,7 +577,7 @@ impl Explorer {
         Some(div().flex_none().child(title).child(about))
     }
 
-    fn finder(&self) -> Div {
+    fn finder(&self, cx: &App) -> Div {
         div()
             .flex_none()
             .mx_3()
@@ -616,7 +591,7 @@ impl Explorer {
             .bg(COLOR_SURFACE_VOID)
             .child(glyph("search", 14., COLOR_TEXT_MUTED))
             .child(div().flex_1().min_w_0().child(self.query.clone()))
-            .child(keys("Ctrl P"))
+            .child(keys(shortcut(&FindFile, cx)))
     }
 
     fn row(&self, ix: usize, focused: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -885,7 +860,7 @@ impl Render for Explorer {
             .border_r_1()
             .border_color(COLOR_BORDER_SUBTLE)
             .children(self.header(cx))
-            .child(self.finder())
+            .child(self.finder(cx))
             .children(self.scope(cx))
             .children(self.failure(cx))
             .children(missed)

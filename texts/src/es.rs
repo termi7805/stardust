@@ -283,6 +283,25 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         search_label = "Buscar un proyecto, una sesión o una acción";
     }
 
+    menu {
+        settings = "Ajustes…";
+        services = "Servicios";
+        hide = "Ocultar Stardust";
+        hide_others = "Ocultar otros";
+        show_all = "Mostrar todo";
+        quit = "Salir de Stardust";
+        file = "Archivo";
+        close_window = "Cerrar ventana";
+        edit = "Edición";
+        undo = "Deshacer";
+        redo = "Rehacer";
+        select_all = "Seleccionar todo";
+        view = "Visualización";
+        full_screen = "Pantalla completa";
+        window = "Ventana";
+        zoom = "Zoom";
+    }
+
     window {
         minimize = "Minimizar";
         maximize = "Maximizar";
@@ -387,7 +406,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         stale(why) = "Se muestra la última versión leída. {why}";
         lossy = "No es UTF-8: hay caracteres que no se pueden mostrar";
         place(line, lines) = "Línea {line} de {lines}";
-        find = "Buscar en el fichero (Ctrl F)";
+        find(keys) = "Buscar en el fichero ({keys})";
         find_hint = "Buscar en el fichero…";
         line_hint = "Ir a una línea o a un rango, como 120 o 120-140…";
         previous = "Coincidencia anterior";

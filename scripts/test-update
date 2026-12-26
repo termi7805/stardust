@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Checks that going from one Linux package to another keeps sessions, projects, settings and accounts.
+
+    scripts/test-update before.deb after.deb
+
+It installs nothing: it extracts the packages to a temporary folder, with its own HOME, and calls no model.
+"""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+KEY = "test-key-123456"
+TEXT = "Session from before the update — ñ"
+SETTINGS = b'{"language":"en"}'
+
+
+class Service:
+    def __init__(self, box):
+        self.box = box
+        self.process = subprocess.Popen(
+            [box.programs / "stardustd"], env=box.env, cwd="/", stdin=subprocess.DEVNULL
+        )
+        for _ in range(200):
+            try:
+                self.link = socket.socket(socket.AF_UNIX)
+                self.link.connect(str(box.run / "stardust/stardustd.sock"))
+                break
+            except OSError:
+                if self.process.poll() is not None:
+                    raise SystemExit(f"stardustd ended with {self.process.returncode}")
+                time.sleep(0.05)
+        else:
+            raise SystemExit("stardustd does not open its socket")
+        self.link.settimeout(20)
+        self.lines = self.link.makefile("rb")
+        self.last = 0
+        box.services.append(self.process)
+
+    def ask(self, kind, **fields):
+        self.last += 1
+        request = {"id": self.last, "command": {"type": kind, **fields}}
+        self.link.sendall(json.dumps(request).encode() + b"\n")
+        for line in self.lines:
+            message = json.loads(line)
+            if message.get("id") == self.last:
+                if "Ok" not in message["result"]:
+                    raise SystemExit(f"{kind}: {message['result']}")
+                return message["result"]["Ok"]
+        raise SystemExit("stardustd closed the connection")
+
+    def stop(self):
+        subprocess.run([self.box.programs / "stardust", "shutdown"], env=self.box.env, check=True, stdout=subprocess.DEVNULL)
+        self.process.wait(20)
+        self.link.close()
+
+
+class Box:
+    def __init__(self, folder):
+        self.home, self.run = folder / "home", folder / "run"
+        self.tree = folder / "tree"
+        self.services = []
+        self.programs = self.tree / "usr/bin"
+        self.data = self.home / ".local/share/stardust"
+        self.settings = self.home / ".local/state/stardust/app.json"
+        self.repo = self.home / "repo"
+        for path in (self.repo, self.settings.parent, self.home / ".local/bin"):
+            path.mkdir(parents=True)
+        self.run.mkdir(mode=0o700)
+        self.env = {
+            "HOME": str(self.home),
+            "XDG_RUNTIME_DIR": str(self.run),
+            "PATH": f"{self.home}/.local/bin:/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+        }
+
+    def install(self, package):
+        shutil.rmtree(self.tree, ignore_errors=True)
+        subprocess.run(["dpkg-deb", "-x", package, self.tree], check=True)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo, *args], env=self.env, check=True, stdout=subprocess.DEVNULL)
+
+
+def outlines(state):
+    return [run["run"] for run in state["runs"]]
+
+
+def saved(service):
+    state = service.ask("subscribe")
+    runs = [{key: run[key] for key in ("id", "title", "project")} for run in outlines(state)]
+    worktrees = [{key: tree[key] for key in ("id", "path", "branch")} for tree in state["worktrees"]]
+    return {"projects": state["projects"], "sessions": runs, "worktrees": worktrees}
+
+
+def accounts(box):
+    files = (path for path in box.data.rglob("*") if path.is_file())
+    return {str(path.relative_to(box.data)): path.stat().st_mode for path in files if KEY.encode() in path.read_bytes()}
+
+
+def main(before, after):
+    with tempfile.TemporaryDirectory(prefix="stardust-") as folder:
+        box = Box(Path(folder))
+        try:
+            check(box, before, after)
+        finally:
+            for service in box.services:
+                service.kill()
+                service.wait()
+
+
+def check(box, before, after):
+    for name in ("claude", "codex", "opencode"):
+        fake = box.home / ".local/bin" / name
+        fake.write_text("#!/bin/sh\nexit 1\n")
+        fake.chmod(0o755)
+    box.git("init", "-qb", "main")
+    box.git("-c", "user.name=p", "-c", "user.email=p@invalid", "commit", "-q", "--allow-empty", "-m", "one")
+
+    box.install(before)
+    old = Service(box)
+    project = old.ask("create_project", name="Project", repo=str(box.repo))["project"]
+    defaults = {"setup": "true", "check": "make test", "engine": {"backend": "claude"}}
+    old.ask("update_project", project=project, name="Renamed project", defaults=defaults)
+    place = {"type": "project", "project": project}
+    opened = old.ask("open", place=place, base="main", new_worktree=True, engine={"backend": "claude"}, text=TEXT)
+    old.ask("rename", run=opened["run"], title="Renamed session")
+    login = [box.programs / "stardust", "login", "claude", "--api-key"]
+    subprocess.run(login, input=KEY.encode(), env=box.env, check=True, stdout=subprocess.DEVNULL)
+    box.settings.write_bytes(SETTINGS)
+    had, keys = saved(old), accounts(box)
+    assert had["sessions"] and had["worktrees"] and keys, (had, keys)
+    step = outlines(old.ask("subscribe"))[0]["steps"][0]["id"]
+    old.stop()
+
+    box.install(after)
+    new = Service(box)
+    has = saved(new)
+    transcript = json.dumps(new.ask("follow", run=opened["run"], step=step), ensure_ascii=False)
+    new.stop()
+    assert has == had, f"before: {had}\nafter: {has}"
+    assert TEXT in transcript, transcript
+    assert accounts(box) == keys, "the accounts have changed"
+    assert box.settings.read_bytes() == SETTINGS, "the settings have changed"
+    for path in (tree["path"] for tree in has["worktrees"]):
+        assert Path(path, ".git").exists(), path
+    print("Kept:", json.dumps(has, ensure_ascii=False, indent=2), "\nAccounts:", *keys)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit(__doc__)
+    main(*sys.argv[1:])

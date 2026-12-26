@@ -4968,6 +4968,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "ignore",

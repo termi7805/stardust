@@ -14,9 +14,9 @@ use std::{
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    HitboxBehavior, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Rgba, ScrollEvent, ShapedLine, SharedString, Subscription, Task, TextAlign, TextRun,
-    UTF16Selection, Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
+    HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
+    ScrollEvent, ShapedLine, SharedString, Subscription, Task, TextAlign, TextRun, UTF16Selection,
+    Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;
@@ -30,6 +30,7 @@ use super::{
     context_menu::{ContextMenu, OpenMenu},
     desk::Desk,
     input::{Backspace, Copy, Cut, Delete, DeleteWord, Newline, Paste, PasteText, SelectAll},
+    shortcuts::shortcut,
     widgets::*,
 };
 use crate::{
@@ -62,7 +63,7 @@ pub struct OpenFile {
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = file_view, no_json)]
-struct Move(Motion, bool);
+pub struct Move(pub Motion, pub bool);
 
 actions!(
     file_view,
@@ -82,61 +83,6 @@ actions!(
         SwitchReading,
     ]
 );
-
-pub fn init(cx: &mut App) {
-    let (view, text, bar) = (Some("FileView"), Some("FileText"), Some("FileBar > TextInput"));
-    cx.bind_keys([
-        KeyBinding::new("ctrl-f", Find, view),
-        KeyBinding::new("ctrl-l", GoToLine, view),
-        KeyBinding::new("f3", Next, view),
-        KeyBinding::new("shift-f3", Previous, view),
-        KeyBinding::new("ctrl-tab", NextFile, view),
-        KeyBinding::new("ctrl-shift-tab", PreviousFile, view),
-        KeyBinding::new("ctrl-w", CloseFile, view),
-        KeyBinding::new("ctrl-s", Save, view),
-        KeyBinding::new("shift-f10", OpenMenu, view),
-        KeyBinding::new("menu", OpenMenu, view),
-        KeyBinding::new("ctrl-shift-m", SwitchReading, view),
-        KeyBinding::new("enter", Next, bar),
-        KeyBinding::new("shift-enter", Previous, bar),
-        KeyBinding::new("ctrl-c", Copy, text),
-        KeyBinding::new("ctrl-a", SelectAll, text),
-        KeyBinding::new("ctrl-x", Cut, text),
-        KeyBinding::new("ctrl-v", Paste, text),
-        KeyBinding::new("ctrl-shift-v", PasteText, text),
-        KeyBinding::new("ctrl-z", Undo, text),
-        KeyBinding::new("ctrl-shift-z", Redo, text),
-        KeyBinding::new("ctrl-y", Redo, text),
-        KeyBinding::new("backspace", Backspace, text),
-        KeyBinding::new("shift-backspace", Backspace, text),
-        KeyBinding::new("delete", Delete, text),
-        KeyBinding::new("ctrl-backspace", DeleteWord, text),
-        KeyBinding::new("ctrl-delete", DeleteNextWord, text),
-        KeyBinding::new("enter", Newline, text),
-        KeyBinding::new("shift-enter", Newline, text),
-        KeyBinding::new("tab", Indent, text),
-    ]);
-    for (key, extending, motion) in [
-        ("left", "shift-left", Motion::Left),
-        ("right", "shift-right", Motion::Right),
-        ("ctrl-left", "shift-ctrl-left", Motion::WordLeft),
-        ("ctrl-right", "shift-ctrl-right", Motion::WordRight),
-        ("up", "shift-up", Motion::Up),
-        ("down", "shift-down", Motion::Down),
-        ("pageup", "shift-pageup", Motion::PageUp),
-        ("pagedown", "shift-pagedown", Motion::PageDown),
-        ("home", "shift-home", Motion::Home),
-        ("end", "shift-end", Motion::End),
-        ("ctrl-home", "shift-ctrl-home", Motion::Top),
-        ("ctrl-end", "shift-ctrl-end", Motion::Bottom),
-    ] {
-        cx.bind_keys([
-            KeyBinding::new(key, Move(motion, false), text),
-            KeyBinding::new(extending, Move(motion, true), text),
-        ]);
-    }
-    preview::init(cx);
-}
 
 struct Doc {
     id: usize,
@@ -1043,9 +989,11 @@ impl FileView {
                     .children(tabs),
             )
             .child(
-                icon_button("find", "search", t!(viewer.find), Look::Ghost, true).on_click(
-                    cx.listener(|this, _, window, cx| this.show_bar(Ask::Text, window, cx)),
-                ),
+                icon_button("find", "search", "", Look::Ghost, true)
+                    .aria_label(t!(viewer.find, keys = shortcut(&Find, cx)))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.show_bar(Ask::Text, window, cx)),
+                    ),
             )
             .when(beside, |d| {
                 let apart =

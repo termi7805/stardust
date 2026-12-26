@@ -3,8 +3,8 @@ use std::ops::Range;
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad,
-    Pixels, Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    GlobalElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels,
+    Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
     WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -34,30 +34,6 @@ actions!(
         Copy,
     ]
 );
-
-pub fn init(cx: &mut App) {
-    let input = Some("TextInput");
-    let area = Some("TextArea");
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, input),
-        KeyBinding::new("delete", Delete, input),
-        KeyBinding::new("ctrl-backspace", DeleteWord, input),
-        KeyBinding::new("left", Left, input),
-        KeyBinding::new("right", Right, input),
-        KeyBinding::new("shift-left", SelectLeft, input),
-        KeyBinding::new("shift-right", SelectRight, input),
-        KeyBinding::new("ctrl-a", SelectAll, input),
-        KeyBinding::new("home", Home, input),
-        KeyBinding::new("end", End, input),
-        KeyBinding::new("ctrl-v", Paste, input),
-        KeyBinding::new("ctrl-shift-v", PasteText, input),
-        KeyBinding::new("ctrl-c", Copy, input),
-        KeyBinding::new("ctrl-x", Cut, input),
-        KeyBinding::new("up", Up, area),
-        KeyBinding::new("down", Down, area),
-        KeyBinding::new("enter", Newline, area),
-    ]);
-}
 
 const MAX_BYTES: usize = 64 * 1024;
 const LINE_H: Pixels = LINE;

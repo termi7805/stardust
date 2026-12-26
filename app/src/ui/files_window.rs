@@ -7,7 +7,7 @@ use super::{
     farewell::Farewell,
     file_view::{FileView, Moving, OpenFile},
     shell::{FRAME, notice, overlay, sheet},
-    titlebar,
+    titlebar::{self, Side},
     tray::AttachFile,
     watch,
 };
@@ -137,9 +137,8 @@ impl Render for FilesWindow {
         let bar = titlebar::bar(window, cx)
             .h(px(LAYOUT_TITLEBAR_HEIGHT_PX))
             .flex_none()
-            .px_4()
             .gap_3()
-            .children(titlebar::controls(window).map(|controls| controls.ml(px(-FRAME))))
+            .children(titlebar::controls(Side::Left, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -147,7 +146,8 @@ impl Render for FilesWindow {
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
-            );
+            )
+            .children(titlebar::controls(Side::Right, window, cx));
         let content = div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, ask: &OpenFile, window, cx| this.open(ask, window, cx)))

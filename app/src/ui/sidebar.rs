@@ -1,9 +1,9 @@
 use std::{cell::Cell, cmp::Reverse, collections::BTreeSet, rc::Rc, time::Duration};
 
 use gpui::{
-    Action, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton,
-    MouseDownEvent, Pixels, Point, Stateful, Subscription, Task, Transformation, Window, canvas,
-    div, percentage, prelude::*, px, svg,
+    Action, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, Stateful, Subscription, Task, Transformation, Window, canvas, div,
+    percentage, prelude::*, px, svg,
 };
 use stardust_core::{Job, JobStatus, Project, ProjectId, SessionId, run::Id};
 use stardust_texts::t;
@@ -14,6 +14,7 @@ use super::{
     input::TextInput,
     manager::{Manager, Renaming},
     phases::{dots, elapsed},
+    shortcuts::shortcut,
     watch,
     widgets::*,
 };
@@ -29,14 +30,6 @@ const MAX_DONE: usize = 3;
 const MAX_SUBAGENTS: usize = 3;
 const TICK: Duration = Duration::from_millis(125);
 const STEPS: u8 = 10;
-
-pub fn init(cx: &mut App) {
-    let sidebar = Some("Sidebar");
-    cx.bind_keys([
-        KeyBinding::new("shift-f10", OpenMenu, sidebar),
-        KeyBinding::new("menu", OpenMenu, sidebar),
-    ]);
-}
 
 #[derive(Clone, PartialEq)]
 struct Target {
@@ -96,7 +89,7 @@ fn section(name: &'static str) -> Div {
 fn place(
     (id, name): (&'static str, &'static str),
     label: &'static str,
-    shortcut: &'static str,
+    shortcut: SharedString,
     active: bool,
     action: impl Action,
 ) -> Stateful<Div> {
@@ -528,14 +521,14 @@ impl Render for Sidebar {
                     .child(place(
                         ("home", "home"),
                         t!(nav.home),
-                        "Ctrl H",
+                        shortcut(&ShowHome, cx),
                         model.on(View::Home),
                         ShowHome,
                     ))
                     .child(place(
                         ("new", "plus"),
                         t!(nav.new_session),
-                        "Ctrl N",
+                        shortcut(&NewSession, cx),
                         model.on(View::NewSession),
                         NewSession,
                     ))
@@ -543,7 +536,7 @@ impl Render for Sidebar {
                         place(
                             ("work", "work"),
                             t!(nav.work),
-                            if pending > 0 { "" } else { "Ctrl T" },
+                            if pending > 0 { "".into() } else { shortcut(&ShowWork, cx) },
                             model.on(View::Work),
                             ShowWork,
                         )
@@ -557,7 +550,7 @@ impl Render for Sidebar {
                     .child(place(
                         ("files", "files"),
                         t!(nav.files),
-                        "Ctrl E",
+                        shortcut(&ShowFiles, cx),
                         model.viewing,
                         ShowFiles,
                     )),
@@ -598,7 +591,7 @@ impl Render for Sidebar {
             .child(div().flex_none().child(place(
                 ("settings", "settings"),
                 t!(nav.settings),
-                "Ctrl ,",
+                shortcut(&ShowSettings, cx),
                 model.on(View::Settings),
                 ShowSettings,
             )))

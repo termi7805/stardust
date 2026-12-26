@@ -172,13 +172,13 @@ pub fn dot(color: Rgba) -> Div {
     div().flex_none().size(px(7.)).rounded_full().bg(color)
 }
 
-pub fn keys(keys: &'static str) -> Div {
+pub fn keys(keys: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
         .text_size(SMALL)
         .font_weight(FontWeight::NORMAL)
         .text_color(COLOR_SYNTAX_COMMENT)
-        .child(keys)
+        .child(keys.into())
 }
 
 pub fn heading(label: impl Into<SharedString>) -> Div {

@@ -29,6 +29,7 @@ mod limits;
 mod log_view;
 mod manager;
 mod markdown;
+mod menus;
 mod monitor;
 mod notify;
 mod palette;
@@ -40,6 +41,7 @@ mod select;
 mod session_start;
 mod settings;
 mod shell;
+mod shortcuts;
 mod sidebar;
 mod sign_in;
 mod titlebar;
@@ -48,7 +50,7 @@ mod welcome;
 mod widgets;
 mod work;
 
-use gpui::{Action, App, Context, Entity, EventEmitter, KeyBinding, actions};
+use gpui::{Action, App, Context, Entity, EventEmitter, actions};
 use stardust_core::Backend;
 
 use crate::model::{Changes, Model};
@@ -101,6 +103,13 @@ actions!(
         FocusPrevious,
         Dismiss,
         CloseWindow,
+        Minimize,
+        Zoom,
+        ToggleFullScreen,
+        Hide,
+        HideOthers,
+        ShowAll,
+        Quit,
         SelectUp,
         SelectDown,
         Confirm,
@@ -108,46 +117,7 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("ctrl-k", OpenPalette, None),
-        KeyBinding::new("ctrl-n", NewSession, None),
-        KeyBinding::new("ctrl-h", ShowHome, None),
-        KeyBinding::new("ctrl-t", ShowWork, None),
-        KeyBinding::new("ctrl-,", ShowSettings, None),
-        KeyBinding::new("ctrl-g", ShowGraph, None),
-        KeyBinding::new("ctrl-e", ShowFiles, None),
-        KeyBinding::new("ctrl-p", FindFile, None),
-        KeyBinding::new("ctrl-j", ToggleEvents, None),
-        KeyBinding::new("ctrl-d", ToggleChanges, None),
-        KeyBinding::new("tab", FocusNext, None),
-        KeyBinding::new("shift-tab", FocusPrevious, None),
-        KeyBinding::new("escape", Dismiss, None),
-        KeyBinding::new("up", SelectUp, Some("Palette")),
-        KeyBinding::new("down", SelectDown, Some("Palette")),
-        KeyBinding::new("enter", Confirm, Some("Palette")),
-        KeyBinding::new("ctrl-enter", Confirm, Some("Form")),
-        KeyBinding::new("enter", Confirm, Some("Menu > TextInput")),
-    ]);
-    input::init(cx);
-    file_view::init(cx);
-    explorer::init(cx);
-    context_menu::init(cx);
-    sidebar::init(cx);
+    shortcuts::init(cx);
+    menus::init(cx);
     desk::init(cx);
-    cx.bind_keys([
-        KeyBinding::new("ctrl-c", input::Copy, Some("Talk")),
-        KeyBinding::new("up", SelectUp, Some("DiffList")),
-        KeyBinding::new("down", SelectDown, Some("DiffList")),
-        KeyBinding::new("pageup", explorer::PageUp, Some("DiffList")),
-        KeyBinding::new("pagedown", explorer::PageDown, Some("DiffList")),
-        KeyBinding::new("home", explorer::First, Some("DiffList")),
-        KeyBinding::new("end", explorer::Last, Some("DiffList")),
-        KeyBinding::new("enter", Confirm, Some("DiffList")),
-        KeyBinding::new("enter", composer::Send, Some("Composer > TextArea")),
-        KeyBinding::new("shift-enter", input::Newline, Some("Composer > TextArea")),
-        KeyBinding::new("up", SelectUp, Some("Commands > TextArea")),
-        KeyBinding::new("down", SelectDown, Some("Commands > TextArea")),
-        KeyBinding::new("enter", Confirm, Some("Commands > TextArea")),
-        KeyBinding::new("tab", Confirm, Some("Commands > TextArea")),
-    ]);
 }
