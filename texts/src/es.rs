@@ -476,6 +476,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         new_file = "Nuevo archivo";
         new_folder = "Nueva carpeta";
         find_within = "Buscar dentro";
+        find_text_within = "Buscar texto dentro";
+        names = "Ficheros";
+        text = "Texto";
         cut_it = "Cortar";
         copy = "Copiar";
         paste = "Pegar";
@@ -507,6 +510,23 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         not_deleted(name, why) = "No se ha podido eliminar «{name}». {why}";
         within(name) = "Solo en {name}";
         changes_of(name) = "Cambios de {name}";
+    }
+
+    contents {
+        search = "Buscar en todos…";
+        only = "Solo en: src, *.rs, !tests";
+        case = "Distinguir mayúsculas y minúsculas";
+        word = "Palabra completa";
+        expression = "Expresión regular";
+        hint = "Busca un texto en todos los ficheros, menos en los que Git ignora.";
+        none = "Ningún fichero contiene ese texto.";
+        lines(n) = match n { 1 => "{n} línea", _ => "{n} líneas" };
+        files(n) = match n { 1 => "{n} fichero", _ => "{n} ficheros" };
+        found(lines, files) = "{lines} en {files}";
+        cut = "Hay más resultados de los que caben. Afina la búsqueda para verlos.";
+        unread(n) = match n { 1 => "No se ha mirado {n} fichero, por ser muy grande o no poder leerse.", _ => "No se han mirado {n} ficheros, por ser muy grandes o no poder leerse." };
+        bad_expression(reason) = "La expresión no es válida: {reason}";
+        bad_filter(reason) = "El filtro no es válido: {reason}";
     }
 
     viewer {
@@ -666,6 +686,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         graph = "Ver el grafo del job";
         files = "Ver los ficheros de un proyecto";
         find_file = "Buscar un fichero por su nombre";
+        find_text = "Buscar texto en todos los ficheros";
         window = "Abrir los ficheros en otra ventana";
         open_file(path) = "Abrir el fichero {path}";
         open_folder(path) = "Abrir la carpeta {path}";

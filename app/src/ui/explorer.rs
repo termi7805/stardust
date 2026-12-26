@@ -1,3 +1,4 @@
+pub mod contents;
 mod manage;
 
 use std::{
@@ -17,9 +18,9 @@ use gpui::{
 use stardust_core::{Worktree, WorktreeStatus};
 use stardust_texts::t;
 
-use self::manage::Manage;
+use self::{contents::Contents, manage::Manage};
 use super::{
-    Confirm, Dismiss, FindFile, OpenWindow, SelectDown, SelectUp, act,
+    Confirm, Dismiss, FindFile, FindText, OpenWindow, SelectDown, SelectUp, act,
     context_menu::OpenMenu,
     desk::Desk,
     file_view::{
@@ -88,6 +89,8 @@ pub struct Explorer {
     files: Entity<FileView>,
     focus: FocusHandle,
     query: Entity<TextInput>,
+    contents: Entity<Contents>,
+    in_text: bool,
     root: Option<Root>,
     tree: Tree,
     branch: Option<String>,
@@ -175,7 +178,7 @@ impl Explorer {
                 this.stop_comparing(cx);
                 this.reveal(root, path, false, window, cx);
             }
-            None if this.desk.shown(cx) => window.focus(&this.focus, cx),
+            None if this.desk.shown(cx) => window.focus(&this.rest(cx), cx),
             None => {}
         })
         .detach();
@@ -192,6 +195,8 @@ impl Explorer {
             files,
             focus: cx.focus_handle().tab_stop(true),
             query,
+            contents: cx.new(Contents::new),
+            in_text: false,
             root: None,
             tree: Tree::default(),
             branch: None,
@@ -249,10 +254,9 @@ impl Explorer {
 
     pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.desk.shown(cx) {
-            let to_tree =
-                self.files.read(cx).is_empty() || !self.focus.contains_focused(window, cx);
+            let to_tree = self.files.read(cx).is_empty() || !self.has_focus(window, cx);
             return match to_tree {
-                true => window.focus(&self.focus, cx),
+                true => window.focus(&self.rest(cx), cx),
                 false => self.files.update(cx, |files, cx| files.focus(window, cx)),
             };
         }
@@ -268,24 +272,64 @@ impl Explorer {
             self.enter(window, cx);
         }
         if self.root.is_some() {
+            self.in_text = false;
             window.focus(&self.query.focus_handle(cx), cx);
             self.query.update(cx, |query, cx| query.select_all(&SelectAll, window, cx));
+            cx.notify();
+        }
+    }
+
+    pub fn find_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.desk.shown(cx) {
+            self.enter(window, cx);
+        }
+        if self.root.is_some() {
+            self.in_text = true;
+            self.contents.update(cx, |contents, cx| contents.enter(window, cx));
+            cx.notify();
+        }
+    }
+
+    fn show_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_text = false;
+        self.contents.update(cx, |contents, _| contents.pause());
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn rest(&self, cx: &App) -> FocusHandle {
+        if self.in_text { self.contents.focus_handle(cx) } else { self.focus.clone() }
+    }
+
+    fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        match self.in_text {
+            true => self.contents.read(cx).has_focus(window, cx),
+            false => self.focus.contains_focused(window, cx),
+        }
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        if self.in_text {
+            self.contents.update(cx, |contents, cx| contents.start(cx));
         }
     }
 
     pub fn open_folder(&mut self, ask: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_text = false;
         self.reveal(&ask.root, &ask.path, true, window, cx);
         self.show(window, cx);
     }
 
     pub fn show_file(&mut self, ask: &ShowInTree, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_text = false;
         self.reveal(&ask.root, &ask.path, false, window, cx);
         self.show(window, cx);
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.desk.show(cx);
-        window.focus(&self.focus, cx);
+        window.focus(&self.rest(cx), cx);
     }
 
     pub fn go(&mut self, root: &Root, cx: &mut Context<Self>) {
@@ -302,6 +346,8 @@ impl Explorer {
             self.query.update(cx, |query, cx| query.set_text("", cx));
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             self.files.update(cx, |files, cx| files.stay_in(root, cx));
+            self.contents.update(cx, |contents, cx| contents.go(root, cx));
+            self.look_again(cx);
             self.refresh(cx);
         }
     }
@@ -342,15 +388,23 @@ impl Explorer {
         (self.shown, self.seen) = (shown, seen);
         if news {
             self.refresh(cx);
+            self.look_again(cx);
         }
         if !shown {
             (self.reading, self.listing, self.waiting) = (None, None, None);
+            self.contents.update(cx, |contents, _| contents.pause());
             self.unask(cx);
             if !self.query.read(cx).text().is_empty() {
                 self.query.update(cx, |query, cx| query.set_text("", cx));
             }
         }
         cx.notify();
+    }
+
+    fn look_again(&mut self, cx: &mut Context<Self>) {
+        if self.shown && self.in_text {
+            self.contents.update(cx, |contents, cx| contents.resume(cx));
+        }
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -685,7 +739,7 @@ impl Explorer {
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWindow), cx));
         let own = self.desk.is_own();
         let refresh = icon_button("refresh", "refresh", t!(explorer.refresh), Look::Ghost, true)
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
         let line = |icon, text: String| {
             let text = div().min_w_0().truncate().child(clean(&text, NAME_CHARS));
             div().flex().items_center().gap_1p5().child(glyph(icon, 13., color)).child(text)
@@ -715,6 +769,23 @@ impl Explorer {
             .child(line("folder", place.what))
             .children(branch.map(|branch| line("branch", branch)));
         Some(div().flex_none().child(title).child(about))
+    }
+
+    fn kinds(&self, cx: &mut Context<Self>) -> Div {
+        let kind = |id, label: &'static str, on, keys: SharedString| {
+            let about = SharedString::from(format!("{label} ({keys})"));
+            tab(id, label, on)
+                .h(px(26.))
+                .flex_1()
+                .text_size(SMALL)
+                .aria_selected(on)
+                .tooltip(move |_, cx| tip_view(about.clone(), cx))
+        };
+        let names = kind("names", t!(explorer.names), !self.in_text, shortcut(&FindFile, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.show_names(window, cx)));
+        let text = kind("text", t!(explorer.text), self.in_text, shortcut(&FindText, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.find_text(window, cx)));
+        div().flex_none().mx_3().mb_2().flex().gap_1().child(names).child(text)
     }
 
     fn finder(&self, cx: &App) -> Div {
@@ -950,6 +1021,18 @@ fn mark(change: Change) -> Stateful<Div> {
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.seat_name(window, cx);
+        let whole =
+            div().size_full().flex().flex_col().border_r_1().border_color(COLOR_BORDER_SUBTLE);
+        if self.in_text {
+            return whole
+                .key_context("Contents")
+                .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
+                .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.show_names(window, cx)))
+                .children(self.header(cx))
+                .child(self.kinds(cx))
+                .child(self.contents.clone())
+                .children(self.verdict(cx));
+        }
         let missed = self.missed.as_ref().map(|(path, why)| {
             let path = clean(&path.to_string_lossy(), NAME_CHARS);
             warning(t!(explorer.missed, path = path, why = why)).mx_3().mb_2().text_size(SMALL)
@@ -964,7 +1047,7 @@ impl Render for Explorer {
             let n = self.search.names.as_ref().map_or(0, |names| names.paths.len());
             small(t!(explorer.search_cut, n = n), COLOR_SEMANTIC_CHECKPOINT)
         });
-        div()
+        whole
             .key_context("Explorer")
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
@@ -1004,12 +1087,8 @@ impl Render for Explorer {
                     false => cx.propagate(),
                 }
             }))
-            .size_full()
-            .flex()
-            .flex_col()
-            .border_r_1()
-            .border_color(COLOR_BORDER_SUBTLE)
             .children(self.header(cx))
+            .child(self.kinds(cx))
             .child(self.finder(cx))
             .children(self.scope(cx))
             .children(self.failure(cx))

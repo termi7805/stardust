@@ -214,6 +214,11 @@ impl Explorer {
                 this.find(window, cx);
             });
             inside.push(find.enabled(!ignored));
+            let find = choice("search", t!(explorer.find_text_within), |this, path, window, cx| {
+                this.contents.update(cx, |contents, cx| contents.within(path, cx));
+                this.find_text(window, cx);
+            });
+            inside.push(find.enabled(!ignored));
         }
         let clip = vec![
             choice("cut", t!(explorer.cut_it), |this, path, _, cx| this.pick_up(path, true, cx))
@@ -537,7 +542,7 @@ impl Explorer {
     pub fn withdraw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let asked = self.unask(cx);
         if asked {
-            window.focus(&self.focus, cx);
+            window.focus(&self.rest(cx), cx);
         }
         asked
     }

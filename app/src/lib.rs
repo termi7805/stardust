@@ -19,6 +19,7 @@ mod page;
 mod review;
 mod route;
 mod rules;
+mod search;
 mod settings;
 mod sheet;
 mod sign_in;

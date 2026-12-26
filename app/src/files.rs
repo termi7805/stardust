@@ -13,7 +13,7 @@ use std::{
 };
 
 use gpui::{App, Task};
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder};
 use stardust_system::files::{self, Found};
 use stardust_texts::t;
 
@@ -273,19 +273,22 @@ impl Root {
         Ok(listing)
     }
 
-    pub fn names(&self) -> Names {
+    pub fn files(&self, sorted: bool) -> impl Iterator<Item = DirEntry> + use<> {
         let mut walk = walk(&self.0);
         walk.max_depth(None).filter_entry(|entry| entry.file_name() != ".git");
+        if sorted {
+            walk.sort_by_file_name(OsStr::cmp);
+        }
+        walk.build().flatten().filter(|entry| match entry.file_type() {
+            Some(kind) if kind.is_symlink() => !entry.path().is_dir(),
+            kind => kind.is_some_and(|kind| !kind.is_dir()),
+        })
+    }
+
+    pub fn names(&self) -> Names {
         let mut names = Names::default();
-        for entry in walk.build().flatten() {
-            let folder = match entry.file_type() {
-                Some(kind) if kind.is_symlink() => entry.path().is_dir(),
-                kind => kind.is_none_or(|kind| kind.is_dir()),
-            };
+        for entry in self.files(false) {
             let Ok(path) = entry.path().strip_prefix(&self.0) else { continue };
-            if folder {
-                continue;
-            }
             if names.paths.len() == MAX_NAMES {
                 names.cut = true;
                 break;
