@@ -1,14 +1,16 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use gpui::{
-    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, Render, Rgba, SharedString,
-    Stateful, TextRun, Window, div, font, img, prelude::*, px, svg,
+    AnyElement, AnyView, App, Asset, AssetSource, Context, DevicePixels, Div, ElementId,
+    FontWeight, ImageCacheError, Img, Render, RenderImage, Rgba, SharedString, Stateful, SvgSize,
+    TextRun, Window, div, font, img, prelude::*, px, size, svg,
 };
 use stardust_core::{Backend, DiffStat, Worktree, WorktreeStatus};
 use stardust_texts::t;
 
 use crate::{
     agent::{Agent, agent},
+    assets::Assets,
     file_icon,
     model::Model,
     talk::{Session, SessionStatus},
@@ -94,8 +96,37 @@ pub fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(name).flex_none().size(px(size)).text_color(color)
 }
 
+enum Drawing {}
+
+impl Asset for Drawing {
+    type Source = (&'static str, i32);
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(
+        (name, side): Self::Source,
+        cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move {
+            let bytes = Assets.load(name)?.unwrap_or_default();
+            let side = DevicePixels(side);
+            let drawing = renderer.parse_svg(&bytes)?;
+            Ok(renderer.render_parsed(&drawing, SvgSize::Size(size(side, side)))?)
+        }
+    }
+}
+
+fn drawn(name: impl Fn(i32) -> &'static str + 'static, side: f32) -> Img {
+    img(move |window: &mut Window, cx: &mut App| {
+        let dots = (side * window.scale_factor()).round() as i32;
+        window.use_asset::<Drawing>(&(name(dots), dots), cx)
+    })
+    .flex_none()
+    .size(px(side))
+}
+
 pub fn painted(name: &'static str, size: f32) -> AnyElement {
-    img(name).flex_none().size(px(size)).into_any_element()
+    drawn(move |_| name, size).into_any_element()
 }
 
 pub fn file_glyph(path: &Path, size: f32) -> AnyElement {
@@ -105,15 +136,23 @@ pub fn file_glyph(path: &Path, size: f32) -> AnyElement {
     }
 }
 
+fn brand_drawing(dots: i32) -> &'static str {
+    match dots {
+        ..=28 => "dust-mini",
+        29..=32 => "dust-small",
+        _ => "dust",
+    }
+}
+
 pub fn brand(size: f32) -> impl IntoElement {
-    img(if size > 32. { "dust" } else { "dust-small" }).flex_none().size(px(size))
+    drawn(brand_drawing, size)
 }
 
 pub fn logo(backend: Backend, size: f32) -> AnyElement {
     let Agent { logo, tint, .. } = agent(backend);
     match tint {
         Some(tint) => glyph(logo, size, tint).into_any_element(),
-        None => img(logo).flex_none().size(px(size)).into_any_element(),
+        None => painted(logo, size),
     }
 }
 
@@ -121,7 +160,7 @@ pub fn faded_logo(backend: Backend, size: f32) -> Div {
     let Agent { logo, tint, .. } = agent(backend);
     div().flex_none().opacity(0.5).child(match tint {
         Some(_) => glyph(logo, size, COLOR_TEXT_MUTED).into_any_element(),
-        None => img(logo).size(px(size)).grayscale(true).into_any_element(),
+        None => drawn(move |_| logo, size).grayscale(true).into_any_element(),
     })
 }
 
@@ -395,4 +434,17 @@ pub fn waiting_card() -> Div {
         .border_1()
         .border_color(fade(COLOR_SEMANTIC_CHECKPOINT, 0.4))
         .bg(fade(COLOR_SEMANTIC_CHECKPOINT, 0.07))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::AssetSource;
+
+    #[test]
+    fn every_size_of_the_logo_has_its_drawing() {
+        for dots in [16, 20, 25, 30, 40, 112] {
+            let name = super::brand_drawing(dots);
+            assert!(crate::assets::Assets.load(name).unwrap().is_some(), "{name}");
+        }
+    }
 }
