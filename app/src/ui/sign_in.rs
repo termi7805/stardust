@@ -63,7 +63,7 @@ impl SignIn {
             stage: Stage::Working,
             seen: Seen::default(),
             process: None,
-            code: cx.new(|cx| TextInput::new(|| t!(sign_in.code_hint), 1, cx)),
+            code: cx.new(|cx| TextInput::new(|| t!(sign_in.code_hint), 1, cx).secret()),
             typing: false,
             opened: false,
             sent: false,

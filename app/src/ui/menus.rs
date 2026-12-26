@@ -5,8 +5,8 @@ use super::{
     CloseWindow, FindFile, FindText, Hide, HideOthers, Minimize, NewProject, NewSession,
     OpenPalette, OpenWindow, Quit, ReplaceText, ShowAll, ShowFiles, ShowHome, ShowSettings,
     ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, Zoom, desk,
-    file_view::{Redo, Save, Undo},
-    input::{Copy, Cut, Paste, SelectAll},
+    file_view::Save,
+    input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
 };
 
 pub fn init(cx: &mut App) {

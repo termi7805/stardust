@@ -53,6 +53,7 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
             press(x, y, 1, window, cx);
             press(x, y, 2, window, cx);
         }
+        ("triple", &[x, y]) => (1..=3).for_each(|times| press(x, y, times, window, cx)),
         ("drag" | "hold", &[x, y, x2, y2]) => {
             window.dispatch_event(down(x, y, 1), cx);
             for i in 1..=10 {

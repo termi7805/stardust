@@ -49,7 +49,7 @@ impl FolderPicker {
                     Ok(Ok(paths)) => {
                         if let Some(folder) = paths.and_then(|paths| paths.into_iter().next()) {
                             this.input
-                                .update(cx, |input, cx| input.set_text(short_path(&folder), cx));
+                                .update(cx, |input, cx| input.rewrite(&short_path(&folder), cx));
                             cx.emit(Picked(folder));
                         }
                     }

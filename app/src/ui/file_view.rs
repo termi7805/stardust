@@ -33,7 +33,10 @@ use super::{
     context_menu::{ContextMenu, OpenMenu},
     desk::Desk,
     drag::{Dragged, draggable},
-    input::{Backspace, Copy, Cut, Delete, DeleteWord, Newline, Paste, PasteText, SelectAll},
+    input::{
+        Backspace, Copy, Cut, Delete, DeleteWord, Move, Newline, Paste, PasteText, Redo, SelectAll,
+        Undo,
+    },
     shortcuts::shortcut,
     widgets::*,
 };
@@ -44,7 +47,7 @@ use crate::{
     page::{Lines, Page},
     review::Review,
     settings::{Reading, Settings},
-    sheet::{Fresh, Matches, Motion, Sheet},
+    sheet::{Fresh, Matches, Sheet},
     syntax::Spans,
     text::{clean, reveal},
     theme::*,
@@ -66,10 +69,6 @@ pub struct OpenFile {
     pub lines: Option<Lines>,
 }
 
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = file_view, no_json)]
-pub struct Move(pub Motion, pub bool);
-
 actions!(
     file_view,
     [
@@ -81,8 +80,6 @@ actions!(
         PreviousFile,
         CloseFile,
         Save,
-        Undo,
-        Redo,
         Indent,
         DeleteNextWord,
         SwitchReading,
