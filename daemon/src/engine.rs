@@ -41,6 +41,7 @@ use crate::{
     config::Config,
     delivery,
     execute::{Batch, Finish, Task, Work, execute, limited},
+    external::ExternalMsg,
     prompt,
     server::{Outbox, Responder, encode},
     store::{Record, Saved, Segment, Store},
@@ -48,6 +49,7 @@ use crate::{
 };
 
 pub use clones::CloneMsg;
+use externals::Externals;
 pub use sessions::SessionMsg;
 use sessions::Sessions;
 use subagents::Watcher;
@@ -55,6 +57,7 @@ pub use worktrees::WorktreeMsg;
 use worktrees::Worktrees;
 
 mod clones;
+mod externals;
 mod orders;
 mod projects;
 mod sessions;
@@ -106,6 +109,7 @@ pub enum Msg {
     Clone(CloneMsg),
     Session(SessionMsg),
     Worktree(WorktreeMsg),
+    External(ExternalMsg),
     Wiped { job: JobId, left: Vec<Failure> },
 }
 
@@ -138,6 +142,7 @@ pub struct Engine<B> {
     clones: clones::Clones,
     sessions: Sessions,
     worktrees: Worktrees,
+    externals: Externals,
     commands: Vec<AgentCommands>,
     next_job: u32,
     next_event: u64,
@@ -181,10 +186,12 @@ impl<B: Backend> Engine<B> {
             worktrees,
             projects,
             events,
+            externals,
             commands,
             next_job,
             next_session,
             next_worktree,
+            next_external,
             next_event,
             warnings,
         } = saved;
@@ -209,6 +216,7 @@ impl<B: Backend> Engine<B> {
             clones: HashMap::new(),
             sessions: Sessions::new(sessions, next_session),
             worktrees: Worktrees::new(worktrees, next_worktree),
+            externals: Externals::new(externals, next_external),
             commands,
             next_job,
             next_event,
@@ -252,6 +260,7 @@ impl<B: Backend> Engine<B> {
         }
         engine.worktrees.keep_jobs(|job| engine.records.contains_key(&job));
         engine.tidy_all();
+        engine.expire_externals();
         engine
     }
 
@@ -375,6 +384,7 @@ impl<B: Backend> Engine<B> {
             Msg::Clone(msg) => self.clone_msg(msg),
             Msg::Session(msg) => self.session_msg(msg),
             Msg::Worktree(msg) => self.worktree_msg(msg),
+            Msg::External(msg) => self.external_msg(msg),
             Msg::Wiped { job, left } => self.discarded(job, left),
         }
     }
@@ -1260,6 +1270,7 @@ impl<B: Backend> Engine<B> {
     fn notify(&mut self) {
         self.notify_at = None;
         let mut changed: Vec<_> = self.changed.drain().collect();
+        self.tell_externals();
         if self.subscribers.is_empty() {
             return;
         }
@@ -1275,6 +1286,7 @@ impl<B: Backend> Engine<B> {
     fn save(&mut self) {
         self.save_at = None;
         self.save_sessions();
+        self.save_externals();
         if self.unsaved.is_empty() && self.unsaved_events.is_empty() {
             return;
         }
@@ -1366,7 +1378,14 @@ impl<B: Backend> Engine<B> {
             jobs.push(wf);
         }
         jobs.sort_by_key(|outline: &Outline| outline.run.id());
-        let runs = sessions.into_iter().map(Outline::from).chain(jobs).collect();
+        let mut runs: Vec<_> = sessions.into_iter().map(Outline::from).chain(jobs).collect();
+        for external in self.externals.list() {
+            let len = json_len(&external);
+            if len <= left {
+                left -= len;
+                runs.push(external);
+            }
+        }
         let system = self.system();
         Reply::State { events, system, runs, projects, worktrees, commands }
     }

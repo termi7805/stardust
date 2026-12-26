@@ -5,7 +5,9 @@ mod config;
 mod delivery;
 mod engine;
 mod execute;
+mod external;
 mod prompt;
+pub mod report;
 mod scribe;
 mod server;
 mod store;
@@ -16,7 +18,7 @@ pub mod text;
 use std::rc::Rc;
 
 use anyhow::Result;
-use stardust_core::protocol::socket_path;
+use stardust_core::{external as outside, protocol};
 use stardust_runtime::problem::explain;
 use stardust_system::link::waiting::Listener;
 use stardust_texts::t;
@@ -24,7 +26,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub use config::Config;
-pub use server::read_line;
+pub use server::{read_line, read_line_within};
 
 pub async fn run(config: Config, stop: CancellationToken) -> Result<()> {
     serve(config, Rc::new(backend::RealBackend::default()), stop).await
@@ -36,7 +38,8 @@ async fn serve<B: backend::Backend>(
     stop: CancellationToken,
 ) -> Result<()> {
     let _lock = config::lock_service(&config.runtime_dir)?;
-    let door = Listener::bind(&socket_path(&config.runtime_dir))?;
+    let door = Listener::bind(&protocol::socket_path(&config.runtime_dir))?;
+    let outer = Listener::bind(&outside::socket_path(&config.runtime_dir))?;
     let (store, saved) = store::Store::open(&config.data_dir, engine::RECENT_EVENTS)?;
     attachments::forget_new(&config.data_dir.join("adjuntos"));
     if let Err(e) = backend.cleanup_stale() {
@@ -45,9 +48,23 @@ async fn serve<B: backend::Backend>(
     let (tx, rx) = mpsc::channel(256);
     let engine = engine::Engine::new(config, backend, store, saved, tx.clone());
     let closing = CancellationToken::new();
-    let accept = tokio::task::spawn_local(server::accept(door, tx, closing.clone()));
+    let (to, end) = (tx.clone(), closing.clone());
+    let accept = tokio::task::spawn_local(server::accept(
+        door,
+        server::MAX_CONNECTIONS,
+        closing.clone(),
+        move |stream| server::connection(stream, to.clone(), end.clone()),
+    ));
+    let end = closing.clone();
+    let accept_outside = tokio::task::spawn_local(server::accept(
+        outer,
+        external::MAX_CONNECTIONS,
+        closing.clone(),
+        move |stream| external::connection(stream, tx.clone(), end.clone()),
+    ));
     engine.run(rx, stop).await;
     closing.cancel();
     accept.await?;
+    accept_outside.await?;
     Ok(())
 }

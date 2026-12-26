@@ -56,6 +56,8 @@ use crate::{
     store::{Record, Store},
 };
 
+mod externals;
+
 const WF: JobId = JobId(1);
 const GIT_LIMIT: Duration = Duration::from_secs(3);
 
@@ -995,7 +997,15 @@ fn each_kind_of_run_refuses_what_it_cannot_do() {
                     Command::ReadLog { run, step: chat(), start: 0, count: 1 },
                     Command::ReadDiff { run, step: chat() },
                 ],
-                _ => vec![
+                RunId::External(_) => vec![
+                    Command::Rename { run, title: "a".into() },
+                    Command::Archive { run, archived: true },
+                    Command::SetEngine { run, step: step("work"), engine },
+                    Command::Instruct { run, step: chat(), text: "a".into() },
+                    Command::ReadLog { run, step: chat(), start: 0, count: 1 },
+                    Command::ReadDiff { run, step: chat() },
+                ],
+                RunId::Workflow(_) => vec![
                     Command::Order { run, order: say },
                     Command::Order { run, order: Order::Interrupt { step: step("work") } },
                     Command::Rename { run, title: "a".into() },

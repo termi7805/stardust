@@ -7,7 +7,7 @@ mod lang;
 mod problem;
 
 pub use lang::{Lang, lang, set_lang};
-pub use problem::{failure, notice};
+pub use problem::{denied, failure, notice};
 
 const _: () = catalog::assert_same_keys(es::KEYS, en::KEYS);
 

@@ -533,7 +533,9 @@ impl Render for Root {
             View::Welcome => self.welcome.clone().cached(fill()).into_any_element(),
             View::Home => self.home.clone().cached(fill()).into_any_element(),
             View::Work => self.work.clone().cached(fill()).into_any_element(),
-            View::Workflow | View::Session(_) => self.run.clone().cached(fill()).into_any_element(),
+            View::Workflow | View::Session(_) | View::External(_) => {
+                self.run.clone().cached(fill()).into_any_element()
+            }
             View::Project(_) | View::NewProject => {
                 self.project.clone().cached(fill()).into_any_element()
             }

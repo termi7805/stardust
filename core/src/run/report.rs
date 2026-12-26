@@ -45,6 +45,7 @@ pub enum Report {
     Started {
         step: Id,
         attempt: u32,
+        #[serde(default)]
         at: u64,
     },
     Progress {
@@ -78,12 +79,15 @@ pub enum Report {
     Ended {
         step: Id,
         attempt: u32,
+        #[serde(default)]
         at: u64,
         outcome: Outcome,
         error: Option<Failure>,
+        #[serde(default)]
         result: String,
     },
     Closed {
+        #[serde(default)]
         at: u64,
     },
 }
@@ -113,6 +117,7 @@ impl Applied {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rejected {
+    BadMessage,
     BadId,
     BadText,
     BadAmount,

@@ -8,7 +8,7 @@ use crate::{
     run::{Id, Order, Outline, RunId, Transcript, Write},
 };
 
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 

@@ -55,10 +55,28 @@ pub struct TurnEnd {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Write {
-    Entry { position: u64, id: Id, change: Change },
-    TurnStarted { turn: u32, at: u64 },
-    TurnEnded { turn: u32, at: u64, outcome: Outcome, cost_usd: Option<f64> },
-    Finished { at: u64, outcome: Outcome, result: String },
+    Entry {
+        position: u64,
+        id: Id,
+        change: Change,
+    },
+    TurnStarted {
+        turn: u32,
+        #[serde(default)]
+        at: u64,
+    },
+    TurnEnded {
+        turn: u32,
+        #[serde(default)]
+        at: u64,
+        outcome: Outcome,
+        cost_usd: Option<f64>,
+    },
+    Finished {
+        at: u64,
+        outcome: Outcome,
+        result: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

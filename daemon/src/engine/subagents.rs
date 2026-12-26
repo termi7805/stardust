@@ -26,6 +26,12 @@ pub struct Watcher {
     step: Id,
 }
 
+impl Watcher {
+    pub fn run(&self) -> RunId {
+        self.run
+    }
+}
+
 impl Subagents {
     pub fn unsaved(&self) -> impl Iterator<Item = (&str, &Transcript)> {
         let unsaved = self.0.iter().filter(|(_, open)| open.unsaved);
@@ -159,7 +165,7 @@ impl<B: Backend> Engine<B> {
         let read = match run {
             RunId::Session(id) => self.transcript(id, &step),
             RunId::Workflow(id) => self.tools(id, &step),
-            RunId::External(_) => Err(anyhow!(Problem::CannotDo { run })),
+            RunId::External(id) => self.external_step(id, &step),
         };
         if let Some(outbox) = respond.outbox() {
             let outbox = outbox.clone();

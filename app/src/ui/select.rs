@@ -247,6 +247,7 @@ impl Pieces {
             text,
             icons: vec![],
             links: vec![],
+            root: None,
             label: None,
         }
     }
@@ -259,7 +260,8 @@ pub struct Selectable {
     text: SharedString,
     styled: StyledText,
     icons: Vec<(usize, &'static str)>,
-    links: Vec<(Range<usize>, Goal, Root)>,
+    links: Vec<(Range<usize>, Goal)>,
+    root: Option<Root>,
     label: Option<String>,
 }
 
@@ -274,8 +276,8 @@ impl Selectable {
         self
     }
 
-    pub fn links(mut self, links: Vec<(Range<usize>, Goal)>, root: &Root) -> Self {
-        self.links = links.into_iter().map(|(at, goal)| (at, goal, root.clone())).collect();
+    pub fn links(mut self, links: Vec<(Range<usize>, Goal)>, root: Option<&Root>) -> Self {
+        (self.links, self.root) = (links, root.cloned());
         self
     }
 }
@@ -342,13 +344,13 @@ impl Element for Selectable {
         window.set_cursor_style(CursorStyle::IBeam, hitbox);
         for (hitbox, ix) in links.drain(..) {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-            let (_, goal, root) = self.links[ix].clone();
+            let ((_, goal), root) = (self.links[ix].clone(), self.root.clone());
             let (selection, entry, block) = (self.selection.clone(), self.entry, self.block);
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                 let left = phase == DispatchPhase::Bubble && ev.button == MouseButton::Left;
                 if left && hitbox.is_hovered(window) && selection.read(cx).clicked(entry, block) {
                     selection.update(cx, |s, cx| s.clear(cx));
-                    goal.open(&root, window, cx);
+                    goal.open(root.as_ref(), window, cx);
                 }
             });
         }

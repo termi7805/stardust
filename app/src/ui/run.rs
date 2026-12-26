@@ -19,6 +19,7 @@ use super::{
     dag::Dag,
     discard::discard_button,
     engine,
+    external::ExternalFoot,
     file_view::{FileView, Touched},
     input::Hint,
     manager::Manager,
@@ -38,8 +39,12 @@ use crate::{
     theme::*,
 };
 
+mod external;
+
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 const ONE_LINE: f32 = 900.;
+
+type Title = (String, Option<AnyElement>, Option<AnyElement>, Vec<AnyElement>);
 
 pub struct RunView {
     model: Entity<Model>,
@@ -51,6 +56,8 @@ pub struct RunView {
     dag: Entity<Dag>,
     files: Entity<FileView>,
     manager: Entity<Manager>,
+    foot: Entity<ExternalFoot>,
+    removing: Option<u32>,
     menu: Option<(Entity<ContextMenu>, Subscription)>,
     spot: Rc<Cell<Point<Pixels>>>,
     phases: ScrollHandle,
@@ -91,6 +98,8 @@ impl RunView {
         let changes = cx.new(|cx| ChangesPanel::new(model.clone(), files.clone(), cx));
         let (asked, panel) = (answers.clone(), changes.clone());
         Self {
+            foot: cx.new(|cx| ExternalFoot::new(model.clone(), cx)),
+            removing: None,
             activity: cx.new(|cx| Activity::new(model.clone(), cx)),
             dag: cx.new(|cx| Dag::new(model.clone(), asked, panel, window, cx)),
             changes,
@@ -115,7 +124,7 @@ impl RunView {
         if !moved {
             return;
         }
-        self.menu = None;
+        (self.menu, self.removing) = (None, None);
         let model = self.model.read(cx);
         if let Some((job, node)) = model.selection().filter(|_| model.view == View::Workflow) {
             let at = job.nodes.iter().position(|n| n.spec.id == node.spec.id);
@@ -124,7 +133,9 @@ impl RunView {
         if model.open.as_ref().is_some_and(|open| !open.inside.is_empty()) {
             return self.conversation.update(cx, |talk, cx| talk.focus(window, cx));
         }
-        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        if !matches!(model.view, View::External(_)) {
+            self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        }
     }
 
     pub fn attach(&self, path: PathBuf, cx: &mut Context<Self>) -> bool {
@@ -239,7 +250,8 @@ impl RunView {
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let model = self.model.read(cx);
         let tabs = self.tabs("tab", &model.tabs(), model.tab(), tab_name, Model::show_tab);
-        let (title, under, state, actions) = match model.view {
+        let (title, under, state, actions): Title = match model.view {
+            View::External(_) => self.external_header(cx)?,
             View::Session(_) => {
                 let session = model.open_one()?.0.clone();
                 let (label, color) = session_look(&session);
@@ -665,6 +677,11 @@ impl Render for RunView {
         let taken = if beside.is_some() { width + pane::GAP } else { 0. };
         let left = center - taken;
         let main = (!alone).then(|| match (view, tab) {
+            (View::External(_), tab) => {
+                self.dag.update(cx, |dag, cx| dag.fit(left, window, cx));
+                self.external_page(tab, cx)
+                    .unwrap_or_else(|| placeholder(t!(session.reading)).into_any_element())
+            }
             (View::Workflow, Tab::Graph) => {
                 self.dag.update(cx, |dag, cx| dag.fit(left, window, cx));
                 self.dag.clone().into_any_element()

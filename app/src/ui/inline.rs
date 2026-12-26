@@ -54,10 +54,13 @@ impl Goal {
         Self::Path { path, folder, lines: split_lines(target).1 }
     }
 
-    pub fn open(&self, root: &Root, window: &mut Window, cx: &mut App) {
-        let root = root.clone();
+    pub fn open(&self, root: Option<&Root>, window: &mut Window, cx: &mut App) {
+        if let Self::Web(url) = self {
+            return cx.open_url(url);
+        }
+        let Some(root) = root.cloned() else { return };
         match self.clone() {
-            Self::Web(url) => cx.open_url(&url),
+            Self::Web(_) => {}
             Self::Path { path, folder: true, .. } => {
                 window.dispatch_action(Box::new(OpenFolder { root, path }), cx);
             }
@@ -126,6 +129,9 @@ fn link<'a>(rest: &'a str, root: Option<&Path>) -> Option<(Span<'a>, usize)> {
     let target = tail[1..end].trim();
     let quoted = target.strip_prefix('<').and_then(|t| t.strip_suffix('>'));
     let target = quoted.unwrap_or(target);
+    if root.is_none() && !(is_web(target) && target.starts_with("https://")) {
+        return None;
+    }
     let path = match target.strip_prefix("file://") {
         Some(path) => Some(path.split('#').next().filter(|path| !path.is_empty())?.into()),
         None if is_web(target) => None,
@@ -374,6 +380,29 @@ mod tests {
             assert!(paint(&parse(line, root())).styles.is_empty(), "{line}");
         }
         assert_eq!(parse("`[a](file:///a)`", root()), [Code("[a](file:///a)")]);
+    }
+
+    #[test]
+    fn without_a_folder_only_secure_pages_are_links() {
+        let page = "https://example.com/a";
+        let line = format!("[a]({page})");
+        assert_eq!(parse(&line, None), [link("a", page)]);
+        assert_eq!(paint(&parse(&line, None)).text, format!("a ({page})"));
+        for target in [
+            "http://example.com/a",
+            "file:///etc/passwd",
+            "/etc/passwd",
+            "../a.rs",
+            "src/a.rs",
+            "javascript:alert(1)",
+            "ssh://example.com",
+            "vscode://file/etc/passwd",
+            "HTTPS://example.com",
+            "https://",
+        ] {
+            let line = format!("[a]({target}) **[b]({target})**");
+            assert!(paint(&parse(&line, None)).links.is_empty(), "{target}");
+        }
     }
 
     #[test]

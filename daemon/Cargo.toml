@@ -10,15 +10,19 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+getrandom = "0.4"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 stardust-core.workspace = true
 stardust-runtime.workspace = true
 stardust-system = { workspace = true, features = ["tokio"] }
 stardust-texts.workspace = true
+subtle = "2"
 tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
