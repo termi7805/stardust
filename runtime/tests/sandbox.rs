@@ -78,6 +78,7 @@ impl Fixture {
                 timeout_secs: 30,
                 max_log_bytes: 1 << 20,
             },
+            read_only: false,
         };
         let mut tools = Tools::detect().unwrap();
         let fake = |name: &str| Program { path: base.join(format!("{name}-falso")) };
@@ -515,6 +516,24 @@ async fn agent_gets_prompt_and_private_config() {
     assert!(f.log().contains("▶ Bash: ls\n"));
     let left = f.leftovers();
     assert_eq!(left, 0, "la copia temporal se borra");
+}
+
+#[tokio::test]
+async fn an_agent_that_only_reads_cannot_write_in_the_worktree() {
+    let script = r#"for f in nuevo carpeta/x .git/x; do (echo x > $f) 2>/dev/null && echo MAL; done
+rm -f a 2>/dev/null; mkdir otra 2>/dev/null; touch a 2>/dev/null
+echo x > /tmp/x && r=$(cat a)
+echo '{"type":"result","subtype":"success","is_error":false,"result":"leído '$r'"}'"#;
+    let mut f = Fixture::agent(script).await;
+    f.request.read_only = true;
+    let place = f.request.worktree.clone();
+    fs::create_dir(place.join("carpeta")).unwrap();
+    fs::write(place.join("a"), "igual").unwrap();
+    let since = std::time::SystemTime::now() + std::time::Duration::from_millis(40);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert_eq!(f.run().await.0.unwrap(), "leído igual");
+    assert!(!f.log().contains("MAL"), "{}", f.log());
+    assert!(!stardust_runtime::run::touched(&place, since).await);
 }
 
 struct Agent;

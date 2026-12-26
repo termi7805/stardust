@@ -449,6 +449,7 @@ async fn jobs_and_sessions_ask_for_the_model_with_its_effort() {
             repo: f.request.repo.clone(),
             log_path: f.request.state.join("registro"),
             limits: f.request.limits,
+            read_only: false,
         };
         let (events, _heard) = mpsc::channel(64);
         let outcome = run::run_with(&f.tools, request, events, CancellationToken::new()).await;

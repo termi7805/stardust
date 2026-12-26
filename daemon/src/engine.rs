@@ -913,6 +913,9 @@ impl<B: Backend> Engine<B> {
         if self.stopping {
             return;
         }
+        while let Some(key) = self.nothing_to_do() {
+            self.skip(key);
+        }
         let mut active = self.running_agents().count();
         let dying =
             self.runs.iter().filter(|(key, run)| !self.is_current(key, run.attempt)).count();
@@ -942,6 +945,24 @@ impl<B: Backend> Engine<B> {
         };
         self.waiting_memory =
             active < max_running && self.records.values().filter(|r| !r.discarding).any(waiting);
+    }
+
+    fn nothing_to_do(&self) -> Option<Key> {
+        let records = self.records.values().filter(|r| !r.discarding && r.base.is_some());
+        records.map(|r| &r.job).find_map(|job| {
+            let idle = job.nodes.iter().find(|n| job.has_nothing_to_do(&n.spec.id))?;
+            Some((job.id, idle.spec.id.clone()))
+        })
+    }
+
+    fn skip(&mut self, (id, node): Key) {
+        let Ok(record) = self.record(id) else { return };
+        if let Ok(Some(commit)) = record.job.skip(&node, now_ms()) {
+            record.node_bases.insert(node.clone(), commit);
+        }
+        record.logs.insert(node.clone(), vec![]);
+        self.event((id, &node), EventKind::Handoff, Notice::Skipped);
+        self.touch(id);
     }
 
     fn running_agents(&self) -> impl Iterator<Item = &Node> {
@@ -1015,7 +1036,7 @@ impl<B: Backend> Engine<B> {
                     prompt: prompt::build(wf, n, prompt, asked),
                     engine: engine.clone(),
                     may_ask: *may_ask,
-                    read_only: prompt::is_read_only(n),
+                    read_only: n.spec.is_read_only(),
                 },
                 Notice::Started { engine: Some(engine.clone()), attempt },
             ),

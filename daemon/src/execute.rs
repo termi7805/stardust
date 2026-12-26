@@ -1,4 +1,9 @@
-use std::{future::Future, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    future::Future,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, SystemTime},
+};
 
 use anyhow::{Result, anyhow, bail};
 use stardust_core::{
@@ -177,6 +182,7 @@ impl<B: Backend> Runner<'_, B> {
         if self.cancel.is_cancelled() {
             bail!(Problem::Cancelled);
         }
+        let read_only = matches!(self.task.work, Work::Agent { read_only: true, .. });
         let name = format!("{}{suffix}", self.task.run_name);
         let log_path = self.task.logs.join(format!("{name}.log"));
         let mut segment = Segment { title, path: log_path.clone(), lines: 0 };
@@ -193,6 +199,7 @@ impl<B: Backend> Runner<'_, B> {
             repo: self.task.target.repo.clone(),
             log_path,
             limits: self.task.limits,
+            read_only,
         };
         let (events, received) = mpsc::channel(64);
         let run = self.backend.run(request, events, self.cancel.clone());
@@ -238,11 +245,12 @@ impl<B: Backend> Runner<'_, B> {
             self.reporter.tell(started).await;
             let output = self.output(&log, &tail).await;
             let job = Job::Agent {
-                prompt: prompt.with_output(&output),
+                prompt: prompt.with_output(&output, &fixes),
                 engine: spec.engine.clone(),
                 may_ask: false,
             };
             let round = round as u32;
+            let since = SystemTime::now();
             let fixed = self.run(&mut fixer, &format!("-f{round}"), Some(title), job).await;
             let fixed = match fixed.because(Problem::FixFailed { round }) {
                 Ok((Outcome::Done(summary), _)) => Ok(clip(&summary, MAX_FIX_SUMMARY_BYTES)),
@@ -256,7 +264,11 @@ impl<B: Backend> Runner<'_, B> {
             };
             let result = fixed.as_ref().cloned().unwrap_or_default();
             self.reporter.tell(vec![fixer.ended(outcome, error, result)]).await;
-            fixes.push(fixed?);
+            let reason = fixed?;
+            if !self.backend.touched(&self.task.path, since).await {
+                bail!(Problem::FixChangedNothing { round, reason, tail });
+            }
+            fixes.push(reason);
         }
     }
 
@@ -275,8 +287,7 @@ fn command_summary(fixes: &[String], tail: &str) -> String {
     let list: String =
         fixes.iter().enumerate().map(|(i, f)| format!("\n{}. {f}\n", i + 1)).collect();
     format!(
-        "Superada al intento {}, tras estas correcciones de un agente:\n{list}\nFinal de la \
-         salida:\n{}",
+        "Passed on attempt {}, after these fixes by an agent:\n{list}\nEnd of the output:\n{}",
         fixes.len() + 1,
         clip_start(tail, MAX_FIX_SUMMARY_BYTES)
     )

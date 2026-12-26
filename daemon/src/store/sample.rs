@@ -22,6 +22,7 @@ fn spec() -> JobSpec {
         name: format!("Fase «{id}»"),
         role,
         kind,
+        needs_findings: None,
     };
     let edge = |from: &str, to: &str| EdgeSpec {
         from: from.try_into().unwrap(),

@@ -82,6 +82,9 @@ pub fn phase(ix: usize, node: &Node, selected: bool) -> Stateful<Div> {
 }
 
 pub fn activity(node: &Node) -> String {
+    if node.skipped {
+        return t!(job_view.skipped).into();
+    }
     if let (NodeStatus::Failed, Some(error)) = (node.status, &node.error) {
         return first_line(&explain(error));
     }
@@ -93,6 +96,11 @@ pub fn activity(node: &Node) -> String {
         NodeKind::Agent { engine, .. } => engine_label(engine),
         NodeKind::Gate => t!(job_view.your_decision).into(),
     }
+}
+
+pub fn skipped_before(wf: &Job) -> Option<String> {
+    let names: Vec<_> = wf.skipped().map(phase_name).collect();
+    (!names.is_empty()).then(|| t!(job_view.skipped_before, phases = names.join(", ")))
 }
 
 pub fn phase_name(node: &Node) -> String {

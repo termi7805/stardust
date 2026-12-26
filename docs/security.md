@@ -88,7 +88,8 @@ The usage of each account is asked of the official program, in the sandbox and w
 - The intermediate history of a job stays in the local branches of its nodes until they are deleted.
 - Agents read the whole git history: a secret that was ever committed, or kept in a stash, can be recovered.
 - Several sessions can use the same worktree at once if the person asks for it. Their agents see, and can overwrite, each other's changes: the isolation is between worktrees, not between the agents of one.
-- The phases of a job share a worktree so that dependencies are not reinstalled. An agent can alter files ignored by git, such as `node_modules`, and fake a gate without it showing in the diff. **A green gate is a help, not a guarantee**: that is what the CI of the pull request is for.
+- The phases of a job share a worktree so that dependencies are not reinstalled. The ones that only read (Context and Review) get it read-only. Any other agent can alter files ignored by git, such as `node_modules`, and fake a gate without it showing in the diff. **A green gate is a help, not a guarantee**: that is what the CI of the pull request is for.
+- When the review states that it found nothing critical, Fixes and the final gate are skipped, and the approval says so. A misled review could state it wrongly, just as it could keep a finding quiet: the person still decides.
 - The text of an issue or of the repository itself can give instructions to the agents: the sandbox limits the damage, but does not prevent it inside the worktree.
 - There is no disk quota: an agent can fill the disk from its worktree.
 - Git attributes are ignored, so Git LFS does not work. In a repository cloned from Stardust its files are left as pointers; `git lfs pull` downloads them.

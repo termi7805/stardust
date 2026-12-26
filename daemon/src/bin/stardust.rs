@@ -526,6 +526,7 @@ fn node_label(n: &Node) -> &'static str {
         NodeStatus::Queued => t!(phase.queued),
         NodeStatus::Running => t!(phase.running),
         NodeStatus::Checkpoint => t!(phase.checkpoint),
+        NodeStatus::Verified if n.skipped => t!(phase.skipped),
         NodeStatus::Verified => t!(phase.verified),
         NodeStatus::Failed if !n.questions.is_empty() => t!(phase.asks),
         NodeStatus::Failed if n.spec.kind == NodeKind::Gate && n.commit.is_some() => {

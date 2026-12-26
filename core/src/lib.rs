@@ -48,7 +48,13 @@ fn test_spec() -> JobSpec {
     let id = |s: &str| NodeId::try_from(s).unwrap();
     let agent =
         || NodeKind::Agent { prompt: "haz algo".into(), engine: Engine::default(), may_ask: true };
-    let node = |s: &str, role, kind| NodeSpec { id: id(s), name: s.into(), role, kind };
+    let node = |s: &str, role, kind| NodeSpec {
+        id: id(s),
+        name: s.into(),
+        role,
+        kind,
+        needs_findings: None,
+    };
     let edge = |a: &str, b: &str| EdgeSpec { from: id(a), to: id(b), label: String::new() };
     JobSpec {
         name: "Demo".into(),

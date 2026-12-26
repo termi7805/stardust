@@ -29,7 +29,13 @@ pub struct Workflow {
 }
 
 const TASK: &str = "{task}";
+const NOTHING_CRITICAL: &str = "CRITICAL: 0";
 const MAX_GATE_FIXES: u8 = 3;
+
+pub(crate) fn finds_nothing(review: &str) -> bool {
+    let mut lines = review.lines().map(str::trim).rev().skip_while(|line| line.is_empty());
+    lines.next() == Some(NOTHING_CRITICAL) && !lines.any(|line| line.contains("CRITICAL"))
+}
 
 impl Workflow {
     pub fn standard(setup: &str, check: &str, engines: &Engines) -> Self {
@@ -90,7 +96,10 @@ impl Workflow {
                          wrong. Do not change files: the check has already passed. Report only what \
                          you can point to: a criterion that is not met, an input that breaks it or \
                          a change nobody asked for. Mark each finding as CRITICAL or IMPROVEMENT, \
-                         with its file and line. If there are none, say so.\n\nTask:\n{task}",
+                         with its file and line. If there are none, say so. Whatever the \
+                         language of your answer, end it with a line that only says how many \
+                         critical findings there are, exactly like this: `CRITICAL: 0`. Do not \
+                         write CRITICAL for anything else.\n\nTask:\n{task}",
                     deep,
                     false,
                 ),
@@ -120,7 +129,13 @@ impl Workflow {
             .collect();
         let nodes = steps
             .into_iter()
-            .map(|(key, name, role, kind)| NodeSpec { id: id(key), name: name.into(), role, kind })
+            .map(|(key, name, role, kind)| NodeSpec {
+                id: id(key),
+                name: name.into(),
+                role,
+                kind,
+                needs_findings: matches!(key, "fixes" | "final-gate").then(|| id("review")),
+            })
             .collect();
         Self { name: "Standard".into(), nodes, edges }
     }
@@ -147,6 +162,27 @@ mod tests {
             assert_eq!(workflow.validate(), Ok(()));
             assert_eq!((workflow.nodes.len(), workflow.edges.len()), (nodes, nodes - 1));
             assert_eq!(workflow.nodes.last().unwrap().kind, NodeKind::Gate);
+        }
+    }
+
+    #[test]
+    fn only_a_clear_zero_finds_nothing() {
+        for clear in ["CRITICAL: 0", "Todo bien.\n- MEJORA: x\n\nCRITICAL: 0\n \n"] {
+            assert!(finds_nothing(clear), "{clear}");
+        }
+        for doubt in [
+            "",
+            "Todo bien.",
+            "CRITICAL: 1",
+            "CRITICAL: 00",
+            "CRITICAL: 0.",
+            "`CRITICAL: 0`",
+            "critical: 0",
+            "CRITICAL: 0\nAunque falta mirar algo.",
+            "- CRITICAL a.rs:3 se cae\n\nCRITICAL: 0",
+            "CRITICAL: 2\nCRITICAL: 0",
+        ] {
+            assert!(!finds_nothing(doubt), "{doubt}");
         }
     }
 

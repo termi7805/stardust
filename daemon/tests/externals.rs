@@ -318,6 +318,7 @@ echo fin"
         repo,
         log_path: base.join("log/salida.log"),
         limits: Limits { memory_mb: 300, max_tasks: 64, timeout_secs: 30, max_log_bytes: 1 << 20 },
+        read_only: false,
     };
     let (events, mut seen) = mpsc::channel(64);
     let drain = async { while seen.recv().await.is_some() {} };

@@ -5,7 +5,7 @@ use gpui::{
     Pixels, Point, ScrollHandle, Stateful, StyleRefinement, Subscription, Task, Window, canvas,
     div, point, prelude::*, px,
 };
-use stardust_core::{AttentionKind, Job, JobId, Node, NodeKind, SessionId};
+use stardust_core::{AttentionKind, Job, JobId, Node, NodeKind, NodeStatus, SessionId};
 use stardust_texts::t;
 
 use super::{
@@ -551,10 +551,11 @@ impl RunView {
         let form = if answers { self.answers.form(&key, &self.model, cx) } else { None };
         let agent = matches!(node.spec.kind, NodeKind::Agent { .. }) && unsent && !asking;
         let note = match node {
-            node if stopped(node) => Some(t!(job_view.stopped_note)),
-            node if rejected(node) => Some(t!(job_view.fix_note)),
-            _ if in_card => Some(t!(job_view.answer_in_card)),
-            _ if agent => Some(t!(job_view.directive_note)),
+            node if stopped(node) => Some(t!(job_view.stopped_note).to_owned()),
+            node if rejected(node) => Some(t!(job_view.fix_note).to_owned()),
+            node if node.status == NodeStatus::Checkpoint => skipped_before(wf),
+            _ if in_card => Some(t!(job_view.answer_in_card).to_owned()),
+            _ if agent => Some(t!(job_view.directive_note).to_owned()),
             _ => None,
         };
         let main = wf.attentions().iter().any(|a| a.node == node.spec.id);

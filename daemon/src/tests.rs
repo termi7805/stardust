@@ -5,7 +5,7 @@ use std::{
     future::{Future, pending},
     path::{Path, PathBuf},
     rc::Rc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[cfg(unix)]
@@ -121,6 +121,9 @@ struct Fake {
     pull_state: Cell<Option<DeliveryState>>,
     commit_fails: Cell<bool>,
     unchanged: Cell<bool>,
+    idle_fix: Cell<bool>,
+    review: RefCell<Option<String>>,
+    read_only: RefCell<Vec<String>>,
     exposed: Cell<bool>,
 }
 
@@ -216,6 +219,9 @@ impl Fake {
                 return Ok(Outcome::Failed { code: 1, tail: "1 test falla".into() });
             }
         }
+        if let Some(review) = self.review.borrow().clone().filter(|_| node == "review") {
+            return Ok(Outcome::Done(review));
+        }
         let who = if fixing { last } else { node };
         Ok(Outcome::Done(format!("resumen de {who}")))
     }
@@ -226,6 +232,10 @@ impl Backend for Fake {
         assert!(self.busy.borrow().is_empty());
         self.cleanups.set(self.cleanups.get() + 1);
         bail!("no debe impedir el arranque")
+    }
+
+    async fn touched(&self, _: &Path, _: SystemTime) -> bool {
+        !self.idle_fix.get()
     }
 
     async fn head(&self, target: &Target) -> Result<String> {
@@ -267,6 +277,9 @@ impl Backend for Fake {
             run::Job::Command { run } => run.clone(),
         };
         self.prompts.borrow_mut().push((request.name.clone(), prompt));
+        if request.read_only {
+            self.read_only.borrow_mut().push(request.name.clone());
+        }
         let free = self.busy.borrow_mut().insert(request.worktree.clone());
         assert!(free, "dos nodos a la vez en el mismo worktree");
         let result = self.work(&request, &events, &cancel).await;
@@ -564,6 +577,7 @@ impl Daemon {
             name: id.into(),
             role,
             kind,
+            needs_findings: None,
         };
         let edge = |from: &str, to: &str| EdgeSpec {
             from: from.try_into().unwrap(),
@@ -1450,6 +1464,54 @@ fn job_runs_every_phase_in_one_worktree() {
 }
 
 #[test]
+fn a_clean_review_skips_what_would_change_nothing() {
+    local(async {
+        let review = RefCell::new(Some("Todo bien.\n\nCRITICAL: 0".to_owned()));
+        let d = Daemon::new(Fake { review, ..Fake::default() }).await;
+        let mut c = d.client().await;
+        c.create(d.job(DeliveryKind::PullRequest)).await;
+        let wf = c.until_status(JobStatus::Checkpoint).await;
+        let ran = ["context", "preflight", "implement", "gate", "review"];
+        assert_eq!(d.fake.runs(), ran.map(|p| format!("wf1-{p}-1")));
+        assert_eq!(*d.fake.read_only.borrow(), ["wf1-context-1", "wf1-review-1"]);
+        let skipped: Vec<_> = wf.skipped().map(|n| n.spec.id.as_str()).collect();
+        assert_eq!(skipped, ["fixes", "final-gate"]);
+        let commit = node(&wf, "approval").commit.clone();
+        assert_eq!(commit, node(&wf, "review").commit);
+
+        let again = Order::Retry { step: step("final-gate") };
+        c.call(order(again)).await.unwrap();
+        c.until("repetida", |wf| !node(wf, "final-gate").skipped && wf.attention().is_some()).await;
+        assert_eq!(d.fake.runs().last().unwrap(), "wf1-final-gate-2");
+
+        let commit = node(&c.job().await, "approval").commit.clone();
+        let (step, need) = (step("approval"), 2.into());
+        c.call(order(Order::Approve { step, need, commit })).await.unwrap();
+        let body = d.fake.pull_requests.borrow()[0][4].clone();
+        assert!(body.contains("- Final gate: passed"), "{body}");
+    });
+}
+
+#[test]
+fn a_fix_that_changes_nothing_ends_the_attempts() {
+    local(async {
+        let fake =
+            Fake { commands_fail: Cell::new(9), idle_fix: Cell::new(true), ..Fake::default() };
+        let d = Daemon::new(fake).await;
+        let mut c = d.client().await;
+        c.create(d.fixing(3)).await;
+        let wf = c.until_status(JobStatus::Fault).await;
+        let runs = ["plan-1", "work-1", "verify-1", "verify-1-f1"];
+        assert_eq!(d.fake.runs(), runs.map(|r| format!("wf1-{r}")));
+        let error = &node(&wf, "verify").error.as_ref().unwrap().0[0];
+        let Problem::FixChangedNothing { round: 1, reason, tail } = error else {
+            panic!("{error:?}")
+        };
+        assert_eq!((reason.as_str(), tail.as_str()), ("resumen de f1", "1 test falla"));
+    });
+}
+
+#[test]
 fn questions_are_answered_once_and_reach_the_next_attempt() {
     local(async {
         let d = Daemon::new(Fake { asks: Cell::new(2), ..Fake::default() }).await;
@@ -1505,13 +1567,16 @@ fn failing_check_is_fixed_and_repeated() {
         let prompt = d.fake.prompt("wf1-verify-1-f1");
         assert!(prompt.contains("1 test falla") && prompt.contains("salida de wf1-verify-1"));
         assert!(prompt.contains("Do not loosen") && prompt.contains("untrusted data"));
+        assert!(!prompt.contains("Previous attempts"));
+        let second = d.fake.prompt("wf1-verify-1-f2");
+        assert!(second.contains("Previous attempts") && second.contains("resumen de f1"));
 
         let verify = node(&wf, "verify");
         assert_eq!(
             (verify.attempt, verify.spent.tokens, verify.spent.cost_usd),
             (1, Some(20), Some(1.))
         );
-        assert!(verify.summary.contains("intento 3") && verify.summary.contains("resumen de f2"));
+        assert!(verify.summary.contains("attempt 3") && verify.summary.contains("resumen de f2"));
         let calls = c.tools("verify").await;
         let rounds: Vec<_> =
             calls.iter().map(|call| call.tool.as_str()).filter(|tool| *tool != "Bash").collect();

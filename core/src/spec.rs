@@ -203,6 +203,15 @@ pub struct NodeSpec {
     pub name: String,
     pub role: Role,
     pub kind: NodeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_findings: Option<NodeId>,
+}
+
+impl NodeSpec {
+    pub fn is_read_only(&self) -> bool {
+        matches!(self.kind, NodeKind::Agent { .. })
+            && matches!(self.role, Role::Planner | Role::Verifier)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +319,11 @@ impl Workflow {
             };
             if let Some(engine) = engine {
                 engine.check()?;
+            }
+            if let Some(review) = &node.needs_findings
+                && !self.nodes.iter().any(|n| n.id == *review && n.is_read_only())
+            {
+                return Err(SpecError::UnknownNode(review.clone()));
             }
             let work = match &node.kind {
                 NodeKind::Agent { prompt, .. } => prompt,

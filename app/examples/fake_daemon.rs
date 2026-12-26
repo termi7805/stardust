@@ -1087,6 +1087,7 @@ fn custom_job(
                     may_ask: false,
                 },
             },
+            needs_findings: None,
         })
         .collect();
     let edges = edges

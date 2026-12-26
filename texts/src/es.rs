@@ -21,6 +21,7 @@ crate::catalog::catalog! {
         rejected = "Rechazada";
         failed = "Fallida";
         stopped = "Detenida";
+        skipped = "Omitida";
     }
 
     cli {
@@ -547,6 +548,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         fixes(agent, n) = "Si falla, {agent} lo corrige y se repite, hasta {n} veces.";
         not_started = "Aún no ha empezado.";
         decide_delivery = "Mira los cambios y decide si se entregan.";
+        skipped = "Omitida: la revisión no encontró nada crítico y ningún archivo ha cambiado desde entonces. Puedes repetirla para ejecutarla.";
+        skipped_before(phases) = "Se han omitido {phases}: la revisión no encontró nada crítico y ningún archivo ha cambiado desde la última comprobación superada.";
         no_summary = "No dejó ningún resumen.";
         answer_in_card = "Te pregunta algo: contesta en su tarjeta del grafo.";
         needs_answers = "Para seguir, el agente necesita que decidas:";
@@ -1094,6 +1097,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         question_count(count, max) = "el agente hizo {count} preguntas; el máximo es {max}";
         cannot_reuse = "no se pudo reutilizar el worktree; reintenta desde la primera fase";
         fix_failed(round) = "la corrección {round} no terminó";
+        fix_changed_nothing(round, reason, tail) = "la corrección {round} no cambió ningún archivo, así que no se repite la comprobación. El agente dice:\n{reason}\n\nFinal de la salida:\n{tail}";
         fix_empty(round) = "la corrección {round} terminó sin resultado";
         already_cloning = "ya se está clonando en esa carpeta";
         too_many_clones = "hay demasiadas clonaciones en marcha: espera a que acabe alguna";
@@ -1381,6 +1385,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         tools_skipped = "demasiadas llamadas seguidas: algunas no se muestran";
         tools_hidden = "demasiadas llamadas: las siguientes solo salen en el nodo";
         awaiting_approval = "esperando aprobación";
+        skipped = "omitida: la revisión no encontró nada crítico";
         finished = "terminado";
         stopped = "detenido por ti";
         running = "ejecución reanudada";
