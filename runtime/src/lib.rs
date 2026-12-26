@@ -17,6 +17,7 @@ mod query;
 pub mod run;
 mod sandbox;
 pub mod session;
+pub mod task;
 mod text;
 mod tool;
 pub mod usage;

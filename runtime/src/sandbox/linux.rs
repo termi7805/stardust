@@ -64,7 +64,6 @@ const PASTA: &[&str] = &[
     "--no-map-gw",
     "--map-host-loopback=none",
     "--map-guest-addr=none",
-    "--tcp-ports=none",
     "--udp-ports=none",
     "--tcp-ns=none",
     "--udp-ns=none",
@@ -195,6 +194,7 @@ pub struct Sandbox {
     args: Vec<OsString>,
     files: Vec<NamedTempFile>,
     network: bool,
+    port: Option<u16>,
 }
 
 impl Sandbox {
@@ -231,6 +231,7 @@ impl Sandbox {
             args: vec![],
             files: vec![],
             network: false,
+            port: None,
         };
         new.args([OsStr::new("--uid"), getuid().to_string().as_ref()]);
         new.args([OsStr::new("--gid"), getgid().to_string().as_ref()]);
@@ -307,6 +308,10 @@ impl Sandbox {
         self.env("USER", &user);
         self.env("LOGNAME", &user);
         Ok(())
+    }
+
+    pub fn publish(&mut self, port: u16) {
+        self.port = Some(port);
     }
 
     pub fn agent(&mut self, program: &Path, launch: &Launch) -> Result<()> {
@@ -506,7 +511,14 @@ impl Sandbox {
                 .chain(own.iter().map(String::as_str))
                 .collect::<Vec<_>>()
                 .join(" ");
-            command.arg(&self.tools.pasta).args(PASTA).arg("--");
+            command.arg(&self.tools.pasta).args(PASTA);
+            match self.port {
+                Some(port) => {
+                    command.arg(format!("--tcp-ports=127.0.0.1/{port}")).arg("--host-lo-to-ns-lo")
+                }
+                None => command.arg("--tcp-ports=none"),
+            };
+            command.arg("--");
         }
         command
             .args(["/bin/sh", "-c", RUN_SCRIPT, "sh"])

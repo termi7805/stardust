@@ -53,6 +53,8 @@ use externals::Externals;
 pub use sessions::SessionMsg;
 use sessions::Sessions;
 use subagents::Watcher;
+pub use tasks::TaskMsg;
+use tasks::Tasks;
 pub use worktrees::WorktreeMsg;
 use worktrees::Worktrees;
 
@@ -63,6 +65,7 @@ mod projects;
 mod queue;
 mod sessions;
 mod subagents;
+mod tasks;
 mod worktrees;
 
 const MAX_COMMAND_LISTS: usize = 32;
@@ -109,6 +112,7 @@ pub enum Msg {
     ProjectChecked { respond: Responder, name: String, result: Result<PathBuf> },
     Clone(CloneMsg),
     Session(SessionMsg),
+    Task(TaskMsg),
     Worktree(WorktreeMsg),
     External(ExternalMsg),
     Wiped { job: JobId, left: Vec<Failure> },
@@ -142,6 +146,7 @@ pub struct Engine<B> {
     projects: BTreeMap<ProjectId, Project>,
     clones: clones::Clones,
     sessions: Sessions,
+    tasks: Tasks,
     worktrees: Worktrees,
     externals: Externals,
     commands: Vec<AgentCommands>,
@@ -216,6 +221,7 @@ impl<B: Backend> Engine<B> {
             projects: projects.into_iter().map(|p| (p.id, p)).collect(),
             clones: HashMap::new(),
             sessions: Sessions::new(sessions, next_session),
+            tasks: Tasks::default(),
             worktrees: Worktrees::new(worktrees, next_worktree),
             externals: Externals::new(externals, next_external),
             commands,
@@ -288,6 +294,7 @@ impl<B: Backend> Engine<B> {
             clone.cancel();
         }
         self.sessions.cancel_all();
+        self.tasks.cancel_all();
         let ids: Vec<_> = self.records.keys().copied().collect();
         for id in ids {
             self.fail_running(id);
@@ -299,6 +306,7 @@ impl<B: Backend> Engine<B> {
             && self.discarding.is_empty()
             && self.clones.is_empty()
             && !self.sessions.busy()
+            && !self.tasks.busy()
             && !self.worktrees.busy())
         {
             match timeout_at(limit, rx.recv()).await {
@@ -384,6 +392,7 @@ impl<B: Backend> Engine<B> {
             }
             Msg::Clone(msg) => self.clone_msg(msg),
             Msg::Session(msg) => self.session_msg(msg),
+            Msg::Task(msg) => self.task_msg(msg),
             Msg::Worktree(msg) => self.worktree_msg(msg),
             Msg::External(msg) => self.external_msg(msg),
             Msg::Wiped { job, left } => self.discarded(job, left),
@@ -458,6 +467,14 @@ impl<B: Backend> Engine<B> {
                 self.update_project(project, &name, defaults)
             }
             Command::RemoveProject { project } => self.remove_project(project),
+            Command::StartTask { session, kind, command } => {
+                self.start_task(session, kind, command)
+            }
+            Command::StopTask { session, kind } => self.stop_task(session, kind),
+            Command::SkipSetup { session } => self.skip_setup(session),
+            Command::ReadOutput { session, kind, run, start } => {
+                return respond.send(Ok(self.read_output(session, kind, run, start)));
+            }
             Command::Shutdown => {
                 self.stopping = true;
                 Ok(())
@@ -1381,11 +1398,13 @@ impl<B: Backend> Engine<B> {
         let worktrees = self.worktrees.list();
         let projects: Vec<_> = self.projects.values().cloned().collect();
         let commands = self.commands.clone();
+        let tasks = self.tasks.list();
         let fixed = json_len(&events)
             + json_len(&sessions)
             + json_len(&worktrees)
             + json_len(&projects)
-            + json_len(&commands);
+            + json_len(&commands)
+            + json_len(&tasks);
         let mut left = MAX_STATE_BYTES.saturating_sub(fixed);
         let mut jobs = vec![];
         for (sent, wf) in order.iter().enumerate() {
@@ -1410,7 +1429,7 @@ impl<B: Backend> Engine<B> {
             }
         }
         let system = self.system();
-        Reply::State { events, system, runs, projects, worktrees, commands }
+        Reply::State { events, system, runs, projects, worktrees, commands, tasks }
     }
 }
 

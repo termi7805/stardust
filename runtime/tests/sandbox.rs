@@ -2,6 +2,8 @@
 
 use std::{
     fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
     os::{
         linux::net::SocketAddrExt,
         unix::{
@@ -21,6 +23,7 @@ use stardust_runtime::{
     git::Repo,
     run::{Job, Limits, Outcome, RunEvent, RunRequest, read_log, run_with},
     session::{self, Input, SessionEvent, SessionRequest},
+    task::{Output, TaskRequest, run_with as run_task},
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -317,6 +320,12 @@ print(urllib.request.urlopen('http://localhost:%d/' % s.server_port).status)
     fs::write(f.request.worktree.join("prueba.py"), script).unwrap();
     let uid = rustix::process::getuid();
     assert_eq!(f.run().await.0.unwrap(), format!("200\n{uid}"));
+    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (tx, output) = mpsc::channel(4);
+    let published = task(&f, run, Some(free));
+    let started = run_task(&f.tools, published, tx, CancellationToken::new());
+    let (_, lines) = tokio::join!(started, follow(output));
+    assert_eq!(lines, ["200"], "publicar un puerto no abre el resto");
     assert!(listener.accept().is_err());
 
     let mut f = Fixture::command("touch SE_EJECUTÓ").await;
@@ -1027,4 +1036,84 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x","total_
     assert!(open(Some("libre"), false).await.is_err());
     assert_eq!(open(Some("libre"), true).await.unwrap().path, repo);
     assert_eq!(git(&["branch", "--show-current"]), "libre");
+}
+
+fn task(f: &Fixture, command: &str, port: Option<u16>) -> TaskRequest {
+    TaskRequest {
+        name: format!("{}-tarea", f.request.name),
+        command: command.into(),
+        repo: f.request.repo.clone(),
+        worktree: f.request.worktree.clone(),
+        trees: None,
+        port,
+        limits: f.request.limits,
+    }
+}
+
+async fn follow(mut output: mpsc::Receiver<Output>) -> Vec<String> {
+    let mut lines = vec![];
+    while let Some(output) = output.recv().await {
+        lines.extend(output.lines);
+    }
+    lines
+}
+
+#[tokio::test]
+async fn a_started_project_is_reached_at_its_port_and_leaves_nothing_behind() {
+    let mark = format!("70006.{}", std::process::id());
+    let f = Fixture::command("").await;
+    let free = |_| TcpListener::bind("127.0.0.1:0").unwrap();
+    let ports = [0, 1].map(free).map(|own| own.local_addr().unwrap().port());
+    let serve = |address: &str| {
+        let server = format!("python3 -u -m http.server --bind {address} $PORT");
+        format!("{}; {server}", stubborn(&mark).replace(&format!("; sleep {mark}"), ""))
+    };
+    let (own, all) = (serve("127.0.0.1"), serve("0.0.0.0"));
+    let mut second = task(&f, &all, Some(ports[1]));
+    second.name.push_str("-dos");
+    let cancel = CancellationToken::new();
+    let (tx, first_output) = mpsc::channel(4);
+    let (other_tx, second_output) = mpsc::channel(4);
+    let answers = |port: u16| {
+        let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else { return false };
+        stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let _ = stream.write_all(b"GET / HTTP/1.0\r\n\r\n");
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer.contains("200 OK")
+    };
+    let check = async {
+        for port in ports {
+            wait_for("respuesta", || answers(port)).await;
+        }
+        assert!(alive(&mark) >= 4);
+        cancel.cancel();
+    };
+    let (one, two, lines, _, ()) = tokio::join!(
+        run_task(&f.tools, task(&f, &own, Some(ports[0])), tx, cancel.clone()),
+        run_task(&f.tools, second, other_tx, cancel.clone()),
+        follow(first_output),
+        follow(second_output),
+        check,
+    );
+    assert_eq!(
+        (said(one.unwrap_err()), said(two.unwrap_err())),
+        ("cancelado".into(), "cancelado".into())
+    );
+    assert!(lines.iter().any(|line| line == "listo"), "{lines:?}");
+    assert_eq!(alive(&mark), 0);
+    assert!(ports.iter().all(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok()));
+}
+
+#[tokio::test]
+async fn a_task_tells_its_output_and_how_it_ended_from_inside_the_sandbox() {
+    let mut f = Fixture::command("").await;
+    f.request.limits.timeout_secs = 20;
+    let script = "echo hecho > creado; ls ~/.ssh 2>&1 | grep -c .; echo \"[$PORT]\"; exit 3";
+    let (tx, output) = mpsc::channel(4);
+    let run = run_task(&f.tools, task(&f, script, None), tx, CancellationToken::new());
+    let (result, lines) = tokio::join!(run, follow(output));
+    assert_eq!(result.unwrap(), Some(3));
+    assert_eq!(lines, ["1", "[]"], "no ve las claves de la persona");
+    assert!(f.request.worktree.join("creado").exists());
 }

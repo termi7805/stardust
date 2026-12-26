@@ -229,6 +229,7 @@ impl<B: Backend> Engine<B> {
         } else if worktree.ready && worktree.at_rest() && !worktree.path.exists() {
             worktree.lost();
             self.cancel_agents_in(id);
+            self.stop_tasks_in(id);
             self.worktree_changed(id);
         }
     }
@@ -351,6 +352,7 @@ impl<B: Backend> Engine<B> {
                     AfterDelivery::Moved => worktree.restart_from(what.clone(), true),
                     AfterDelivery::Replaced { ready } => {
                         worktree.restart_from(what.clone(), ready);
+                        worktree.unprepared = true;
                     }
                 }
                 let notice = match kind {
@@ -363,6 +365,7 @@ impl<B: Backend> Engine<B> {
                 worktree.delivered(Some(Delivery::new(kind, commit, what, by, now_ms())));
                 if matches!(after, AfterDelivery::Replaced { .. }) {
                     self.cancel_agents_in(id);
+                    self.stop_tasks_in(id);
                 }
                 self.event(id, EventKind::Merged, notice.clone());
                 self.tell_sessions_in(id, &notice);
@@ -403,7 +406,8 @@ impl<B: Backend> Engine<B> {
     }
 
     pub(super) fn retire_now(&mut self, id: WorktreeId) {
-        if self.cancel_agents_in(id) {
+        let (agents, tasks) = (self.cancel_agents_in(id), self.stop_tasks_in(id));
+        if agents || tasks {
             return;
         }
         let Some(retiring) = self.worktrees.retiring.get_mut(&id).filter(|r| !r.started) else {

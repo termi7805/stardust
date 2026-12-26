@@ -17,6 +17,7 @@ mod layout;
 mod lines;
 mod log;
 mod model;
+mod output;
 mod page;
 mod pairs;
 mod replace;

@@ -12,7 +12,8 @@ use stardust_texts::t;
 use super::{
     CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, NewProject, NewSession,
     OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText, ShowFiles, ShowGraph, ShowHome,
-    ShowSettings, ShowStardome, ShowWork, ToggleChanges, ToggleEvents, act,
+    ShowSettings, ShowStardome, ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents,
+    ToggleProject, act,
     answer::Answers,
     desk::{self, Desk, Post},
     dock::Dock,
@@ -45,7 +46,7 @@ use crate::{
     client::Status,
     files,
     frame::{self, Frame, Which},
-    model::{Changes, Model, Notice, View},
+    model::{Changes, DockTab, Model, Notice, View},
     settings::Settings,
     text::live,
     theme::*,
@@ -687,8 +688,19 @@ impl Render for Root {
                 this.run.update(cx, |run, cx| run.toggle_changes(cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleEvents, _, cx| {
-                this.dock.update(cx, |dock, cx| dock.toggle(cx))
+                act(&this.model, cx, |m| m.toggle_dock(DockTab::Events))
             }))
+            .on_action(cx.listener(|this, _: &ToggleProject, _, cx| {
+                act(&this.model, cx, |m| m.toggle_dock(DockTab::Project))
+            }))
+            .on_action(
+                cx.listener(|this, _: &StartProject, _, cx| {
+                    act(&this.model, cx, Model::start_here)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &StopProject, _, cx| act(&this.model, cx, Model::stop_here)),
+            )
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .relative()

@@ -29,6 +29,8 @@
 | 19 | An external program exhausts the service or hides Stardust's own work | Limits of size, amount, pace and retention. In the state sent to the app, Stardust's own work goes first |
 | 20 | Something from another program is approved in the belief that it is Stardust's | The origin and name of the program are always in sight, also in the notifications and on the approve button. Only what the program declares is offered, and its links only open if they are `https` |
 | 21 | A Stardust agent enters as an external program | The socket is in the same private folder as the app's, which does not exist inside the sandbox |
+| 22 | A command that the person did not write is run to prepare or start a project | Only the commands in the preferences of the project, which are kept in Stardust's data and only change through the app's socket: neither of them exists inside the sandbox. Nothing is read from the repository. To start or repeat, the app sends the text it is showing, and the daemon refuses if it is not exactly the saved one |
+| 23 | What is started keeps running or stays open to the network | It runs in the sandbox, with its own PID namespace: stopping it, archiving or deleting the session, removing its worktree or closing the service ends every process. Its port is only open on `127.0.0.1`, and only its own; the output kept has a limit |
 
 When cloning, `git` uses the authentication the user already has: their SSH key, their credential manager or the `gh` session. Stardust does not ask for, read, keep or log tokens, and it rejects addresses that carry one. Nothing can be left waiting for an answer: no terminal or windows, and SSH with `BatchMode`.
 
@@ -45,6 +47,15 @@ A session works **in the person's folder and branch**, unless they choose a new 
 - Choosing another branch changes the folder with `git switch`, without hooks and without forcing: if it would overwrite changes, git refuses. It does not change while another agent is working in it.
 
 If the sandbox is not available, the node **fails**: it is never run without it.
+
+## Preparing and starting a project
+
+The commands are the person's, but what they run may not be: `pnpm dev` runs what `package.json` says, and an agent may have changed it. That is why they run in the same sandbox as the agents and the checks of a job, with the same limits of memory and processes, and not with the permissions of the person. In exchange, what is started does not see the services of the computer (a database, Docker) or the rest of `$HOME`, and it has no terminal. It has no time limit: it runs until it is stopped.
+
+- Only new worktrees are prepared, once. A session in the person's folder is not.
+- If the preparation fails, the agent does not start until the person tries again, goes on anyway or stops the session.
+- The port is on the computer's `127.0.0.1`: any program of the computer can connect to it while the project runs, also those of other users.
+- On macOS and Windows there is no sandbox yet, so there are no sessions, and nothing is prepared or started. **Whoever adds one there has to end the whole tree of processes when it stops** and repeat the tests there.
 
 ## External programs
 

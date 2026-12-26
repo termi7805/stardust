@@ -36,6 +36,7 @@ struct Editing {
     name: Entity<TextInput>,
     setup: Entity<TextInput>,
     check: Entity<TextInput>,
+    start: Entity<TextInput>,
     model: Entity<TextInput>,
     effort: Entity<TextInput>,
     backend: Option<Backend>,
@@ -152,7 +153,7 @@ impl ProjectView {
             input.update(cx, |input, cx| input.set_text(text.to_owned(), cx));
             input
         };
-        let ProjectDefaults { setup, check, engine } = &project.defaults;
+        let ProjectDefaults { setup, check, start, engine } = &project.defaults;
         let model = engine.as_ref().and_then(|e| e.model.as_deref()).unwrap_or_default();
         let effort = engine.as_ref().and_then(|e| e.effort.as_deref()).unwrap_or_default();
         let editing = Editing {
@@ -160,6 +161,7 @@ impl ProjectView {
             name: input(|| t!(project.name), &project.name),
             setup: input(|| t!(project.setup_hint), setup),
             check: input(|| t!(project.check_hint), check),
+            start: input(|| t!(project.start_hint), start),
             model: input(|| t!(project.model_hint), model),
             effort: input(|| t!(project.effort_hint), effort),
             backend: engine.as_ref().map(|e| e.backend),
@@ -181,6 +183,7 @@ impl ProjectView {
         let defaults = ProjectDefaults {
             setup: text(&editing.setup),
             check: text(&editing.check),
+            start: text(&editing.start),
             engine: editing.backend.map(|b| Engine::new(b, model).with_effort(effort)),
         };
         if name.is_empty() {
@@ -235,6 +238,7 @@ impl ProjectView {
             )
             .child(field(t!(project.setup), &editing.setup).child(note(t!(project.setup_note))))
             .child(field(t!(project.check), &editing.check).child(note(t!(project.check_note))))
+            .child(field(t!(project.start), &editing.start).child(note(t!(project.start_note))))
             .children(editing.error.map(|e| fault(e())))
             .child(
                 div()
@@ -518,7 +522,7 @@ impl Render for ProjectView {
 
 pub fn session_row(target: &Entity<Model>, model: &Model, session: &Session) -> Stateful<Div> {
     let (target, id) = (target.clone(), session.id);
-    let (state, color) = session_look(session);
+    let (state, color) = look(model, session);
     let worktree = model.worktree(session.worktree);
     let changes = worktree.and_then(|w| files(w.diff));
     let quiet = session.archived || session.status == SessionStatus::Done;

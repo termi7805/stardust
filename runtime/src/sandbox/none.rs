@@ -49,6 +49,10 @@ impl Sandbox {
         match self.0 {}
     }
 
+    pub fn publish(&mut self, _: u16) {
+        match self.0 {}
+    }
+
     pub fn agent(&mut self, _: &Path, _: &Launch) -> Result<()> {
         match self.0 {}
     }

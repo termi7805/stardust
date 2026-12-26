@@ -10,6 +10,7 @@ use stardust_texts::t;
 use crate::{
     agent::{Agent, agent},
     file_icon,
+    model::Model,
     talk::{Session, SessionStatus},
     theme::*,
 };
@@ -246,7 +247,14 @@ pub fn row(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         .cursor_pointer()
 }
 
-pub fn session_look(session: &Session) -> (&'static str, Rgba) {
+pub fn look(model: &Model, session: &Session) -> (&'static str, Rgba) {
+    match model.setup_waits(session.id) {
+        true => (t!(setup.asks), COLOR_SEMANTIC_CHECKPOINT),
+        false => session_look(session),
+    }
+}
+
+fn session_look(session: &Session) -> (&'static str, Rgba) {
     match session.status {
         _ if session.archived => (t!(session.archived), COLOR_SYNTAX_COMMENT),
         SessionStatus::Working => (t!(session.working), COLOR_SEMANTIC_RUNNING),

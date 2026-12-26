@@ -275,7 +275,7 @@ impl Sidebar {
     fn session(&self, session: &Session, active: bool, cx: &Context<Self>) -> Div {
         let (model, id) = (self.model.clone(), session.id);
         let (count, folded) = (session.subagents.len(), self.quiet.contains(&id));
-        let row = row(("session", id.0), active).child(dot(session_look(session).1));
+        let row = row(("session", id.0), active).child(dot(look(self.model.read(cx), session).1));
         let row = match self.field(id, cx) {
             Some(field) => row.child(field),
             None => self

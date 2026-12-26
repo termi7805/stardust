@@ -12,6 +12,7 @@ mod schedule;
 mod session;
 mod spec;
 mod spent;
+mod task;
 pub mod text;
 mod tool;
 mod usage;
@@ -37,6 +38,7 @@ pub use spec::{
     Traits, valid_effort,
 };
 pub use spent::Spent;
+pub use task::{ProjectTask, TaskKind, TaskStatus};
 pub use text::is_deceptive;
 pub use tool::{ToolCall, ToolEnd, ToolKind, ToolStep};
 pub use usage::{Access, Billing, Usage, UsageNote, UsageRead, UsageWindow};

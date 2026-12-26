@@ -278,6 +278,42 @@ The agents work with it: if you do not want them to have access to your account,
         confirm = "Discard the job";
     }
 
+    serving {
+        title = "Project";
+        go = "Start";
+        stop = "Stop";
+        stopping = "Stopping…";
+        stopped = "Stopped";
+        ended(code) = "Ended with code {code}";
+        ended_alone = "Ended";
+        running_at(url) = "The project is running at {url}";
+        open_it = "Open in the browser";
+        start_it = "Start the project";
+        stop_it = "Stop the project";
+        nothing_set = "This project has no start command. Add one in its preferences";
+        no_session = "Open a session to start its project";
+        not_now = "The project cannot be started in this session right now";
+        ended_well(name) = "The project of “{name}” has ended";
+        ended_badly(name) = "The project of “{name}” has stopped with an error";
+        ready = "Start it to see its output here. Its port is in the PORT variable.";
+        silent = "No output yet.";
+        no_output = "It ended without any output.";
+        cut = "Older lines are not kept";
+    }
+
+    setup {
+        title = "Setup";
+        working = "Preparing the project";
+        stopping = "Stopping the setup";
+        failed = "The project could not be prepared";
+        failed_code(code) = "The setup failed with code {code}";
+        waits = "The agent has not started. You decide whether it goes on.";
+        asks = "Not prepared";
+        see = "See output";
+        again = "Try again";
+        skip = "Go on anyway";
+    }
+
     events {
         title = "Events";
         shrink = "Shrink";
@@ -703,6 +739,7 @@ The agents work with it: if you do not want them to have access to your account,
         work = "Go to Pending";
         events = "Show or hide events";
         changes = "Show or hide changes";
+        project_output = "Show or hide the project output";
         graph = "View the job graph";
         files = "See the files of a project";
         find_file = "Find a file by name";
@@ -832,6 +869,7 @@ The agents work with it: if you do not want them to have access to your account,
         turn = "It has finished: your turn";
         failed = "It has failed";
         limit = "It has reached its usage limit";
+        unprepared = "The project could not be prepared";
         decide = "It needs you to decide something";
         review = "It is ready for your review";
         finished = "It has finished";
@@ -913,6 +951,7 @@ The agents work with it: if you do not want them to have access to your account,
         name = "Project name";
         setup_hint = "For example, pnpm install";
         check_hint = "For example, pnpm check";
+        start_hint = "For example, pnpm dev --port $PORT";
         model_hint = "Model: leave empty for the default";
         effort_hint = "Effort, for example high: leave empty for the default";
         needs_name = "The project needs a name";
@@ -920,9 +959,11 @@ The agents work with it: if you do not want them to have access to your account,
         last_used = "Last one used";
         agent = "Default agent";
         setup = "Setup";
-        setup_note = "Command that prepares a job's worktree before it starts.";
+        setup_note = "Command that prepares each new worktree before the agent starts.";
         check = "Check";
         check_note = "Command a job must pass before it can be delivered.";
+        start = "Start";
+        start_note = "Command that starts the project in a session, when you ask. Each session gets a free port in the PORT variable.";
         save = "Save";
         creating = "Creating…";
         create = "Create project";
@@ -1312,7 +1353,7 @@ The agents work with it: if you do not want them to have access to your account,
         project_name(max) = "the project name must be between 1 and {max} characters long";
         same_project(name) = "that folder already belongs to the project “{name}”";
         too_many_projects = "there are too many projects: remove one";
-        bad_defaults = "the setup, the check or the model is not valid";
+        bad_defaults = "the model or one of the commands is not valid";
         unknown_project(project) = "project {project} does not exist";
         unknown_worktree(worktree) = "worktree {worktree} does not exist";
         unknown_session(session) = "session {session} does not exist";
@@ -1323,6 +1364,11 @@ The agents work with it: if you do not want them to have access to your account,
         no_memory(free, needed) = "there is no memory for another agent: {free} MB are free and {needed} are needed. Close a session or another program";
         agent_closing = "the agent is closing: try again in a moment";
         agent_starting = "the agent is still starting";
+        command_changed = "the command is no longer the one in the project preferences, so it has not been run. Check it and try again";
+        already_started = "the project is already running in this session";
+        nothing_running_here = "the project is not running in this session";
+        nothing_to_prepare = "this session is not waiting for its worktree to be prepared";
+        no_free_port = "no free port could be found for the project";
         other_agent(tool) = "{tool} is this session's agent and cannot be changed";
         empty_title = "the title cannot be empty";
         not_working = "the agent is not working";
@@ -1583,6 +1629,7 @@ The agents work with it: if you do not want them to have access to your account,
         session_restored = "session restored";
         conversation_deleted(title) = "conversation deleted: {title}";
         turn_failed = "the turn has failed";
+        not_prepared = "the project could not be prepared, and the agent waits for your decision";
         limit_reached = "the account has reached its usage limit";
         model_refused(tool, refused, kept) = "{tool} did not accept {refused}. Your message went on with {kept}.";
         turn_stopped = "You stopped here.";

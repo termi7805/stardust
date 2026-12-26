@@ -35,6 +35,7 @@ fn body(reason: Reason) -> &'static str {
         Reason::Turn => t!(notify.turn),
         Reason::Failed => t!(notify.failed),
         Reason::Limit => t!(notify.limit),
+        Reason::Unprepared => t!(notify.unprepared),
         Reason::Decide => t!(notify.decide),
         Reason::Review => t!(notify.review),
         Reason::Finished => t!(notify.finished),

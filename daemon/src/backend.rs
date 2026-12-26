@@ -20,6 +20,7 @@ use stardust_runtime::{
     problem::Because,
     run::{self, Outcome, RunEvent, RunRequest},
     session::{self, Input, SessionEvent, SessionRequest},
+    task::{self, Output, TaskRequest},
     usage,
 };
 use stardust_system::meter::Memory;
@@ -63,6 +64,12 @@ pub trait Backend: 'static {
         events: mpsc::Sender<SessionEvent>,
         cancel: CancellationToken,
     ) -> Result<()>;
+    async fn perform(
+        &self,
+        request: TaskRequest,
+        output: mpsc::Sender<Output>,
+        cancel: CancellationToken,
+    ) -> Result<Option<i32>>;
     async fn commit(&self, target: &Target, wt: &Worktree, message: &str) -> Result<Committed>;
     async fn diff_stat(&self, target: &Target, from: &str, to: &str) -> Result<DiffStat>;
     async fn diff(
@@ -201,6 +208,15 @@ impl Backend for RealBackend {
         cancel: CancellationToken,
     ) -> Result<()> {
         session::run(request, inputs, events, cancel).await
+    }
+
+    async fn perform(
+        &self,
+        request: TaskRequest,
+        output: mpsc::Sender<Output>,
+        cancel: CancellationToken,
+    ) -> Result<Option<i32>> {
+        task::run(request, output, cancel).await
     }
 
     async fn commit(&self, target: &Target, wt: &Worktree, message: &str) -> Result<Committed> {
