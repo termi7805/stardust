@@ -254,11 +254,30 @@ impl Composer {
                 }
                 this.focus(window, cx);
             }));
-            return stop.into_any_element();
+            return div()
+                .flex()
+                .gap_2()
+                .child(stop)
+                .child(self.sender(true, cx))
+                .into_any_element();
         }
+        self.sender(session.is_some(), cx)
+    }
+
+    fn sender(&self, talks: bool, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.model.read(cx);
+        let session = match self.to {
+            Some(To::Session(id)) => model.session(id),
+            _ => None,
+        };
+        let working = session.is_some_and(|s| s.status == SessionStatus::Working);
         let ready = session.map_or(model.online(), |session| can_write(model, session));
         let look = Look::Solid(COLOR_ACCENT_CERENKOV);
-        let label = if session.is_some() { t!(session.send) } else { t!(job_view.save_directive) };
+        let label = match talks {
+            true if working => t!(queue.add),
+            true => t!(session.send),
+            false => t!(job_view.save_directive),
+        };
         icon_button("send", "send", label, look, ready)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.focus(window, cx);
@@ -282,10 +301,15 @@ impl Render for Composer {
         let line = composing().py_2().items_center().gap_2();
         let body = match &session {
             None => bar(line.child(write).child(action)),
-            Some(_) => {
+            Some(session) => {
                 let engine = self.engine.clone();
                 let attached = !self.tray.read(cx).files().is_empty();
-                let controls = 30. * 2. + 60. + self.engine.read(cx).width(window, cx);
+                let working = session.status == SessionStatus::Working;
+                let hint =
+                    if working { || t!(queue.placeholder) } else { || t!(session.placeholder) };
+                self.input.update(cx, |input, _| input.turn_into(hint, true));
+                let buttons = if working { 3. } else { 2. };
+                let controls = 38. * buttons + 44. + self.engine.read(cx).width(window, cx);
                 let room = (self.width - 48.).min(TEXT_W) - controls;
                 let text = self.input.read(cx).text();
                 if attached || text.contains('\n') || text_width(text, window) > room {
@@ -314,7 +338,7 @@ impl Render for Composer {
 
 fn can_write(model: &Model, session: &Session) -> bool {
     let enter = model.worktree(session.worktree).is_some_and(|w| w.can_enter().is_ok());
-    model.online() && session.status.waiting() && enter
+    model.online() && (enter || !session.status.waiting())
 }
 
 fn composing() -> Div {

@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Access, Backend, DeliveryKind, Engine, Event, Failure, JobSpec, Place, Project,
-    ProjectDefaults, ProjectId, UsageRead, Worktree, WorktreeId,
+    ProjectDefaults, ProjectId, Queue, QueueChange, UsageRead, Worktree, WorktreeId,
     run::{Id, Order, Outline, RunId, Transcript, Write},
 };
 
-pub const VERSION: u32 = 24;
+pub const VERSION: u32 = 25;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -106,6 +106,10 @@ pub enum Command {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<PathBuf>,
+    },
+    Queue {
+        run: RunId,
+        change: QueueChange,
     },
     Follow {
         run: RunId,
@@ -265,6 +269,7 @@ pub enum ServerMessage {
     Run(Outline),
     RunRemoved { run: RunId },
     Writes { run: RunId, step: Id, attempt: u32, writes: Vec<Write> },
+    Queue { run: RunId, queue: Queue },
     Worktree { worktree: Worktree },
     WorktreeRemoved { worktree: WorktreeId },
     Commands { offered: AgentCommands },

@@ -1,4 +1,7 @@
-use stardust_core::run::{Order, RunId};
+use stardust_core::{
+    QueueChange,
+    run::{Order, RunId},
+};
 
 use super::*;
 
@@ -17,7 +20,7 @@ impl<B: Backend> Engine<B> {
                     Order::Say { text, files, .. } if !files.is_empty() => {
                         return self.attach_and_say(respond, id, (text, files));
                     }
-                    Order::Say { text, .. } => self.say(id, text, Default::default()),
+                    Order::Say { text, .. } => self.hear_person(id, text, Default::default()),
                     _ => self.interrupt(id),
                 }
             }
@@ -57,6 +60,10 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn archive(&mut self, run: RunId, archived: bool) -> Result<()> {
         self.archive_session(session(run)?, archived)
+    }
+
+    pub(super) fn queue(&mut self, run: RunId, change: QueueChange) -> Result<()> {
+        self.change_queue(session(run)?, change)
     }
 
     pub(super) fn delete(&mut self, respond: Responder, run: RunId) {

@@ -38,6 +38,7 @@ mod palette;
 mod pane;
 mod phases;
 mod project;
+mod queue;
 mod run;
 mod select;
 mod session_start;

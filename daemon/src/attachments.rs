@@ -24,6 +24,10 @@ pub struct Attached {
 }
 
 impl Attached {
+    pub fn kept(files: Vec<Attachment>) -> Self {
+        Self { files, folder: None }
+    }
+
     pub fn files(&self) -> &[Attachment] {
         &self.files
     }

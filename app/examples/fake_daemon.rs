@@ -714,6 +714,7 @@ impl State {
             | Command::RemoveProject { .. }
             | Command::Open { .. }
             | Command::Order { .. }
+            | Command::Queue { .. }
             | Command::Rename { .. }
             | Command::SetEngine { .. }
             | Command::Instruct { .. }

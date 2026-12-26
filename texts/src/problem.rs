@@ -27,6 +27,8 @@ fn problem(problem: &Problem) -> String {
         Problem::Worktree(error) => worktree(error),
         Problem::Refused(why) => refused(why),
         Problem::Report(why) => rejected(why),
+        Problem::QueueFull { max, max_kb } => t!(problem.queue_full, max = max, max_kb = max_kb),
+        Problem::NotQueued => t!(problem.not_queued).into(),
         Problem::StillWorking => t!(problem.still_working).into(),
         Problem::CommandEnded { code, fixes: 0, tail } => {
             t!(problem.command_ended, exit = exit(*code), tail = tail)

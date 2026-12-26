@@ -57,6 +57,7 @@ use crate::{
 };
 
 mod externals;
+mod queue;
 
 const WF: JobId = JobId(1);
 const GIT_LIMIT: Duration = Duration::from_secs(3);
@@ -363,7 +364,12 @@ impl Backend for Fake {
                 if text.ends_with("cuelga") {
                     while !matches!(inputs.recv().await, Some(Input::Interrupt) | None) {}
                     error = Some(Failure::other("interrumpido"));
+                } else if text.ends_with("límite") {
+                    error = Some(Problem::UsageLimit { tool: Tool::Claude }.into());
                 } else {
+                    if text.ends_with("espera") {
+                        self.release.notified().await;
+                    }
                     let id = "s1".to_owned();
                     events.send(SessionEvent::StepEnded { id, failed: false }).await?;
                     events.send(SessionEvent::Text("hecho".into())).await?;
@@ -2302,7 +2308,6 @@ async fn a_session_survives_stops_crashes_and_restarts() {
             while daemon.fake.said.borrow().is_empty() {
                 sleep(Duration::from_millis(5)).await;
             }
-            assert!(client.call(say(id, "y más")).await.unwrap_err().contains("trabajando"));
             client.call(interrupt(id)).await.unwrap();
             let (_, entries) = client.turn(id).await;
             assert!(matches!(entries.last(), Some(Content::Note { .. })), "{entries:?}");

@@ -60,6 +60,7 @@ mod clones;
 mod externals;
 mod orders;
 mod projects;
+mod queue;
 mod sessions;
 mod subagents;
 mod worktrees;
@@ -444,6 +445,7 @@ impl<B: Backend> Engine<B> {
             Command::Rename { run, title } => self.rename(run, &title),
             Command::SetEngine { run, step, engine } => self.choose_engine(run, &step, engine),
             Command::Instruct { run, step, text } => self.instruct(run, &step, text),
+            Command::Queue { run, change } => self.queue(run, change),
             Command::Follow { run, step } => return self.follow(respond, run, step),
             Command::Leave { run, step } => {
                 if let Some(outbox) = respond.outbox() {

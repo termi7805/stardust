@@ -156,7 +156,15 @@ impl<B: Backend> Engine<B> {
             return;
         }
         for writes in batches(writes) {
-            let line = encode(&ServerMessage::Writes { run, step: step.clone(), attempt, writes });
+            let message = ServerMessage::Writes { run, step: step.clone(), attempt, writes };
+            self.send_watchers(run, step, &message);
+        }
+    }
+
+    pub(super) fn send_watchers(&mut self, run: RunId, step: &Id, message: &ServerMessage) {
+        let here = |w: &Watcher| w.run == run && w.step == *step;
+        if self.watchers.iter().any(here) {
+            let line = encode(message);
             self.watchers.retain(|w| !here(w) || w.outbox.send_line(&line));
         }
     }
@@ -170,6 +178,12 @@ impl<B: Backend> Engine<B> {
         if let Some(outbox) = respond.outbox() {
             let outbox = outbox.clone();
             self.leave(&outbox, run, &step);
+            if let RunId::Session(id) = run
+                && step == Id::chat()
+                && let Some(record) = self.sessions.record(id)
+            {
+                outbox.send(&ServerMessage::Queue { run, queue: record.queue.clone() });
+            }
             if read.is_ok() {
                 let followed = self.watchers.iter().filter(|w| w.outbox.same(&outbox)).count();
                 if followed >= MAX_FOLLOWED
