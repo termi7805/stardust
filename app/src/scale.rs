@@ -5,10 +5,34 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::settings::Settings;
+use crate::{settings::Settings, theme::TYPOGRAPHY_BASE_SIZE_PX};
 
-const USUAL: u16 = 100;
-const STEP: u16 = 10;
+const USUAL: f32 = 100.;
+const MAIN_PX: f32 = TYPOGRAPHY_BASE_SIZE_PX;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    #[default]
+    Percent,
+    Pixels,
+}
+
+impl Unit {
+    pub fn sign(self) -> &'static str {
+        match self {
+            Self::Percent => "%",
+            Self::Pixels => "px",
+        }
+    }
+
+    fn step(self) -> f32 {
+        match self {
+            Self::Percent => 10.,
+            Self::Pixels => 1.,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -19,10 +43,10 @@ pub enum Part {
 impl Part {
     pub const ALL: [Self; 2] = [Self::Interface, Self::Code];
 
-    fn ends(self) -> (u16, u16) {
+    fn ends(self) -> (f32, f32) {
         match self {
-            Self::Interface => (80, 140),
-            Self::Code => (80, 200),
+            Self::Interface => (80., 140.),
+            Self::Code => (80., 200.),
         }
     }
 }
@@ -34,23 +58,24 @@ pub enum Step {
     Usual,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sizes {
-    interface: u16,
-    code: u16,
+    interface: f32,
+    code: f32,
+    pub unit: Unit,
 }
 
 impl Default for Sizes {
     fn default() -> Self {
-        Self { interface: USUAL, code: USUAL }
+        Self { interface: USUAL, code: USUAL, unit: Unit::default() }
     }
 }
 
 impl Global for Sizes {}
 
 impl Sizes {
-    pub fn of(self, part: Part) -> u16 {
+    fn percent(self, part: Part) -> f32 {
         let (least, most) = part.ends();
         let size = match part {
             Part::Interface => self.interface,
@@ -59,36 +84,76 @@ impl Sizes {
         size.clamp(least, most)
     }
 
-    fn put(&mut self, part: Part, size: u16) {
+    pub fn of(self, part: Part) -> f32 {
+        let size = self.percent(part);
+        rounded(match self.unit {
+            Unit::Percent => size,
+            Unit::Pixels => size * MAIN_PX / 100.,
+        })
+    }
+
+    pub fn ends(self, part: Part) -> (f32, f32) {
+        let (least, most) = part.ends();
+        match self.unit {
+            Unit::Percent => (least, most),
+            Unit::Pixels => ((least * MAIN_PX / 100.).ceil(), (most * MAIN_PX / 100.).floor()),
+        }
+    }
+
+    fn with(mut self, part: Part, size: f32) -> Self {
+        let size = match self.unit {
+            Unit::Percent => size,
+            Unit::Pixels => size * 100. / MAIN_PX,
+        };
         match part {
             Part::Interface => self.interface = size,
             Part::Code => self.code = size,
         }
+        self
+    }
+
+    pub fn written(self, part: Part, text: &str) -> Option<Self> {
+        let text = text.trim();
+        let number = text.strip_suffix(self.unit.sign()).unwrap_or(text).trim_end();
+        let size = rounded(number.replace(',', ".").parse().ok()?);
+        let (least, most) = self.ends(part);
+        if size == self.of(part) {
+            return Some(self);
+        }
+        (least..=most).contains(&size).then(|| self.with(part, size))
     }
 
     pub fn can(self, part: Part, step: Step) -> bool {
-        self.after(&[part], step).of(part) != self.of(part)
+        self.after(&[part], step) != self
     }
 
     pub fn after(self, parts: &[Part], step: Step) -> Self {
-        let mut sizes = self;
-        for part in Part::ALL {
-            let ((least, most), size) = (part.ends(), self.of(part));
+        parts.iter().fold(self, |sizes, part| {
+            let ((least, most), steps) = (self.ends(*part), self.of(*part) / self.unit.step());
             let size = match step {
-                _ if !parts.contains(&part) => size,
-                Step::Larger => (size + STEP).min(most),
-                Step::Smaller => (size - STEP).max(least),
-                Step::Usual => USUAL,
+                Step::Larger => (steps.floor() + 1.) * self.unit.step(),
+                Step::Smaller => (steps.ceil() - 1.) * self.unit.step(),
+                Step::Usual => {
+                    let usual = sizes.in_unit(Unit::Percent).with(*part, USUAL);
+                    return usual.in_unit(self.unit);
+                }
             };
-            sizes.put(part, size);
-        }
-        sizes
+            if (least..=most).contains(&size) { sizes.with(*part, size) } else { sizes }
+        })
+    }
+
+    pub fn in_unit(self, unit: Unit) -> Self {
+        Self { unit, ..self }
     }
 
     fn apply(self) {
-        INTERFACE.set(f32::from(self.of(Part::Interface)) / 100.);
-        CODE.set(f32::from(self.of(Part::Code)) / 100.);
+        INTERFACE.set(self.percent(Part::Interface) / 100.);
+        CODE.set(self.percent(Part::Code) / 100.);
     }
+}
+
+fn rounded(size: f32) -> f32 {
+    (size * 10.).round() / 10.
 }
 
 thread_local! {
@@ -119,9 +184,11 @@ pub fn sizes(cx: &App) -> Sizes {
 }
 
 pub fn change(parts: &[Part], step: Step, cx: &mut App) -> std::io::Result<()> {
-    let old = sizes(cx);
-    let new = old.after(parts, step);
-    if new == old {
+    set(sizes(cx).after(parts, step), cx)
+}
+
+pub fn set(new: Sizes, cx: &mut App) -> std::io::Result<()> {
+    if new == sizes(cx) {
         return Ok(());
     }
     init(new, cx);
@@ -154,7 +221,7 @@ pub fn keep<P: Place, T: 'static>(place: P, part: Part, cx: &mut Context<T>) -> 
     let (kept, mut old) = (place.clone(), sizes(cx));
     cx.observe_global::<Sizes>(move |_, cx| {
         let new = sizes(cx);
-        kept.grow(f32::from(new.of(part)) / f32::from(old.of(part)));
+        kept.grow(new.percent(part) / old.percent(part));
         old = new;
     })
     .detach();
@@ -166,7 +233,7 @@ pub fn scroll(page: &'static str, window: &mut Window, cx: &mut App) -> ScrollHa
     let state = window.use_keyed_state(page, cx, |_, _| (ScrollHandle::new(), now));
     state.update(cx, |(handle, old), _| {
         if now != *old {
-            handle.grow(f32::from(now.of(Part::Interface)) / f32::from(old.of(Part::Interface)));
+            handle.grow(now.percent(Part::Interface) / old.percent(Part::Interface));
             *old = now;
         }
         handle.clone()
@@ -177,32 +244,75 @@ pub fn scroll(page: &'static str, window: &mut Window, cx: &mut App) -> ScrollHa
 mod tests {
     use super::*;
 
+    const PIXELS: Sizes = Sizes { interface: USUAL, code: USUAL, unit: Unit::Pixels };
+
     #[test]
     fn each_size_changes_on_its_own_and_stops_at_its_ends() {
-        let usual = Sizes::default();
-        let code = usual.after(&[Part::Code], Step::Larger);
-        assert_eq!((code.of(Part::Interface), code.of(Part::Code)), (100, 110));
-        let far = |step| (0..30).fold(usual, |sizes, _| sizes.after(&Part::ALL, step));
-        for part in Part::ALL {
-            let (least, most) = part.ends();
-            assert_eq!((far(Step::Smaller).of(part), far(Step::Larger).of(part)), (least, most));
-            assert!(!far(Step::Larger).can(part, Step::Larger));
-            assert!(!usual.can(part, Step::Usual) && code.can(part, Step::Smaller));
+        for usual in [Sizes::default(), PIXELS] {
+            let code = usual.after(&[Part::Code], Step::Larger);
+            assert_eq!(code.of(Part::Interface), usual.of(Part::Interface));
+            assert_eq!(code.of(Part::Code), usual.of(Part::Code) + usual.unit.step());
+            let far = |step| (0..30).fold(usual, |sizes, _| sizes.after(&Part::ALL, step));
+            for part in Part::ALL {
+                let ends = (far(Step::Smaller).of(part), far(Step::Larger).of(part));
+                assert_eq!(ends, usual.ends(part));
+                assert!(!far(Step::Larger).can(part, Step::Larger));
+                assert!(!usual.can(part, Step::Usual) && code.can(part, Step::Smaller));
+            }
+            assert_eq!(far(Step::Larger).after(&Part::ALL, Step::Usual), usual);
         }
-        assert_eq!(far(Step::Larger).after(&Part::ALL, Step::Usual), usual);
     }
 
     #[test]
-    fn a_saved_size_out_of_range_is_brought_back() {
+    fn what_was_saved_before_reads_the_same() {
+        let sizes: Sizes = serde_json::from_str(r#"{"interface": 110, "code": 200}"#).unwrap();
+        assert_eq!((sizes.of(Part::Interface), sizes.of(Part::Code)), (110., 200.));
+        assert_eq!(sizes.unit, Unit::Percent);
         let sizes: Sizes = serde_json::from_str(r#"{"interface": 900}"#).unwrap();
-        assert_eq!((sizes.of(Part::Interface), sizes.of(Part::Code)), (140, 100));
-        assert_eq!(sizes.after(&[Part::Interface], Step::Smaller).of(Part::Interface), 130);
+        assert_eq!((sizes.of(Part::Interface), sizes.of(Part::Code)), (140., 100.));
+        assert_eq!(sizes.after(&[Part::Interface], Step::Smaller).of(Part::Interface), 130.);
     }
 
     #[test]
     fn lengths_follow_their_own_size() {
-        Sizes { interface: 120, code: 200 }.apply();
+        Sizes { interface: 120., code: 200., ..Sizes::default() }.apply();
         assert_eq!((px(10.), code_px(10.)), (gpui::px(12.), gpui::px(20.)));
         assert!((units(px(37.)) - 37.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pixels_are_those_of_the_main_text_also_after_saving() {
+        for size in 11..=26 {
+            let sizes = PIXELS.written(Part::Code, &size.to_string()).unwrap();
+            let saved = serde_json::to_string(&sizes).unwrap();
+            let sizes: Sizes = serde_json::from_str(&saved).unwrap();
+            assert_eq!(sizes.of(Part::Code), size as f32);
+            sizes.apply();
+            assert!((f32::from(code_px(MAIN_PX)) - size as f32).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn the_unit_alone_changes_no_size() {
+        let percent = Sizes::default().after(&Part::ALL, Step::Larger);
+        let pixels = percent.in_unit(Unit::Pixels);
+        assert_eq!((pixels.of(Part::Code), pixels.percent(Part::Code)), (14.3, 110.));
+        assert_eq!(pixels.in_unit(Unit::Percent), percent);
+        let next = |step| pixels.after(&Part::ALL, step).of(Part::Code);
+        assert_eq!((next(Step::Smaller), next(Step::Larger)), (14., 15.));
+    }
+
+    #[test]
+    fn a_written_size_must_be_a_number_within_its_ends() {
+        let read =
+            |sizes: Sizes, text| Some(sizes.written(Part::Interface, text)?.of(Part::Interface));
+        assert_eq!(read(PIXELS, " 14 px "), Some(14.));
+        assert_eq!((read(PIXELS, "14,5"), read(PIXELS, "14.5")), (Some(14.5), Some(14.5)));
+        assert_eq!(read(Sizes::default(), "95%"), Some(95.));
+        for text in ["", "a", "10", "19", "-14", "inf", "NaN", "14 %"] {
+            assert_eq!(read(PIXELS, text), None, "{text}");
+        }
+        let least = Sizes { interface: 80., ..PIXELS };
+        assert_eq!(least.written(Part::Interface, "10.4"), Some(least));
     }
 }

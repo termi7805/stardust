@@ -1057,6 +1057,10 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         interface_size_note = "Menús, listas, botones y conversaciones.";
         code_size = "Código";
         code_size_note = "Editor, cambios, salida y terminal.";
+        in_percent = "Porcentaje";
+        in_pixels = "Píxeles";
+        pixels_note = "Los píxeles son los del texto principal: mensajes y listas en la interfaz, y la línea de código en el editor. El resto va en proporción. Si tu pantalla tiene escala, se aplica después.";
+        size_ends(least, most, unit) = "Escribe un número entre {least} y {most} {unit}.";
         smaller = "Más pequeño";
         larger = "Más grande";
         usual = "Tamaño normal";
