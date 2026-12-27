@@ -96,17 +96,29 @@ impl Author {
 #[serde(rename_all = "camelCase")]
 struct Info {
     history_format: Option<u32>,
+    #[serde(default)]
+    earlier_result: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offers {
+    pub history: bool,
+    pub earlier: bool,
 }
 
 fn format_of(answer: &[u8]) -> Option<u32> {
     serde_json::from_slice::<Info>(answer).ok()?.history_format
 }
 
-pub fn is_kept_by(program: &Path) -> bool {
+pub fn offers(program: &Path) -> Offers {
     let mut command = Command::new(program);
     command.arg("info");
     let answer = review::run(command, SHORT).ok();
-    answer.and_then(|(_, answer, _)| format_of(&answer)) == Some(FORMAT)
+    let info = answer.and_then(|(_, answer, _)| serde_json::from_slice::<Info>(&answer).ok());
+    info.map_or_else(Offers::default, |info| Offers {
+        history: info.history_format == Some(FORMAT),
+        earlier: info.earlier_result,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -509,7 +521,7 @@ mod tests {
         for (answer, kept) in [("{}", false), (r#"{"historyFormat":1}"#, true)] {
             fs::write(&program, format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(is_kept_by(&program), kept);
+            assert_eq!(offers(&program).history, kept);
         }
     }
 }

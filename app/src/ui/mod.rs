@@ -122,6 +122,7 @@ actions!(
         StartProject,
         StopProject,
         ReviewSession,
+        FixFindings,
         ToggleChanges,
         FocusNext,
         FocusPrevious,

@@ -16,9 +16,12 @@ use crate::{
 const FAKE: &str = r#"#!/bin/sh
 data="$(dirname "$0")"
 [ "$1" = settings ] && { cat "$data/settings"; exit 0; }
-[ "$1" = info ] && { echo '{"historyFormat":1}'; exit 0; }
-echo "$PWD $6 $7 $8" >> "$data/runs"
+[ "$1" = info ] && [ -e "$data/plain" ] && { echo '{"historyFormat":1}'; exit 0; }
+[ "$1" = info ] && { echo '{"historyFormat":1,"earlierResult":true}'; exit 0; }
 echo $$ >> "$data/pids"
+echo "$PWD $6 $7 $8" >> "$data/runs"
+rm -f "$data/earlier"
+for one in "$@"; do [ "$last" = --earlier ] && cat "$one" > "$data/earlier"; last="$one"; done
 [ -e "$data/slow" ] && sleep 60
 while [ -e "$data/hold" ]; do sleep 0.02; done
 [ -e "$data/broken" ] && { echo "stardome: broken" >&2; exit 2; }
@@ -322,7 +325,8 @@ fn stardome_is_only_told_who_made_a_change_when_it_is_certain() {
         stage.write("bin/answer", &answer(true, &["mine.txt"]));
         let by = |stage: &Stage| {
             let runs = fs::read_to_string(stage.path("bin/runs")).unwrap();
-            let last: Vec<_> = runs.lines().last().unwrap().split(' ').skip(2).collect();
+            let last = runs.lines().last().unwrap().split(' ').skip(2);
+            let last: Vec<_> = last.take_while(|word| *word != "--earlier").collect();
             last.join(" ").trim().to_owned()
         };
         let turn = async |stage: &Stage, number: u32, model: &str, cx: &mut AsyncApp| {
@@ -556,5 +560,95 @@ fn what_waits_for_approval_is_reviewed_at_its_commit() {
         let moved = seen(cx).await;
         assert!(moved.review.is_err() && moved.blocks == 0, "no es lo que se va a aprobar");
         assert!(told(&moved).contains(t!(reviews.moved)));
+    });
+}
+
+fn compared(places: &[(&str, bool)], gone: &[&str], unclear: &[&str]) -> String {
+    let one = |(path, known): &(&str, bool)| {
+        serde_json::json!({"severity": "high", "text": "t", "fix": "f", "name": "Key",
+            "places": [{"path": path, "line": 1, "removed": false, "earlier": known}]})
+    };
+    let past = |path: &&str| {
+        serde_json::json!({"severity": "high", "name": "Key", "path": path,
+        "reason": "Silenced."})
+    };
+    let all = serde_json::json!({"format": 1, "title": "x", "complete": true, "notes": [],
+        "findings": places.iter().map(one).collect::<Vec<_>>(),
+        "earlier": {"partial": false, "gone": gone.iter().map(past).collect::<Vec<_>>(),
+            "unclear": unclear.iter().map(past).collect::<Vec<_>>()}});
+    all.to_string()
+}
+
+impl Stage {
+    async fn works(&self, turn: u32, text: &str, cx: &mut AsyncApp) -> Arc<Seen> {
+        self.tree(1, "p", false, &[1], cx);
+        self.turn(1, 1, turn, true, cx);
+        self.started(1, cx).await;
+        for name in ["mine.txt", "other.txt", "both.txt"] {
+            self.write(&format!("p/{name}"), text);
+        }
+        self.tree(1, "p", false, &[], cx);
+        self.turn(1, 1, turn, false, cx);
+        self.reviewed(1, cx).await
+    }
+
+    fn earlier(&self) -> Option<String> {
+        fs::read_to_string(self.path("bin/earlier")).ok()
+    }
+}
+
+#[test]
+fn after_a_fix_it_tells_what_is_solved_what_is_left_and_what_is_new() {
+    play(async |stage, cx| {
+        let first = answer(true, &["mine.txt", "other.txt"]);
+        stage.write("bin/answer", &first);
+        let seen = stage.works(1, "one\n", cx).await;
+        assert_eq!((seen.since(), stage.earlier()), (None, None));
+
+        let places = [("other.txt", true), ("both.txt", false)];
+        let second = compared(&places, &["mine.txt"], &["both.txt"]);
+        stage.write("bin/answer", &second);
+        let seen = stage.works(2, "two\n", cx).await;
+        assert_eq!(stage.earlier().as_ref(), Some(&first));
+        let parts = [
+            t!(reviews.one_solved),
+            t!(reviews.one_left),
+            t!(reviews.one_new),
+            t!(reviews.one_unclear),
+        ];
+        let since = t!(reviews.since, parts = parts.join(", "));
+        assert_eq!(seen.since().as_ref(), Some(&since));
+        assert!(seen.doubts()[0].contains("Silenced.") && !seen.settled());
+        assert_eq!(seen.solved(), [t!(reviews.gone, name = "Key", path = "mine.txt")]);
+
+        let runs = stage.runs();
+        let same = stage.works(3, "two\n", cx).await;
+        assert_eq!((same.since().as_ref(), stage.runs()), (Some(&since), runs), "no hay cambios");
+        cx.update(|cx| stage.reviews.update(cx, |reviews, cx| reviews.ask(SessionId(1), cx)));
+        let all = stage.path("bin/runs");
+        let count = move || fs::read_to_string(&all).unwrap().lines().count();
+        until(cx, "repetirla", move |_| count() > runs).await;
+        assert_eq!(stage.reviewed(1, cx).await.since(), Some(since));
+        assert_eq!(stage.earlier(), Some(first), "se compara con lo mismo que antes");
+
+        stage.write("bin/broken", "");
+        let failed = stage.works(4, "three\n", cx).await;
+        assert!(failed.review.is_err() && failed.since().is_none());
+        fs::remove_file(stage.path("bin/broken")).unwrap();
+        stage.works(5, "four\n", cx).await;
+        assert_eq!(stage.earlier(), Some(second), "la que ha fallado no cuenta");
+    });
+}
+
+#[test]
+fn a_stardome_that_cannot_compare_only_reviews() {
+    play(async |stage, cx| {
+        stage.write("bin/plain", "");
+        stage.write("bin/answer", &answer(true, &["mine.txt"]));
+        stage.works(1, "one\n", cx).await;
+        stage.write("bin/answer", &answer(true, &["other.txt"]));
+        let seen = stage.works(2, "two\n", cx).await;
+        assert_eq!((stage.runs(), stage.earlier(), seen.since()), (2, None, None));
+        assert!(cx.update(|cx| stage.reviews.read(cx).to_fix(SessionId(1))).is_some());
     });
 }

@@ -21,6 +21,7 @@ use super::{
 use crate::{
     attach::{Files, Message},
     comments::InBox,
+    fixes::to_add,
     model::{Changes, Model, NodeKey, View},
     sheet::Motion,
     talk::{Session, SessionStatus},
@@ -104,7 +105,12 @@ impl Composer {
     }
 
     pub fn write(&self, text: &str, cx: &mut Context<Self>) {
-        self.input.update(cx, |input, cx| input.add_paragraph(text, cx));
+        self.input.update(cx, |input, cx| {
+            let text = to_add(input.text(), text);
+            if !text.is_empty() {
+                input.add_paragraph(&text, cx);
+            }
+        });
     }
 
     pub fn comments(&self, cx: &mut Context<Self>) -> Option<Div> {

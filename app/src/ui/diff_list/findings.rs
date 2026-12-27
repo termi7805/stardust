@@ -8,13 +8,14 @@ use stardust_texts::t;
 use super::{Card, DiffList, What};
 use crate::{
     diff::Spot,
+    fixes::{level_label as label_of, request},
     review::{Finding, Level, Review},
     text::clean,
     theme::*,
     ui::{
         Dismiss,
         dismissal::{Dismissal, Ended},
-        file_view::findings::{color_of, label_of, name_of, sign_of},
+        file_view::findings::{AskAgent, color_of, name_of, sign_of},
         widgets::*,
     },
 };
@@ -22,10 +23,11 @@ use crate::{
 const TOP: usize = 3;
 const ABOVE: usize = 2;
 const PATH_CHARS: usize = 300;
+const WIDE: f32 = 480.;
 
 pub struct Found {
     pub review: Arc<Review>,
-    pub dismissible: bool,
+    pub in_session: bool,
     pub blocks: bool,
 }
 
@@ -123,13 +125,14 @@ impl DiffList {
         let order = arranged(findings, &lines);
         let top = order.iter().take_while(|ix| lines[**ix].is_none()).count();
         let kept = if self.all_top { top } else { top.min(TOP) };
+        let apart = self.has_actions_apart();
         let card = |ix: usize| {
             let (finding, line) = (&findings[ix], lines[ix]);
             let more = form.filter(|(at, _)| *at == ix).map_or(0, |(_, rows)| rows);
             let texts = self.high(&finding.text, window) + self.high(&finding.fix, window);
             Card {
                 before: line.map_or(0, |line| text.row_of(line + 1)),
-                rows: 2 + line.is_none() as usize + texts + more,
+                rows: 2 + line.is_none() as usize + apart as usize + texts + more,
                 what: What::Finding(ix),
             }
         };
@@ -146,6 +149,10 @@ impl DiffList {
             }
         }
         self.laid = Some(Laid { key, cards, order, lines, marks });
+    }
+
+    fn has_actions_apart(&self) -> bool {
+        self.width < WIDE && self.found().is_some_and(|found| found.in_session)
     }
 
     fn form_rows(&self, form: &Dismissal, window: &Window) -> usize {
@@ -244,10 +251,24 @@ impl DiffList {
             true => t!(findings.blocking, level = level),
             false => level.to_owned(),
         };
-        let can = self.found().is_some_and(|found| found.dismissible);
+        let can = self.found().is_some_and(|found| found.in_session);
+        let apart = self.has_actions_apart();
+        let high = if apart { LINE } else { px(24.) };
+        let ask = can.then(|| self.shown.as_ref()?.root.clone()).flatten().map(|root| {
+            let ask = AskAgent { root, text: request(std::iter::once(finding)) };
+            button(("fix", ix), t!(fixes.ask), Look::Ghost, true)
+                .h(high)
+                .px_2()
+                .text_size(SMALL)
+                .aria_label(t!(findings.ask))
+                .tooltip(|_, cx| tip_view(t!(findings.ask).into(), cx))
+                .on_click(move |_, window, cx| window.dispatch_action(Box::new(ask.clone()), cx))
+        });
+        let new = (finding.known == Some(false) && can)
+            .then(|| badge(t!(fixes.new).to_owned(), COLOR_ACCENT_CERENKOV).text_size(SMALL));
         let dismiss = (can && finding.id.is_some() && form.is_none()).then(|| {
             button(("dismiss", ix), t!(findings.dismiss), Look::Ghost, true)
-                .h(px(24.))
+                .h(high)
                 .px_2()
                 .text_size(SMALL)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -255,6 +276,8 @@ impl DiffList {
                 }))
         });
         let name = div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD);
+        let actions = [ask, dismiss].into_iter().flatten();
+        let (below, beside): (Vec<_>, Vec<_>) = actions.partition(|_| apart);
         let head = div()
             .h(px(24.))
             .flex_none()
@@ -263,8 +286,10 @@ impl DiffList {
             .gap_2()
             .child(glyph(sign_of(finding.level), 16., color))
             .child(name.child(name_of(finding).to_owned()))
+            .children(new)
             .child(badge(level, color).text_size(SMALL))
-            .children(dismiss);
+            .children(beside);
+        let row = div().h(LINE).flex_none().flex().items_center().ml(px(-8.));
         let place = line.is_none().then(|| {
             let place = muted().flex_none().h(LINE).truncate().text_size(SMALL);
             place.child(place_of(&finding.path, finding.line.or(finding.gone)))
@@ -290,6 +315,7 @@ impl DiffList {
                 },
             ))
             .child(head)
+            .when(apart, |card| card.child(row.children(below)))
             .children(place)
             .child(body)
     }
@@ -327,6 +353,7 @@ mod tests {
             level,
             blocks: false,
             name: None,
+            known: None,
             text: String::new(),
             fix: String::new(),
         }

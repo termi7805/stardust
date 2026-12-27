@@ -440,7 +440,8 @@ impl RunView {
         let names = review.map(|review| summary_of(review.findings.iter()));
         let names = names.filter(|names| !names.is_empty());
         let note = review.and_then(|review| review.note.clone());
-        let about = [Some(told(&seen)), names].into_iter().flatten().chain(seen.covers());
+        let about = [Some(told(&seen)), names].into_iter().flatten().chain(seen.since());
+        let about = about.chain(seen.covers());
         let about = SharedString::from(about.chain(note).collect::<Vec<_>>().join("\n"));
         let sign = div()
             .id("findings")

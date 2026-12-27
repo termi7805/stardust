@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -16,9 +16,9 @@ use stardust_texts::t;
 use super::{Doc, FileView, PAD, Saved, gutter};
 use crate::{
     files::Root,
+    fixes::{level_label as label_of, request},
     page::Page,
     review::{Finding, Level, Review},
-    text::clean,
     theme::*,
     ui::{
         dismissal::{Dismissal, Ended},
@@ -29,7 +29,6 @@ use crate::{
 const SIGN: Pixels = px(15.);
 const GRAINS: usize = 5;
 const GRAIN_GAP: Pixels = px(4.);
-const PATH_CHARS: usize = 1000;
 const STAR: f32 = 4.5;
 const UNDER: Pixels = px(2.);
 const THICK: Pixels = px(1.1);
@@ -69,14 +68,6 @@ fn large_sign_of(level: Level) -> &'static str {
     match level {
         Level::Low => "finding-low-large",
         Level::High | Level::Medium => sign_of(level),
-    }
-}
-
-pub fn label_of(level: Level) -> &'static str {
-    match level {
-        Level::High => t!(findings.high),
-        Level::Medium => t!(findings.medium),
-        Level::Low => t!(findings.low),
     }
 }
 
@@ -435,7 +426,7 @@ impl FileView {
             true => t!(findings.blocking, level = level),
             false => level.to_owned(),
         };
-        let ask = AskAgent { root: doc.root.clone(), text: request(finding, &doc.path) };
+        let ask = AskAgent { root: doc.root.clone(), text: request(std::iter::once(finding)) };
         div()
             .flex()
             .flex_col()
@@ -468,10 +459,4 @@ impl FileView {
             )
             .children(form)
     }
-}
-
-fn request(finding: &Finding, path: &Path) -> String {
-    let path = clean(&path.display().to_string(), PATH_CHARS);
-    let place = finding.line.map_or(path.clone(), |line| format!("{path}:{line}"));
-    t!(findings.request, place = place, text = finding.text, fix = finding.fix)
 }

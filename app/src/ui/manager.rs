@@ -8,7 +8,7 @@ use stardust_core::{JobId, NodeStatus, SessionId, Worktree, run::Id};
 use stardust_texts::t;
 
 use super::{
-    Confirm, FocusNext, FocusPrevious, NewSession, ToggleTerminal, act,
+    Confirm, FixFindings, FocusNext, FocusPrevious, NewSession, ToggleTerminal, act,
     context_menu::Choice,
     explorer::OpenFolder,
     reviews::reviews,
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     files::Root,
-    model::{Changes, Deed, Loss, Model, runs},
+    model::{Changes, Deed, Loss, Model, View, runs},
     talk::Session,
     text::live,
     theme::*,
@@ -90,7 +90,9 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> Vec<Vec<Choice>> {
         let model = self.model.read(cx);
+        let here = model.on(View::Session(id));
         let session = model.session(id);
+        let here = here && session.is_some_and(|session| !session.archived);
         let in_place = session.and_then(|s| model.worktree(s.worktree)).is_some_and(|w| w.in_place);
         let choice = |deed: Deed| {
             let (icon, label) = match deed {
@@ -117,9 +119,15 @@ impl Manager {
             .enabled(model.allows(id, deed))
         };
         let groups = model.deeds(id).into_iter();
-        groups
+        let mut groups: Vec<Vec<_>> = groups
             .map(|group| group.into_iter().filter(|deed| wanted(*deed)).map(choice).collect())
-            .collect()
+            .collect();
+        if here && reviews(&self.model, cx).read(cx).to_fix(id).is_some() {
+            groups[0].push(Choice::new("dome", t!(fixes.ask_all), |window, cx| {
+                window.dispatch_action(Box::new(FixFindings), cx);
+            }));
+        }
+        groups
     }
 
     pub fn subagent_choices(&self, id: SessionId, step: &Id, cx: &App) -> Vec<Vec<Choice>> {
