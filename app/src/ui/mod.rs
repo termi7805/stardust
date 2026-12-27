@@ -23,6 +23,7 @@ mod farewell;
 mod file_changes;
 mod file_view;
 mod files_window;
+mod finder;
 mod folder_picker;
 mod galaxy;
 mod history;
@@ -110,6 +111,7 @@ actions!(
         ShowFiles,
         FindFile,
         FindText,
+        FindInTalk,
         ReplaceText,
         OpenWindow,
         ReopenFile,

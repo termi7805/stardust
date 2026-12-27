@@ -1,8 +1,11 @@
-use std::{path::Path, rc::Rc};
+mod finding;
+
+use std::{path::Path, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, FollowMode, ListAlignment, ListOffset,
-    ListState, Pixels, Rgba, Stateful, Window, div, image_cache, list, prelude::*, px, retain_all,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FollowMode, HighlightStyle,
+    ListAlignment, ListOffset, ListState, Pixels, Rgba, Stateful, StyledText, Window, canvas, div,
+    image_cache, list, prelude::*, px, retain_all,
 };
 use stardust_core::{
     Failure, Node, NodeKind, NodeStatus, Notice, SessionId, ToolCall, ToolEnd, ToolKind,
@@ -10,11 +13,13 @@ use stardust_core::{
 };
 use stardust_texts::t;
 
+use self::finding::{Finding, named};
 use super::{
     accounts, act,
+    finder::Finder,
     input::Copy,
     markdown::{self, Block, draw},
-    select::{Join, Piece, Pieces, Selection, copied, surface},
+    select::{self, Join, Piece, Pieces, Selection, aim, copied, found_color, surface},
     tray, watch,
     widgets::*,
 };
@@ -43,6 +48,12 @@ pub struct Conversation {
     seen: (u64, usize),
     left: Vec<Option<(u64, Pixels)>>,
     step: Rc<Transcript>,
+    finding: Finding,
+}
+
+struct Marks {
+    finder: Option<Arc<Finder>>,
+    sought: Option<select::Place>,
 }
 
 impl Conversation {
@@ -54,7 +65,8 @@ impl Conversation {
         let selection = cx.new(|cx| Selection::new(list.clone(), cx));
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();
         let step = Rc::default();
-        Self { model, list, selection, place: None, seen: (0, 0), left: vec![], step }
+        let finding = Finding::new(cx);
+        Self { model, list, selection, place: None, seen: (0, 0), left: vec![], step, finding }
     }
 
     pub fn sync(&mut self, cx: &mut Context<Self>) -> bool {
@@ -68,6 +80,9 @@ impl Conversation {
         };
         if moved {
             self.selection.update(cx, |selection, cx| selection.clear(cx));
+            self.forget_find(cx);
+        } else {
+            self.look_again(cx);
         }
         cx.notify();
         moved
@@ -159,7 +174,7 @@ impl Conversation {
     }
 
     pub fn follow_end(&self) {
-        self.list.scroll_to_end();
+        self.list.set_follow_mode(FollowMode::Tail);
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -256,8 +271,24 @@ impl Conversation {
         });
         let mut pieces = Pieces::new(self.selection.clone(), said.first + ix as u64);
         let model = matches!(self.place, Some(Place::Session(..))).then_some(&self.model);
-        let shown = entry(model, shown, is_step && before, is_step && after, &mut pieces, root);
-        div().w_full().child(shown).children(end).into_any_element()
+        let selection = self.selection.read(cx);
+        let sought = selection.sought().filter(|place| place.entry == said.first + ix as u64);
+        let marks = Marks { finder: selection.finder().cloned(), sought };
+        let whole = sought.is_some_and(|place| match shown.content {
+            Content::Person { .. } => place.is_after(0),
+            Content::Agent { .. } => false,
+            Content::Tool(_) | Content::Note { .. } | Content::Problem { .. } => true,
+        });
+        let near = whole.then(|| {
+            let selection = self.selection.clone();
+            let mark = canvas(|_, _, _| (), move |bounds, _, _, cx| aim(&selection, bounds, cx));
+            mark.absolute().size_full()
+        });
+        let lit = whole && !is_step;
+        let joins = (is_step && before, is_step && after);
+        let body = entry(model, shown, joins, &mut pieces, root, &marks);
+        let shown = div().relative().w_full().when(lit, |d| d.bg(found_color(true)));
+        shown.children(near).child(body).children(end).into_any_element()
     }
 
     fn blank(&self, cx: &App) -> Option<String> {
@@ -307,6 +338,7 @@ impl Render for Conversation {
             let inside = open.inside.last()?;
             Some(self.above(inside, open.ended(), open.inside.len() > 1))
         });
+        let finder = self.finder_bar(cx);
         let cache = match &self.place {
             Some(Place::Session(id, _)) => ("talk", u64::from(id.0)),
             Some(Place::External(id, ..)) => ("external-talk", u64::from(*id)),
@@ -322,6 +354,7 @@ impl Render for Conversation {
                 .text_size(TITLE)
                 .line_height(px(22.))
                 .children(above)
+                .children(finder)
                 .child(rows.children(blank).flex_1().min_h_0()),
         )
     }
@@ -436,10 +469,10 @@ fn pieces(entry: &Entry, root: Option<&Path>) -> Vec<Piece> {
 fn entry(
     model: Option<&Entity<Model>>,
     entry: &Entry,
-    follows_step: bool,
-    precedes_step: bool,
+    (follows_step, precedes_step): (bool, bool),
     pieces: &mut Pieces,
     root: Option<&Path>,
+    marks: &Marks,
 ) -> AnyElement {
     let body = div().w_full().max_w(px(TEXT_W)).flex().flex_col().gap_2();
     let body = match &entry.content {
@@ -473,6 +506,12 @@ fn entry(
                 Some(true) => ("alert", COLOR_SEMANTIC_FAULT),
             };
             let round = px(RADIUS_NODE_CARD);
+            let unfolded = marks.sought.is_some();
+            let sign = glyph(name, 15., color);
+            let verb = match named(call) {
+                "" => verb(*kind, tool).to_owned().into_any_element(),
+                name => marks.show(0, name).into_any_element(),
+            };
             let inside = model.filter(|_| subagent).cloned().map(|model| (model, entry.id.clone()));
             body.child(
                 div()
@@ -490,19 +529,19 @@ fn entry(
                     .when(!precedes_step, |d| d.pb_2p5().rounded_b(round))
                     .bg(COLOR_SURFACE_PANEL)
                     .flex()
-                    .items_center()
+                    .map(|d| if unfolded { d.items_start() } else { d.items_center() })
                     .gap_2p5()
                     .text_size(TEXT)
-                    .child(glyph(name, 15., color))
-                    .child(div().flex_none().child(verb(*kind, tool).to_owned()))
+                    .child(div().flex_none().when(unfolded, |d| d.pt(px(3.))).child(sign))
+                    .child(div().flex_none().child(verb))
                     .child(
                         muted()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .when(!unfolded, |d| d.truncate())
                             .font_family(mono())
                             .text_size(SMALL)
-                            .child(detail.clone()),
+                            .child(marks.show(1, detail)),
                     )
                     .when(failed.is_none() && subagent, |d| d.child(working()))
                     .when(inside.is_some(), |d| {
@@ -511,15 +550,7 @@ fn entry(
             )
         }
         Content::Note { notice } => {
-            let text = match notice {
-                Notice::Merged { base, .. } => {
-                    clean(&t!(session.merged_into, branch = base), LINE_CHARS)
-                }
-                Notice::PullRequest { url } => {
-                    clean(&t!(session.opened_pull_request, url = url), LINE_CHARS)
-                }
-                other => told(other),
-            };
+            let text = note(notice);
             let url = text.rsplit(' ').next().filter(|url| github_url(url)).map(str::to_owned);
             body.child(match url {
                 None => muted().child(text.clone()).into_any_element(),
@@ -536,6 +567,28 @@ fn entry(
         .when(!precedes_step, |d| d.pb_2())
         .child(body)
         .into_any_element()
+}
+
+impl Marks {
+    fn show(&self, block: usize, text: &str) -> StyledText {
+        let found = self.finder.as_ref().map_or(vec![], |finder| finder.find(text));
+        let styles = found.into_iter().map(|range| {
+            let own = self.sought.is_some_and(|place| place.is(block, range.start));
+            let background_color = Some(found_color(own).into());
+            (range, HighlightStyle { background_color, ..HighlightStyle::default() })
+        });
+        StyledText::new(text.to_owned()).with_highlights(styles)
+    }
+}
+
+fn note(notice: &Notice) -> String {
+    match notice {
+        Notice::Merged { base, .. } => clean(&t!(session.merged_into, branch = base), LINE_CHARS),
+        Notice::PullRequest { url } => {
+            clean(&t!(session.opened_pull_request, url = url), LINE_CHARS)
+        }
+        other => told(other),
+    }
 }
 
 fn subagent_look(ended: Option<bool>) -> (&'static str, Rgba) {

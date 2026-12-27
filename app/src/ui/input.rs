@@ -96,6 +96,10 @@ impl TextInput {
         &self.content
     }
 
+    pub fn at_end(&self) -> bool {
+        self.sheet.selected() == (self.content.len()..self.content.len())
+    }
+
     pub fn before_cursor(&self) -> &str {
         &self.content[..self.cursor()]
     }

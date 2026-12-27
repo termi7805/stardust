@@ -8,9 +8,9 @@ use stardust_core::{JobId, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
-    Confirm, FindFile, FindText, NewProject, NewSession, OpenWindow, ReopenFile, ReplaceText,
-    ReviewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork,
-    StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject,
+    Confirm, FindFile, FindInTalk, FindText, NewProject, NewSession, OpenWindow, ReopenFile,
+    ReplaceText, ReviewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings,
+    ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject,
     ToggleTerminal, act,
     explorer::OpenFolder,
     file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
@@ -65,6 +65,7 @@ pub struct Palette {
 pub struct Offer {
     pub text: bool,
     pub closed: bool,
+    pub talk: bool,
 }
 
 impl EventEmitter<Picked> for Palette {}
@@ -163,6 +164,9 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
         action("settings", t!(nav.settings), Box::new(ShowSettings)),
         action("activity", t!(palette.events), Box::new(ToggleEvents)),
     ];
+    if offer.talk {
+        items.push(action("search", t!(finding.open), Box::new(FindInTalk)));
+    }
     if offer.text {
         items.extend([
             action("edit", t!(palette.comment), Box::new(ToggleComment)),

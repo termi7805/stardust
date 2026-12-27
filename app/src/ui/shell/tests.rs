@@ -550,9 +550,10 @@ mod attaching {
     use std::path::PathBuf;
 
     use stardust_core::{
-        DiffStat, Origin, Project, ProjectDefaults, ProjectId, SessionId, Worktree, WorktreeId,
+        DiffStat, Origin, Project, ProjectDefaults, ProjectId, SessionId, ToolCall, Worktree,
+        WorktreeId,
         protocol::{Reply, ServerMessage, System},
-        run::{Abilities, Report},
+        run::{Abilities, Content, Entry, Report, Transcript},
     };
 
     use super::*;
@@ -704,6 +705,103 @@ mod attaching {
             let (view, again, files, focused) = stage.draft(cx);
             assert_eq!((view, again), (View::Session(SessionId(1)), text));
             assert!(files == [file("uno/b.txt")] && focused, "en la que ya se veía");
+        });
+    }
+
+    fn enter(stage: &Stage, id: u32, cx: &mut AsyncApp) {
+        stage.on(cx, |main, _, cx| act(&main.model, cx, |m| m.open_session(SessionId(id))));
+    }
+
+    fn heard(stage: &Stage, all: &[Content], cx: &mut AsyncApp) {
+        let entries = all.iter().enumerate();
+        let entries = entries
+            .map(|(ix, content)| Entry { id: (ix as u64 + 1).into(), content: content.clone() });
+        let said = Transcript { entries: entries.collect(), ..Transcript::default() };
+        stage.on(cx, |main, _, cx| {
+            main.model.update(cx, |m, cx| {
+                m.open.as_mut().unwrap().conversation = Some(said.into());
+                cx.emit(Changes::TALK);
+            });
+        });
+    }
+
+    fn person(text: &str) -> Content {
+        Content::Person { text: text.into(), files: vec![] }
+    }
+
+    fn agent(text: &str) -> Content {
+        Content::Agent { text: text.into() }
+    }
+
+    #[test]
+    fn earlier_messages_come_back_without_losing_or_sending_anything() {
+        play(async |stage, cx| {
+            stage.with_sessions(&THREE, cx);
+            enter(stage, 1, cx);
+            let said = [person("uno"), agent("hecho"), person("dos\nlíneas"), agent("hecho")];
+            heard(stage, &said, cx);
+            let text = |cx: &mut AsyncApp| stage.draft(cx).1;
+            stage.press(stage.main, "down", cx);
+            assert_eq!(text(cx), "");
+            stage.press(stage.main, "up", cx);
+            assert_eq!(text(cx), "dos\nlíneas");
+            stage.press(stage.main, "up", cx);
+            assert_eq!(text(cx), "uno");
+            stage.press(stage.main, "up", cx);
+            assert_eq!(text(cx), "uno", "no hay ninguno antes");
+            stage.press(stage.main, "down", cx);
+            assert_eq!(text(cx), "dos\nlíneas");
+            stage.press(stage.main, "left up", cx);
+            assert_eq!(text(cx), "dos\nlíneas", "al moverse por él, las flechas son del texto");
+            stage.press(stage.main, "ctrl-end down", cx);
+            assert_eq!(text(cx), "", "vuelve a quedar vacío");
+
+            stage.press(stage.main, "up backspace up", cx);
+            assert_eq!(text(cx), "dos\nlínea", "lo cambiado no se pierde");
+            enter(stage, 2, cx);
+            stage.press(stage.main, "up", cx);
+            assert_eq!(text(cx), "");
+            enter(stage, 1, cx);
+            assert_eq!(text(cx), "dos\nlínea");
+        });
+    }
+
+    #[test]
+    fn a_conversation_is_searched_with_the_keyboard() {
+        play(async |stage, cx| {
+            stage.with_sessions(&THREE, cx);
+            enter(stage, 1, cx);
+            stage.press(stage.main, "ctrl-f", cx);
+            let state = |main: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+                main.run.read(cx).found(cx)
+            };
+            assert_eq!(stage.on(cx, state), None, "todavía no hay nada");
+            let long = "relleno\n\n".repeat(200);
+            let run = ToolCall { detail: "cargo test token".into(), ..ToolCall::default() };
+            let mut said =
+                vec![person("el token"), Content::Tool(run), agent(&long), agent("Otro TOKEN")];
+            heard(stage, &said, cx);
+            stage.press(stage.main, "a ctrl-f t o k e n", cx);
+            assert!(!stage.draft(cx).3);
+            let main = stage.main;
+            let wait = async |wanted: (usize, Option<usize>), cx: &mut AsyncApp| {
+                until(cx, "encontrar", move |cx| main.update(cx, state).unwrap() == Some(wanted))
+                    .await;
+            };
+            wait((3, Some(2)), cx).await;
+            stage.press(stage.main, "enter", cx);
+            assert_eq!(stage.on(cx, state), Some((3, Some(0))));
+            stage.press(stage.main, "f3", cx);
+            assert_eq!(stage.on(cx, state), Some((3, Some(1))));
+            said.push(agent("y un token más"));
+            heard(stage, &said, cx);
+            wait((4, Some(1)), cx).await;
+            stage.press(stage.main, "shift-enter shift-f3", cx);
+            assert_eq!(stage.on(cx, state), Some((4, Some(3))));
+            stage.press(stage.main, "escape", cx);
+            assert_eq!(stage.on(cx, state), None);
+            let (view, text, _, focused) = stage.draft(cx);
+            assert_eq!((view, &text[..], focused), (View::Session(SessionId(1)), "a", true));
         });
     }
 

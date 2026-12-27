@@ -7,10 +7,10 @@ use gpui::{
 use stardust_texts::t;
 
 use super::{
-    CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, NewProject, NewSession,
-    OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText, ReviewSession, ShowFiles,
-    ShowGraph, ShowHome, ShowSettings, ShowStardome, ShowWork, StartProject, StopProject,
-    ToggleChanges, ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, act,
+    CloseWindow, Dismiss, FindFile, FindInTalk, FindText, FocusNext, FocusPrevious, NewProject,
+    NewSession, OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText, ReviewSession,
+    ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowStardome, ShowWork, StartProject,
+    StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, act,
     answer::Answers,
     desk::{self, Desk, Post},
     dock::Dock,
@@ -183,7 +183,9 @@ impl Root {
         let files = self.files.read(cx);
         let model = self.model.read(cx);
         let shown = model.viewing || model.file_beside().is_some();
-        let offer = Offer { text: shown && files.is_editable(), closed: files.has_closed() };
+        let talk = self.run.read(cx).talks(window, cx);
+        let text = shown && files.is_editable();
+        let offer = Offer { text, closed: files.has_closed(), talk };
         let palette = cx.new(|cx| Palette::new(self.model.clone(), root, offer, window, cx));
         let picked = cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
             this.close_palette(window, cx);
@@ -431,6 +433,14 @@ impl Root {
         });
     }
 
+    fn find_in_talk(&mut self, _: &FindInTalk, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.run.read(cx).talks(window, cx) {
+            return cx.propagate();
+        }
+        let from = window.focused(cx).filter(|from| *from != self.focus);
+        self.run.update(cx, |run, cx| run.show_find(from, window, cx));
+    }
+
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
         let from = self.model.read(cx).view;
@@ -467,8 +477,11 @@ impl Root {
         {
             return;
         }
-        let model = self.model.read(cx);
         let reading = self.files.read(cx).is_focused(window, cx);
+        if !reading && self.run.update(cx, |run, cx| run.hide_find(window, cx)) {
+            return;
+        }
+        let model = self.model.read(cx);
         let idle = self.focus.is_focused(window);
         let beside = model.file_beside().is_some() && (reading || idle);
         let told = model.notice.is_some() && desk::is_told(window, cx);
@@ -639,6 +652,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::bring_files))
             .on_action(cx.listener(Self::show_findings))
             .on_action(cx.listener(Self::review))
+            .on_action(cx.listener(Self::find_in_talk))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))
