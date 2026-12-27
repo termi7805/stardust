@@ -138,8 +138,7 @@ pub fn file_glyph(path: &Path, size: f32) -> AnyElement {
 
 fn brand_drawing(dots: i32) -> &'static str {
     match dots {
-        ..=28 => "dust-mini",
-        29..=32 => "dust-small",
+        ..=32 => "dust-mini",
         _ => "dust",
     }
 }
