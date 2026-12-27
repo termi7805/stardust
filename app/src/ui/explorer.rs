@@ -1,3 +1,4 @@
+mod attach_menu;
 pub mod contents;
 mod manage;
 
@@ -34,7 +35,6 @@ use super::{
     reviews::{About, Reviewed, Reviews, reviews, told},
     shortcuts::shortcut,
     supplies::{Downloads, Step, downloads},
-    tray::AttachFile,
     widgets::*,
 };
 use crate::{
@@ -140,6 +140,10 @@ fn worktree<'a>(model: &'a Model, root: &Root) -> Option<&'a Worktree> {
     all.clone().find(live).or_else(|| all.next())
 }
 
+fn repo_of<'a>(model: &'a Model, root: &'a Root) -> &'a Path {
+    worktree(model, root).filter(|w| !w.in_place).map_or(root.path(), |w| &w.repo)
+}
+
 pub fn session_in<'a>(model: &'a Model, root: &Root) -> Option<&'a Session> {
     let apart = worktree(model, root).filter(|w| !w.in_place)?;
     let mut sessions = model.sessions.iter().rev().filter(|s| s.worktree == apart.id);
@@ -154,7 +158,7 @@ pub fn agent_in(model: &Model, root: &Root) -> bool {
 fn place(model: &Model, root: &Root) -> Place {
     let worktree = worktree(model, root);
     let apart = worktree.filter(|w| !w.in_place);
-    let repo = apart.map_or(root.path(), |w| &w.repo);
+    let repo = repo_of(model, root);
     let project = model.project_of(repo).and_then(|id| model.project(id));
     let folder = || repo.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let session = session_in(model, root);
@@ -344,6 +348,16 @@ impl Explorer {
     #[cfg(test)]
     pub fn contents(&self) -> Entity<Contents> {
         self.contents.clone()
+    }
+
+    #[cfg(test)]
+    pub fn offered(&self, cx: &App) -> Option<Vec<String>> {
+        Some(self.manage.attaching.as_ref()?.0.read(cx).offered(cx))
+    }
+
+    #[cfg(test)]
+    pub fn in_tree_focus(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
     }
 
     fn show_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1068,7 +1082,9 @@ impl Explorer {
                     .when(gone, |d| d.line_through())
                     .child(name(&row.path)),
             )
-            .when(*kind == Kind::File && !gone, |d| d.children(self.add(ix, &row.path)))
+            .when(matches!(kind, Kind::File | Kind::Folder) && !gone, |d| {
+                d.child(self.add(ix, &row.path, cx))
+            })
             .children(self.unsaved(&row.path, cx))
             .children(self.alarm(ix, &row.path))
             .children(change.map(mark))
@@ -1089,16 +1105,27 @@ impl Explorer {
         unsaved.then(|| muted().flex_none().text_size(SMALL).child(t!(viewer.unsaved)))
     }
 
-    fn add(&self, ix: usize, path: &Path) -> Option<impl IntoElement + use<>> {
-        let path = self.root.as_ref()?.join(path);
-        let add = icon_button(("attach", ix), "plus", t!(attach.to_message), Look::Ghost, true)
+    fn add(&self, ix: usize, path: &Path, cx: &mut Context<Self>) -> Div {
+        let spot = Rc::new(Cell::new(Point::default()));
+        let (seen, open) = (spot.clone(), self.is_attaching(path));
+        let mark = canvas(move |bounds, _, _| seen.set(bounds.bottom_left()), |_, _, _, _| {});
+        let path = path.to_owned();
+        let add = icon_button(("attach", ix), "plus", t!(attach.to_session), Look::Ghost, true)
             .size(px(20.))
             .flex_none()
-            .on_click(move |_, window, cx| {
+            .when(open, |d| d.bg(veil(0.13)))
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                window.dispatch_action(Box::new(AttachFile(path.clone())), cx);
-            });
-        Some(div().flex_none().invisible().group_hover("file", |s| s.visible()).child(add))
+                window.focus(&this.focus, cx);
+                this.tree.select(&path);
+                this.attach(&path, spot.get(), window, cx);
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .when(!open, |d| d.invisible().group_hover("file", |s| s.visible()))
+            .child(mark.absolute().inset_0())
+            .child(add)
     }
 
     fn hit(&self, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1301,5 +1328,6 @@ impl Render for Explorer {
             .children(self.verdict(cx))
             .children(self.hint(cx))
             .children(self.manage.menu.as_ref().map(|(menu, _)| menu.clone()))
+            .children(self.manage.attaching.as_ref().map(|(menu, ..)| menu.clone()))
     }
 }

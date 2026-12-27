@@ -1,7 +1,4 @@
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 use gpui::{
     Action, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
@@ -37,14 +34,13 @@ use super::{
     stardome::StardomeView,
     terminals::{self, Terminals},
     titlebar::{self, Side},
-    tray::{AttachFile, BringFiles},
+    tray::{BringFiles, To},
     watch,
     welcome::Welcome,
     widgets::*,
     work::Work,
 };
 use crate::{
-    attach::shown_name,
     client::Status,
     files,
     frame::{self, Frame, Which},
@@ -364,26 +360,6 @@ impl Root {
         }
     }
 
-    pub fn attach_from(
-        &mut self,
-        root: &files::Root,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let model = self.model.read(cx);
-        let session = session_in(model, root).filter(|session| !session.archived);
-        if let Some(id) = session.map(|session| session.id)
-            && model.view != View::Session(id)
-        {
-            act(&self.model, cx, |m| m.open_session(id));
-        }
-        let this = cx.weak_entity();
-        window.defer(cx, move |window, cx| {
-            let _ = this.update(cx, |this, cx| this.attach_file(&AttachFile(path), window, cx));
-        });
-    }
-
     pub fn ask_from(
         &mut self,
         ask: &AskAgent,
@@ -428,37 +404,29 @@ impl Root {
         }
     }
 
-    fn attach_file(&mut self, ask: &AttachFile, _: &mut Window, cx: &mut Context<Self>) {
-        let name = shown_name(&ask.0);
-        let (added, text) = match self.model.read(cx).view {
-            View::Session(_) => (
-                self.run.update(cx, |run, cx| run.attach(ask.0.clone(), cx)),
-                live!(attach.added, name = name),
-            ),
-            _ => (
-                self.start.update(cx, |start, cx| start.attach(ask.0.clone(), cx)),
-                live!(attach.added_to_new, name = name),
-            ),
-        };
-        if added {
-            act(&self.model, cx, |m| m.inform(text));
-        }
-    }
-
-    fn bring_files(&mut self, ask: &BringFiles, window: &mut Window, cx: &mut Context<Self>) {
-        match ask.to {
-            View::Session(id) => act(&self.model, cx, |m| m.open_session(id)),
-            to => {
-                act(&self.model, cx, |m| m.show(to));
-                self.new_session(&NewSession, window, cx);
+    pub fn bring_files(&mut self, ask: &BringFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        let narrow = self.run.read(cx).room_beside(window).is_none();
+        match &ask.to {
+            To::Session(id) => act(&self.model, cx, |m| {
+                m.talk_to(*id);
+                if narrow {
+                    m.close_beside();
+                }
+            }),
+            To::New(repo) => {
+                act(&self.model, cx, |m| {
+                    m.read_backends();
+                    m.show(View::NewSession);
+                });
+                self.start.update(cx, |start, cx| start.go_to(repo, window, cx));
             }
         }
-        let (this, paths) = (cx.weak_entity(), ask.paths.clone());
+        let (this, ask) = (cx.weak_entity(), ask.clone());
         window.defer(cx, move |window, cx| {
-            let _ = this.update(cx, |this, cx| {
-                for path in paths {
-                    this.attach_file(&AttachFile(path), window, cx);
-                }
+            let _ = this.update(cx, |this, cx| match ask.to {
+                To::Session(_) => this.run.update(cx, |run, cx| run.attach(ask.paths, window, cx)),
+                To::New(_) => this.start.update(cx, |start, cx| start.attach(ask.paths, cx)),
             });
         });
     }
@@ -665,7 +633,6 @@ impl Render for Root {
             .on_action(cx.listener(Self::open_sign_in))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::reopen))
-            .on_action(cx.listener(Self::attach_file))
             .on_action(cx.listener(|this, ask: &AskAgent, window, cx| {
                 this.ask_from(ask, &ask.root, window, cx);
             }))

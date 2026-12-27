@@ -9,7 +9,7 @@ use super::{
     file_view::{FileView, Moving, OpenFile, findings::AskAgent},
     shell::{FRAME, notice, overlay, sheet},
     titlebar::{self, Side},
-    tray::AttachFile,
+    tray::BringFiles,
     watch,
 };
 use crate::{
@@ -164,16 +164,17 @@ impl Render for FilesWindow {
         let content = div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, ask: &OpenFile, window, cx| this.open(ask, window, cx)))
-            .on_action(cx.listener(|this, ask: &AttachFile, window, cx| {
-                let (root, path) = (this.root.clone(), ask.0.clone());
+            .on_action(|ask: &BringFiles, window, cx| {
+                let ask = ask.clone();
                 if let Some(main) = desk::main(cx) {
                     window.defer(cx, move |_, cx| {
                         let _ = main.update(cx, |main, window, cx| {
-                            main.attach_from(&root, path, window, cx);
+                            window.activate_window();
+                            main.bring_files(&ask, window, cx);
                         });
                     });
                 }
-            }))
+            })
             .on_action(|ask: &AskAgent, window, cx| {
                 let ask = ask.clone();
                 if let Some(main) = desk::main(cx) {
