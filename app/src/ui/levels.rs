@@ -37,8 +37,8 @@ fn note_of(profile: Profile) -> &'static str {
 fn icon_of(profile: Profile) -> &'static str {
     match profile {
         Profile::Basic => "finding-low-large",
-        Profile::Recommended => "finding-medium-large",
-        Profile::Strict => "finding-high-large",
+        Profile::Recommended => "finding-medium",
+        Profile::Strict => "finding-high",
     }
 }
 
