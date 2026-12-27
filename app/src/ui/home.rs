@@ -33,7 +33,6 @@ fn greeting(ix: usize) -> &'static str {
         t!(home.greeting_9),
         t!(home.greeting_10),
         t!(home.greeting_11),
-        t!(home.greeting_12),
     ];
     all[ix % all.len()]
 }
