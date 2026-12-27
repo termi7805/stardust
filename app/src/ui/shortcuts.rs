@@ -10,7 +10,7 @@ use super::{
     ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents,
     ToggleFullScreen, ToggleProject, ToggleTerminal, composer,
     context_menu::OpenMenu,
-    diff_list::{Annotate, ExtendDown, ExtendUp},
+    diff_list::{Annotate, ExtendDown, ExtendUp, NextFinding, PreviousFinding},
     explorer::{
         self, Discard, Enter, First, Last, Leave, Refresh, Rename,
         contents::{LeaveOut, MatchCase, ReplacePicked, UseExpression, WholeWord},
@@ -196,6 +196,10 @@ fn common() -> Vec<Shortcut> {
         }
         "Talk" {
             "secondary-c" => Copy,
+        }
+        "Changes" {
+            "f8" => NextFinding,
+            "shift-f8" => PreviousFinding,
         }
         "DiffList" {
             "up" => SelectUp,

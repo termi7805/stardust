@@ -12,6 +12,7 @@ mod dag;
 mod desk;
 mod diff_list;
 mod discard;
+mod dismissal;
 mod dock;
 mod drag;
 mod effort;

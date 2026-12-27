@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,6 +13,11 @@ use crate::{
     syntax::{Lang, Spans, State},
     text,
 };
+
+pub enum Spot {
+    Now(usize),
+    Gone(usize),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -262,6 +268,36 @@ impl DiffText {
         let was =
             head.map(|line| self.line(line)).find_map(|line| line.strip_prefix("rename from "));
         Some(Part { path, was: was.map(unquoted), lines })
+    }
+
+    pub fn find<'a>(
+        &self,
+        wanted: impl Iterator<Item = (&'a Path, Option<Spot>)>,
+    ) -> Vec<Option<usize>> {
+        let files = self.files();
+        let mut known: HashMap<(&Path, bool), Vec<(usize, usize)>> = HashMap::new();
+        let places = |(path, gone): (&Path, bool)| {
+            let file = files.iter().find(|file| Path::new(&file.path) == path);
+            let lines = file.map_or(0..0, |file| file.lines.clone());
+            let kept = |line: &usize| match self.kind(*line) {
+                LineKind::Removed => gone,
+                LineKind::Added | LineKind::Context => !gone,
+                _ => false,
+            };
+            let numbered = |line| Some((self.number(line)? as usize, line));
+            lines.filter(kept).filter_map(numbered).collect()
+        };
+        wanted
+            .map(|(path, spot)| {
+                let (number, gone) = match spot? {
+                    Spot::Now(number) => (number, false),
+                    Spot::Gone(number) => (number, true),
+                };
+                let lines = known.entry((path, gone)).or_insert_with_key(|key| places(*key));
+                let at = lines.binary_search_by_key(&number, |(number, _)| *number).ok()?;
+                Some(lines[at].1)
+            })
+            .collect()
     }
 
     pub fn files(&self) -> Vec<Part> {
@@ -525,5 +561,26 @@ mod tests {
         assert!(rows.iter().all(|r| r.2.chars().count() <= 100));
         assert!(rows.iter().any(|r| r.2.contains("malo(‹U+202E›);") && r.0 == LineKind::Added));
         assert_eq!(rows.iter().filter(|r| r.1.is_some()).count(), 1);
+    }
+
+    #[test]
+    fn a_line_of_either_side_is_found_in_the_changes() {
+        let text = DiffText::parse(
+            "diff --git a/old.rs b/new.rs\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n\
+             +++ b/new.rs\n@@ -4,3 +4,3 @@\n x\n-y\n+z\n w\n@@ -40 +40 @@\n+v\n\
+             diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-a\n+b\n",
+        );
+        let find = |path: &str, line| text.find([(Path::new(path), line)].into_iter())[0];
+        let shown = |path, line| find(path, Some(Spot::Now(line))).map(|at| text.line(at));
+        assert_eq!(
+            [4, 5, 6, 40].map(|line| shown("new.rs", line)),
+            [" x", "+z", " w", "+v"].map(Some)
+        );
+        assert_eq!(shown("b.rs", 1), Some("+b"), "no la que se ha quitado");
+        assert_eq!([shown("new.rs", 7), shown("old.rs", 5), shown("c.rs", 1)], [None; 3]);
+        let gone = |path, line| find(path, Some(Spot::Gone(line))).map(|at| text.line(at));
+        assert_eq!([gone("new.rs", 5), gone("b.rs", 1)], ["-y", "-a"].map(Some));
+        assert_eq!(gone("new.rs", 4), None, "sigue ahí");
+        assert_eq!(find("b.rs", None), None);
     }
 }

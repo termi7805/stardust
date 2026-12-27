@@ -120,7 +120,8 @@ impl Board {
             (Asks::Answer(_), _) => row.child(open("reply", t!(job_view.answer), Tab::Talk, false)),
             (_, Approval::Ready { .. } | Approval::Sent) => {
                 let short = Some(t!(review.approve_short));
-                let approve = approve_button(&self.asking.model, wf, node, short, cx);
+                let approve =
+                    approve_button(&self.asking.changes, &self.asking.model, wf, node, short, cx);
                 row.child(open("reject", t!(review.reject_ask), Tab::Changes, true))
                     .child(fit(approve))
             }

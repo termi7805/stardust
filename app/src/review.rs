@@ -70,6 +70,7 @@ pub struct Finding {
     pub id: Option<String>,
     pub path: PathBuf,
     pub line: Option<usize>,
+    pub gone: Option<usize>,
     pub columns: Option<(usize, Option<usize>)>,
     pub level: Level,
     pub blocks: bool,
@@ -245,12 +246,14 @@ impl Review {
                 }
                 let columns = place.columns();
                 let Place { id, path, line, removed, .. } = place;
+                let line = line.filter(|line| *line > 0);
                 let level = review.files.entry(path.clone()).or_insert(group.severity);
                 *level = group.severity.max(*level);
                 review.findings.push(Finding {
                     id: id.filter(|id| is_id(id)),
                     path,
-                    line: line.filter(|line| *line > 0 && !removed),
+                    line: line.filter(|_| !removed),
+                    gone: line.filter(|_| removed),
                     columns,
                     level: group.severity,
                     blocks: group.blocks,
@@ -435,6 +438,7 @@ mod tests {
         let lines = |path: &str| review.of(Path::new(path)).map(|f| f.line).collect::<Vec<_>>();
         assert_eq!(lines("src/a.rs"), [Some(3), None]);
         assert_eq!(lines("src/b.rs"), [None], "la línea quitada ya no está");
+        assert_eq!(review.of(Path::new("src/b.rs")).next().unwrap().gone, Some(9));
         assert_eq!(review.level(), Some(Level::High));
         assert_eq!(review.level_in(Path::new("src")), Some(Level::High));
         assert_eq!(review.level_in(Path::new("sr")), None);

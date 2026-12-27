@@ -1,20 +1,24 @@
+pub mod findings;
+
 use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, ScrollStrategy, SharedString, Stateful, StyledText,
-    Subscription, TextRun, UniformListScrollHandle, Window, actions, div, font, prelude::*, px,
-    uniform_list,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollStrategy, SharedString, Stateful,
+    StyledText, Subscription, TextRun, UniformListScrollHandle, Window, actions, div, font,
+    prelude::*, px, uniform_list,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;
 
+use self::findings::{Dismissed, Found, Laid};
 use super::{
     Confirm, Dismiss, SelectDown, SelectUp, act,
     composer::Send,
     context_menu::{Choice, Closed, ContextMenu},
+    dismissal::Dismissal,
     explorer::{First, Last, PageDown, PageUp},
-    file_view::OpenFile,
+    file_view::{OpenFile, findings::color_of},
     input::TextInput,
     shortcuts::shortcut,
     widgets::*,
@@ -36,7 +40,7 @@ const CARD_PAD: f32 = 12.;
 const BODY_ROWS: usize = 12;
 const WRITING_ROWS: usize = 8;
 
-actions!(diff_list, [Annotate, ExtendUp, ExtendDown]);
+actions!(diff_list, [Annotate, ExtendUp, ExtendDown, NextFinding, PreviousFinding]);
 
 #[derive(Clone, PartialEq)]
 pub enum Owner {
@@ -50,6 +54,7 @@ pub struct Shown {
     pub text: Rc<RefCell<DiffText>>,
     pub truncated: bool,
     pub root: Option<Root>,
+    pub findings: Option<Found>,
 }
 
 struct Writing {
@@ -65,6 +70,8 @@ struct Writing {
 enum What {
     Comment(Rc<Comment>),
     Writing,
+    Finding(usize),
+    More(usize),
 }
 
 #[derive(Clone)]
@@ -108,7 +115,14 @@ pub struct DiffList {
     aim: Option<usize>,
     width: f32,
     menu: Option<(Entity<ContextMenu>, Subscription)>,
+    laid: Option<Laid>,
+    current: Option<usize>,
+    going: Option<usize>,
+    all_top: bool,
+    dismissing: Option<Entity<Dismissal>>,
 }
+
+impl EventEmitter<Dismissed> for DiffList {}
 
 impl Focusable for DiffList {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -131,6 +145,11 @@ impl DiffList {
             aim: None,
             width: 0.,
             menu: None,
+            laid: None,
+            current: None,
+            going: None,
+            all_top: false,
+            dismissing: None,
         }
     }
 
@@ -146,12 +165,15 @@ impl DiffList {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             self.cursor = 0;
             (self.mark, self.picking, self.menu) = (None, None, None);
-        } else if let (Some(old), Some(now)) = (old, now)
+            (self.all_top, self.dismissing) = (false, None);
+        } else if let (Some(old), Some(now)) = (&old, now)
             && !Rc::ptr_eq(&old.text, &now.text)
         {
             self.cursor = self.cursor.min(now.text.borrow().lines().saturating_sub(1));
             (self.mark, self.picking) = (None, None);
         }
+        self.meet_findings(old.as_ref().and_then(|old| old.findings.as_ref()), cx);
+        self.lay(window, cx);
         let Some(Shown { owner: Owner::Session(session), text, .. }) = &self.shown else { return };
         let Some(writing) = &mut self.writing else { return };
         if writing.session != *session {
@@ -316,7 +338,10 @@ impl DiffList {
     }
 
     fn cards(&self, window: &Window, cx: &App) -> Vec<Card> {
-        let (Some(session), Some(shown)) = (self.session(), &self.shown) else { return vec![] };
+        let laid = self.laid.iter().flat_map(|laid| laid.cards.iter().cloned());
+        let (Some(session), Some(shown)) = (self.session(), &self.shown) else {
+            return laid.collect();
+        };
         let text = shown.text.borrow();
         let place = |lines: &Option<Range<usize>>, anchor: &Anchor| match lines {
             Some(lines) => text.row_of(lines.end),
@@ -328,13 +353,12 @@ impl DiffList {
         let writing = self.writing.as_ref().filter(|writing| writing.session == session);
         let all = self.model.read(cx).comments_of(session).iter();
         let all = all.filter(|comment| writing.and_then(|w| w.id) != Some(comment.id));
-        let mut cards: Vec<_> = all
-            .map(|comment| Card {
-                before: place(&comment.lines, &comment.anchor),
-                rows: 2 + comment.outdated as usize + self.high(&comment.text, window),
-                what: What::Comment(Rc::new(comment.clone())),
-            })
-            .collect();
+        let comments = all.map(|comment| Card {
+            before: place(&comment.lines, &comment.anchor),
+            rows: 2 + comment.outdated as usize + self.high(&comment.text, window),
+            what: What::Comment(Rc::new(comment.clone())),
+        });
+        let mut cards: Vec<_> = laid.chain(comments).collect();
         cards.extend(writing.map(|writing| Card {
             before: place(&writing.lines, &writing.anchor),
             rows: WRITING_ROWS,
@@ -366,6 +390,8 @@ impl DiffList {
         let body = match &card.what {
             What::Comment(comment) => self.comment(comment, cx),
             What::Writing => self.editor(cx),
+            What::Finding(ix) => self.finding(*ix, cx),
+            What::More(n) => self.more(*n, cx),
         };
         let height = ROW * card.rows as f32;
         let body = body
@@ -534,9 +560,9 @@ impl DiffList {
             let mut all = self.model.read(cx).comments_of(session).iter();
             all.any(|c| c.lines.as_ref().is_some_and(|lines| lines.contains(&line)))
         });
-        let bar = (held || known).then(|| {
-            div().absolute().left_0().top_0().w(px(3.)).h_full().bg(COLOR_ACCENT_CERENKOV)
-        });
+        let mark = self.mark_of(line).map(color_of);
+        let bar = if held || known { Some(COLOR_ACCENT_CERENKOV) } else { mark };
+        let bar = bar.map(|color| div().absolute().left_0().top_0().w(px(3.)).h_full().bg(color));
         let picking = self.picking.is_some();
         let plus = (can && first).then(|| self.plus(line, on || held && picking, cx));
         paint(ix, row, look)
@@ -608,6 +634,7 @@ fn line_look(kind: LineKind) -> (gpui::Rgba, gpui::Rgba) {
 
 impl Render for DiffList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.lay(window, cx);
         let cards: Rc<[Card]> = self.cards(window, cx).into();
         let shown = self.shown.as_ref();
         let rows = shown.map_or(0, |s| s.text.borrow().len() + s.truncated as usize);
@@ -623,6 +650,7 @@ impl Render for DiffList {
             let last = cards[own].before + taken(&cards[..=own]);
             self.scroll.scroll_to_item(last - 1, ScrollStrategy::Nearest);
         }
+        self.arrive(&cards);
         let focused = self.focus.is_focused(window);
         let context = if focused { "DiffList" } else { "Comments" };
         let rows = uniform_list(

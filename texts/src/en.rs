@@ -548,6 +548,14 @@ The agents work with it: if you do not want them to have access to your account,
         together_apart = "Another session was working in this worktree at the same time: some findings may be from it.";
         excludes = "What Git ignores (.git/info/exclude) changed during the turn: some changes may not be reviewed.";
         ignores = "The session has changed a .gitignore: what Git ignores is not reviewed.";
+        one_here = "1 security finding in the changes.";
+        count_here(n) = "{n} security findings in the changes.";
+        moved = "the folder is no longer at the commit to approve.";
+        not_yet = "Stardome has not reviewed these changes.";
+        when_done = "Stardome will review them when the agent finishes.";
+        running = "Stardome is reviewing these changes…";
+        start = "Review";
+        again = "Review again";
     }
     findings {
         too_long = "the answer from Stardome is too long.";
@@ -571,6 +579,11 @@ The agents work with it: if you do not want them to have access to your account,
         dismissing = "Dismissing…";
         dismissed = "Dismissal saved in stardome-dismissals.toml. The finding will still show up until you commit it and it reaches the base branch.";
         odd_path = "The name of this file cannot be saved in a dismissal.";
+        previous = "Go to the previous finding";
+        place(n, all) = "{n} of {all}";
+        elsewhere(path, line) = "{path}:{line}, outside these changes";
+        one_top = "See 1 more finding without a line";
+        more_top(n) = "See {n} more findings without a line";
     }
     explorer {
         checkout = "Project checkout";
@@ -1288,6 +1301,9 @@ The agents work with it: if you do not want them to have access to your account,
         accept = "I have reviewed all of it";
         accepted = "I have reviewed all of it: checked";
         not_accepted = "I have reviewed all of it: not checked";
+        blocked_one = "Stardome found 1 finding that blocks, by the chosen rules. You can go on, but you have to confirm it.";
+        blocked(n) = "Stardome found {n} findings that block, by the chosen rules. You can go on, but you have to confirm it.";
+        go_on = "Go on anyway";
     }
 
     graph {

@@ -1,21 +1,29 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, Stateful, Window,
     div, prelude::*, px,
 };
 use stardust_core::{
-    DeliveryKind, DeliveryState, Job, Node, NodeKind, Problem, Worktree, WorktreeError,
+    DeliveryKind, DeliveryState, Job, Node, NodeKind, Problem, SessionId, Worktree, WorktreeError,
 };
 use stardust_texts::t;
 
 use super::{
     act,
-    diff_list::{DiffList, Owner, Shown},
-    file_view::{FileView, Touched},
+    diff_list::{
+        DiffList, NextFinding, Owner, PreviousFinding, Shown,
+        findings::{Dismissed, Found},
+    },
+    file_view::{
+        FileView, Touched,
+        findings::{color_of, sign_of},
+    },
     input::TextInput,
     pane::edge,
     phases::*,
+    reviews::{Reviews, Seen, reviews, told},
+    shortcuts::shortcut,
     watch,
     widgets::*,
 };
@@ -23,6 +31,7 @@ use crate::{
     diff::DiffText,
     files::Root,
     model::{Approval, Changes, DiffState, Model, NodeKey, Tab, View, github_url},
+    talk::SessionStatus,
     text::{live, sentence, short_commit},
     theme::*,
 };
@@ -38,6 +47,21 @@ pub struct ChangesPanel {
     width: f32,
     rejecting: Option<NodeKey>,
     reason: Entity<TextInput>,
+    reviews: Entity<Reviews>,
+    confirming: Option<Confirming>,
+}
+
+#[derive(PartialEq)]
+enum Confirming {
+    Approve(NodeKey, String),
+    Deliver(SessionId, String, DeliveryKind),
+}
+
+enum Reviewing {
+    Working,
+    Running,
+    Never,
+    Ready(Arc<Seen>),
 }
 
 impl ChangesPanel {
@@ -46,6 +70,13 @@ impl ChangesPanel {
         let mask = mask | Changes::SESSIONS | Changes::TALK | Changes::COMMENTS;
         watch(&model, mask, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
+            if changes.intersects(Changes::VIEW) {
+                let model = model.read(cx);
+                this.confirming.take_if(|asked| match asked {
+                    Confirming::Approve(key, _) => model.selected.as_ref() != Some(key),
+                    Confirming::Deliver(id, ..) => model.view != View::Session(*id),
+                });
+            }
             if changes.intersects(Changes::VIEW)
                 && this.rejecting.is_some()
                 && this.rejecting != model.read(cx).selected
@@ -58,7 +89,14 @@ impl ChangesPanel {
         cx.subscribe(&files, |_, _, _: &Touched, cx| cx.notify()).detach();
         let reason = cx.new(|cx| TextInput::new(|| t!(review.reason_hint), 2, cx));
         let list = cx.new(|cx| DiffList::new(model.clone(), cx));
-        Self { model, files, list, width: 0., rejecting: None, reason }
+        cx.subscribe(&list, |this, _, _: &Dismissed, cx| {
+            this.reviews.update(cx, |reviews, cx| reviews.look_open(cx));
+        })
+        .detach();
+        let reviews = reviews(&model, cx);
+        cx.observe(&reviews, |_, _, cx| cx.notify()).detach();
+        let (rejecting, confirming) = (None, None);
+        Self { model, files, list, width: 0., rejecting, reason, reviews, confirming }
     }
 
     pub fn fit(&mut self, width: f32) {
@@ -87,7 +125,204 @@ impl ChangesPanel {
     }
 
     pub fn reject(&mut self, key: NodeKey, cx: &mut Context<Self>) {
-        self.rejecting = Some(key);
+        (self.rejecting, self.confirming) = (Some(key), None);
+        cx.notify();
+    }
+
+    fn seen(&self, cx: &App) -> Option<Reviewing> {
+        let (model, reviews) = (self.model.read(cx), self.reviews.read(cx));
+        if !reviews.installed() {
+            return None;
+        }
+        let (working, running, seen) = match model.view {
+            View::Session(_) => {
+                let (session, open) = model.open_one()?;
+                open.diff.as_ref()?;
+                let working = session.status == SessionStatus::Working;
+                (working, reviews.is_reviewing(session.id), reviews.of(session.id))
+            }
+            _ => {
+                let gate = model.gate()?;
+                (false, reviews.is_reviewing_gate(&gate), reviews.of_gate(&gate))
+            }
+        };
+        Some(match seen {
+            _ if running => Reviewing::Running,
+            Some(seen) => Reviewing::Ready(seen),
+            None if working => Reviewing::Working,
+            None => Reviewing::Never,
+        })
+    }
+
+    fn blocks(&self, cx: &App) -> usize {
+        match self.seen(cx) {
+            Some(Reviewing::Ready(seen)) => seen.blocks,
+            _ => 0,
+        }
+    }
+
+    fn found(&self, dismissible: bool, cx: &App) -> Option<Found> {
+        let Some(Reviewing::Ready(seen)) = self.seen(cx) else { return None };
+        let review = seen.review.as_ref().ok().filter(|_| self.reviews.read(cx).in_code())?;
+        let (review, blocks) = (review.clone(), seen.blocks > 0);
+        (!review.findings.is_empty()).then_some(Found { review, dismissible, blocks })
+    }
+
+    fn review(&mut self, cx: &mut Context<Self>) {
+        let session = match self.model.read(cx).view {
+            View::Session(id) => Some(id),
+            _ => None,
+        };
+        self.reviews.update(cx, |reviews, cx| match session {
+            Some(id) => reviews.ask(id, cx),
+            None => reviews.ask_gate(true, cx),
+        });
+    }
+
+    pub fn approve(&mut self, key: &NodeKey, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let Approval::Ready { commit, .. } = model.approval(key) else { return };
+        let here = model.gate().is_some_and(|gate| gate.key == *key);
+        if here && self.blocks(cx) > 0 {
+            (self.confirming, self.rejecting) = (None, None);
+            act(&self.model, cx, |m| m.open_step(key.clone(), Tab::Changes));
+            self.confirming = Some(Confirming::Approve(key.clone(), commit));
+            return cx.notify();
+        }
+        act(&self.model, cx, |m| m.approve(key));
+    }
+
+    fn confirm(&self, cx: &Context<Self>) -> Div {
+        let back = button("not-now", t!(review.back), Look::Ghost, true);
+        let back = back.on_click(cx.listener(|this, _, _, cx| {
+            this.confirming = None;
+            cx.notify();
+        }));
+        let go_on = button("go-on", t!(review.go_on), Look::Soft, self.model.read(cx).online());
+        let go_on = go_on.text_color(COLOR_SEMANTIC_FAULT).on_click(cx.listener(
+            |this, ev: &gpui::ClickEvent, _, cx| {
+                if ev.click_count() != 1 || !this.model.read(cx).online() {
+                    return;
+                }
+                match this.confirming.take() {
+                    Some(Confirming::Approve(key, commit)) => act(&this.model, cx, |m| {
+                        let ready = Approval::Ready { node: key.clone(), commit };
+                        if m.approval(&key) == ready {
+                            m.approve(&key);
+                        }
+                    }),
+                    Some(Confirming::Deliver(session, commit, kind)) => act(&this.model, cx, |m| {
+                        let shown = m.open_one().filter(|(open, _)| open.id == session);
+                        let shown = shown.and_then(|(_, open)| open.diff.as_ref());
+                        if shown.is_some_and(|(shown, ..)| *shown == commit) {
+                            m.deliver(kind);
+                        }
+                    }),
+                    None => {}
+                }
+                cx.notify();
+            },
+        ));
+        div().flex_none().flex().flex_wrap().justify_end().gap_2().child(back).child(go_on)
+    }
+
+    fn barrier(&self, cx: &App) -> Option<Div> {
+        let text = match self.blocks(cx) {
+            0 => return None,
+            1 => t!(review.blocked_one).to_owned(),
+            n => t!(review.blocked, n = n),
+        };
+        let icon = glyph("stardome", 16., COLOR_SEMANTIC_FAULT);
+        let line = div().w_full().flex().items_start().gap_2().text_color(COLOR_SEMANTIC_FAULT);
+        let line = line.child(div().flex_none().pt(px(2.)).child(icon));
+        Some(line.child(div().flex_1().min_w_0().child(text)))
+    }
+
+    fn verdict(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let seen = self.seen(cx)?;
+        let line = |text: String| (text, vec![], None, COLOR_TEXT_MUTED);
+        let (title, notes, level, color) = match &seen {
+            Reviewing::Working => line(t!(reviews.when_done).into()),
+            Reviewing::Running => line(t!(reviews.running).into()),
+            Reviewing::Never => line(t!(reviews.not_yet).into()),
+            Reviewing::Ready(seen) => {
+                let review = seen.review.as_ref().ok();
+                let level = review.and_then(|review| review.level());
+                let said = review.into_iter().flat_map(|r| r.note.iter().chain(&r.remarks));
+                let notes: Vec<_> = seen.covers().into_iter().chain(said.cloned()).collect();
+                let color = match level {
+                    Some(level) if !seen.old => color_of(level),
+                    None if !seen.old && !seen.finished() => COLOR_SEMANTIC_CHECKPOINT,
+                    _ => COLOR_TEXT_MUTED,
+                };
+                (told(seen), notes, level, color)
+            }
+        };
+        let (again, found) = match &seen {
+            Reviewing::Never => (Some(t!(reviews.start)), 0),
+            Reviewing::Ready(seen) if seen.review.is_err() => (Some(t!(common.retry)), 0),
+            Reviewing::Ready(seen) => {
+                let found = if self.reviews.read(cx).in_code() { seen.found() } else { 0 };
+                (seen.old.then_some(t!(reviews.again)), found)
+            }
+            _ => (None, 0),
+        };
+        let working = match self.model.read(cx).view {
+            View::Session(id) => {
+                let session = self.model.read(cx).session(id);
+                session.is_some_and(|session| session.status == SessionStatus::Working)
+            }
+            _ => false,
+        };
+        let again = again.filter(|_| !working).map(|label| {
+            let again = button("review-again", label, Look::Soft, true).h(px(24.)).px_2();
+            again.text_size(SMALL).on_click(cx.listener(|this, _, _, cx| this.review(cx)))
+        });
+        let about = gpui::SharedString::from(notes.join("\n"));
+        let short = (!notes.is_empty())
+            .then(|| muted().line_clamp(2).text_ellipsis().child(notes.join(" ")));
+        let text = div().flex_1().min_w_0().child(title).children(short);
+        let icon = glyph(level.map_or("dome", sign_of), 16., color);
+        Some(
+            div()
+                .id("verdict")
+                .flex_none()
+                .px(edge(self.width))
+                .pb_2()
+                .flex()
+                .items_start()
+                .gap_2()
+                .text_size(SMALL)
+                .child(div().flex_none().pt(px(2.)).child(icon))
+                .child(text)
+                .children((found > 0).then(|| self.travel(found, cx)))
+                .children(again)
+                .when(!about.is_empty(), |d| d.tooltip(move |_, cx| tip_view(about.clone(), cx))),
+        )
+    }
+
+    fn travel(&self, all: usize, cx: &mut Context<Self>) -> Div {
+        let place = self.list.read(cx).place();
+        let place = place.map(|at| t!(findings.place, n = at + 1, all = all));
+        let (before, after) = (shortcut(&PreviousFinding, cx), shortcut(&NextFinding, cx));
+        let arrow = |id, icon, label: &'static str, keys: gpui::SharedString, by| {
+            let about = gpui::SharedString::from(format!("{label} ({keys})"));
+            icon_button(id, icon, label, Look::Ghost, true)
+                .size(px(24.))
+                .tooltip(move |_, cx| tip_view(about.clone(), cx))
+                .on_click(cx.listener(move |this, _, window, cx| this.go(by, window, cx)))
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .children(place.map(|place| muted().pr_1().child(place)))
+            .child(arrow("previous", "chevron-up", t!(findings.previous), before, -1))
+            .child(arrow("next", "chevron", t!(findings.next), after, 1))
+    }
+
+    fn go(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.list.update(cx, |list, cx| list.go(by, window, cx));
         cx.notify();
     }
 
@@ -138,6 +373,8 @@ impl ChangesPanel {
         let key = (wf.id, node.spec.id.clone());
         let can_reject = model.online() && approval != Approval::Sent;
         let rejecting = self.rejecting.as_ref() == Some(&key);
+        let asked = Confirming::Approve(key.clone(), node.commit.clone().unwrap_or_default());
+        let confirming = can_reject && self.confirming.as_ref() == Some(&asked) && !rejecting;
         let toggle = |to: Option<NodeKey>| {
             let this = cx.entity();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
@@ -153,6 +390,7 @@ impl ChangesPanel {
             _ => None,
         });
         let accept = self.model.clone();
+        let confirm = confirming.then(|| self.confirm(cx));
         let color = COLOR_SEMANTIC_CHECKPOINT;
         Some(
             waiting_card()
@@ -181,12 +419,14 @@ impl ChangesPanel {
                                 ),
                         )
                         .child(effect)
-                        .children(hint.map(|h| div().text_color(COLOR_TEXT_MUTED).child(h))),
+                        .children(hint.map(|h| div().text_color(COLOR_TEXT_MUTED).child(h)))
+                        .children(self.barrier(cx).map(|barrier| barrier.pt_1())),
                 )
-                .when(!rejecting, |d| {
+                .children(confirm)
+                .when(!rejecting && !confirming, |d| {
                     let reject = button("reject", t!(review.reject_ask), Look::Soft, can_reject);
                     let short = (self.width < NARROW).then_some(t!(review.approve_short));
-                    let approve = approve_button(&self.model, wf, node, short, cx);
+                    let approve = approve_button(&cx.entity(), &self.model, wf, node, short, cx);
                     let choices = div().flex_none().flex().flex_wrap().justify_end().gap_2();
                     d.child(choices.child(reject.on_click(open)).child(approve))
                 })
@@ -252,7 +492,7 @@ impl ChangesPanel {
     fn deliver(
         &self,
         worktree: &Worktree,
-        (commit, truncated): (&str, bool),
+        (session, commit, truncated): (SessionId, &str, bool),
         cx: &mut Context<Self>,
     ) -> Div {
         let blocked = worktree.clone().deliver(commit).err();
@@ -278,12 +518,25 @@ impl ChangesPanel {
                     }
                 })
         });
+        let confirming = match &self.confirming {
+            Some(Confirming::Deliver(asked, shown, _)) => *asked == session && shown == commit,
+            _ => false,
+        };
+        let barrier = self.barrier(cx).filter(|_| ready && !merged);
+        let confirm = confirming.then(|| self.confirm(cx));
         let deliver = |id, label, look, delivery| {
+            let asked = (session, commit.to_owned());
             button(id, label, look, ready).on_click(cx.listener(
                 move |this, ev: &gpui::ClickEvent, _, cx| {
-                    if ready && ev.click_count() == 1 {
-                        act(&this.model, cx, |m| m.deliver(delivery));
+                    if !ready || ev.click_count() != 1 {
+                        return;
                     }
+                    if this.blocks(cx) > 0 {
+                        let (session, commit) = asked.clone();
+                        this.confirming = Some(Confirming::Deliver(session, commit, delivery));
+                        return cx.notify();
+                    }
+                    act(&this.model, cx, |m| m.deliver(delivery));
                 },
             ))
         };
@@ -300,12 +553,14 @@ impl ChangesPanel {
                 let text = sentence(&Problem::from(e).into());
                 muted().w_full().text_size(SMALL).child(text)
             }))
+            .children(barrier)
             .children(request)
-            .when(sent.is_none(), |d| {
+            .children(confirm)
+            .when(sent.is_none() && !confirming, |d| {
                 let label = t!(session.open_pull_request).into();
                 d.child(deliver("pr", label, Look::Soft, DeliveryKind::PullRequest))
             })
-            .when(!merged, |d| {
+            .when(!merged && !confirming, |d| {
                 let look = Look::Solid(COLOR_SEMANTIC_VERIFIED);
                 d.child(deliver("merge", merge, look, DeliveryKind::Merge))
             })
@@ -339,10 +594,12 @@ impl ChangesPanel {
         let model = self.model.read(cx);
         let (session, open) = model.open_one()?;
         let (commit, text, truncated) = open.diff.clone()?;
+        let id = session.id;
         let worktree = model.worktree(session.worktree)?.clone();
         let (owner, root) = (Owner::Session(session.id), Some(Root::new(&worktree.path)));
         let warnings = warnings(&text);
-        let shown = Shown { owner, text, truncated, root: root.clone() };
+        let findings = self.found(true, cx);
+        let shown = Shown { owner, text, truncated, root: root.clone(), findings };
         Some(Sheet {
             title: t!(changes.title),
             stat: files(worktree.diff).map(|n| div().child(n)),
@@ -351,7 +608,7 @@ impl ChangesPanel {
             warnings,
             truncated,
             body: self.drawn(shown, window, cx),
-            foot: Some(self.deliver(&worktree, (&commit, truncated), cx).into_any_element()),
+            foot: Some(self.deliver(&worktree, (id, &commit, truncated), cx).into_any_element()),
         })
     }
 
@@ -384,6 +641,7 @@ impl ChangesPanel {
                     text: text.clone(),
                     truncated: *truncated,
                     root: model.phase_folder().map(Root::new),
+                    findings: self.found(false, cx),
                 };
                 self.drawn(shown, window, cx)
             }
@@ -424,6 +682,7 @@ struct Sheet {
 }
 
 pub fn approve_button(
+    changes: &Entity<ChangesPanel>,
     model: &Entity<Model>,
     wf: &Job,
     node: &Node,
@@ -444,11 +703,11 @@ pub fn approve_button(
         (_, None) => t!(review.approve).to_owned(),
     };
     let ready = matches!(approval, Approval::Ready { .. });
-    let model = model.clone();
+    let changes = changes.clone();
     let look = Look::Solid(COLOR_SEMANTIC_CHECKPOINT);
     button("approve", label, look, ready).on_click(move |ev, _, cx| {
         if ready && ev.click_count() == 1 {
-            act(&model, cx, |m| m.approve(&key));
+            changes.update(cx, |changes, cx| changes.approve(&key, cx));
         }
     })
 }
@@ -467,12 +726,16 @@ impl Render for ChangesPanel {
             _ => self.step(window, cx),
         };
         let Some(sheet) = sheet else { return placeholder(t!(changes.none)) };
+        let verdict = self.verdict(cx);
         let least = if self.rejecting.is_some() { 0. } else { LEAST };
         let warn =
             || div().flex_none().px(edge(self.width)).pb_2().text_color(COLOR_SEMANTIC_FAULT);
         let warnings = sheet.warnings;
         let hidden = warnings.len().saturating_sub(MAX_WARNINGS);
         div()
+            .key_context("Changes")
+            .on_action(cx.listener(|this, _: &NextFinding, window, cx| this.go(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousFinding, window, cx| this.go(-1, window, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -498,6 +761,7 @@ impl Render for ChangesPanel {
                     .children(sheet.extra)
                     .children(sheet.whole),
             )
+            .children(verdict)
             .when(!warnings.is_empty(), |d| {
                 let lines = warnings.into_iter().take(MAX_WARNINGS).map(|(file, why)| {
                     div()

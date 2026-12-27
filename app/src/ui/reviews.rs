@@ -17,7 +17,7 @@ use crate::{
     files::Root,
     footprint::{Coverage, Footprint, Ledger, Whose},
     git,
-    model::{Changes, Model},
+    model::{Changes, Gate, Model, NodeKey},
     record::{self, Job, Outcome, Record, Records},
     review::{self, Level, Review, Trouble},
     settings::Settings,
@@ -31,6 +31,7 @@ const JUST_NOW: u64 = 5_000;
 pub enum About {
     Session(SessionId),
     Folder(Root),
+    Gate(NodeKey),
 }
 
 pub struct Reviewed(pub About);
@@ -39,6 +40,7 @@ struct Ask {
     about: About,
     folder: PathBuf,
     base: String,
+    commit: Option<String>,
     again: bool,
     told: bool,
 }
@@ -58,6 +60,8 @@ pub struct Seen {
     pub review: Result<Arc<Review>, Trouble>,
     pub coverage: Coverage,
     pub old: bool,
+    pub blocks: usize,
+    pub of_session: bool,
 }
 
 impl Seen {
@@ -100,13 +104,27 @@ impl Seen {
     }
 }
 
+fn blocking(outcome: &Outcome, review: &Result<Review, Trouble>) -> usize {
+    let findings = review.iter().flat_map(|review| &review.findings);
+    findings.filter(|finding| outcome.chosen && finding.blocks).count()
+}
+
+fn at_gate(outcome: &Outcome, least: Level) -> Seen {
+    let review = outcome.review();
+    let blocks = blocking(outcome, &review);
+    let review = review.map(|review| Arc::new(review.from(least)));
+    Seen { review, coverage: Coverage::default(), old: outcome.old, blocks, of_session: false }
+}
+
 pub fn told(seen: &Seen) -> String {
     match (&seen.review, seen.found()) {
         (Err(trouble), _) => trouble.to_string(),
         (Ok(_), 0) if seen.finished() => t!(reviews.none).to_owned(),
         (Ok(_), 0) => t!(reviews.part).to_owned(),
-        (Ok(_), 1) => t!(reviews.one).to_owned(),
-        (Ok(_), n) => t!(reviews.count, n = n),
+        (Ok(_), 1) if seen.of_session => t!(reviews.one).to_owned(),
+        (Ok(_), n) if seen.of_session => t!(reviews.count, n = n),
+        (Ok(_), 1) => t!(reviews.one_here).to_owned(),
+        (Ok(_), n) => t!(reviews.count_here, n = n),
     }
 }
 
@@ -116,6 +134,7 @@ pub struct Setup {
     pub on: bool,
     pub auto: bool,
     pub least: Level,
+    pub in_code: bool,
     pub place: Option<PathBuf>,
 }
 
@@ -135,6 +154,7 @@ impl Setup {
             on: settings.findings,
             auto: !settings.finish_review_off,
             least: settings.findings_from,
+            in_code: !settings.findings_off_code,
             place: if cfg!(test) { None } else { place() },
         }
     }
@@ -153,6 +173,13 @@ pub struct Reviews {
     queue: VecDeque<Ask>,
     running: Option<Running>,
     folders: HashMap<Root, Arc<Outcome>>,
+    gates: HashMap<NodeKey, Passed>,
+}
+
+struct Passed {
+    commit: String,
+    outcome: Arc<Outcome>,
+    seen: Arc<Seen>,
 }
 
 struct Shared(Entity<Reviews>);
@@ -187,6 +214,9 @@ impl Reviews {
             if changes.intersects(Changes::VIEW) {
                 this.look_open(cx);
             }
+            if changes.intersects(Changes::VIEW | Changes::JOBS | Changes::DIFF) {
+                this.meet_gate(cx);
+            }
         })
         .detach();
         let records = setup.place.as_deref().map(record::read).unwrap_or_default();
@@ -203,6 +233,7 @@ impl Reviews {
             queue: VecDeque::new(),
             running: None,
             folders: HashMap::new(),
+            gates: HashMap::new(),
         };
         this.find_program();
         let known: Vec<_> = this.records.keys().copied().collect();
@@ -238,11 +269,13 @@ impl Reviews {
     }
 
     pub fn set_up(&mut self, cx: &mut Context<Self>) {
-        let Settings { findings, finish_review_off, findings_from, .. } = Settings::load();
+        let Settings { findings, finish_review_off, findings_from, findings_off_code, .. } =
+            Settings::load();
         self.setup = Setup {
             on: findings,
             auto: !finish_review_off,
             least: findings_from,
+            in_code: !findings_off_code,
             ..self.setup.clone()
         };
         self.arrange(cx);
@@ -253,12 +286,17 @@ impl Reviews {
         if !self.installed {
             self.cancel(|_| true);
         } else if !self.setup.auto {
-            self.cancel(|ask| matches!(ask.about, About::Session(_)) && !ask.told);
+            self.cancel(|ask| !matches!(ask.about, About::Folder(_)) && !ask.told);
         }
         let known: Vec<_> = self.records.keys().copied().collect();
         known.into_iter().for_each(|id| self.see(id, cx));
+        let least = self.setup.least;
+        for passed in self.gates.values_mut() {
+            passed.seen = Arc::new(at_gate(&passed.outcome, least));
+        }
         self.offer(cx);
         self.follow(cx);
+        self.meet_gate(cx);
         cx.notify();
     }
 
@@ -296,7 +334,7 @@ impl Reviews {
         };
         self.cancel(|ask| match &ask.about {
             About::Session(id) => shut.contains(id) || !there.contains(id),
-            About::Folder(_) => false,
+            About::Folder(_) | About::Gate(_) => false,
         });
         for session in sessions {
             let now = is_working(&session);
@@ -447,7 +485,7 @@ impl Reviews {
         let base = record.ledger.start_point();
         let about = About::Session(id);
         self.queue.retain(|ask| ask.about != about);
-        self.queue.push_back(Ask { about, folder, base, again: told, told });
+        self.queue.push_back(Ask { about, folder, base, commit: None, again: told, told });
         self.next(cx);
     }
 
@@ -494,8 +532,52 @@ impl Reviews {
         let about = About::Folder(root.clone());
         self.queue.retain(|ask| ask.about != about);
         let (folder, base) = (root.path().to_owned(), base.to_owned());
-        self.queue.push_front(Ask { about, folder, base, again, told: false });
+        self.queue.push_front(Ask { about, folder, base, commit: None, again, told: false });
         self.next(cx);
+    }
+
+    fn meet_gate(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let jobs: HashSet<_> = model.jobs.iter().map(|job| job.id).collect();
+        self.gates.retain(|(job, _), _| jobs.contains(job));
+        let Some(gate) = model.gate() else { return };
+        let read = matches!(&model.diff, Some(diff) if diff.commit == gate.commit);
+        let known = self.gates.get(&gate.key).is_some_and(|known| known.commit == gate.commit);
+        if self.setup.auto && read && !known && !self.is_reviewing_gate(&gate) {
+            self.ask_gate(false, cx);
+        }
+    }
+
+    pub fn ask_gate(&mut self, told: bool, cx: &mut Context<Self>) {
+        let Some(gate) = self.model.read(cx).gate().filter(|_| self.installed) else { return };
+        let Gate { key, commit, base, folder } = gate;
+        let about = About::Gate(key);
+        self.cancel(|ask| ask.about == about);
+        let commit = Some(commit);
+        self.queue.push_front(Ask { about, folder, base, commit, again: told, told });
+        self.next(cx);
+    }
+
+    pub fn of_gate(&self, gate: &Gate) -> Option<Arc<Seen>> {
+        let passed = self.gates.get(&gate.key).filter(|_| self.installed)?;
+        (passed.commit == gate.commit).then(|| passed.seen.clone())
+    }
+
+    pub fn is_reviewing_gate(&self, gate: &Gate) -> bool {
+        let live = self.running.iter().filter(|running| !running.stop.load(Ordering::Relaxed));
+        let mut all = live.map(|running| &running.ask).chain(&self.queue);
+        all.any(|ask| {
+            let here = matches!(&ask.about, About::Gate(key) if *key == gate.key);
+            here && ask.commit.as_ref() == Some(&gate.commit)
+        })
+    }
+
+    pub fn installed(&self) -> bool {
+        self.installed
+    }
+
+    pub fn in_code(&self) -> bool {
+        self.setup.in_code
     }
 
     pub fn leave_folder(&mut self, root: &Root) {
@@ -524,6 +606,7 @@ impl Reviews {
             program,
             folder: ask.folder.clone(),
             base: ask.base.clone(),
+            commit: ask.commit.clone(),
             known: if ask.again { vec![] } else { known.collect() },
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -557,6 +640,11 @@ impl Reviews {
                     }
                 }
                 About::Folder(root) => drop(self.folders.insert(root.clone(), outcome)),
+                About::Gate(key) => {
+                    let seen = Arc::new(at_gate(&outcome, self.setup.least));
+                    let commit = ask.commit.clone().unwrap_or_default();
+                    self.gates.insert(key.clone(), Passed { commit, outcome, seen });
+                }
             }
             cx.emit(Reviewed(ask.about));
         }
@@ -580,13 +668,14 @@ impl Reviews {
         let alone = session.is_none_or(|session| model.sharing(session) == 0);
         let working = session.is_some_and(is_working);
         let ledger = &record.ledger;
-        let review = outcome.review().map(|review| {
-            let review = review.from(self.setup.least);
-            Arc::new(review.only(|path| ledger.whose(path, alone) != Whose::Before))
-        });
+        let review = outcome.review();
+        let review = review.map(|r| r.only(|path| ledger.whose(path, alone) != Whose::Before));
+        let blocks = blocking(outcome, &review);
+        let review = review.map(|review| Arc::new(review.from(self.setup.least)));
         let findings = review.iter().flat_map(|review| &review.findings);
         let coverage = ledger.coverage(findings.map(|finding| finding.path.as_path()), alone);
-        let seen = Seen { review, coverage, old: outcome.old || working };
+        let old = outcome.old || working;
+        let seen = Seen { review, coverage, old, blocks, of_session: true };
         self.seen.insert(id, Arc::new(seen));
     }
 
