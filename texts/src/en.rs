@@ -807,11 +807,10 @@ The agents work with it: if you do not want them to have access to your account,
         greeting_5 = "Tell me what's up today";
         greeting_6 = "Which bug are we chasing today?";
         greeting_7 = "Every great project began with one commit";
-        greeting_8 = "What shall we leave better than we found it?";
-        greeting_9 = "You bring the idea, they bring the hands";
-        greeting_10 = "Shall we pick up where you left off?";
-        greeting_11 = "What do you feel like making?";
-        greeting_12 = "Stars started out as dust too";
+        greeting_8 = "You bring the idea, they bring the hands";
+        greeting_9 = "Shall we pick up where you left off?";
+        greeting_10 = "What do you feel like making?";
+        greeting_11 = "Stars started out as dust too";
     }
 
     external {

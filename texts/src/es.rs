@@ -807,11 +807,10 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         greeting_5 = "Cuéntame qué toca hoy";
         greeting_6 = "¿Qué bug perseguimos hoy?";
         greeting_7 = "Todo gran proyecto empezó con un commit";
-        greeting_8 = "¿Qué dejamos mejor de lo que estaba?";
-        greeting_9 = "Tú pones la idea, ellos las manos";
-        greeting_10 = "¿Seguimos donde lo dejaste?";
-        greeting_11 = "¿Qué te apetece crear?";
-        greeting_12 = "Las estrellas también empezaron siendo polvo";
+        greeting_8 = "Tú pones la idea, ellos las manos";
+        greeting_9 = "¿Seguimos donde lo dejaste?";
+        greeting_10 = "¿Qué te apetece crear?";
+        greeting_11 = "Las estrellas también empezaron siendo polvo";
     }
 
     external {
