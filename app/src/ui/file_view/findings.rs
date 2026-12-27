@@ -67,9 +67,8 @@ pub fn sign_of(level: Level) -> &'static str {
 
 fn large_sign_of(level: Level) -> &'static str {
     match level {
-        Level::High => "finding-high-large",
-        Level::Medium => "finding-medium-large",
         Level::Low => "finding-low-large",
+        Level::High | Level::Medium => sign_of(level),
     }
 }
 
