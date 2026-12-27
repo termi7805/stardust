@@ -874,7 +874,7 @@ fn status_tab(
     enabled: bool,
     shown: bool,
 ) -> Stateful<Div> {
-    button(id, "", Look::Ghost, enabled)
+    keeps_focus(button(id, "", Look::Ghost, enabled))
         .aria_label(label)
         .h(px(24.))
         .px_2()
@@ -884,7 +884,6 @@ fn status_tab(
         .child(glyph(icon, 14., if shown { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED }))
         .child(label)
         .tooltip(move |_, cx| tip_view(tip.clone().into(), cx))
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 impl Render for StatusBar {

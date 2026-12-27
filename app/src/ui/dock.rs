@@ -70,19 +70,24 @@ impl Dock {
 
     fn terminal(&self, id: TerminalId, name: String, shown: bool) -> Div {
         let (show, close) = (self.terminals.clone(), self.terminals.clone());
-        let open = button(("terminal-tab", id.0), name, Look::Ghost, true)
+        let open = keeps_focus(button(("terminal-tab", id.0), name, Look::Ghost, true))
             .h(px(26.))
             .pl_2p5()
             .pr_1()
             .rounded(px(RADIUS_BADGE))
             .when(shown, |b| b.text_color(COLOR_TEXT_PRIMARY))
             .on_click(move |_, window, cx| show.update(cx, |all, cx| all.show(id, window, cx)));
-        let close =
-            icon_button(("close-terminal", id.0), "close", t!(terminal.close), Look::Ghost, true)
-                .size(px(20.))
-                .mr_1()
-                .rounded(px(RADIUS_BADGE))
-                .on_click(move |_, _, cx| close.update(cx, |all, cx| all.close(id, cx)));
+        let close = keeps_focus(icon_button(
+            ("close-terminal", id.0),
+            "close",
+            t!(terminal.close),
+            Look::Ghost,
+            true,
+        ))
+        .size(px(20.))
+        .mr_1()
+        .rounded(px(RADIUS_BADGE))
+        .on_click(move |_, _, cx| close.update(cx, |all, cx| all.close(id, cx)));
         let tab = div().flex_none().flex().items_center().rounded(px(RADIUS_BADGE));
         tab.when(shown, |d| d.bg(veil(0.13))).child(open).child(close)
     }
@@ -106,7 +111,7 @@ impl Dock {
             return div().pl_2().font_weight(FontWeight::SEMIBOLD).child(name).into_any_element();
         }
         let model = self.model.clone();
-        button(id, name, Look::Ghost, true)
+        keeps_focus(button(id, name, Look::Ghost, true))
             .h(px(26.))
             .px_2p5()
             .rounded(px(RADIUS_BADGE))
@@ -227,7 +232,7 @@ impl Render for Dock {
         let bar = bar.children(tabs.into_iter().map(|tab| self.tab(tab, shown, alone, model)));
         let more = model.owner_here().is_some().then(|| {
             let tip = [t!(terminal.new).into(), shortcut(&terminals::New, cx)].join("  ");
-            icon_button("new-terminal", "plus", t!(terminal.new), Look::Ghost, true)
+            keeps_focus(icon_button("new-terminal", "plus", t!(terminal.new), Look::Ghost, true))
                 .size(px(26.))
                 .tooltip(move |_, cx| tip_view(tip.clone().into(), cx))
                 .on_click(|_, window, cx| {
@@ -290,11 +295,12 @@ impl Render for Dock {
                             .flex_none()
                             .flex()
                             .child(
-                                icon_button("tall", icon, label, Look::Ghost, true)
+                                keeps_focus(icon_button("tall", icon, label, Look::Ghost, true))
                                     .on_click(resize),
                             )
                             .child(
-                                dismiss("fold").on_click(move |_, _, cx| act(&target, cx, close)),
+                                keeps_focus(dismiss("fold"))
+                                    .on_click(move |_, _, cx| act(&target, cx, close)),
                             ),
                     ),
             )

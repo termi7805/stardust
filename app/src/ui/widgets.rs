@@ -2,8 +2,8 @@ use std::{path::Path, sync::Arc};
 
 use gpui::{
     AnyElement, AnyView, App, Asset, AssetSource, Context, DevicePixels, Div, ElementId,
-    FontWeight, ImageCacheError, Img, Render, RenderImage, Rgba, SharedString, Stateful, SvgSize,
-    TextRun, Window, div, font, img, prelude::*, px, size, svg,
+    FontWeight, ImageCacheError, Img, MouseButton, Render, RenderImage, Rgba, SharedString,
+    Stateful, SvgSize, TextRun, Window, div, font, img, prelude::*, px, size, svg,
 };
 use stardust_core::{Backend, DiffStat, Worktree, WorktreeStatus};
 use stardust_texts::t;
@@ -75,6 +75,10 @@ pub fn button(
     } else {
         base.opacity(0.45)
     }
+}
+
+pub fn keeps_focus(button: Stateful<Div>) -> Stateful<Div> {
+    button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 pub fn icon_button(
