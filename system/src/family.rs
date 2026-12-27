@@ -15,6 +15,7 @@ const PROMPT_HELPER: &str = "gitstatusd";
 struct Process {
     pid: u32,
     parent: u32,
+    group: u32,
     place: String,
     foreground: bool,
     alive: bool,
@@ -87,15 +88,12 @@ impl Family {
         family: &[&Process],
         talks: impl Fn(u32) -> Option<bool>,
     ) -> bool {
-        let mut line = vec![process];
-        while let Some(parent) = family.iter().find(|p| p.pid == line[line.len() - 1].parent) {
-            if line.iter().any(|known| known.pid == parent.pid) {
-                break;
-            }
-            line.push(parent);
+        let mut first = process;
+        for _ in family {
+            first = family.iter().find(|p| p.pid == first.parent).unwrap_or(&first);
         }
-        let loose = line[line.len() - 1].parent != self.root;
-        loose && line.iter().any(|p| talks(p.pid) == Some(true))
+        let mut group = family.iter().filter(|p| p.group == process.group);
+        first.parent != self.root && group.any(|p| talks(p.pid) == Some(true))
     }
 }
 
@@ -105,7 +103,7 @@ mod tests {
 
     fn process(pid: u32, parent: u32, place: &str, name: &str) -> Process {
         let (place, name) = (place.into(), name.into());
-        Process { pid, parent, place, foreground: false, alive: true, name }
+        Process { pid, parent, group: pid, place, foreground: false, alive: true, name }
     }
 
     fn shell() -> Family {
@@ -160,7 +158,8 @@ mod tests {
         let mut all = vec![
             process(10, 1, "10", "zsh"),
             process(20, 1, "10", "zsh"),
-            process(21, 20, "10", "ayudante"),
+            Process { group: 20, ..process(21, 20, "10", "ayudante") },
+            Process { group: 20, ..process(22, 1, "10", "vigilante") },
             process(40, 10, "40", "zsh"),
         ];
         assert!(shell().working(&all, talks).is_empty());

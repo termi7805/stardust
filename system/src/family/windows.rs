@@ -14,6 +14,7 @@ pub fn all() -> Vec<Process> {
     let read = list.iter_processes().map_while(Result::ok).map(|entry| Process {
         pid: entry.th32ProcessID,
         parent: entry.th32ParentProcessID,
+        group: 0,
         place: String::new(),
         foreground: false,
         alive: true,

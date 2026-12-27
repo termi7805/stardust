@@ -42,6 +42,7 @@ fn parse(pid: u32, stat: &str) -> Option<Process> {
     Some(Process {
         pid,
         parent: parent.parse().ok()?,
+        group: group.parse().ok()?,
         place: session.into(),
         foreground: group == foreground,
         alive: !matches!(state, "Z" | "X"),

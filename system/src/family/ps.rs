@@ -22,6 +22,7 @@ fn parse(line: &str) -> Option<Process> {
     Some(Process {
         pid: pid.parse().ok()?,
         parent: parent.parse().ok()?,
+        group: group.parse().ok()?,
         place: if place.starts_with('?') { String::new() } else { place.into() },
         foreground: group == foreground,
         alive: !state.starts_with('Z'),

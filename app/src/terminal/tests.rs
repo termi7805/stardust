@@ -154,9 +154,9 @@ fn only_what_the_person_started_is_running() {
         sees(&shell, "listo");
         running(&[]);
         if !program.ends_with("fish") {
-            types("exec 7< <( (tail -f /dev/null 2>/dev/null &) ); echo ser''vido");
+            types("exec 7< <( (tail -f /dev/null 2>/dev/null & sleep 300 >/dev/null &) ); echo ser''vido");
             sees(&shell, "servido");
-            until("el ayudante", || shell.family.members().len() == 1);
+            until("el ayudante", || shell.family.members().len() == 2);
             running(&[]);
             types("read x <> cola &");
             running(&[program.trim_start_matches("/usr/bin/")]);
