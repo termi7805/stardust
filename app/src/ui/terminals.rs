@@ -42,7 +42,7 @@ impl EventEmitter<Asks> for Terminals {}
 impl Terminals {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.subscribe_in(&model, window, |this, _, changes: &Changes, window, cx| {
-            if changes.intersects(Changes::DOCK) {
+            if changes.intersects(Changes::DOCK | Changes::VIEW) {
                 this.sync(window, cx);
             }
         })
@@ -86,6 +86,11 @@ impl Terminals {
                 this.told(id, told, window, cx);
             });
             self.open.insert(id, (view, told));
+        }
+        let shown = self.shown(cx).map(|view| view.entity_id());
+        let mut views = self.open.values().map(|(view, _)| view);
+        if views.any(|v| Some(v.entity_id()) != shown && v.focus_handle(cx).is_focused(window)) {
+            self.settle(window, cx);
         }
         cx.notify();
     }
@@ -157,10 +162,21 @@ impl Terminals {
         match self.shown(cx) {
             Some(view) if view.focus_handle(cx).is_focused(window) => self.hide(window, cx),
             Some(_) => self.focus(window, cx),
-            None => match self.model.read(cx).latest_terminal() {
-                Some(id) => self.show(id, window, cx),
-                None => self.open(window, cx),
-            },
+            None => self.reveal(window, cx),
+        }
+    }
+
+    pub fn switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.shown(cx) {
+            Some(_) => self.hide(window, cx),
+            None => self.reveal(window, cx),
+        }
+    }
+
+    fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.model.read(cx).latest_terminal() {
+            Some(id) => self.show(id, window, cx),
+            None => self.open(window, cx),
         }
     }
 
