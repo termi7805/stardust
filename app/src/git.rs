@@ -7,8 +7,12 @@ use std::{
 
 use crate::text::raw_path;
 
-const CONFIG: [&str; 3] =
-    ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null"];
+const CONFIG: [&str; 4] = [
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "core.attributesFile=/dev/null",
+    "core.useReplaceRefs=false",
+];
 
 const MAX_DIFF: usize = 1024 * 1024;
 
@@ -140,6 +144,59 @@ pub fn as_new(file: &Path, text: &str) -> (String, bool) {
     }
     lines.iter().for_each(|line| diff.extend(["+", line, "\n"]));
     (diff, end < text.len())
+}
+
+pub fn commit(repo: &Path, name: &str) -> Option<String> {
+    let name = format!("{name}^{{commit}}");
+    let ask = ["rev-parse", "--quiet", "--verify", "--end-of-options", &name];
+    let commit = git(repo, None, &ask).ok()?;
+    Some(String::from_utf8_lossy(&commit).trim().to_owned())
+}
+
+#[derive(Debug, Default)]
+pub struct Listed {
+    pub changed: Vec<PathBuf>,
+    pub staged: Vec<(PathBuf, String)>,
+    pub ignored: Vec<PathBuf>,
+    pub excludes: Option<PathBuf>,
+}
+
+impl Listed {
+    pub fn read(repo: &Path, base: &str) -> Result<Self, String> {
+        let empty = git(repo, None, &["hash-object", "-t", "tree", "--stdin"])?;
+        let empty = String::from_utf8_lossy(&empty).trim().to_owned();
+        let ask = |args: &[&str]| git(repo, Some(&empty), args);
+        let look = ["diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=all", "-z"];
+        let look = |more: &[&str]| ask(&[&look[..], more].concat());
+        let others = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let since = ["--end-of-options", base, "--"];
+        let changed = look(&[&["--name-only"][..], &since].concat())?;
+        let new = ask(&others)?;
+        let apart = look(&["--name-only"])?;
+        let staged = look(&[&["--cached", "--raw", "--no-abbrev"][..], &since].concat())?;
+        let ignored = ask(&[&others[..], &["--ignored", "--directory"]].concat())?;
+        let excludes = ask(&["rev-parse", "--git-path", "info/exclude"])?;
+        let excludes = String::from_utf8_lossy(&excludes).trim_end_matches('\n').to_owned();
+        let apart: HashSet<_> = paths(&apart).collect();
+        let mut fields = staged.split(|b| *b == 0);
+        let mut held = vec![];
+        while let (Some(about @ [_, ..]), Some(path)) = (fields.next(), fields.next()) {
+            let path = raw_path(path.to_vec());
+            if apart.contains(&path) {
+                held.push((path, String::from_utf8_lossy(about).into_owned()));
+            }
+        }
+        Ok(Self {
+            changed: paths(&changed).chain(paths(&new)).collect(),
+            staged: held,
+            ignored: paths(&ignored).collect(),
+            excludes: Some(repo.join(excludes)),
+        })
+    }
+}
+
+fn paths(list: &[u8]) -> impl Iterator<Item = PathBuf> {
+    list.split(|b| *b == 0).filter(|path| !path.is_empty()).map(|path| raw_path(path.to_vec()))
 }
 
 fn change(codes: &[u8]) -> Change {

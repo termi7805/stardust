@@ -34,6 +34,13 @@ pub struct Session {
     pub model: Option<String>,
     pub created_at: u64,
     pub subagents: Vec<Subagent>,
+    pub turn: Turn,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Turn {
+    pub number: u32,
+    pub started_at: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +69,10 @@ impl Session {
             }
         };
         let model = chat.current().and_then(|now| now.model.as_deref());
+        let turn = chat
+            .current()
+            .and_then(|now| now.turn.as_ref())
+            .map(|turn| Turn { number: turn.number, started_at: turn.started_at });
         Some(Self {
             id,
             title: clean(run.title(), NAME_CHARS),
@@ -72,6 +83,7 @@ impl Session {
             model: model.map(|model| clean(model, LINE_CHARS)),
             created_at: run.created_at(),
             subagents: subagents.collect(),
+            turn: turn.unwrap_or_default(),
         })
     }
 
@@ -122,10 +134,12 @@ impl Session {
             SessionStatus::Failed => Some(Outcome::Failed),
             SessionStatus::Limit => Some(Outcome::Limit),
         };
-        let started = Write::TurnStarted { turn: 1, at: 0 };
-        let ended =
-            outcome.map(|outcome| Write::TurnEnded { turn: 1, at: 0, outcome, cost_usd: None });
-        for write in [started].into_iter().chain(ended) {
+        let Turn { number: last, started_at: at } = self.turn;
+        let ended = |turn, outcome| Write::TurnEnded { turn, at, outcome, cost_usd: None };
+        let past = (1..last)
+            .flat_map(|turn| [Write::TurnStarted { turn, at }, ended(turn, Outcome::Done)]);
+        let now = [Write::TurnStarted { turn: last, at }].into_iter();
+        for write in past.chain(now).chain(outcome.map(|outcome| ended(last, outcome))) {
             all.push(Report::Write { step: Id::chat(), attempt: 1, write });
         }
         all.push(Report::Archived { archived: self.archived });

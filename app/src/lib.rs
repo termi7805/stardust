@@ -7,6 +7,7 @@ mod diff;
 mod edits;
 mod file_icon;
 pub mod files;
+mod footprint;
 mod frame;
 mod fuzzy;
 mod git;
@@ -20,6 +21,7 @@ mod model;
 mod output;
 mod page;
 mod pairs;
+mod record;
 mod replace;
 mod review;
 mod route;
@@ -66,6 +68,7 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
         .run(move |cx| {
             theme::init(cx);
             cx.on_app_quit(|_| {
+                review::leave();
                 terminal::wait();
                 async {}
             })
@@ -95,6 +98,7 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
             .detach();
             cx.activate(true);
         });
+    review::leave();
     terminal::wait();
     Ok(())
 }

@@ -1,16 +1,17 @@
 use std::{
     collections::HashMap,
     env, fmt,
-    fs::File,
+    fs::{File, Metadata},
     io::{self, Read, Seek},
     path::{Component, Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
-use stardust_system::process::{Group, is_program, own_group};
+use stardust_system::process::{Group, is_program, own_group, restrain};
 use stardust_texts::{Lang, lang, t};
 
 use crate::{supplies::kinds, text::clean};
@@ -21,9 +22,39 @@ pub const MAX_TEXT: usize = 1000;
 pub const MAX_NAME: usize = 40;
 const MAX_REMARKS: usize = 5;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
-const LIMIT: Duration = Duration::from_secs(300);
+pub const LIMIT: Duration = Duration::from_secs(300);
 const SHORT_LIMIT: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(20);
+const MEMORY: u64 = 2 * 1024 * 1024 * 1024;
+const MOST_CPU: Duration = Duration::from_secs(600);
+const MAX_FINDINGS: usize = 2000;
+const FAREWELL: Duration = Duration::from_secs(5);
+
+static LEAVING: AtomicBool = AtomicBool::new(false);
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+pub struct Busy(());
+
+impl Busy {
+    pub fn new() -> Self {
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn leave() {
+    LEAVING.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    while BUSY.load(Ordering::SeqCst) > 0 && start.elapsed() < FAREWELL {
+        thread::sleep(PAUSE);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +87,8 @@ pub struct Review {
     pub pending: Option<Pending>,
     pub findings: Vec<Finding>,
     pub left_out: usize,
+    pub whole: bool,
+    pub more: usize,
     files: HashMap<PathBuf, Level>,
 }
 
@@ -65,7 +98,7 @@ pub struct Pending {
     pub size: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trouble {
     Missing,
     OtherFormat,
@@ -96,6 +129,14 @@ struct Told {
     remarks: Vec<String>,
     #[serde(default)]
     pending: Vec<Pending>,
+    #[serde(default = "yes")]
+    complete: bool,
+    #[serde(default, rename = "moreFindings")]
+    more: usize,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -107,6 +148,8 @@ struct Alike {
     text: String,
     fix: String,
     places: Vec<Place>,
+    #[serde(default, rename = "morePlaces")]
+    more: usize,
 }
 
 #[derive(Deserialize)]
@@ -131,24 +174,38 @@ impl Place {
 }
 
 impl Review {
-    pub fn read(folder: &Path, base: &str) -> Result<Self, Trouble> {
-        Self::ask(&program(Some(folder)).ok_or(Trouble::Missing)?, folder, base, LIMIT)
-    }
-
-    fn ask(program: &Path, folder: &Path, base: &str, limit: Duration) -> Result<Self, Trouble> {
+    pub fn ask(
+        program: &Path,
+        folder: &Path,
+        base: &str,
+        limit: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Vec<u8>, Trouble> {
+        let failed = |e: io::Error| match e.kind() {
+            io::ErrorKind::TimedOut => Trouble::Failed(t!(stardome.late).into()),
+            io::ErrorKind::FileTooLarge => Trouble::Failed(t!(findings.too_long).into()),
+            _ => Trouble::Failed(clean(&e.to_string(), MAX_TEXT)),
+        };
+        let own = tempfile::Builder::new().prefix("stardust-review-").tempdir().map_err(failed)?;
         let mut command = Command::new(program);
         command
             .args(["check", "--changes", "--format", "summary", "--base", base])
             .current_dir(folder)
+            .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, own.path())))
             .env("LC_ALL", locale());
-        let failed = |e: io::Error| Trouble::Failed(e.to_string());
-        let (status, answer, errors) = run(command, limit).map_err(failed)?;
+        let (status, answer, errors) = run_until(command, limit, stop).map_err(failed)?;
         if matches!(status.code(), Some(0 | 1 | 3)) {
-            let review = Self::parse(&answer)?;
-            return Ok(Self { base: base.to_owned(), ..review });
+            return Ok(answer);
         }
         let reason = String::from_utf8_lossy(&errors);
-        Err(Trouble::Failed(clean(reason.lines().last().unwrap_or_default(), MAX_TEXT)))
+        Err(Trouble::Failed(match reason.lines().last().unwrap_or_default().trim() {
+            "" => t!(findings.cut_short).into(),
+            reason => clean(reason, MAX_TEXT),
+        }))
+    }
+
+    pub fn told(answer: &[u8], base: &str) -> Result<Self, Trouble> {
+        Ok(Self { base: base.to_owned(), ..Self::parse(answer)? })
     }
 
     fn parse(answer: &[u8]) -> Result<Self, Trouble> {
@@ -170,6 +227,8 @@ impl Review {
                 let kinds = kinds(pending.kinds);
                 (!kinds.is_empty()).then_some(Pending { kinds, ..pending })
             }),
+            whole: told.complete,
+            more: told.more,
             ..Self::default()
         };
         for group in told.findings {
@@ -178,7 +237,12 @@ impl Review {
             let inside = |place: &Place| {
                 place.path.components().all(|part| matches!(part, Component::Normal(_)))
             };
+            review.more = review.more.saturating_add(group.more);
             for place in group.places.into_iter().filter(inside) {
+                if review.findings.len() == MAX_FINDINGS {
+                    review.more = review.more.saturating_add(1);
+                    continue;
+                }
                 let columns = place.columns();
                 let Place { id, path, line, removed, .. } = place;
                 let level = review.files.entry(path.clone()).or_insert(group.severity);
@@ -204,6 +268,12 @@ impl Review {
         self.findings.retain(|finding| finding.level >= least);
         self.files.retain(|_, level| *level >= least);
         self.left_out = all - self.findings.len();
+        self
+    }
+
+    pub fn only(mut self, wanted: impl Fn(&Path) -> bool) -> Self {
+        self.findings.retain(|finding| wanted(&finding.path));
+        self.files.retain(|path, _| wanted(path));
         self
     }
 
@@ -261,7 +331,18 @@ pub fn is_id(text: &str) -> bool {
     (8..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-pub fn run(mut command: Command, limit: Duration) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+type Ran = (ExitStatus, Vec<u8>, Vec<u8>);
+
+pub fn run(command: Command, limit: Duration) -> io::Result<Ran> {
+    run_until(command, limit, &AtomicBool::new(false))
+}
+
+fn run_until(mut command: Command, limit: Duration, stop: &AtomicBool) -> io::Result<Ran> {
+    let _busy = Busy::new();
+    let stopped = || stop.load(Ordering::Relaxed) || LEAVING.load(Ordering::SeqCst);
+    if stopped() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     let (answer, errors) = (tempfile::tempfile()?, tempfile::tempfile()?);
     own_group(&mut command);
     let mut child = command
@@ -270,20 +351,40 @@ pub fn run(mut command: Command, limit: Duration) -> io::Result<(ExitStatus, Vec
         .stderr(errors.try_clone()?)
         .spawn()?;
     let group = Group::of(Some(child.id()));
+    restrain(child.id(), MEMORY, MOST_CPU);
     let start = Instant::now();
-    let status = loop {
+    let too_long = || [&answer, &errors].iter().any(|f| f.metadata().is_ok_and(is_too_long));
+    let end = loop {
         if let Some(status) = child.try_wait()? {
-            break status;
+            break Ok(status);
+        }
+        if stopped() {
+            break Err(io::ErrorKind::Interrupted);
         }
         if start.elapsed() > limit {
-            drop(group);
-            child.wait()?;
-            return Err(io::ErrorKind::TimedOut.into());
+            break Err(io::ErrorKind::TimedOut);
+        }
+        if too_long() {
+            break Err(io::ErrorKind::FileTooLarge);
         }
         thread::sleep(PAUSE);
     };
-    group.ended();
-    Ok((status, written(answer)?, written(errors)?))
+    match end {
+        Ok(status) if status.code().is_some() => group.ended(),
+        _ => drop(group),
+    }
+    match end {
+        Ok(_) if too_long() => Err(io::ErrorKind::FileTooLarge.into()),
+        Ok(status) => Ok((status, written(answer)?, written(errors)?)),
+        Err(why) => {
+            child.wait()?;
+            Err(why.into())
+        }
+    }
+}
+
+fn is_too_long(meta: Metadata) -> bool {
+    meta.len() > MAX_BYTES
 }
 
 fn written(mut file: File) -> io::Result<Vec<u8>> {
@@ -443,13 +544,78 @@ mod tests {
         assert_eq!(newer, Err(Trouble::OtherFormat));
         assert_eq!(info("exit 2"), Err(Trouble::OtherFormat));
 
-        let failed = Review::ask(&found, &project, "HEAD", LIMIT);
+        let go = AtomicBool::new(false);
+        let failed = Review::ask(&found, &project, "HEAD", LIMIT, &go);
         assert_eq!(failed, Err(Trouble::Failed("no".into())));
 
         fs::write(project.join("slow"), "").unwrap();
         let start = Instant::now();
-        let late = Review::ask(&found, &project, "HEAD", Duration::from_millis(200));
+        let late = Review::ask(&found, &project, "HEAD", Duration::from_millis(200), &go);
         assert!(matches!(late, Err(Trouble::Failed(_))), "{late:?}");
         assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn what_does_not_fit_is_counted() {
+        let review = Review::parse(ANSWER.as_bytes()).unwrap();
+        assert_eq!((review.whole, review.more), (false, 0));
+        let more = ANSWER.replace("\"morePlaces\": 0", "\"morePlaces\": 2");
+        let more = more.replace("\"moreFindings\": 0", "\"moreFindings\": 3");
+        assert_eq!(Review::parse(more.as_bytes()).unwrap().more, 7);
+        let place = r#"{"id": "3", "path": "src/a.rs", "line": null, "removed": false}"#;
+        let many = ANSWER.replace(place, &vec![place; MAX_FINDINGS + 5].join(","));
+        let many = Review::parse(many.as_bytes()).unwrap();
+        assert_eq!((many.findings.len(), many.more), (MAX_FINDINGS, 7));
+        let only = review.only(|path| path == Path::new("src/b.rs"));
+        assert_eq!((only.findings.len(), only.level_in(Path::new("src/a.rs"))), (1, None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_review_has_limits_and_leaves_nothing_behind() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join(NAME);
+        let write = |body: &str| {
+            fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let ask = |stop: &AtomicBool| Review::ask(&program, dir.path(), "HEAD", LIMIT, stop);
+        let go = AtomicBool::new(false);
+        write(
+            "sleep 0.5; ulimit -d; ulimit -t; echo $TMPDIR > where; [ -d \"$TMPDIR\" ] || exit 2",
+        );
+        let limits = String::from_utf8(ask(&go).unwrap()).unwrap();
+        let limits: Vec<u64> = limits.lines().map(|line| line.parse().unwrap()).collect();
+        assert_eq!(limits, [MEMORY / 1024, MOST_CPU.as_secs()]);
+        let temporary = fs::read_to_string(dir.path().join("where")).unwrap();
+        assert!(!Path::new(temporary.trim()).exists(), "{temporary}");
+        write("yes");
+        assert_eq!(ask(&go), Err(Trouble::Failed(t!(findings.too_long).into())));
+        write("sleep 60 & echo $! > child; kill -9 $$");
+        assert_eq!(ask(&go), Err(Trouble::Failed(t!(findings.cut_short).into())));
+        let child = || {
+            let pid = fs::read_to_string(dir.path().join("child")).ok()?;
+            (!pid.is_empty()).then(|| PathBuf::from("/proc").join(pid.trim()))
+        };
+        let ends = |child: PathBuf| {
+            let start = Instant::now();
+            while fs::read_to_string(child.join("stat")).is_ok_and(|stat| !stat.contains(") Z ")) {
+                assert!(start.elapsed() < Duration::from_secs(5), "sigue vivo");
+                thread::sleep(PAUSE);
+            }
+        };
+        ends(child().unwrap());
+        fs::remove_file(dir.path().join("child")).unwrap();
+        write("sleep 60 & echo $! > child; wait");
+        thread::scope(|scope| {
+            let asked = scope.spawn(|| ask(&go));
+            while child().is_none() {
+                thread::sleep(PAUSE);
+            }
+            go.store(true, Ordering::Relaxed);
+            assert!(asked.join().unwrap().is_err());
+        });
+        ends(child().unwrap());
     }
 }

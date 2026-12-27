@@ -11,6 +11,7 @@ use super::{
     Confirm, FocusNext, FocusPrevious, NewSession, ToggleTerminal, act,
     context_menu::Choice,
     explorer::OpenFolder,
+    reviews::reviews,
     terminals::{Asks, Terminals},
     widgets::*,
 };
@@ -98,6 +99,7 @@ impl Manager {
                 Deed::Terminal => ("terminal", t!(session.terminal)),
                 Deed::Again if in_place => ("plus", t!(session.same_folder)),
                 Deed::Again => ("plus", t!(session.same_worktree)),
+                Deed::Review => ("dome", t!(reviews.ask)),
                 Deed::Rename => ("edit", t!(explorer.rename)),
                 Deed::Stop => ("stop", t!(session.stop)),
                 Deed::Start => ("play", t!(serving.start_it)),
@@ -145,6 +147,9 @@ impl Manager {
                 window.dispatch_action(Box::new(ToggleTerminal), cx);
             }
             (Deed::Again, Some(session), _) => start_again(&self.model, &session, window, cx),
+            (Deed::Review, Some(_), _) => {
+                reviews(&self.model, cx).update(cx, |reviews, cx| reviews.ask(id, cx));
+            }
             (Deed::Rename, Some(_), _) => cx.emit(Renaming(id)),
             (_, Some(_), _) if deed.asks() => self.ask(About::Session(id, deed), window, cx),
             _ => self.manage(id, deed, cx),

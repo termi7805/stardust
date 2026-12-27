@@ -173,7 +173,7 @@ pub enum Reach {
     Anywhere,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Root(PathBuf);
 
 impl Root {

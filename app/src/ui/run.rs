@@ -1,9 +1,9 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Entity, FontWeight,
-    Pixels, Point, ScrollHandle, Stateful, StyleRefinement, Subscription, Task, Window, canvas,
-    div, point, prelude::*, px,
+    Action, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Entity,
+    FontWeight, Pixels, Point, ScrollHandle, SharedString, Stateful, StyleRefinement, Subscription,
+    Task, Window, canvas, div, point, prelude::*, px,
 };
 use stardust_core::{AttentionKind, DiffStat, Job, JobId, Node, NodeKind, NodeStatus, SessionId};
 use stardust_texts::t;
@@ -21,12 +21,14 @@ use super::{
     dock::address,
     engine,
     external::ExternalFoot,
+    file_view::findings::{color_of, sign_of, summary_of},
     file_view::{FileView, Touched},
     input::Hint,
     manager::Manager,
     pane::{self, Resizing, fitted, roomy, side},
     phases::*,
     queue::{Left, QueuePanel},
+    reviews::{Reviews, reviews, told},
     setup::SetupPanel,
     shell::center_width,
     shortcuts::shortcut,
@@ -48,6 +50,10 @@ mod external;
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 const ONE_LINE: f32 = 900.;
 
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = stardust, no_json)]
+pub struct ShowFindings(pub SessionId);
+
 type Title = (String, Option<AnyElement>, Option<AnyElement>, Vec<AnyElement>);
 
 pub struct RunView {
@@ -62,6 +68,7 @@ pub struct RunView {
     dag: Entity<Dag>,
     files: Entity<FileView>,
     manager: Entity<Manager>,
+    reviews: Entity<Reviews>,
     foot: Entity<ExternalFoot>,
     removing: Option<u32>,
     menu: Option<(Entity<ContextMenu>, Subscription)>,
@@ -107,6 +114,8 @@ impl RunView {
         })
         .detach();
         let setup = cx.new(|cx| SetupPanel::new(model.clone(), cx));
+        let reviews = reviews(&model, cx);
+        cx.observe(&reviews, |_, _, cx| cx.notify()).detach();
         let settings = Settings::load();
         let changes = cx.new(|cx| ChangesPanel::new(model.clone(), files.clone(), cx));
         let (asked, panel) = (answers.clone(), changes.clone());
@@ -124,6 +133,7 @@ impl RunView {
             model,
             files,
             manager,
+            reviews,
             menu: None,
             spot: Rc::default(),
             phases: ScrollHandle::new(),
@@ -321,8 +331,11 @@ impl RunView {
                             window.dispatch_action(Box::new(ToggleProject), cx);
                         })
                 });
-                let state = div().flex_none().flex().items_center().gap_1().children(on);
-                let state = state.child(badge(label, color).text_size(SMALL)).into_any_element();
+                let state = div().flex_none().flex().items_center().gap_1();
+                let state = state
+                    .children(on)
+                    .child(badge(label, color).text_size(SMALL))
+                    .into_any_element();
                 let under = self.place(&session, window, cx).map(IntoElement::into_any_element);
                 (session.title.clone(), under, Some(state), self.session_actions(&session, cx))
             }
@@ -356,6 +369,46 @@ impl RunView {
         )
     }
 
+    fn sign(&self, id: SessionId, cx: &App) -> Option<Stateful<Div>> {
+        let seen = self.reviews.read(cx).of(id).filter(|seen| seen.matters())?;
+        let review = seen.review.as_ref().ok();
+        let level = review.and_then(|review| review.level());
+        let color = match level {
+            Some(level) if !seen.old => color_of(level),
+            None if !seen.old => COLOR_SEMANTIC_CHECKPOINT,
+            _ => COLOR_TEXT_MUTED,
+        };
+        let names = review.map(|review| summary_of(review.findings.iter()));
+        let names = names.filter(|names| !names.is_empty());
+        let note = review.and_then(|review| review.note.clone());
+        let about = [Some(told(&seen)), names].into_iter().flatten().chain(seen.covers());
+        let about = SharedString::from(about.chain(note).collect::<Vec<_>>().join("\n"));
+        let sign = div()
+            .id("findings")
+            .flex_none()
+            .h(px(20.))
+            .px_1p5()
+            .mx(px(-4.))
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(RADIUS_BADGE))
+            .cursor_pointer()
+            .hover(|s| s.bg(veil(0.1)))
+            .tab_index(0)
+            .focus_visible(|s| s.bg(veil(0.1)))
+            .text_size(SMALL)
+            .text_color(color)
+            .aria_label(about.clone())
+            .child(glyph(level.map_or("dome", sign_of), 14., color))
+            .children(level.map(|_| seen.found().to_string()));
+        Some(
+            sign.tooltip(move |_, cx| tip_view(about.clone(), cx)).on_click(
+                move |_, window, cx| window.dispatch_action(Box::new(ShowFindings(id)), cx),
+            ),
+        )
+    }
+
     fn place(&self, session: &Session, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let model = self.model.read(cx);
         let worktree = model.worktree(session.worktree)?;
@@ -384,6 +437,7 @@ impl RunView {
                 .child(branch.max_w(px(260.)).flex_shrink(20.))
                 .child(folder.max_w(px(260.)).flex_shrink(1000.))
                 .children(self.changed(worktree.diff, window, cx))
+                .children(self.sign(session.id, cx))
                 .children(shared.map(|shared| text(shared).flex_shrink(200.))),
         )
     }

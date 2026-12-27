@@ -428,6 +428,10 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         picker_failed = "No se ha podido abrir el selector de archivos. Arrástralos a la conversación o pégalos.";
     }
     stardome {
+        moment = "Cuándo se revisa";
+        moment_note = "Los archivos se revisan al abrirlos. Los cambios de una sesión, también desde su menú.";
+        on_finish = "Cuando acaba un agente";
+        on_finish_note = "Revisa sus cambios al terminar el turno. Solo se ve algo si hay avisos o la revisión no ha podido acabar";
         title = "Seguridad";
         note = "Stardome revisa en tu equipo los cambios de cada proyecto, sin IA. Es opcional: si lo desactivas, no se ejecuta.";
         on = "Sí";
@@ -511,7 +515,30 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         hint_unusable(kinds) = "Dependencias sin revisar ({kinds}): no se puede en este sistema.";
         hide = "No volver a mostrar";
     }
+    reviews {
+        ask = "Revisar la seguridad de los cambios";
+        none = "Sin avisos en lo que se ha revisado. No garantiza que sea seguro.";
+        part = "Sin avisos, pero la revisión no está completa.";
+        one = "1 aviso de seguridad en los cambios de la sesión.";
+        count(n) = "{n} avisos de seguridad en los cambios de la sesión.";
+        old = "El código ha cambiado desde esta revisión.";
+        one_more = "Hay 1 aviso más que no cabe.";
+        more(n) = "Hay {n} avisos más que no caben.";
+        one_left_out = "1 no se ve por la gravedad elegida en Ajustes.";
+        one_before = "No se cuenta 1 archivo que ha cambiado fuera de esta sesión.";
+        before(n) = "No se cuentan {n} archivos que han cambiado fuera de esta sesión.";
+        one_both = "En 1 archivo con avisos también hay cambios tuyos o de otra sesión.";
+        both(n) = "En {n} archivos con avisos también hay cambios tuyos o de otra sesión.";
+        unsure = "No se sabe qué había antes de empezar: puede haber avisos que no sean de esta sesión.";
+        together = "Otra sesión trabajaba a la vez en esta carpeta: puede haber avisos suyos.";
+        together_apart = "Otra sesión trabajaba a la vez en este worktree: puede haber avisos suyos.";
+        excludes = "Durante el turno ha cambiado qué archivos ignora Git (.git/info/exclude): puede haber cambios sin revisar.";
+        ignores = "La sesión ha cambiado un .gitignore: lo que Git ignora no se revisa.";
+    }
     findings {
+        too_long = "la respuesta de Stardome es demasiado larga.";
+        cut_short = "Stardome se ha cerrado antes de acabar. Quizá necesitaba más memoria de la permitida.";
+        no_base = "No se encuentra el commit con el que comparar.";
         left_out(n) = "{n} no se ven por la gravedad elegida en Ajustes.";
         high = "Alta";
         medium = "Media";

@@ -8,6 +8,7 @@ pub enum Deed {
     Files,
     Terminal,
     Again,
+    Review,
     Rename,
     Stop,
     Start,
@@ -46,7 +47,9 @@ impl Model {
         }
         end.push(Deed::Delete);
         let terminal = self.terminal_folder(Owner::Session(id)).map(|_| Deed::Terminal);
-        let go = [Some(Deed::Open), Some(Deed::Files), terminal, Some(Deed::Again), project];
+        let review = self.reviewed.then_some(Deed::Review);
+        let go =
+            [Some(Deed::Open), Some(Deed::Files), terminal, Some(Deed::Again), project, review];
         [go.into_iter().flatten().collect(), change, end]
     }
 
@@ -59,6 +62,7 @@ impl Model {
             Deed::Files => worktree.is_some_and(|w| w.ready),
             Deed::Terminal => self.terminal_folder(Owner::Session(id)).is_some(),
             Deed::Again => worktree.is_some_and(|w| self.enters(w)),
+            Deed::Review => self.reviewed && idle && worktree.is_some_and(|w| w.ready),
             Deed::Rename => online,
             Deed::Stop => online && !idle,
             Deed::Start => self.starts(id),
@@ -124,7 +128,7 @@ impl Model {
             Deed::Retire => self.retire_worktree(worktree),
             Deed::Discard => self.discard_worktree(worktree),
             Deed::Delete => self.delete_session(id),
-            Deed::Files | Deed::Terminal | Deed::Again | Deed::Rename => {}
+            Deed::Files | Deed::Terminal | Deed::Again | Deed::Review | Deed::Rename => {}
         }
     }
 

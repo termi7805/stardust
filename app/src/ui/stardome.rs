@@ -8,6 +8,7 @@ use stardust_texts::t;
 
 use super::{
     ShowSettings, ShowStardome, act,
+    reviews::reviews,
     settings::{WIDTH, line, lines, section},
     supplies::{Downloads, Step, downloads},
     watch,
@@ -52,6 +53,7 @@ struct Findings {
     from: Level,
     in_code: bool,
     in_tree: bool,
+    on_finish: bool,
 }
 
 impl Findings {
@@ -61,6 +63,7 @@ impl Findings {
             from: settings.findings_from,
             in_code: !settings.findings_off_code,
             in_tree: !settings.findings_off_tree,
+            on_finish: !settings.finish_review_off,
         }
     }
 }
@@ -259,6 +262,7 @@ impl StardomeView {
         if let Err(e) = settings.save() {
             act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
         }
+        reviews(&self.model, cx).update(cx, |reviews, cx| reviews.set_up(cx));
         cx.notify();
     }
 
@@ -333,6 +337,15 @@ impl StardomeView {
             code.child(self.switch("code", in_code, set_code, cx)),
             tree.child(self.switch("tree", in_tree, set_tree, cx)),
         ])
+    }
+
+    fn moment(&self, cx: &mut Context<Self>) -> Div {
+        let icon = glyph("dome", 20., COLOR_TEXT_MUTED).into_any_element();
+        let row = line(icon, t!(stardome.on_finish), t!(stardome.on_finish_note).to_owned());
+        let set = |this: &mut Self, on: bool, cx: &mut Context<Self>| {
+            this.set(|settings| settings.finish_review_off = !on, cx)
+        };
+        lines(vec![row.child(self.switch("on-finish", self.findings.on_finish, set, cx))])
     }
 
     fn projects(&self, cx: &mut Context<Self>) -> Div {
@@ -664,7 +677,9 @@ impl StardomeView {
             let body = self.dismissals(rules, cx);
             section(t!(stardome.dismissals), t!(stardome.dismissals_note), body)
         });
-        let mut all = vec![shown, section(t!(stardome.rules), t!(stardome.rules_note), rules)];
+        let moment = section(t!(stardome.moment), t!(stardome.moment_note), self.moment(cx));
+        let mut all =
+            vec![moment, shown, section(t!(stardome.rules), t!(stardome.rules_note), rules)];
         if self.project.is_some() {
             all.push(section(t!(supplies.title), t!(supplies.note), self.supplies(cx)));
         }

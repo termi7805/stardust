@@ -11,9 +11,9 @@ use stardust_texts::t;
 
 use super::{
     CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, NewProject, NewSession,
-    OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText, ShowFiles, ShowGraph, ShowHome,
-    ShowSettings, ShowStardome, ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents,
-    TogglePanel, ToggleProject, ToggleTerminal, act,
+    OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText, ReviewSession, ShowFiles,
+    ShowGraph, ShowHome, ShowSettings, ShowStardome, ShowWork, StartProject, StopProject,
+    ToggleChanges, ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, act,
     answer::Answers,
     desk::{self, Desk, Post},
     dock::Dock,
@@ -27,7 +27,8 @@ use super::{
     monitor::Monitor,
     palette::{Offer, Palette, Picked},
     project::ProjectView,
-    run::RunView,
+    reviews::reviews,
+    run::{RunView, ShowFindings},
     session_start::SessionStart,
     settings::SettingsView,
     shortcuts::shortcut,
@@ -96,7 +97,13 @@ impl Root {
         })
         .detach();
         frame::remember(Which::Main, window, cx, |this, window, cx| !this.may_leave(window, cx));
-        cx.observe_window_activation(window, |_, window, cx| desk::focus(window, cx)).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            desk::focus(window, cx);
+            if window.is_window_active() {
+                reviews(&this.model, cx).update(cx, |reviews, cx| reviews.look_open(cx));
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
@@ -405,6 +412,22 @@ impl Root {
         });
     }
 
+    fn show_findings(&mut self, ask: &ShowFindings, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, model) = (ask.0, self.model.read(cx));
+        let worktree = model.session(id).and_then(|session| model.worktree(session.worktree));
+        if let Some(root) = worktree.map(|worktree| files::Root::new(&worktree.path)) {
+            self.explore(Some(root.clone()), window, cx, |explorer, window, cx| {
+                explorer.show_findings(&root, id, window, cx);
+            });
+        }
+    }
+
+    fn review(&mut self, _: &ReviewSession, _: &mut Window, cx: &mut Context<Self>) {
+        if let View::Session(id) = self.model.read(cx).view {
+            reviews(&self.model, cx).update(cx, |reviews, cx| reviews.ask(id, cx));
+        }
+    }
+
     fn attach_file(&mut self, ask: &AttachFile, _: &mut Window, cx: &mut Context<Self>) {
         let name = shown_name(&ask.0);
         let (added, text) = match self.model.read(cx).view {
@@ -647,6 +670,8 @@ impl Render for Root {
                 this.ask_from(ask, &ask.root, window, cx);
             }))
             .on_action(cx.listener(Self::bring_files))
+            .on_action(cx.listener(Self::show_findings))
+            .on_action(cx.listener(Self::review))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))

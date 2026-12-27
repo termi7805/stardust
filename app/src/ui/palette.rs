@@ -9,8 +9,9 @@ use stardust_texts::t;
 
 use super::{
     Confirm, FindFile, FindText, NewProject, NewSession, OpenWindow, ReopenFile, ReplaceText,
-    SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, StartProject,
-    StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, act,
+    ReviewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork,
+    StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject,
+    ToggleTerminal, act,
     explorer::OpenFolder,
     file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
     input::{Changed, TextInput},
@@ -23,7 +24,7 @@ use crate::{
     file_icon,
     files::Root,
     fuzzy,
-    model::{DockTab, Model, NodeKey, Tab, View},
+    model::{Deed, DockTab, Model, NodeKey, Tab, View},
     page::split_lines,
     text::clean,
     theme::*,
@@ -186,6 +187,9 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
         }
         if model.stops(session) {
             items.push(action("stop", t!(serving.stop_it), Box::new(StopProject)));
+        }
+        if model.allows(session, Deed::Review) {
+            items.push(action("dome", t!(reviews.ask), Box::new(ReviewSession)));
         }
         if model.dock_tabs().contains(&DockTab::Project) {
             items.push(action("terminal", t!(palette.project_output), Box::new(ToggleProject)));

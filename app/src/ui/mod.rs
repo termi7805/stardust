@@ -40,6 +40,7 @@ mod pane;
 mod phases;
 mod project;
 mod queue;
+mod reviews;
 mod run;
 mod select;
 mod session_start;
@@ -115,6 +116,7 @@ actions!(
         TogglePanel,
         StartProject,
         StopProject,
+        ReviewSession,
         ToggleChanges,
         FocusNext,
         FocusPrevious,
