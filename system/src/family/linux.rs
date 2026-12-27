@@ -1,4 +1,8 @@
-use std::fs;
+use std::{
+    fs,
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::Path,
+};
 
 use super::Process;
 pub use super::unix::end;
@@ -16,6 +20,20 @@ pub fn all() -> Vec<Process> {
     entries.filter_map(|entry| read(entry.ok()?.file_name().to_str()?.parse().ok()?)).collect()
 }
 
+pub fn talks(root: u32) -> impl Fn(u32) -> Option<bool> {
+    let open = fs::read_dir(format!("/proc/{root}/fd")).into_iter().flatten();
+    let held: Vec<_> = open.filter_map(|entry| pipe(&entry.ok()?.path())).collect();
+    move |pid| {
+        let mut ends = (0..=1).filter_map(|n| pipe(format!("/proc/{pid}/fd/{n}").as_ref()));
+        Some(ends.any(|end| held.contains(&end)))
+    }
+}
+
+fn pipe(path: &Path) -> Option<(u64, u64)> {
+    let file = fs::metadata(path).ok().filter(|file| file.file_type().is_fifo())?;
+    Some((file.dev(), file.ino()))
+}
+
 fn parse(pid: u32, stat: &str) -> Option<Process> {
     let (start, rest) = stat.rsplit_once(") ")?;
     let name = start.split_once('(')?.1.to_owned();
@@ -24,6 +42,7 @@ fn parse(pid: u32, stat: &str) -> Option<Process> {
     Some(Process {
         pid,
         parent: parent.parse().ok()?,
+        group: group.parse().ok()?,
         place: session.into(),
         foreground: group == foreground,
         alive: !matches!(state, "Z" | "X"),

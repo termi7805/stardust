@@ -7,13 +7,15 @@ mod ps;
 #[cfg(unix)]
 mod unix;
 
-const HELPERS: [&str; 6] =
-    ["gitstatusd", "conhost.exe", "OpenConsole.exe", "wsl.exe", "wslhost.exe", "wslrelay.exe"];
+const HELPERS: [&str; 5] =
+    ["conhost.exe", "OpenConsole.exe", "wsl.exe", "wslhost.exe", "wslrelay.exe"];
+const PROMPT_HELPER: &str = "gitstatusd";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Process {
     pid: u32,
     parent: u32,
+    group: u32,
     place: String,
     foreground: bool,
     alive: bool,
@@ -36,7 +38,7 @@ impl Family {
     }
 
     pub fn running(&self) -> Vec<String> {
-        self.working(&kind::all())
+        self.working(&kind::all(), kind::talks(self.root))
     }
 
     pub fn end(&self) {
@@ -59,11 +61,17 @@ impl Family {
         all.iter().filter(move |p| p.alive && p.pid != root && found.contains(&p.pid))
     }
 
-    fn working(&self, all: &[Process]) -> Vec<String> {
+    fn working(&self, all: &[Process], talks: impl Fn(u32) -> Option<bool>) -> Vec<String> {
+        let family: Vec<_> = self.within(all).collect();
         let shell = all.iter().find(|p| p.pid == self.root).map(|p| p.name.as_str());
-        let quiet = |p: &Process| HELPERS.contains(&p.name.as_str()) || Some(&*p.name) == shell;
-        let mut found: Vec<_> =
-            self.within(all).filter(|p| p.foreground || !quiet(p)).cloned().collect();
+        let own = |p: &Process| {
+            Some(&*p.name) == shell && (p.place != self.place || talks(p.pid).is_none())
+        };
+        let known = |p: &Process| {
+            HELPERS.contains(&p.name.as_str()) || p.name.starts_with(PROMPT_HELPER) || own(p)
+        };
+        let quiet = |p: &Process| !p.foreground && known(p) || self.serves(p, &family, &talks);
+        let mut found: Vec<_> = family.iter().filter(|p| !quiet(p)).copied().cloned().collect();
         found.sort_by_key(|p| !p.foreground);
         let mut names = Vec::new();
         for process in found {
@@ -73,6 +81,20 @@ impl Family {
         }
         names
     }
+
+    fn serves(
+        &self,
+        process: &Process,
+        family: &[&Process],
+        talks: impl Fn(u32) -> Option<bool>,
+    ) -> bool {
+        let mut first = process;
+        for _ in family {
+            first = family.iter().find(|p| p.pid == first.parent).unwrap_or(&first);
+        }
+        let mut group = family.iter().filter(|p| p.group == process.group);
+        first.parent != self.root && group.any(|p| talks(p.pid) == Some(true))
+    }
 }
 
 #[cfg(test)]
@@ -81,7 +103,7 @@ mod tests {
 
     fn process(pid: u32, parent: u32, place: &str, name: &str) -> Process {
         let (place, name) = (place.into(), name.into());
-        Process { pid, parent, place, foreground: false, alive: true, name }
+        Process { pid, parent, group: pid, place, foreground: false, alive: true, name }
     }
 
     fn shell() -> Family {
@@ -114,17 +136,36 @@ mod tests {
 
     #[test]
     fn helpers_of_the_shell_are_not_work() {
+        let unknown = |_| None;
         let mut all = vec![
             process(10, 1, "10", "zsh"),
             process(11, 10, "10", "zsh"),
-            process(12, 10, "12", "gitstatusd"),
+            process(12, 10, "12", "gitstatusd-linu"),
         ];
-        assert!(shell().working(&all).is_empty());
+        assert!(shell().working(&all, unknown).is_empty());
         all.push(process(13, 11, "10", "sleep"));
         all.push(process(14, 11, "10", "sleep"));
         all.push(Process { foreground: true, ..process(15, 10, "10", "vim") });
-        assert_eq!(shell().working(&all), ["vim", "sleep"]);
+        assert_eq!(shell().working(&all, unknown), ["vim", "sleep"]);
         all[1].foreground = true;
-        assert_eq!(shell().working(&all), ["zsh", "vim", "sleep"], "un guion en primer plano");
+        let working = shell().working(&all, unknown);
+        assert_eq!(working, ["zsh", "vim", "sleep"], "un guion en primer plano");
+    }
+
+    #[test]
+    fn what_was_let_loose_and_talks_to_the_shell_serves_it() {
+        let talks = |pid| Some([20, 30].contains(&pid));
+        let mut all = vec![
+            process(10, 1, "10", "zsh"),
+            process(20, 1, "10", "zsh"),
+            Process { group: 20, ..process(21, 20, "10", "ayudante") },
+            Process { group: 20, ..process(22, 1, "10", "vigilante") },
+            process(40, 10, "40", "zsh"),
+        ];
+        assert!(shell().working(&all, talks).is_empty());
+        all.push(process(30, 10, "10", "coproceso"));
+        all.push(process(31, 1, "10", "suelto"));
+        all.push(process(32, 10, "10", "zsh"));
+        assert_eq!(shell().working(&all, talks), ["coproceso", "suelto", "zsh"]);
     }
 }
