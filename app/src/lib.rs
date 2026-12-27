@@ -31,6 +31,7 @@ mod sign_in;
 mod snippets;
 mod syntax;
 mod talk;
+mod terminal;
 mod text;
 mod theme;
 mod tree;
@@ -63,6 +64,11 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             theme::init(cx);
+            cx.on_app_quit(|_| {
+                terminal::wait();
+                async {}
+            })
+            .detach();
             ui::init(cx);
             let model = cx.new(|_| Model::new(link));
             ui::watch_alerts(&model, cx);
@@ -88,6 +94,7 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
             .detach();
             cx.activate(true);
         });
+    terminal::wait();
     Ok(())
 }
 

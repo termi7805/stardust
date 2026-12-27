@@ -1,11 +1,14 @@
-use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Modifiers, SharedString};
+use gpui::{
+    Action, App, KeyBinding, KeyBindingContextPredicate, Modifiers, NoAction, SharedString,
+};
 use stardust_texts::t;
 
+use super::terminals::{self, ScrollBy, ScrollTo};
 use super::{
     CloseWindow, Confirm, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, Hide, HideOthers,
     Minimize, NewSession, OpenPalette, Quit, ReopenFile, ReplaceText, SelectDown, SelectUp,
     ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents,
-    ToggleFullScreen, ToggleProject, composer,
+    ToggleFullScreen, ToggleProject, ToggleTerminal, composer,
     context_menu::OpenMenu,
     diff_list::{Annotate, ExtendDown, ExtendUp},
     explorer::{
@@ -54,6 +57,7 @@ fn common() -> Vec<Shortcut> {
             "secondary-shift-t" => ReopenFile,
             "secondary-j" => ToggleEvents,
             "secondary-r" => ToggleProject,
+            "secondary-shift-j" => ToggleTerminal,
             "secondary-d" => ToggleChanges,
             "tab" => FocusNext,
             "shift-tab" => FocusPrevious,
@@ -133,6 +137,15 @@ fn common() -> Vec<Shortcut> {
             "pagedown" => Move(Motion::PageDown, false),
             "home" => Move(Motion::Top, false),
             "end" => Move(Motion::Bottom, false),
+        }
+        "Terminal" {
+            "ctrl-tab" => terminals::Next,
+            "ctrl-shift-tab" => terminals::Previous,
+            "shift-pageup" => ScrollBy(true),
+            "shift-pagedown" => ScrollBy(false),
+            "shift-home" => ScrollTo(true),
+            "shift-end" => ScrollTo(false),
+            "shift-f10" => OpenMenu,
         }
         "Question" {
             "enter" => Confirm,
@@ -221,6 +234,13 @@ fn mac() -> Vec<Shortcut> {
             "alt-cmd-h" => HideOthers,
             "cmd-q" => Quit,
         }
+        "Terminal" {
+            "cmd-c" => Copy,
+            "cmd-v" => Paste,
+            "cmd-a" => SelectAll,
+            "cmd-t" => terminals::New,
+            "cmd-w" => terminals::Close,
+        }
         "TextInput" {
             "alt-backspace" => DeleteWord,
         }
@@ -250,6 +270,15 @@ fn others() -> Vec<Shortcut> {
         "" {
             "ctrl-h" => ShowHome,
             "ctrl-shift-h" => ReplaceText,
+        }
+        "Terminal" {
+            "ctrl-shift-c" => Copy,
+            "ctrl-shift-v" => Paste,
+            "shift-insert" => Paste,
+            "ctrl-shift-a" => SelectAll,
+            "ctrl-shift-t" => terminals::New,
+            "ctrl-shift-w" => terminals::Close,
+            "ctrl-shift-k" => OpenPalette,
         }
         "TextInput" {
             "ctrl-y" => Redo,
@@ -314,6 +343,19 @@ fn moves(place: &'static str, keys: &str, motion: Motion) -> [Shortcut; 2] {
     })
 }
 
+fn left_to_the_shell(is_mac: bool) -> impl Iterator<Item = Shortcut> {
+    let own = if is_mac { mac() } else { others() };
+    let app = common().into_iter().chain(own).filter(|shortcut| shortcut.place.is_empty());
+    let types = |keys: &str| matches!(keys, "tab" | "shift-tab" | "escape");
+    let chord = move |keys: &str| {
+        let main = keys.strip_prefix("secondary-").or_else(|| keys.strip_prefix("ctrl-"));
+        !is_mac && main.is_some_and(|key| !key.starts_with("shift-") && key != ",")
+    };
+    app.filter(move |shortcut| types(&shortcut.keys) || chord(&shortcut.keys)).map(|shortcut| {
+        Shortcut { place: "Terminal", keys: shortcut.keys, action: Box::new(NoAction {}) }
+    })
+}
+
 fn all(is_mac: bool) -> impl Iterator<Item = Shortcut> {
     let own = if is_mac { mac() } else { others() };
     let in_field = move |(keys, motion)| {
@@ -326,7 +368,7 @@ fn all(is_mac: bool) -> impl Iterator<Item = Shortcut> {
     };
     let in_field = motions(is_mac).filter_map(in_field).flatten();
     let in_file = motions(is_mac).flat_map(|(keys, motion)| moves("FileText", keys, motion));
-    in_field.chain(common()).chain(own).chain(in_file)
+    in_field.chain(common()).chain(own).chain(in_file).chain(left_to_the_shell(is_mac))
 }
 
 pub fn init(cx: &mut App) {
@@ -343,9 +385,20 @@ pub fn init(cx: &mut App) {
 }
 
 pub fn shortcut(action: &dyn Action, cx: &App) -> SharedString {
+    find(action, |_| true, cx)
+}
+
+pub fn shortcut_in(place: &str, action: &dyn Action, cx: &App) -> SharedString {
+    let here = |binding: &KeyBinding| {
+        binding.predicate().is_some_and(|predicate| predicate.to_string() == place)
+    };
+    find(action, here, cx)
+}
+
+fn find(action: &dyn Action, wanted: impl Fn(&KeyBinding) -> bool, cx: &App) -> SharedString {
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
-    let mut bindings = keymap.bindings_for_action(action);
+    let mut bindings = keymap.bindings_for_action(action).filter(|binding| wanted(binding));
     let Some([keys]) = bindings.next().map(KeyBinding::keystrokes) else {
         return SharedString::default();
     };
@@ -413,6 +466,8 @@ mod tests {
         for (_, keys, action) in read(OperatingSystem::Mac) {
             let kept = action.partial_eq(&NextFile)
                 || action.partial_eq(&PreviousFile)
+                || action.partial_eq(&terminals::Next)
+                || action.partial_eq(&terminals::Previous)
                 || action.partial_eq(&ToggleFullScreen);
             assert!(kept || !keys.modifiers.control, "{keys:?}");
         }
@@ -421,6 +476,27 @@ mod tests {
                 assert!(!keys.modifiers.platform, "{keys:?}");
             }
         }
+    }
+
+    #[test]
+    fn in_a_terminal_control_belongs_to_the_shell() {
+        for os in [OperatingSystem::Linux, OperatingSystem::Windows] {
+            let all = read(os);
+            for (_, keys, _) in all.iter().filter(|(place, ..)| place.is_empty()) {
+                let held = keys.modifiers;
+                let typed = !held.shift && held.control && keys.key != ",";
+                if !typed && !["tab", "escape"].contains(&keys.key.as_str()) {
+                    continue;
+                }
+                let mut here =
+                    all.iter().filter(|(place, own, _)| *place == "Terminal" && own == keys);
+                let (.., action) = here.next().expect("el intérprete la recibe");
+                assert!(action.partial_eq(&NoAction {}), "{keys:?}");
+            }
+        }
+        let mac = read(OperatingSystem::Mac);
+        let given = mac.iter().filter(|(_, _, action)| action.partial_eq(&NoAction {}));
+        assert_eq!(given.count(), 3, "en macOS solo tab, shift-tab y escape");
     }
 
     #[test]
@@ -477,6 +553,7 @@ mod tests {
         assert_eq!([Mac, Linux].map(|os| on(os, &FindText)), ["⇧⌘F", "Ctrl Shift F"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &ReplaceText)), ["⇧⌘R", "Ctrl Shift H"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &MatchCase)), ["⌥⌘C", "Alt C"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &ToggleTerminal)), ["⇧⌘J", "Ctrl Shift J"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Redo)), ["⇧⌘Z", "Ctrl Shift Z"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &ReopenFile)), ["⇧⌘T", "Ctrl Shift T"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &ToggleComment)), ["⌘/", "Ctrl /"]);

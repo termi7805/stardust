@@ -74,6 +74,7 @@ impl AssetSource for Assets {
             "paste" => include_bytes!("../icons/paste.svg"),
             "duplicate" => include_bytes!("../icons/duplicate.svg"),
             "panel" => include_bytes!("../icons/panel.svg"),
+            "dock" => include_bytes!("../icons/dock.svg"),
             "files" => include_bytes!("../icons/files.svg"),
             "gate" => include_bytes!("../icons/gate.svg"),
             "logo-claude" => include_bytes!("../icons/logo-claude.svg"),

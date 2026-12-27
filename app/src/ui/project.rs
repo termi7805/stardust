@@ -1,4 +1,6 @@
-use gpui::{Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    ClickEvent, Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*, px,
+};
 use stardust_core::{Backend, Engine, Project, ProjectDefaults, ProjectId, Worktree, WorktreeId};
 use stardust_texts::t;
 
@@ -8,11 +10,12 @@ use super::{
     folder_picker::FolderPicker,
     input::{Hint, TextInput},
     session_start::{expand_home, repo_error},
+    terminals::Terminals,
     watch,
     widgets::*,
 };
 use crate::{
-    model::{Changes, Create, Model, View},
+    model::{Changes, Create, Model, Owner, TerminalId, View},
     talk::{Session, SessionStatus},
     text::{self, Live},
     theme::*,
@@ -20,6 +23,7 @@ use crate::{
 
 pub struct ProjectView {
     model: Entity<Model>,
+    terminals: Entity<Terminals>,
     from_github: bool,
     clone: Entity<CloneForm>,
     path: Entity<TextInput>,
@@ -44,7 +48,7 @@ struct Editing {
 }
 
 impl ProjectView {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, terminals: Entity<Terminals>, cx: &mut Context<Self>) -> Self {
         let mask = Changes::PROJECTS | Changes::SESSIONS | Changes::VIEW | Changes::STATUS;
         watch(&model, mask, cx);
         cx.subscribe(&model, |this, model, changes, cx| {
@@ -77,6 +81,7 @@ impl ProjectView {
             from_github: false,
             clone: cx.new(|cx| CloneForm::new(model.clone(), cx)),
             model,
+            terminals,
             picker: cx.new(|cx| FolderPicker::new(Some(|| t!(project.folder)), path.clone(), cx)),
             path,
             name: cx.new(|cx| TextInput::new(|| t!(project.name_hint), 1, cx)),
@@ -304,7 +309,8 @@ impl ProjectView {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let model = this.model.read(cx);
                             if model.worktree(id).is_some_and(|w| model.retires(w)) {
-                                act(&this.model, cx, |m| m.retire_worktree(id));
+                                let closing = model.terminals_in(id);
+                                this.guard(closing, move |m| m.retire_worktree(id), cx);
                             }
                         })),
                 )
@@ -343,12 +349,22 @@ impl ProjectView {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.discarding = None;
-                        act(&this.model, cx, |m| m.discard_worktree(id));
+                        let closing = this.model.read(cx).terminals_in(id);
+                        this.guard(closing, move |m| m.discard_worktree(id), cx);
                         cx.notify();
                     })),
                 )
         });
         div().child(line).children(asking)
+    }
+
+    fn guard(
+        &self,
+        closing: Vec<TerminalId>,
+        run: impl FnOnce(&mut Model) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminals.update(cx, |all, cx| all.guard(closing, run, cx));
     }
 
     fn folder(&self, cx: &mut Context<Self>) -> Div {
@@ -410,7 +426,7 @@ impl ProjectView {
             .line_height(px(30.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(project.name.clone());
-        let (edited, model, id) = (project.clone(), self.model.clone(), project.id);
+        let (edited, id) = (project.clone(), project.id);
         let header =
             div()
                 .flex()
@@ -434,11 +450,13 @@ impl ProjectView {
                     }),
                 ))
                 .child(button("remove", t!(project.remove), Look::Ghost, online).on_click(
-                    move |ev, _, cx| {
+                    cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if online && ev.click_count() == 1 {
-                            act(&model, cx, |m| m.remove_project(id))
+                            let place = this.model.read(cx).terminals_at(Owner::Project(id));
+                            let closing = place.map(|terminal| terminal.id).collect();
+                            this.guard(closing, move |m| m.remove_project(id), cx);
                         }
-                    },
+                    }),
                 ))
                 .child(
                     button("start", "", Look::Solid(COLOR_ACCENT_CERENKOV), true)

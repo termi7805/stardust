@@ -13,7 +13,7 @@ use super::{
     CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, NewProject, NewSession,
     OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText, ShowFiles, ShowGraph, ShowHome,
     ShowSettings, ShowStardome, ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents,
-    ToggleProject, act,
+    TogglePanel, ToggleProject, ToggleTerminal, act,
     answer::Answers,
     desk::{self, Desk, Post},
     dock::Dock,
@@ -34,6 +34,7 @@ use super::{
     sidebar::Sidebar,
     sign_in::{Outcome, SignIn},
     stardome::StardomeView,
+    terminals::{self, Terminals},
     titlebar::{self, Side},
     tray::{AttachFile, BringFiles},
     watch,
@@ -66,6 +67,7 @@ pub struct Root {
     home: Entity<Home>,
     work: Entity<Work>,
     dock: Entity<Dock>,
+    terminals: Entity<Terminals>,
     run: Entity<RunView>,
     project: Entity<ProjectView>,
     settings: Entity<SettingsView>,
@@ -107,8 +109,11 @@ impl Root {
         let desk = Desk::main(model.clone());
         let files = cx.new(|cx| FileView::new(desk.clone(), cx));
         let explorer = cx.new(|cx| Explorer::new(desk.clone(), files.clone(), window, cx));
-        let farewell =
-            cx.new(|cx| Farewell::new(Which::Main, files.clone(), focus.clone(), window, cx));
+        let terminals = cx.new(|cx| Terminals::new(model.clone(), window, cx));
+        let farewell = cx.new(|cx| {
+            let terminals = Some(terminals.clone());
+            Farewell::new(Which::Main, files.clone(), terminals, focus.clone(), window, cx)
+        });
         cx.observe(&farewell, |_, _, cx| cx.notify()).detach();
         let post = Post {
             desk,
@@ -118,7 +123,7 @@ impl Root {
         };
         desk::take(post, cx);
         cx.subscribe(&explorer, |_, _, _: &Restaged, cx| cx.notify()).detach();
-        let manager = cx.new(|cx| Manager::new(model.clone(), window, cx));
+        let manager = cx.new(|cx| Manager::new(model.clone(), terminals.clone(), window, cx));
         cx.observe(&manager, |_, _, cx| cx.notify()).detach();
         let stardome = cx.new(|cx| StardomeView::new(model.clone(), cx));
         Self {
@@ -129,17 +134,18 @@ impl Root {
             welcome: cx.new(|cx| Welcome::new(window, cx)),
             home: cx.new(|cx| Home::new(model.clone(), window, cx)),
             work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
-            dock: cx.new(|cx| Dock::new(model.clone(), cx)),
+            dock: cx.new(|cx| Dock::new(model.clone(), terminals.clone(), cx)),
             run: cx.new(|cx| {
                 let (files, manager) = (files.clone(), manager.clone());
                 RunView::new(model.clone(), answers, files, manager, window, cx)
             }),
-            project: cx.new(|cx| ProjectView::new(model.clone(), cx)),
+            project: cx.new(|cx| ProjectView::new(model.clone(), terminals.clone(), cx)),
             settings: cx.new(|cx| SettingsView::new(model.clone(), stardome.clone(), cx)),
             stardome,
             files,
             explorer,
             manager,
+            terminals,
             start,
             model,
             palette: None,
@@ -692,6 +698,24 @@ impl Render for Root {
             }))
             .on_action(cx.listener(|this, _: &ToggleProject, _, cx| {
                 act(&this.model, cx, |m| m.toggle_dock(DockTab::Project))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                this.terminals.update(cx, |all, cx| all.toggle(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
+                this.terminals.update(cx, |all, cx| all.toggle_panel(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &terminals::New, window, cx| {
+                this.terminals.update(cx, |all, cx| all.open(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &terminals::Close, _, cx| {
+                this.terminals.update(cx, |all, cx| all.close_shown(cx))
+            }))
+            .on_action(cx.listener(|this, _: &terminals::Next, window, cx| {
+                this.terminals.update(cx, |all, cx| all.step(1, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &terminals::Previous, window, cx| {
+                this.terminals.update(cx, |all, cx| all.step(-1, window, cx))
             }))
             .on_action(
                 cx.listener(|this, _: &StartProject, _, cx| {

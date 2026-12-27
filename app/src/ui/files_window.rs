@@ -52,8 +52,8 @@ impl FilesWindow {
         let explorer = cx.new(|cx| Explorer::new(desk, files.clone(), window, cx));
         cx.subscribe(&explorer, |_, _, _: &Restaged, cx| cx.notify()).detach();
         cx.observe(&explorer, |_, _, cx| cx.notify()).detach();
-        let farewell =
-            cx.new(|cx| Farewell::new(Which::Files, files.clone(), focus.clone(), window, cx));
+        let farewell = cx
+            .new(|cx| Farewell::new(Which::Files, files.clone(), None, focus.clone(), window, cx));
         cx.observe(&farewell, |_, _, cx| cx.notify()).detach();
         Self {
             model,

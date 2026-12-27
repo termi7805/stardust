@@ -535,3 +535,219 @@ fn closed_files_open_again_from_the_last_one() {
         assert!(stage.on(cx, |main, _, cx| main.model.read(cx).notice.is_some()));
     });
 }
+
+#[cfg(unix)]
+mod terminals {
+    use std::{path::Path, sync::Mutex};
+
+    use stardust_core::{
+        Project, ProjectDefaults, ProjectId,
+        protocol::{Reply, ServerMessage, System},
+    };
+    use stardust_system::shell::Launch;
+
+    use super::*;
+    use crate::{
+        client::{Incoming, SUBSCRIBE_ID, Status},
+        model::DockTab,
+    };
+
+    const HERE: ProjectId = ProjectId(1);
+
+    impl Stage {
+        fn in_project(&self, cx: &mut AsyncApp) {
+            let project = Project {
+                id: HERE,
+                name: "uno".into(),
+                repo: self.dir.path().join("uno"),
+                created_at: 0,
+                defaults: ProjectDefaults::default(),
+            };
+            let state = Reply::State {
+                events: vec![],
+                system: System { running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 },
+                runs: vec![],
+                projects: vec![project],
+                worktrees: vec![],
+                commands: vec![],
+                tasks: vec![],
+            };
+            self.on(cx, |main, _, cx| {
+                main.terminals.update(cx, |all, _| {
+                    all.launch = |folder: &Path| Launch {
+                        shell: Some(("/bin/sh".into(), vec![])),
+                        folder: folder.into(),
+                        apart: None,
+                    };
+                });
+                act(&main.model, cx, |m| {
+                    m.receive(Incoming::Status(Status::Online));
+                    let result = Ok(state);
+                    let reply = ServerMessage::Reply { id: SUBSCRIBE_ID, result };
+                    m.receive(Incoming::Message(reply));
+                    m.show(View::Project(HERE));
+                });
+            });
+        }
+
+        fn toggle(&self, cx: &mut AsyncApp) {
+            self.on(cx, |main, window, cx| {
+                main.terminals.update(cx, |all, cx| all.toggle(window, cx));
+            });
+        }
+
+        fn open(&self, cx: &mut AsyncApp) -> usize {
+            self.on(cx, |main, _, cx| main.model.read(cx).terminals().len())
+        }
+
+        fn type_in(&self, text: &str, cx: &mut AsyncApp) {
+            let text = text.to_owned();
+            self.on(cx, |main, window, cx| {
+                let shown = main.terminals.read(cx).shown(cx).unwrap();
+                shown.update(cx, |view, cx| {
+                    view.replace_text_in_range(None, &text, window, cx);
+                    view.send(vec![b'\r'], cx);
+                });
+            });
+        }
+
+        async fn busy(&self, cx: &mut AsyncApp) {
+            self.type_in("sleep 300 & echo $! > pid; wait", cx);
+            let main = self.main;
+            until(cx, "que trabaje", move |cx| {
+                let names = |main: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+                    main.terminals.read(cx).all_running(cx)
+                };
+                main.update(cx, names).unwrap() == ["sleep"]
+            })
+            .await;
+        }
+
+        fn close(&self, cx: &mut AsyncApp) -> bool {
+            self.on(cx, |main, _, cx| {
+                let all = main.terminals.clone();
+                all.update(cx, |all, cx| all.close_shown(cx));
+                all.read(cx).question().is_some()
+            })
+        }
+
+        fn shown(&self, cx: &mut AsyncApp) -> Option<DockTab> {
+            self.on(cx, |main, _, cx| main.model.read(cx).dock())
+        }
+    }
+
+    #[test]
+    fn a_terminal_opens_in_the_project_hides_and_goes_on() {
+        play(async |stage, cx| {
+            stage.in_project(cx);
+            stage.toggle(cx);
+            assert_eq!(stage.open(cx), 1);
+            stage.type_in("pwd > donde; read x; echo \"$x\" > leido", cx);
+            let place = stage.dir.path().join("uno");
+            let read = place.join("donde");
+            until(cx, "la carpeta", move |_| fs::metadata(&read).is_ok_and(|m| m.len() > 0)).await;
+            let folder = place.canonicalize().unwrap();
+            assert_eq!(stage.text("uno/donde").trim_end(), folder.to_str().unwrap());
+            stage.on(cx, |main, window, cx| {
+                let shown = main.terminals.read(cx).shown(cx).unwrap();
+                assert!(shown.focus_handle(cx).is_focused(window));
+            });
+            stage.toggle(cx);
+            assert_eq!((stage.open(cx), stage.shown(cx)), (1, None));
+            stage.on(cx, |main, _, cx| act(&main.model, cx, |m| m.show(View::Home)));
+            assert_eq!(stage.open(cx), 1, "cambiar de sitio no la cierra");
+            stage.on(cx, |main, _, cx| act(&main.model, cx, |m| m.show(View::Project(HERE))));
+            stage.toggle(cx);
+            stage.type_in("sigue", cx);
+            let read = place.join("leido");
+            until(cx, "que siga", move |_| fs::read_to_string(&read).is_ok_and(|t| t == "sigue\n"))
+                .await;
+        });
+    }
+
+    #[test]
+    fn closing_asks_only_if_something_runs() {
+        play(async |stage, cx| {
+            stage.in_project(cx);
+            stage.toggle(cx);
+            assert!(!stage.close(cx));
+            assert_eq!(stage.open(cx), 0);
+            stage.toggle(cx);
+            stage.busy(cx).await;
+            assert!(stage.close(cx));
+            assert_eq!(stage.open(cx), 1);
+            stage.on(cx, |main, _, cx| {
+                main.terminals.update(cx, |all, _| all.withdraw());
+            });
+            assert_eq!(stage.open(cx), 1);
+            assert!(stage.close(cx));
+            stage.on(cx, |main, _, cx| main.terminals.update(cx, |all, cx| all.accept(cx)));
+            assert_eq!(stage.open(cx), 0);
+        });
+    }
+
+    #[test]
+    fn the_shell_that_ends_closes_its_tab() {
+        play(async |stage, cx| {
+            stage.in_project(cx);
+            stage.toggle(cx);
+            stage.type_in("exit", cx);
+            let main = stage.main;
+            until(cx, "cerrarse", move |cx| {
+                let left = |main: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+                    main.model.read(cx).terminals().len()
+                };
+                main.update(cx, left).unwrap() == 0
+            })
+            .await;
+        });
+    }
+
+    static PID: Mutex<Option<String>> = Mutex::new(None);
+
+    #[test]
+    fn leaving_the_app_asks_and_leaves_nothing_running() {
+        play(async |stage, cx| {
+            stage.in_project(cx);
+            stage.toggle(cx);
+            assert!(!stage.asks(cx));
+            stage.busy(cx).await;
+            assert!(!stage.leaves(cx));
+            assert!(stage.asks(cx));
+            stage.on(cx, |main, _, cx| {
+                main.farewell.update(cx, |farewell, cx| farewell.stay(cx));
+            });
+            assert_eq!(stage.open(cx), 1);
+            *PID.lock().unwrap() = Some(stage.text("uno/pid").trim().to_owned());
+        });
+        crate::terminal::wait();
+        let pid = PID.lock().unwrap().take().unwrap();
+        let ask = format!("kill -0 {pid}");
+        let alive = std::process::Command::new("/bin/sh").args(["-c", &ask]).output();
+        assert!(!alive.unwrap().status.success());
+    }
+
+    #[test]
+    fn a_paste_with_several_lines_waits_for_the_person() {
+        play(async |stage, cx| {
+            stage.in_project(cx);
+            stage.toggle(cx);
+            stage.on(cx, |main, _, cx| {
+                let shown = main.terminals.read(cx).shown(cx).unwrap();
+                shown.update(cx, |view, cx| view.paste_text("touch uno\ntouch dos\n", cx));
+            });
+            let main = stage.main;
+            until(cx, "preguntar", move |cx| {
+                let asks = |main: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+                    main.terminals.read(cx).question().is_some()
+                };
+                main.update(cx, asks).unwrap()
+            })
+            .await;
+            let file = stage.dir.path().join("uno/dos");
+            assert!(!file.exists());
+            stage.on(cx, |main, _, cx| main.terminals.update(cx, |all, cx| all.accept(cx)));
+            until(cx, "pegar", move |_| file.exists()).await;
+        });
+    }
+}

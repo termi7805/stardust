@@ -314,6 +314,31 @@ The agents work with it: if you do not want them to have access to your account,
         skip = "Go on anyway";
     }
 
+    terminal {
+        title = "Terminal";
+        numbered(n) = "Terminal {n}";
+        yours = "Yours: your permissions, outside the agents' isolation";
+        about = "This is your terminal. It runs with your permissions, outside the isolation of the agents, and they cannot read it or write in it. The files of this folder may have been changed by an agent.";
+        new = "New terminal";
+        close = "Close the terminal";
+        copy = "Copy";
+        paste = "Paste";
+        select_all = "Select everything";
+        failed(error) = "The terminal could not be opened: {error}";
+        no_folder = "the folder is not there";
+        no_place = "Open a session or a project to use its terminal";
+        no_more = "There are already too many terminals here. Close one first";
+        ended_badly(code) = "The shell ended as soon as it started, with code {code}";
+        busy(name) = "Still running: {name}";
+        busy_note = "Closing its terminal ends it. Whatever it has not saved is lost.";
+        close_anyway = "Close and end it";
+        leaving = "Leaving Stardust closes your terminals and ends what runs in them.";
+        leave = "End and leave";
+        paste_lines(n) = "Paste {n} lines?";
+        paste_note = "The program does not say it can receive them together, so each line may run as soon as it arrives.";
+        paste_it = "Paste";
+    }
+
     events {
         title = "Events";
         shrink = "Shrink";
@@ -740,6 +765,8 @@ The agents work with it: if you do not want them to have access to your account,
         events = "Show or hide events";
         changes = "Show or hide changes";
         project_output = "Show or hide the project output";
+        terminal = "Show or hide the terminal";
+        dock = "Show or hide the bottom panel";
         graph = "View the job graph";
         files = "See the files of a project";
         find_file = "Find a file by name";
@@ -1016,6 +1043,7 @@ The agents work with it: if you do not want them to have access to your account,
         placeholder = "Write a message…";
         more = "More options";
         see_files = "View its files";
+        terminal = "Open its terminal";
         no_longer = "The session has changed and that option can no longer be used.";
         ask_discard(name) = "Discard the changes of “{name}”?";
         ask_delete(name) = "Delete the conversation of “{name}”?";

@@ -314,6 +314,31 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         skip = "Seguir igualmente";
     }
 
+    terminal {
+        title = "Terminal";
+        numbered(n) = "Terminal {n}";
+        yours = "Tuya: con tus permisos, fuera del aislamiento de los agentes";
+        about = "Es tu terminal. Funciona con tus permisos, fuera del aislamiento de los agentes, y ellos no pueden leerla ni escribir en ella. Un agente puede haber cambiado los archivos de esta carpeta.";
+        new = "Nueva terminal";
+        close = "Cerrar la terminal";
+        copy = "Copiar";
+        paste = "Pegar";
+        select_all = "Seleccionar todo";
+        failed(error) = "No se ha podido abrir la terminal: {error}";
+        no_folder = "la carpeta no está";
+        no_place = "Abre una sesión o un proyecto para usar su terminal";
+        no_more = "Ya hay demasiadas terminales aquí. Cierra una antes";
+        ended_badly(code) = "El intérprete ha terminado nada más empezar, con el código {code}";
+        busy(name) = "Sigue en marcha: {name}";
+        busy_note = "Al cerrar su terminal se termina. Lo que no haya guardado se pierde.";
+        close_anyway = "Cerrar y terminarlo";
+        leaving = "Al salir de Stardust se cierran tus terminales y termina lo que hay en marcha en ellas.";
+        leave = "Terminar y salir";
+        paste_lines(n) = "¿Pegar {n} líneas?";
+        paste_note = "El programa no dice que pueda recibirlas juntas, así que cada línea puede ejecutarse en cuanto llegue.";
+        paste_it = "Pegar";
+    }
+
     events {
         title = "Eventos";
         shrink = "Reducir";
@@ -740,6 +765,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         events = "Mostrar u ocultar los eventos";
         changes = "Mostrar u ocultar los cambios";
         project_output = "Mostrar u ocultar la salida del proyecto";
+        terminal = "Mostrar u ocultar la terminal";
+        dock = "Mostrar u ocultar el panel de abajo";
         graph = "Ver el grafo del job";
         files = "Ver los ficheros de un proyecto";
         find_file = "Buscar un fichero por su nombre";
@@ -1016,6 +1043,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         placeholder = "Escribe un mensaje…";
         more = "Más opciones";
         see_files = "Ver sus archivos";
+        terminal = "Abrir su terminal";
         no_longer = "La sesión ha cambiado y esa opción ya no se puede usar.";
         ask_discard(name) = "¿Descartar los cambios de «{name}»?";
         ask_delete(name) = "¿Borrar la conversación de «{name}»?";

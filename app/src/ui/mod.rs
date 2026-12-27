@@ -50,6 +50,7 @@ mod shortcuts;
 mod sidebar;
 mod sign_in;
 mod stardome;
+mod terminals;
 mod titlebar;
 mod tray;
 mod welcome;
@@ -109,6 +110,8 @@ actions!(
         ReopenFile,
         ToggleEvents,
         ToggleProject,
+        ToggleTerminal,
+        TogglePanel,
         StartProject,
         StopProject,
         ToggleChanges,

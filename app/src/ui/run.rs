@@ -9,7 +9,7 @@ use stardust_core::{AttentionKind, Job, JobId, Node, NodeKind, NodeStatus, Sessi
 use stardust_texts::t;
 
 use super::{
-    ShowFiles, ToggleProject, act,
+    ShowFiles, TogglePanel, ToggleProject, act,
     activity::Activity,
     answer::Answers,
     changes::ChangesPanel,
@@ -397,6 +397,12 @@ impl RunView {
         );
         let files = icon_button("files", "files", t!(nav.files), Look::Ghost, true)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowFiles), cx));
+        let shown = model.dock().is_some();
+        let tip = t!(palette.dock);
+        let dock = icon_button("dock", "dock", tip, Look::Ghost, true)
+            .when(shown, |b| b.bg(veil(0.11)))
+            .tooltip(move |_, cx| tip_view(tip.into(), cx))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePanel), cx));
         let more = div()
             .relative()
             .flex_none()
@@ -404,7 +410,8 @@ impl RunView {
             .child(more)
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()));
         let changes = changes.map(IntoElement::into_any_element);
-        changes.into_iter().chain([files.into_any_element(), more.into_any_element()]).collect()
+        let rest = [files.into_any_element(), dock.into_any_element(), more.into_any_element()];
+        changes.into_iter().chain(rest).collect()
     }
 
     fn job_actions(&self, wf: &Job, cx: &mut Context<Self>) -> Vec<AnyElement> {

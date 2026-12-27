@@ -6,6 +6,7 @@ use super::*;
 pub enum Deed {
     Open,
     Files,
+    Terminal,
     Again,
     Rename,
     Stop,
@@ -44,7 +45,8 @@ impl Model {
             end.push(Deed::Discard);
         }
         end.push(Deed::Delete);
-        let go = [Some(Deed::Open), Some(Deed::Files), Some(Deed::Again), project];
+        let terminal = self.terminal_folder(Owner::Session(id)).map(|_| Deed::Terminal);
+        let go = [Some(Deed::Open), Some(Deed::Files), terminal, Some(Deed::Again), project];
         [go.into_iter().flatten().collect(), change, end]
     }
 
@@ -55,6 +57,7 @@ impl Model {
         match deed {
             Deed::Open => true,
             Deed::Files => worktree.is_some_and(|w| w.ready),
+            Deed::Terminal => self.terminal_folder(Owner::Session(id)).is_some(),
             Deed::Again => worktree.is_some_and(|w| self.enters(w)),
             Deed::Rename => online,
             Deed::Stop => online && !idle,
@@ -66,6 +69,25 @@ impl Model {
             Deed::Discard => worktree.is_some_and(|w| self.discards(w)),
             Deed::Delete => online && idle,
         }
+    }
+
+    pub fn closes(&self, id: SessionId, deed: Deed) -> Vec<TerminalId> {
+        match deed {
+            Deed::Archive | Deed::Delete => {
+                self.terminals_at(Owner::Session(id)).map(|terminal| terminal.id).collect()
+            }
+            Deed::Retire | Deed::Discard => {
+                self.session(id).map(|s| self.terminals_in(s.worktree)).unwrap_or_default()
+            }
+            _ => vec![],
+        }
+    }
+
+    pub fn visit(&mut self, id: SessionId) {
+        if self.view != View::Session(id) {
+            self.open_session(id);
+        }
+        self.show_dock(None);
     }
 
     pub fn enters(&self, worktree: &Worktree) -> bool {
@@ -102,7 +124,7 @@ impl Model {
             Deed::Retire => self.retire_worktree(worktree),
             Deed::Discard => self.discard_worktree(worktree),
             Deed::Delete => self.delete_session(id),
-            Deed::Files | Deed::Again | Deed::Rename => {}
+            Deed::Files | Deed::Terminal | Deed::Again | Deed::Rename => {}
         }
     }
 
@@ -227,7 +249,10 @@ mod tests {
     fn what_can_be_done_depends_on_the_session() {
         use Deed::*;
         let (mut model, _rx) = two();
-        assert_eq!(ready(&model), [Open, Files, Again, Rename, Archive, Retire, Discard, Delete]);
+        assert_eq!(
+            ready(&model),
+            [Open, Files, Terminal, Again, Rename, Archive, Retire, Discard, Delete]
+        );
 
         put(&mut model, &Session { archived: true, ..pressed() });
         let shown = model.deeds(PRESSED).concat();
@@ -237,7 +262,7 @@ mod tests {
         put(&mut model, &Session { status: SessionStatus::Working, ..pressed() });
         let busy = Worktree { status: WorktreeStatus::Busy, ..worktree(9, "/r", Some("c1")) };
         send(&mut model, ServerMessage::Worktree { worktree: busy });
-        assert_eq!(ready(&model), [Open, Files, Again, Rename, Stop]);
+        assert_eq!(ready(&model), [Open, Files, Terminal, Again, Rename, Stop]);
         assert!(model.deeds(PRESSED).concat().contains(&Delete), "se ve, pero apagada");
 
         put(&mut model, &pressed());
@@ -252,7 +277,7 @@ mod tests {
         assert!(!shown.contains(&Retire) && !shown.contains(&Discard), "no tiene uno propio");
 
         model.receive(Incoming::Status(Status::Offline("corte".into())));
-        assert_eq!(ready(&model), [Open, Files]);
+        assert_eq!(ready(&model), [Open, Files, Terminal]);
     }
 
     #[test]
