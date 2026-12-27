@@ -12,17 +12,18 @@ use stardust_system::process::{self, Pipe};
 use tokio::{
     io::AsyncReadExt,
     sync::mpsc,
-    time::{Instant, sleep, sleep_until},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     run::Limits,
-    sandbox::{Quota, Running, SCRIPT, Sandbox, Tools},
+    sandbox::{Quota, SCRIPT, Sandbox, Tools},
     text::{self, Line, Lines},
 };
 
 const FLUSH_EVERY: Duration = Duration::from_millis(150);
+const LAST_WORDS: Duration = Duration::from_secs(1);
 const MAX_LINE: usize = 16 * 1024;
 const MAX_BATCH: usize = 1000;
 
@@ -92,54 +93,78 @@ pub async fn run_with(
     let program: [OsString; 2] = ["/bin/sh".into(), SCRIPT.into()];
     let stdout = writer.try_clone()?.into();
     let mut running = sandbox.spawn(&program, Stdio::null(), stdout, writer.into()).await?;
+    let mut reader = Reader::new(pipe, output);
     let result = tokio::select! {
         biased;
         () = cancel.cancelled() => Err(Problem::Cancelled.into()),
         () = sleep(Duration::from_secs(timeout_secs)) => {
             Err(Problem::TimedOut { secs: timeout_secs }.into())
         }
-        result = follow(&mut running, pipe, &output) => result,
+        result = async {
+            reader.read().await?;
+            running.wait().await
+        } => result,
     };
-    running.finish().await?;
+    let finished = running.finish().await;
+    let _ = timeout(LAST_WORDS, reader.read()).await;
+    reader.flush().await;
+    finished?;
     result
 }
 
-async fn follow(
-    running: &mut Running,
-    mut pipe: Pipe,
-    output: &mpsc::Sender<Output>,
-) -> Result<Option<i32>> {
-    let (mut lines, mut buf, mut found) = (Lines::new(MAX_LINE, true), vec![0; 32 * 1024], vec![]);
-    let (mut fresh, mut flush_at) = (Output::default(), None);
-    loop {
-        let n = tokio::select! {
-            () = sleep_until(flush_at.unwrap_or_else(Instant::now)), if flush_at.is_some() => {
-                flush_at = None;
-                let _ = output.send(std::mem::take(&mut fresh)).await;
-                continue;
-            }
-            n = pipe.read(&mut buf) => n?,
-        };
-        lines.feed(&buf[..n], &mut found);
-        if n == 0 {
-            lines.finish(&mut found);
-        }
-        for line in found.drain(..) {
-            if let Line::Text(line) = line {
-                fresh.push(shown(&line));
-            }
-        }
-        if n == 0 {
-            break;
-        }
-        if !fresh.is_empty() {
-            flush_at.get_or_insert_with(|| Instant::now() + FLUSH_EVERY);
-        }
+struct Reader {
+    pipe: Pipe,
+    output: mpsc::Sender<Output>,
+    lines: Lines,
+    fresh: Output,
+    flush_at: Option<Instant>,
+    ended: bool,
+}
+
+impl Reader {
+    fn new(pipe: Pipe, output: mpsc::Sender<Output>) -> Self {
+        let (lines, fresh) = (Lines::new(MAX_LINE, true), Output::default());
+        Self { pipe, output, lines, fresh, flush_at: None, ended: false }
     }
-    if !fresh.is_empty() {
-        let _ = output.send(fresh).await;
+
+    async fn read(&mut self) -> Result<()> {
+        let (mut buf, mut found) = (vec![0; 32 * 1024], vec![]);
+        while !self.ended {
+            let n = tokio::select! {
+                () = sleep_until(self.flush_at.unwrap_or_else(Instant::now)),
+                    if self.flush_at.is_some() =>
+                {
+                    self.flush().await;
+                    continue;
+                }
+                n = self.pipe.read(&mut buf) => n?,
+            };
+            self.lines.feed(&buf[..n], &mut found);
+            if n == 0 {
+                self.lines.finish(&mut found);
+                self.ended = true;
+            }
+            for line in found.drain(..) {
+                if let Line::Text(line) = line {
+                    self.fresh.push(shown(&line));
+                }
+            }
+            if !self.fresh.is_empty() {
+                self.flush_at.get_or_insert_with(|| Instant::now() + FLUSH_EVERY);
+            }
+        }
+        self.flush().await;
+        Ok(())
     }
-    running.wait().await
+
+    async fn flush(&mut self) {
+        if !self.fresh.is_empty()
+            && let Ok(place) = self.output.reserve().await
+        {
+            place.send(std::mem::take(&mut self.fresh));
+        }
+        self.flush_at = None;
+    }
 }
 
 fn shown(line: &[u8]) -> String {

@@ -1106,6 +1106,32 @@ async fn a_started_project_is_reached_at_its_port_and_leaves_nothing_behind() {
 }
 
 #[tokio::test]
+async fn what_was_written_just_before_the_end_is_not_lost() {
+    let mut f = Fixture::command("").await;
+    f.request.limits.timeout_secs = 3;
+    let script = "n=0; while :; do n=$((n+1)); echo $n; echo $n >> escrito; sleep .01; done";
+    let written = f.request.worktree.join("escrito");
+    for stopped in [true, false] {
+        let _ = fs::remove_file(&written);
+        let (tx, output) = mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let stop = async {
+            if stopped {
+                wait_for("escritura", || written.exists()).await;
+                cancel.cancel();
+            }
+        };
+        let run = run_task(&f.tools, task(&f, script, None), tx, cancel.clone());
+        let (result, lines, ()) = tokio::join!(run, follow(output), stop);
+        assert!(result.is_err());
+        let written = fs::read_to_string(&written).unwrap().lines().count();
+        assert!(lines.len() >= written, "{stopped}: {} de {written}", lines.len());
+        let whole = lines.iter().enumerate().all(|(ix, line)| *line == (ix + 1).to_string());
+        assert!(whole, "{lines:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_task_tells_its_output_and_how_it_ended_from_inside_the_sandbox() {
     let mut f = Fixture::command("").await;
     f.request.limits.timeout_secs = 20;
