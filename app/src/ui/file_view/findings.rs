@@ -6,10 +6,10 @@ use std::{
 };
 
 use gpui::{
-    Action, AnyElement, App, Background, Bounds, Context, Div, Entity, Focusable, FontWeight, Half,
-    Path as Shape, PathBuilder, Pixels, Point, Rgba, ShapedLine, Task, TextAlign, TextRun,
-    TransformationMatrix, Window, anchored, deferred, div, fill, font, linear_color_stop,
-    linear_gradient, point, prelude::*, px, size,
+    Action, AnyElement, App, Background, Bounds, Context, Div, FontWeight, Half, Path as Shape,
+    PathBuilder, Pixels, Point, Rgba, ShapedLine, TextAlign, TextRun, TransformationMatrix, Window,
+    anchored, deferred, div, fill, font, linear_color_stop, linear_gradient, point, prelude::*, px,
+    size,
 };
 use stardust_texts::t;
 
@@ -18,10 +18,12 @@ use crate::{
     files::Root,
     page::Page,
     review::{Finding, Level, Review},
-    rules::NewDismissal,
     text::clean,
     theme::*,
-    ui::{input::TextInput, widgets::*},
+    ui::{
+        dismissal::{Dismissal, Ended},
+        widgets::*,
+    },
 };
 
 const SIGN: Pixels = px(15.);
@@ -45,31 +47,6 @@ pub struct AskAgent {
 pub struct Told {
     doc: usize,
     line: Option<usize>,
-}
-
-pub(super) struct Dismissing {
-    id: String,
-    path: PathBuf,
-    reason: Entity<TextInput>,
-    step: Step,
-}
-
-enum Step {
-    Asking,
-    Sending(#[expect(dead_code)] Task<()>),
-    Failed(String),
-    Done,
-}
-
-impl Dismissing {
-    fn is(&self, finding: &Finding) -> bool {
-        finding.id.as_ref() == Some(&self.id) && finding.path == self.path
-    }
-
-    fn can(&self, cx: &App) -> bool {
-        let written = !self.reason.read(cx).text().trim().is_empty();
-        written && matches!(self.step, Step::Asking | Step::Failed(_))
-    }
 }
 
 pub fn color_of(level: Level) -> Rgba {
@@ -96,7 +73,7 @@ fn large_sign_of(level: Level) -> &'static str {
     }
 }
 
-fn label_of(level: Level) -> &'static str {
+pub fn label_of(level: Level) -> &'static str {
     match level {
         Level::High => t!(findings.high),
         Level::Medium => t!(findings.medium),
@@ -104,7 +81,7 @@ fn label_of(level: Level) -> &'static str {
     }
 }
 
-fn name_of(finding: &Finding) -> &str {
+pub fn name_of(finding: &Finding) -> &str {
     finding.name.as_deref().unwrap_or(label_of(finding.level))
 }
 
@@ -274,24 +251,25 @@ impl FileView {
     pub fn reviewed(&mut self, review: Option<(Root, Arc<Review>)>, cx: &mut Context<Self>) {
         if self.review != review {
             self.review = review;
-            if !self.is_dismissing() {
+            if !self.is_dismissing(cx) {
                 self.told = None;
             }
             cx.notify();
         }
     }
 
-    fn is_dismissing(&self) -> bool {
+    fn is_dismissing(&self, cx: &App) -> bool {
         let (Some(asked), Some(told), Some(doc)) = (&self.dismissing, &self.told, self.doc())
         else {
             return false;
         };
+        let asked = asked.read(cx);
         told.doc == doc.id && self.found_at(doc, told.line).into_iter().any(|one| asked.is(one))
     }
 
     fn close_told(&mut self, cx: &mut Context<Self>) {
         self.told = None;
-        self.dismissing.take_if(|asked| matches!(asked.step, Step::Done));
+        self.dismissing.take_if(|asked| asked.read(cx).is_done());
         cx.notify();
     }
 
@@ -302,77 +280,22 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dismissing.as_ref().is_some_and(|asked| matches!(asked.step, Step::Sending(_))) {
+        let Some((root, review)) = &self.review else { return };
+        if self.dismissing.as_ref().is_some_and(|asked| asked.read(cx).is_sending()) {
             return;
         }
-        let reason = cx.new(|cx| TextInput::new(|| t!(findings.reason), 3, cx));
-        cx.observe(&reason, |_, _, cx| cx.notify()).detach();
-        window.focus(&reason.focus_handle(cx), cx);
-        self.dismissing = Some(Dismissing { id, path, reason, step: Step::Asking });
+        let place = (root.clone(), review.base.clone());
+        let form = cx.new(|cx| Dismissal::new(place, (id, path), window, cx));
+        cx.subscribe(&form, |this, _, ended, cx| {
+            match ended {
+                Ended::Kept => this.dismissing = None,
+                Ended::Dismissed => cx.emit(Saved),
+            }
+            cx.notify();
+        })
+        .detach();
+        self.dismissing = Some(form);
         cx.notify();
-    }
-
-    fn send_dismissal(&mut self, cx: &mut Context<Self>) {
-        let Some((root, review)) = &self.review else { return };
-        let Some(asked) = self.dismissing.as_mut().filter(|asked| asked.can(cx)) else { return };
-        let new = NewDismissal {
-            id: asked.id.clone(),
-            path: asked.path.clone(),
-            reason: asked.reason.read(cx).text().trim().to_owned(),
-            base: review.base.clone(),
-        };
-        let root = root.clone();
-        let done = cx.background_spawn(async move { new.write(root.path()) });
-        asked.step = Step::Sending(cx.spawn(async move |this, cx| {
-            let done = done.await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(asked) = &mut this.dismissing else { return };
-                asked.step = match done {
-                    Ok(()) => Step::Done,
-                    Err(snag) => Step::Failed(snag.to_string()),
-                };
-                if matches!(asked.step, Step::Done) {
-                    cx.emit(Saved);
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    fn form(&self, asked: &Dismissing, cx: &mut Context<Self>) -> Div {
-        let form = div().flex().flex_col().gap_2();
-        let busy = match &asked.step {
-            Step::Done => return form.child(muted().child(t!(findings.dismissed))),
-            step => matches!(step, Step::Sending(_)),
-        };
-        let failed = match &asked.step {
-            Step::Failed(reason) => Some(fault(reason)),
-            _ => None,
-        };
-        let label = if busy { t!(findings.dismissing) } else { t!(findings.dismiss) };
-        let look = Look::Solid(COLOR_ACCENT_CERENKOV);
-        form.child(asked.reason.clone())
-            .child(muted().text_size(SMALL).child(t!(findings.reason_note)))
-            .children(failed)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(button("keep-finding", t!(common.cancel), Look::Ghost, !busy).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if !busy {
-                                this.dismissing = None;
-                                cx.notify();
-                            }
-                        }),
-                    ))
-                    .child(
-                        button("send-dismissal", label, look, asked.can(cx))
-                            .on_click(cx.listener(|this, _, _, cx| this.send_dismissal(cx))),
-                    ),
-            )
     }
 
     fn found<'a>(&'a self, doc: &'a Doc) -> impl Iterator<Item = &'a Finding> {
@@ -498,8 +421,7 @@ impl FileView {
     }
 
     fn about(&self, ix: usize, finding: &Finding, doc: &Doc, cx: &mut Context<Self>) -> Div {
-        let asked = self.dismissing.as_ref().filter(|asked| asked.is(finding));
-        let form = asked.map(|asked| self.form(asked, cx));
+        let form = self.dismissing.clone().filter(|asked| asked.read(cx).is(finding));
         let dismiss = finding.id.clone().filter(|_| form.is_none()).map(|id| {
             let path = finding.path.clone();
             button(("dismiss", ix), t!(findings.dismiss), Look::Ghost, true).on_click(cx.listener(

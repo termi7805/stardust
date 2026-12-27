@@ -216,6 +216,7 @@ impl Explorer {
             let here = match about {
                 About::Folder(root) => this.session.is_none() && this.root.as_ref() == Some(root),
                 About::Session(id) => this.session == Some(*id),
+                About::Gate(_) => false,
             };
             if here {
                 this.take_review(cx);

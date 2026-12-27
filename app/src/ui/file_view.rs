@@ -26,7 +26,7 @@ use stardust_texts::t;
 
 use self::{
     bar::{Ask, Bar},
-    findings::{Dismissing, Flag, Told},
+    findings::{Flag, Told},
     preview::Preview,
     typing::{Closed, Pair},
 };
@@ -34,6 +34,7 @@ use super::{
     Dismiss, OpenWindow, ToggleChanges, act,
     context_menu::{ContextMenu, OpenMenu},
     desk::Desk,
+    dismissal::Dismissal,
     drag::{Dragged, draggable},
     input::{
         Backspace, Copy, Cut, Delete, DeleteWord, Move, Newline, Paste, PasteText, Redo, SelectAll,
@@ -148,7 +149,7 @@ pub struct FileView {
     review: Option<(Root, Arc<Review>)>,
     tags: Vec<(Bounds<Pixels>, usize)>,
     told: Option<Told>,
-    dismissing: Option<Dismissing>,
+    dismissing: Option<Entity<Dismissal>>,
     pairs: bool,
     pair: Option<Pair>,
     stuck: bool,

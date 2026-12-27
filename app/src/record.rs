@@ -1,28 +1,33 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::{
         Arc,
         atomic::AtomicBool,
         mpsc::{Sender, channel},
     },
     thread,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 use stardust_core::SessionId;
 use stardust_system::files;
+use stardust_texts::t;
 
 use crate::{
     footprint::{Footprint, Ledger},
-    git,
+    git::{self, Listed},
     review::{Busy, LIMIT, Review, Trouble},
+    rules,
     settings::write,
     text::now_ms,
 };
 
 const LONGEST: u64 = 8 * 1024 * 1024;
 const LONGEST_ANSWER: usize = 1024 * 1024;
+const SHORT: Duration = Duration::from_secs(20);
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +38,8 @@ pub struct Outcome {
     at: u64,
     pub answer: Result<String, Trouble>,
     pub old: bool,
+    #[serde(default)]
+    pub chosen: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +55,31 @@ pub struct Job {
     pub program: PathBuf,
     pub folder: PathBuf,
     pub base: String,
+    pub commit: Option<String>,
     pub known: Vec<Arc<Outcome>>,
+}
+
+#[derive(Deserialize)]
+struct Chosen {
+    file: String,
+    default: Option<Personal>,
+}
+
+#[derive(Deserialize)]
+struct Personal {
+    exists: bool,
+}
+
+fn has_rules(program: &Path, folder: &Path, base: &str) -> bool {
+    let told = rules::ask(Command::new(program), folder, &["settings"], SHORT);
+    let Ok(Chosen { file, default }) = told.and_then(|told| rules::told(&told)) else {
+        return false;
+    };
+    default.is_some_and(|personal| personal.exists) || git::has(folder, base, &file)
+}
+
+fn is_at(folder: &Path, commit: &str) -> bool {
+    Listed::read(folder, commit).is_ok_and(|listed| listed.changed.is_empty())
 }
 
 fn mark_of(program: &Path) -> String {
@@ -79,21 +110,30 @@ impl Job {
     pub fn run(mut self, stop: &AtomicBool) -> Arc<Outcome> {
         self.base = git::commit(&self.folder, &self.base).unwrap_or(self.base);
         let program = mark_of(&self.program);
+        if self.commit.as_ref().is_some_and(|commit| !is_at(&self.folder, commit)) {
+            let answer = Err(Trouble::Failed(t!(reviews.moved).into()));
+            let (print, at) = (String::new(), now_ms());
+            let (base, old, chosen) = (self.base, false, false);
+            return Arc::new(Outcome { base, print, program, at, answer, old, chosen });
+        }
         let before = Footprint::read(&self.folder, &self.base).ok();
         if let Some(before) = &before
             && let Some(known) = self.known.iter().find(|one| one.serves(&self, before, &program))
         {
             return Arc::new(Outcome { old: false, ..Outcome::clone(known) });
         }
+        let mut blocks = false;
         let answer = Review::ask(&self.program, &self.folder, &self.base, LIMIT, stop);
         let answer = answer.and_then(|answer| {
-            Review::told(&answer, &self.base)?;
+            let review = Review::told(&answer, &self.base)?;
+            blocks = review.findings.iter().any(|finding| finding.blocks);
             String::from_utf8(answer).map_err(|_| Trouble::OtherFormat)
         });
+        let chosen = blocks && has_rules(&self.program, &self.folder, &self.base);
         let after = before.as_ref().and_then(|_| Footprint::read(&self.folder, &self.base).ok());
         let print = before.as_ref().map(Footprint::digest).unwrap_or_default();
         let old = before.is_some() && after.is_none_or(|after| after.digest() != print);
-        Arc::new(Outcome { base: self.base, print, program, at: now_ms(), answer, old })
+        Arc::new(Outcome { base: self.base, print, program, at: now_ms(), answer, old, chosen })
     }
 }
 
@@ -158,5 +198,41 @@ impl Records {
         if let Some(writer) = &self.0 {
             let _ = writer.send((Busy::new(), what));
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn only_rules_that_someone_has_chosen_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=a", "-c", "user.email=a@a"];
+            let mut command = Command::new("git");
+            let done = command.arg("-C").arg(dir.path()).args(who).args(args).status().unwrap();
+            assert!(done.success(), "{args:?}");
+        };
+        let program = dir.path().join("program");
+        let answers = |answer: &str| {
+            fs::write(&program, format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+        fs::write(dir.path().join("rules.toml"), "").unwrap();
+        let has = |base: &str| has_rules(&program, dir.path(), base);
+        answers(r#"{"file": "rules.toml"}"#);
+        assert!(!has("HEAD"), "las que ha escrito el agente no cuentan");
+        git(&["add", "rules.toml"]);
+        git(&["commit", "-q", "-m", "x"]);
+        assert!(has("HEAD") && !has("HEAD~1"));
+        answers(r#"{"file": "rules.toml", "default": {"exists": true}}"#);
+        assert!(has("HEAD~1"), "las de la persona valen en todos los proyectos");
+        answers("no");
+        assert!(!has("HEAD"));
     }
 }

@@ -237,6 +237,14 @@ fn step<'a>(talk: &'a Transcript, wanted: &Id) -> Option<(&'a str, Option<bool>)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gate {
+    pub key: NodeKey,
+    pub commit: String,
+    pub base: String,
+    pub folder: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Approval {
     None,
     NeedsDiff,
@@ -452,6 +460,17 @@ impl Model {
 
     pub fn active_job(&self) -> Option<&Job> {
         self.job(self.active?)
+    }
+
+    pub fn gate(&self) -> Option<Gate> {
+        let (job, node) = self.selection()?;
+        let waits = node.spec.kind == NodeKind::Gate && node.status == NodeStatus::Checkpoint;
+        Some(Gate {
+            key: (job.id, node.spec.id.clone()),
+            commit: node.commit.clone().filter(|_| waits)?,
+            base: self.worktree_of(job.id)?.base.clone(),
+            folder: self.phase_folder()?,
+        })
     }
 
     pub fn phase_folder(&self) -> Option<PathBuf> {

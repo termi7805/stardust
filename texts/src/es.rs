@@ -548,6 +548,14 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         together_apart = "Otra sesión trabajaba a la vez en este worktree: puede haber avisos suyos.";
         excludes = "Durante el turno ha cambiado qué archivos ignora Git (.git/info/exclude): puede haber cambios sin revisar.";
         ignores = "La sesión ha cambiado un .gitignore: lo que Git ignora no se revisa.";
+        one_here = "1 aviso de seguridad en los cambios.";
+        count_here(n) = "{n} avisos de seguridad en los cambios.";
+        moved = "la carpeta ya no está en el commit que se va a aprobar.";
+        not_yet = "Stardome no ha revisado estos cambios.";
+        when_done = "Stardome los revisará cuando acabe el agente.";
+        running = "Stardome está revisando estos cambios…";
+        start = "Revisar";
+        again = "Volver a revisar";
     }
     findings {
         too_long = "la respuesta de Stardome es demasiado larga.";
@@ -571,6 +579,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         dismissing = "Descartando…";
         dismissed = "Descarte guardado en stardome-dismissals.toml. El aviso seguirá saliendo hasta que hagas commit y llegue a la rama base.";
         odd_path = "El nombre de este archivo no se puede guardar en un descarte.";
+        previous = "Ir al aviso anterior";
+        place(n, all) = "{n} de {all}";
+        elsewhere(path, line) = "{path}:{line}, fuera de estos cambios";
+        one_top = "Ver 1 aviso más sin línea";
+        more_top(n) = "Ver {n} avisos más sin línea";
     }
     explorer {
         checkout = "Checkout del proyecto";
@@ -1288,6 +1301,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         accept = "Lo he revisado completo";
         accepted = "Lo he revisado completo: marcado";
         not_accepted = "Lo he revisado completo: sin marcar";
+        blocked_one = "Stardome ha encontrado 1 aviso que bloquea, según las reglas elegidas. Puedes seguir, pero hay que confirmarlo.";
+        blocked(n) = "Stardome ha encontrado {n} avisos que bloquean, según las reglas elegidas. Puedes seguir, pero hay que confirmarlo.";
+        go_on = "Seguir de todos modos";
     }
 
     graph {

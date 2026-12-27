@@ -153,6 +153,10 @@ pub fn commit(repo: &Path, name: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&commit).trim().to_owned())
 }
 
+pub fn has(repo: &Path, commit: &str, file: &str) -> bool {
+    git(repo, None, &["cat-file", "-e", &format!("{commit}:{file}")]).is_ok()
+}
+
 #[derive(Debug, Default)]
 pub struct Listed {
     pub changed: Vec<PathBuf>,

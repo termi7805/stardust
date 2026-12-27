@@ -2,7 +2,7 @@ use std::{cell::RefCell, fs, os::unix::fs::PermissionsExt, process::Command, rc:
 
 use gpui::{AsyncApp, QuitMode};
 use stardust_core::{
-    DiffStat, Engine, Origin, WorktreeId,
+    DeliveryKind, DiffStat, Engine, Engines, Job as Workflow, JobId, JobSpec, Origin, WorktreeId,
     protocol::{Reply, ServerMessage, System},
 };
 use tempfile::TempDir;
@@ -15,6 +15,7 @@ use crate::{
 
 const FAKE: &str = r#"#!/bin/sh
 data="$(dirname "$0")"
+[ "$1" = settings ] && { cat "$data/settings"; exit 0; }
 echo "$PWD $6" >> "$data/runs"
 echo $$ >> "$data/pids"
 [ -e "$data/slow" ] && sleep 60
@@ -31,7 +32,7 @@ struct Stage {
 
 fn answer(complete: bool, paths: &[&str]) -> String {
     let one = |path: &&str| {
-        serde_json::json!({"severity": "high", "text": "t", "fix": "f", "name": "Key",
+        serde_json::json!({"severity": "high", "blocks": true, "text": "t", "fix": "f", "name": "Key",
             "places": [{"id": "0123456789ab", "path": path, "line": 1, "removed": false}]})
     };
     let findings: Vec<_> = paths.iter().map(one).collect();
@@ -53,6 +54,7 @@ fn setup(dir: &Path) -> Setup {
         on: true,
         auto: true,
         least: Level::Low,
+        in_code: true,
         place: Some(dir.join("reviews")),
     }
 }
@@ -437,5 +439,87 @@ fn a_review_stopped_by_a_neighbour_is_repeated() {
         let first = stage.reviewed(1, cx).await;
         assert_eq!(paths(&first), ["mine.txt"]);
         assert_eq!(first.coverage.before, 1);
+    });
+}
+
+fn at_gate(folder: &Path, commit: &str) -> Workflow {
+    let spec = JobSpec {
+        name: "x".into(),
+        repo: folder.into(),
+        base_branch: "main".into(),
+        task: "x".into(),
+        delivery: DeliveryKind::Merge,
+        workflow: stardust_core::Workflow::standard("", "true", &Engines::default()),
+    };
+    let mut job = Workflow::new(JobId(1), spec, 0).unwrap();
+    for id in job.nodes.iter().map(|node| node.spec.id.clone()).collect::<Vec<_>>() {
+        let attempt = job.start(&id, 1).unwrap();
+        job.finish(&id, attempt, commit.into(), DiffStat::default(), String::new(), 2).unwrap();
+    }
+    job
+}
+
+#[test]
+fn what_waits_for_approval_is_reviewed_at_its_commit() {
+    play(async |stage, cx| {
+        stage.write("bin/answer", &answer(true, &["mine.txt"]));
+        let settings = |personal: bool| {
+            format!(r#"{{"file": "rules.toml", "default": {{"exists": {personal}}}}}"#)
+        };
+        stage.write("bin/settings", &settings(false));
+        let name = {
+            let job = at_gate(&stage.path("p"), "a");
+            job.folder_of(&job.nodes.last().unwrap().spec.id).to_string()
+        };
+        fs::rename(stage.path("q"), stage.path(&name)).unwrap();
+        let folder = stage.path(&name);
+        let mut worktree = stage.worktree(9, &name, false, &[]);
+        worktree.job = Some(JobId(1));
+        stage.write(&format!("{name}/mine.txt"), "key\n");
+        git(&folder, &["commit", "-q", "-a", "-m", "x"]);
+        let commit = git::commit(&folder, "HEAD").unwrap();
+        let job = at_gate(&folder, &commit);
+        stage.send(ServerMessage::Worktree { worktree: worktree.clone() }, cx);
+        stage.send(ServerMessage::Run((&job).into()), cx);
+        cx.update(|cx| act(&stage.model, cx, |m| m.open_job(JobId(1))));
+        let gate = cx.update(|cx| stage.model.read(cx).gate()).expect("espera a la persona");
+        assert_eq!((&gate.commit, &gate.folder), (&commit, &folder));
+
+        let ask = |cx: &mut AsyncApp| {
+            cx.update(|cx| stage.reviews.update(cx, |reviews, cx| reviews.ask_gate(true, cx)))
+        };
+        let seen = async |cx: &mut AsyncApp| {
+            let (reviews, wanted) = (stage.reviews.clone(), gate.clone());
+            until(cx, "revisar lo que espera", move |cx| {
+                !reviews.read(cx).is_reviewing_gate(&wanted)
+            })
+            .await;
+            cx.update(|cx| stage.reviews.read(cx).of_gate(&gate)).unwrap()
+        };
+        ask(cx);
+        let first = seen(cx).await;
+        assert_eq!((first.found(), first.blocks), (1, 0), "sin reglas propias solo avisa");
+        assert_eq!(told(&first), t!(reviews.one_here));
+
+        stage.write("bin/settings", &settings(true));
+        ask(cx);
+        assert_eq!(seen(cx).await.blocks, 1, "la persona ha elegido sus reglas");
+        cx.update(|cx| {
+            stage.reviews.update(cx, |reviews, cx| {
+                reviews.setup.on = false;
+                reviews.arrange(cx);
+            });
+            assert!(stage.reviews.read(cx).of_gate(&gate).is_none(), "apagado no se ve nada");
+            stage.reviews.update(cx, |reviews, cx| {
+                reviews.setup.on = true;
+                reviews.arrange(cx);
+            });
+        });
+
+        stage.write(&format!("{name}/mine.txt"), "otra cosa\n");
+        ask(cx);
+        let moved = seen(cx).await;
+        assert!(moved.review.is_err() && moved.blocks == 0, "no es lo que se va a aprobar");
+        assert!(told(&moved).contains(t!(reviews.moved)));
     });
 }

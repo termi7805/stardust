@@ -96,6 +96,7 @@ impl Render for FileChanges {
                     text: text.clone(),
                     truncated: *truncated,
                     root: Some(self.root.clone()),
+                    findings: None,
                 };
                 let width = self.desk.width(window);
                 self.list.update(cx, |list, cx| list.show(shown, width, window, cx));
