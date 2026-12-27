@@ -5,7 +5,7 @@ use std::{
 
 use gpui::{
     App, Context, Div, Entity, MouseButton, MouseMoveEvent, Pixels, Point, Rgba, ScrollHandle,
-    SharedString, StyleRefinement, Subscription, Window, div, point, prelude::*, px,
+    SharedString, StyleRefinement, Subscription, Window, div, point, prelude::*,
 };
 use stardust_texts::t;
 
@@ -28,6 +28,7 @@ use crate::{
     },
     model::{Changes, Model},
     route::{Ends, Rect, Routes, Spot, along, elbow, length},
+    scale::{Part, keep},
     text::now_ms,
     theme::*,
 };
@@ -262,11 +263,23 @@ impl Scene {
         Self { graph, selected, now: now_ms(), zoom, size, cards, groups, cables, spins }
     }
 
+    fn tag(&self, cable: &Cable, w: f32) -> Option<Rect> {
+        let tag = cable.tag(w)?;
+        let Some((_, card)) = self.cards.iter().find(|(_, card)| card.meets(&tag)) else {
+            return Some(tag);
+        };
+        let x = match tag.middle().0 < card.middle().0 {
+            true => card.x - w - STILL,
+            false => card.right() + STILL,
+        };
+        Some(Rect { x, ..tag })
+    }
+
     fn moving(&self) -> Moving {
         let live = self.cables.iter().filter(|c| c.live);
         let lists = self.groups.iter().filter(|g| g.chips.side == Side::Over);
         let tags = self.cables.iter().filter_map(|c| {
-            c.tag((c.label.chars().count() as f32 * LETTER + CHIP_PAD).min(LABEL_W))
+            self.tag(c, (c.label.chars().count() as f32 * LETTER + CHIP_PAD).min(LABEL_W))
         });
         Moving {
             streams: live.map(|c| Stream::new(c.path.clone())).collect(),
@@ -291,7 +304,7 @@ fn spin(chip: Rect) -> Rect {
 fn seen(scroll: &ScrollHandle, zoom: f32) -> Option<Rect> {
     let (bounds, offset) = (scroll.bounds(), scroll.offset());
     let [x, y, w, h] = [-offset.x, -offset.y, bounds.size.width, bounds.size.height]
-        .map(|side| f32::from(side) / zoom);
+        .map(|side| units(side) / zoom);
     (w > 0. && h > 0.).then(|| Rect { x, y, w, h }.grown(SPARE))
 }
 
@@ -302,7 +315,7 @@ fn tall(step: &Step, zoom: f32, window: &Window) -> f32 {
         Some(Asks::Answer(questions)) if zoom >= 1. => {
             let lines = |text: &String| {
                 let lines = text.lines().map(|line| (text_width(line, window) / room).ceil());
-                lines.map(|n| n.max(1.)).sum::<f32>() * f32::from(LINE)
+                lines.map(|n| n.max(1.)).sum::<f32>() * LINE_PX
             };
             let fields: f32 = questions.iter().map(|text| lines(text) + FIELD).sum();
             ((HEAD + fields + SEND) / zoom).min(TALLEST).ceil()
@@ -350,7 +363,8 @@ impl Dag {
             |_| false,
             (0., 1.),
         );
-        let (scene, dag, scroll) = (Rc::new(scene), cx.weak_entity(), ScrollHandle::new());
+        let (scene, dag, scroll) =
+            (Rc::new(scene), cx.weak_entity(), keep(ScrollHandle::new(), Part::Interface, cx));
         let asks = board::Asking { model: model.clone(), answers, changes };
         let mut this = Self {
             model,
@@ -376,8 +390,8 @@ impl Dag {
         let model = self.model.read(cx);
         let Some(graph) = source::graph(model) else { return };
         let selected = source::selected(model).and_then(|id| graph.index(&id));
-        let seen = f32::from(self.scroll.bounds().size.height);
-        let guess = f32::from(window.viewport_size().height) - CHROME;
+        let seen = units(self.scroll.bounds().size.height);
+        let guess = units(window.viewport_size().height) - CHROME;
         let height = if seen > 0. { seen } else { guess };
         let width = center_width(window);
         let fresh = graph.id != self.scene.graph.id;
@@ -450,9 +464,9 @@ impl Dag {
         let branches = self.scene.groups.iter().filter(|g| g.agent == *agent);
         let right = branches.map(|g| g.chips.rect.right()).fold(card.right(), f32::max);
         let (z, offset) = (self.zoom, self.scroll.offset());
-        let height = f32::from(self.scroll.bounds().size.height);
+        let height = units(self.scroll.bounds().size.height);
         let shift = |from: f32, to: f32, offset: Pixels, room: f32| {
-            let far = (room - MARGIN - to * z).min(f32::from(offset));
+            let far = (room - MARGIN - to * z).min(units(offset));
             px(far.max(MARGIN - from * z).min(0.))
         };
         let x = shift(card.x, right, offset.x, width);
@@ -493,12 +507,12 @@ impl Dag {
             return;
         }
         let gone = ev.position - drag.from;
-        drag.moving |= f32::from(gone.x).hypot(f32::from(gone.y)) > STILL;
+        drag.moving |= units(gone.x).hypot(units(gone.y)) > STILL;
         if !drag.moving {
             return;
         }
         let at = (ev.position - drag.grab) / self.zoom;
-        let (x, y) = (f32::from(at.x).max(8.), (f32::from(at.y) - drag.lift).max(8. - drag.lift));
+        let (x, y) = (units(at.x).max(8.), (units(at.y) - drag.lift).max(8. - drag.lift));
         let step = drag.step.clone();
         if let Some(places) = self.places.get_mut(&self.scene.graph.id) {
             places.put(step, (x, y));

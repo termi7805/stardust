@@ -3,7 +3,7 @@ use std::{ops::Range, path::PathBuf};
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent,
     Pixels, Point, ScrollStrategy, Stateful, Subscription, UniformListScrollHandle, Window,
-    anchored, deferred, div, prelude::*, px, uniform_list,
+    anchored, deferred, div, prelude::*, uniform_list,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;

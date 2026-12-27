@@ -1,4 +1,4 @@
-use gpui::{Context, Div, Entity, FocusHandle, Window, div, prelude::*, px};
+use gpui::{Context, Div, Entity, FocusHandle, Window, div, prelude::*};
 use stardust_texts::t;
 
 use super::{

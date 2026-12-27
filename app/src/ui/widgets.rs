@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 use gpui::{
     AnyElement, AnyView, App, Asset, AssetSource, Context, DevicePixels, Div, ElementId,
     FontWeight, ImageCacheError, Img, MouseButton, Render, RenderImage, Rgba, SharedString,
-    Stateful, SvgSize, TextRun, Window, div, font, img, prelude::*, px, size, svg,
+    Stateful, SvgSize, TextRun, Window, div, font, img, prelude::*, size, svg,
 };
 use stardust_core::{Backend, DiffStat, Worktree, WorktreeStatus};
 use stardust_texts::t;
@@ -122,7 +122,7 @@ impl Asset for Drawing {
 
 fn drawn(name: impl Fn(i32) -> &'static str + 'static, side: f32) -> Img {
     img(move |window: &mut Window, cx: &mut App| {
-        let dots = (side * window.scale_factor()).round() as i32;
+        let dots = (f32::from(px(side)) * window.scale_factor()).round() as i32;
         window.use_asset::<Drawing>(&(name(dots), dots), cx)
     })
     .flex_none()
@@ -410,7 +410,12 @@ pub fn text_width(text: &str, window: &Window) -> f32 {
         underline: None,
         strikethrough: None,
     };
-    window.text_system().shape_line(text.to_owned().into(), TITLE, &[run], None).width.into()
+    units(
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), px(TYPOGRAPHY_TITLE_SIZE_PX), &[run], None)
+            .width,
+    )
 }
 
 pub fn chip(

@@ -428,7 +428,7 @@ impl Render for TerminalView {
             .px_4()
             .pb_2()
             .font_family(mono())
-            .text_size(TEXT)
+            .text_size(code_text())
             .child(Grid(cx.entity()))
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
             .into_any_element()

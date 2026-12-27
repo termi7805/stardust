@@ -8,7 +8,7 @@ use std::{
 use gpui::{
     Action, AnyElement, App, Background, Bounds, Context, Div, FontWeight, Half, Path as Shape,
     PathBuilder, Pixels, Point, Rgba, ShapedLine, TextAlign, TextRun, TransformationMatrix, Window,
-    anchored, deferred, div, fill, font, linear_color_stop, linear_gradient, point, prelude::*, px,
+    anchored, deferred, div, fill, font, linear_color_stop, linear_gradient, point, prelude::*,
     size,
 };
 use stardust_texts::t;
@@ -26,15 +26,15 @@ use crate::{
     },
 };
 
-const SIGN: Pixels = px(15.);
+const SIGN: f32 = 15.;
 const GRAINS: usize = 5;
-const GRAIN_GAP: Pixels = px(4.);
+const GRAIN_GAP: f32 = 4.;
 const STAR: f32 = 4.5;
-const UNDER: Pixels = px(2.);
-const THICK: Pixels = px(1.1);
+const UNDER: f32 = 2.;
+const THICK: f32 = 1.1;
 const CARD_W: f32 = 460.;
 const CARD_H: f32 = 600.;
-const EDGE: Pixels = px(12.);
+const EDGE: f32 = 12.;
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = stardust, no_json)]
@@ -132,17 +132,18 @@ impl Mark {
     ) -> Flag {
         let color = color_of(self.level);
         let under = part.map(|(across, starts, ends)| Stroke {
-            from: point(across.start, row.bottom() - UNDER),
+            from: point(across.start, row.bottom() - code_px(UNDER)),
             to: across.end,
             starts,
             ends,
         });
-        let spot = point(row.left() + px(2.), row.top() + (ROW - SIGN).half());
-        let sign = first.then(|| (Bounds::new(spot, size(SIGN, SIGN)), sign_of(self.level)));
+        let side = code_px(SIGN);
+        let spot = point(row.left() + code_px(2.), row.top() + (code_row() - side).half());
+        let sign = first.then(|| (Bounds::new(spot, size(side, side)), sign_of(self.level)));
         let name = first.then(|| self.label(color, window)).and_then(|name| {
-            let left = row.right() - EDGE - name.width;
-            let place = Bounds::new(point(left, row.top()), size(name.width, ROW));
-            (left > end + PAD).then_some((place, name))
+            let left = row.right() - code_px(EDGE) - name.width;
+            let place = Bounds::new(point(left, row.top()), size(name.width, code_row()));
+            (left > end + code_px(PAD)).then_some((place, name))
         });
         Flag { line, color, under, sign, name }
     }
@@ -162,7 +163,7 @@ impl Mark {
             underline: None,
             strikethrough: None,
         };
-        window.text_system().shape_line(text.into(), SMALL, &[run], None)
+        window.text_system().shape_line(text.into(), code_small(), &[run], None)
     }
 }
 
@@ -181,7 +182,7 @@ impl Flag {
             let _ = window.paint_svg(*place, (*sign).into(), None, still, color, cx);
         }
         if let Some((place, name)) = &self.name {
-            let _ = name.paint(place.origin, ROW, TextAlign::Left, None, window, cx);
+            let _ = name.paint(place.origin, code_row(), TextAlign::Left, None, window, cx);
         }
     }
 }
@@ -190,24 +191,25 @@ impl Stroke {
     fn paint(&self, color: Rgba, window: &mut Window) {
         let (mut left, y) = (self.from.x, self.from.y);
         let room = (self.to - left).max(px(0.));
-        let wide = px(2. * STAR);
-        let end = if self.ends && room > wide { self.to - wide - px(1.) } else { self.to };
-        let dust = GRAIN_GAP * GRAINS as f32;
+        let wide = code_px(2. * STAR);
+        let end = if self.ends && room > wide { self.to - wide - code_px(1.) } else { self.to };
+        let dust = code_px(GRAIN_GAP * GRAINS as f32);
         if self.starts && room > dust * 2. {
             for grain in 0..GRAINS {
-                let wide = px(0.9 + 0.2 * grain as f32);
-                let at = point(left + GRAIN_GAP * grain as f32, y - wide.half());
+                let wide = code_px(0.9 + 0.2 * grain as f32);
+                let at = point(left + code_px(GRAIN_GAP * grain as f32), y - wide.half());
                 let grain = fill(Bounds::new(at, size(wide, wide)), color);
                 window.paint_quad(grain.corner_radii(wide.half()));
             }
             left += dust;
         }
-        let thin = if self.starts { THICK.half() } else { THICK };
-        if let Some(stroke) = tapered(point(left, y), end.max(left), thin, THICK) {
+        let thick = code_px(THICK);
+        let thin = if self.starts { thick.half() } else { thick };
+        if let Some(stroke) = tapered(point(left, y), end.max(left), thin, thick) {
             window.paint_path(stroke, color);
         }
         if self.ends
-            && let Some(star) = star(point((self.to - px(STAR)).max(self.from.x), y))
+            && let Some(star) = star(point((self.to - code_px(STAR)).max(self.from.x), y))
         {
             window.paint_path(star, color);
         }
@@ -225,7 +227,7 @@ fn tapered(from: Point<Pixels>, to: Pixels, thin: Pixels, thick: Pixels) -> Opti
 }
 
 fn star(center: Point<Pixels>) -> Option<Shape> {
-    let at = |x: f32, y: f32| center + point(px(x * STAR), px(y * STAR));
+    let at = |x: f32, y: f32| center + point(code_px(x * STAR), code_px(y * STAR));
     let near = 0.2;
     let mut path = PathBuilder::fill();
     path.move_to(at(0., -1.));
@@ -331,8 +333,8 @@ impl FileView {
     fn below(&self, doc: &Doc, line: usize, window: &Window) -> Option<Point<Pixels>> {
         let (page, rows) = doc.sheet.page.as_ref().filter(|(page, _)| line < page.len())?;
         let row = rows.row_of(page.line(line).end) as f64 + 1. - doc.sheet.top;
-        let y = self.bounds.top() + px((row * ROW.to_f64()) as f32);
-        let seen = y > self.bounds.top() && y <= self.bounds.bottom() + ROW;
+        let y = self.bounds.top() + code_row() * row as f32;
+        let seen = y > self.bounds.top() && y <= self.bounds.bottom() + code_row();
         seen.then(|| point(self.bounds.left() + gutter(page, window), y + px(4.)))
     }
 
@@ -397,7 +399,7 @@ impl FileView {
         };
         let card = card
             .w(px(CARD_W))
-            .max_h(px(CARD_H).min(window.viewport_size().height - EDGE * 2.))
+            .max_h(px(CARD_H).min(window.viewport_size().height - px(EDGE * 2.)))
             .overflow_y_scroll()
             .on_mouse_down_out(cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                 if this.tagged(ev.position).is_none() {
@@ -405,8 +407,9 @@ impl FileView {
                 }
             }))
             .child(muted().text_size(SMALL).child("Stardome"));
-        let place =
-            anchored().position(self.below(doc, line, window)?).snap_to_window_with_margin(EDGE);
+        let place = anchored()
+            .position(self.below(doc, line, window)?)
+            .snap_to_window_with_margin(px(EDGE));
         Some(deferred(place.child(card)).into_any_element())
     }
 

@@ -1,6 +1,6 @@
 use gpui::{
     Context, Div, FocusHandle, FontWeight, KeyDownEvent, Rgba, Role, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*,
 };
 use stardust_texts::t;
 

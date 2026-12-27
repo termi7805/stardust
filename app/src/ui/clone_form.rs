@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Window, div, prelude::*, px,
+    App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Window, div, prelude::*,
     relative,
 };
 use stardust_core::{Failure, GithubRepo, protocol::CloneStage};

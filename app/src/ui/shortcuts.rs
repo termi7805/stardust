@@ -6,9 +6,10 @@ use stardust_texts::t;
 use super::terminals::{self, ScrollBy, ScrollTo};
 use super::{
     CloseWindow, Confirm, Dismiss, FindFile, FindInTalk, FindText, FocusNext, FocusPrevious, Hide,
-    HideOthers, Minimize, NewSession, OpenPalette, Quit, ReopenFile, ReplaceText, SelectDown,
-    SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents,
-    ToggleFullScreen, ToggleProject, ToggleTerminal, composer,
+    HideOthers, LargerText, Minimize, NewSession, OpenPalette, Quit, ReopenFile, ReplaceText,
+    SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, SmallerText,
+    ToggleChanges, ToggleEvents, ToggleFullScreen, ToggleProject, ToggleTerminal, UsualText,
+    composer,
     context_menu::OpenMenu,
     diff_list::{Annotate, ExtendDown, ExtendUp, NextFinding, PreviousFinding},
     explorer::{
@@ -60,6 +61,10 @@ fn common() -> Vec<Shortcut> {
             "secondary-r" => ToggleProject,
             "secondary-shift-j" => ToggleTerminal,
             "secondary-d" => ToggleChanges,
+            "secondary-+" => LargerText,
+            "secondary-=" => LargerText,
+            "secondary--" => SmallerText,
+            "secondary-0" => UsualText,
             "tab" => FocusNext,
             "shift-tab" => FocusPrevious,
             "escape" => Dismiss,
@@ -278,6 +283,8 @@ fn others() -> Vec<Shortcut> {
         "" {
             "ctrl-h" => ShowHome,
             "ctrl-shift-h" => ReplaceText,
+            "ctrl-add" => LargerText,
+            "ctrl-subtract" => SmallerText,
         }
         "Terminal" {
             "ctrl-shift-c" => Copy,
@@ -351,13 +358,17 @@ fn moves(place: &'static str, keys: &str, motion: Motion) -> [Shortcut; 2] {
     })
 }
 
+fn stays_with_the_app(key: &str) -> bool {
+    matches!(key, "," | "+" | "=" | "-" | "0" | "add" | "subtract")
+}
+
 fn left_to_the_shell(is_mac: bool) -> impl Iterator<Item = Shortcut> {
     let own = if is_mac { mac() } else { others() };
     let app = common().into_iter().chain(own).filter(|shortcut| shortcut.place.is_empty());
     let types = |keys: &str| matches!(keys, "tab" | "shift-tab" | "escape");
     let chord = move |keys: &str| {
         let main = keys.strip_prefix("secondary-").or_else(|| keys.strip_prefix("ctrl-"));
-        !is_mac && main.is_some_and(|key| !key.starts_with("shift-") && key != ",")
+        !is_mac && main.is_some_and(|key| !key.starts_with("shift-") && !stays_with_the_app(key))
     };
     app.filter(move |shortcut| types(&shortcut.keys) || chord(&shortcut.keys)).map(|shortcut| {
         Shortcut { place: "Terminal", keys: shortcut.keys, action: Box::new(NoAction {}) }
@@ -492,7 +503,7 @@ mod tests {
             let all = read(os);
             for (_, keys, _) in all.iter().filter(|(place, ..)| place.is_empty()) {
                 let held = keys.modifiers;
-                let typed = !held.shift && held.control && keys.key != ",";
+                let typed = !held.shift && held.control && !stays_with_the_app(&keys.key);
                 if !typed && !["tab", "escape"].contains(&keys.key.as_str()) {
                     continue;
                 }
@@ -507,6 +518,25 @@ mod tests {
             .iter()
             .filter(|(place, _, action)| *place == "Terminal" && action.partial_eq(&NoAction {}));
         assert_eq!(given.count(), 3, "en macOS solo tab, shift-tab y escape");
+    }
+
+    #[test]
+    fn the_text_grows_with_plus_or_equals_wherever_the_keyboard_has_them() {
+        for os in SYSTEMS {
+            let all = read(os);
+            for (keys, action) in [
+                ("secondary-+", &LargerText as &dyn Action),
+                ("secondary-=", &LargerText),
+                ("secondary--", &SmallerText),
+                ("secondary-0", &UsualText),
+            ] {
+                let keys = Keystroke::parse_with_os(keys, os).unwrap();
+                let mut own = all.iter().filter(|(_, own, _)| *own == keys);
+                let (place, _, does) = own.next().unwrap();
+                assert!(place.is_empty() && does.partial_eq(action), "{os:?}: {keys:?}");
+                assert!(own.next().is_none(), "{os:?}: {keys:?}");
+            }
+        }
     }
 
     #[test]
@@ -571,5 +601,7 @@ mod tests {
         assert_eq!([Mac, Linux].map(|os| on(os, &Up)), ["⌥↑", "Alt ↑"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Duplicate)), ["⌥⇧↓", "Alt Shift ↓"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &LeaveText)), ["F6", "F6"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &LargerText)), ["⌘+", "Ctrl +"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &SmallerText)), ["⌘-", "Ctrl -"]);
     }
 }

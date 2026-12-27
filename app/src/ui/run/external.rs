@@ -1,4 +1,4 @@
-use gpui::{AnyElement, Context, Div, ElementId, Stateful, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, ElementId, Stateful, div, prelude::*};
 use stardust_core::run::{Order, Run};
 use stardust_texts::t;
 

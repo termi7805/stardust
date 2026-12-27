@@ -2,7 +2,7 @@ use std::{path::Path, time::Duration};
 
 use gpui::{
     Action, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
-    Stateful, StyleRefinement, Subscription, Task, Window, WindowHandle, div, prelude::*, px,
+    Stateful, StyleRefinement, Subscription, Task, Window, WindowHandle, div, prelude::*,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;
@@ -635,7 +635,7 @@ impl Render for Root {
         let fill = || StyleRefinement::default().size_full();
         let Model { view, viewing, .. } = *self.model.read(cx);
         let center = match view {
-            _ if viewing => desk::bench(&self.explorer, &self.files, cx).into_any_element(),
+            _ if viewing => desk::bench(&self.explorer, &self.files, window, cx).into_any_element(),
             View::Welcome => self.welcome.clone().cached(fill()).into_any_element(),
             View::Home => self.home.clone().cached(fill()).into_any_element(),
             View::Work => self.work.clone().cached(fill()).into_any_element(),

@@ -1,4 +1,4 @@
-use gpui::{Context, Entity, Window, div, prelude::*, px};
+use gpui::{Context, Entity, Window, div, prelude::*};
 use stardust_core::{ProjectTask, TaskKind, TaskStatus};
 use stardust_texts::t;
 

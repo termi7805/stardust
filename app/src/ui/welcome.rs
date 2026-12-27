@@ -1,5 +1,5 @@
 use gpui::{
-    Action, App, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px, relative,
+    Action, App, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, relative,
 };
 use stardust_texts::t;
 

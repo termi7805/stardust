@@ -1,6 +1,6 @@
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, Subscription, Window, actions, anchored, deferred, div, prelude::*, px,
+    SharedString, Subscription, Window, actions, anchored, deferred, div, prelude::*,
 };
 
 use super::{

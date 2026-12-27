@@ -1,7 +1,7 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Task, Window, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Task, Window, div, prelude::*,
 };
 use stardust_texts::t;
 
@@ -16,6 +16,7 @@ use crate::{
     files::{Reach, Root},
     git,
     text::{NAME_CHARS, clean},
+    theme::px,
 };
 
 pub struct Closed;

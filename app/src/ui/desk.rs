@@ -1,6 +1,6 @@
 use gpui::{
     AnyWindowHandle, App, Context, Div, Entity, Global, StyleRefinement, Window, WindowHandle, div,
-    prelude::*, px,
+    prelude::*,
 };
 use stardust_core::SessionId;
 
@@ -12,7 +12,7 @@ use super::{
     shell::{FRAME, center_width},
     titlebar,
 };
-use crate::{files::Root, model::Model};
+use crate::{files::Root, model::Model, theme::px};
 
 #[derive(Clone)]
 pub struct Desk {
@@ -51,12 +51,16 @@ impl Desk {
         }
     }
 
-    pub fn width(&self, window: &Window) -> f32 {
-        let whole = match self.is_own() {
+    pub fn room(&self, window: &Window) -> f32 {
+        match self.is_own() {
             true => titlebar::inner_width(window) - 2. * FRAME - 2.,
             false => center_width(window),
-        };
-        whole - explorer::WIDTH
+        }
+    }
+
+    pub fn width(&self, window: &Window) -> f32 {
+        let room = self.room(window);
+        room - explorer::width(room)
     }
 }
 
@@ -165,9 +169,14 @@ pub fn is_told(window: &Window, cx: &App) -> bool {
     posts.told.filter(there).or_else(main) == Some(window.window_handle())
 }
 
-pub fn bench(explorer: &Entity<Explorer>, files: &Entity<FileView>, cx: &App) -> Div {
+pub fn bench(
+    explorer: &Entity<Explorer>,
+    files: &Entity<FileView>,
+    window: &Window,
+    cx: &App,
+) -> Div {
     let fill = || StyleRefinement::default().size_full();
-    let side = div().flex_none().w(px(explorer::WIDTH)).h_full();
+    let side = div().flex_none().w(px(explorer.read(cx).width(window))).h_full();
     div().size_full().flex().child(side.child(explorer.clone().cached(fill()))).child(
         div().flex_1().min_w_0().child(match explorer.read(cx).compared() {
             Some(changes) => changes.cached(fill()).into_any_element(),

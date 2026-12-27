@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Context, Div, Entity, FontWeight, MouseButton,
     MouseDownEvent, PathBuilder, Pixels, ScrollHandle, SharedString, Stateful, WeakEntity, Window,
-    canvas, div, point, prelude::*, px,
+    canvas, div, point, prelude::*,
 };
 use stardust_core::{DiffStat, NodeId};
 use stardust_texts::t;
@@ -331,7 +331,7 @@ impl Board {
     }
 
     fn label(&self, cable: &Cable) -> Option<Div> {
-        let (z, rect) = (self.scene.zoom, cable.tag(LABEL_W)?);
+        let (z, rect) = (self.scene.zoom, self.scene.tag(cable, LABEL_W)?);
         let pill = small(z)
             .max_w_full()
             .px(px(6. * z))

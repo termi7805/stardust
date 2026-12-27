@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{FontStyle, HighlightStyle, StrikethroughStyle, px};
+use gpui::{FontStyle, HighlightStyle, StrikethroughStyle};
 use pulldown_cmark::{
     Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
 };
@@ -379,7 +379,7 @@ impl<'a> Reader<'a> {
             }
             Tag::Strong => self.lean(bold),
             Tag::Strikethrough => self.lean(|style| HighlightStyle {
-                strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: None }),
+                strikethrough: Some(StrikethroughStyle { thickness: gpui::px(1.), color: None }),
                 ..style
             }),
             Tag::Link { link_type, dest_url, .. } => {

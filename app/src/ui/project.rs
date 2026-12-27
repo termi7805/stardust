@@ -1,5 +1,5 @@
 use gpui::{
-    ClickEvent, Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*, px,
+    ClickEvent, Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*,
 };
 use stardust_core::{Backend, Engine, Project, ProjectDefaults, ProjectId, Worktree, WorktreeId};
 use stardust_texts::t;
@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Create, Model, Owner, TerminalId, View},
+    scale,
     talk::{Session, SessionStatus},
     text::{self, Live},
     theme::*,
@@ -518,7 +519,8 @@ impl ProjectView {
 }
 
 impl Render for ProjectView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = scale::scroll("project-scroll", window, cx);
         let model = self.model.read(cx);
         let project = match model.view {
             View::Project(id) => model.project(id).cloned(),
@@ -533,6 +535,7 @@ impl Render for ProjectView {
             .key_context("Menu")
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
             .size_full()
+            .track_scroll(&scroll)
             .overflow_y_scroll()
             .child(content)
     }

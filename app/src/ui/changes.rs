@@ -2,7 +2,7 @@ use std::{cell::RefCell, sync::Arc};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, Stateful, Window,
-    div, prelude::*, px,
+    div, prelude::*,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Job, Node, NodeKind, Problem, SessionId, Worktree, WorktreeError,

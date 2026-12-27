@@ -3,7 +3,7 @@ use std::{cell::Cell, cmp::Reverse, collections::BTreeSet, rc::Rc, time::Duratio
 use gpui::{
     Action, AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, Stateful, Subscription, Task, Transformation,
-    Window, canvas, div, percentage, prelude::*, px, svg,
+    Window, canvas, div, percentage, prelude::*, svg,
 };
 use stardust_core::{
     Job, JobStatus, Project, ProjectId, SessionId,
@@ -26,6 +26,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Model, View, program},
+    scale,
     settings::Settings,
     talk::Session,
     text::{NAME_CHARS, clean, live},
@@ -533,6 +534,7 @@ impl Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = scale::scroll("jobs-scroll", window, cx);
         let still = !window.is_window_active() || cx.reduce_motion();
         if self.next.is_none() && !still && self.spins(self.model.read(cx)) {
             self.spin(cx);
@@ -618,6 +620,7 @@ impl Render for Sidebar {
                     .id("jobs")
                     .flex_1()
                     .min_h_0()
+                    .track_scroll(&scroll)
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()

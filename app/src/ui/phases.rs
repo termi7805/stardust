@@ -1,4 +1,4 @@
-use gpui::{Div, FontWeight, Rgba, Stateful, div, prelude::*, px};
+use gpui::{Div, FontWeight, Rgba, Stateful, div, prelude::*};
 use stardust_core::{DeliveryKind, Engine, Job, Node, NodeKind, NodeStatus};
 use stardust_texts::t;
 

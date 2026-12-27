@@ -1,4 +1,4 @@
-use gpui::{Div, Rgba, Stateful, div, prelude::*, px};
+use gpui::{Div, Rgba, Stateful, div, prelude::*};
 
 use super::widgets::*;
 use crate::theme::*;

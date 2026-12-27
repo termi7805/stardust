@@ -3,7 +3,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use gpui::{App, FontWeight, HighlightStyle, UnderlineStyle, Window, px};
+use gpui::{App, FontWeight, HighlightStyle, UnderlineStyle, Window};
 
 use super::{
     explorer::OpenFolder,

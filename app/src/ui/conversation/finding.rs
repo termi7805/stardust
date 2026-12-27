@@ -2,7 +2,7 @@ use std::{path::Path, sync::Arc};
 
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, FollowMode, ListOffset, Task, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
 use stardust_core::{
     ToolCall, ToolKind,

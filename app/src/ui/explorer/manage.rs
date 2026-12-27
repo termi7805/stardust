@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Pixels, Point,
-    ScrollStrategy, Stateful, StyleRefinement, Subscription, Window, div, prelude::*, px,
+    ScrollStrategy, Stateful, StyleRefinement, Subscription, Window, div, prelude::*,
 };
 use stardust_system::trash;
 use stardust_texts::t;

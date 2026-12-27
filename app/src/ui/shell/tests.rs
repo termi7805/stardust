@@ -176,6 +176,30 @@ fn tabs_move_with_their_place_and_what_is_not_saved() {
 }
 
 #[test]
+fn a_new_text_size_reaches_every_window() {
+    use crate::scale::{self, Part, Sizes, Step};
+    play(async |stage, cx| {
+        stage.edit("uno", "a.txt", "A", cx).await;
+        let own = stage.apart("uno", cx).await;
+        let all: [AnyWindowHandle; 2] = [stage.main.into(), own.into()];
+        let rems = move |cx: &mut App| {
+            all.map(|window| {
+                let seen = window.update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.rem_size()
+                });
+                seen.unwrap()
+            })
+        };
+        assert_eq!(cx.update(rems), [gpui::px(16.); 2]);
+        let larger = Sizes::default().after(&[Part::Interface], Step::Larger);
+        cx.update(|cx| scale::init(larger, cx));
+        assert_eq!(cx.update(rems), [px(16.); 2]);
+        assert_eq!((px(10.), code_px(10.)), (gpui::px(11.), gpui::px(10.)));
+    });
+}
+
+#[test]
 fn cancelling_leaves_every_window_open() {
     play(async |stage, cx| {
         stage.edit("uno", "a.txt", "A", cx).await;

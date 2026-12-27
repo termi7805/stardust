@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui::{Context, Div, Entity, Focusable, Task, Window, div, prelude::*, px};
+use gpui::{Context, Div, Entity, Focusable, Task, Window, div, prelude::*};
 use stardust_texts::t;
 
 use super::FileView;

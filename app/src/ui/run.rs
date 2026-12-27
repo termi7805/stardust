@@ -3,7 +3,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 use gpui::{
     Action, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Entity,
     FocusHandle, FontWeight, Pixels, Point, ScrollHandle, SharedString, Stateful, StyleRefinement,
-    Subscription, Task, Window, canvas, div, point, prelude::*, px,
+    Subscription, Task, Window, canvas, div, point, prelude::*,
 };
 use stardust_core::{AttentionKind, DiffStat, Job, JobId, Node, NodeKind, NodeStatus, SessionId};
 use stardust_texts::t;
@@ -39,6 +39,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Deed, Loss, Model, NodeKey, Tab, View, rejected, runs, step_tabs, stopped},
+    scale::{Part, keep},
     settings::Settings,
     talk::Session,
     text::{Live, live},
@@ -136,7 +137,7 @@ impl RunView {
             reviews,
             menu: None,
             spot: Rc::default(),
-            phases: ScrollHandle::new(),
+            phases: keep(ScrollHandle::new(), Part::Interface, cx),
             changes_hidden: settings.changes_hidden,
             expanded: false,
             side: settings.side_width,
@@ -901,7 +902,7 @@ impl Render for RunView {
                     .flex()
                     .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<Resizing>, window, cx| {
                         let width = ev.bounds.right() - ev.event.position.x;
-                        this.resize(Some(f32::from(width) - pane::GAP), window, cx);
+                        this.resize(Some(units(width) - pane::GAP), window, cx);
                     }))
                     .when(alone, |d| d.pl_3())
                     .children(main.map(|main| div().flex_1().min_w_0().h_full().child(main)))

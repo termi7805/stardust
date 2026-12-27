@@ -5,7 +5,7 @@ use std::{
 
 use gpui::{
     App, Context, Div, Entity, EventEmitter, Focusable, MouseButton, ScrollStrategy, SharedString,
-    UniformListScrollHandle, Window, deferred, div, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, deferred, div, prelude::*, uniform_list,
 };
 use stardust_core::{Backend, protocol::AgentCommand};
 use stardust_texts::t;
@@ -15,7 +15,12 @@ use super::{
     input::{TextInput, Typed},
     widgets::*,
 };
-use crate::{fuzzy, model::Model, theme::*};
+use crate::{
+    fuzzy,
+    model::Model,
+    scale::{Part, keep},
+    theme::*,
+};
 
 const ROW_H: f32 = 32.;
 const MAX_ROWS: usize = 7;
@@ -100,7 +105,7 @@ impl CommandMenu {
             }
         })
         .detach();
-        let scroll = UniformListScrollHandle::new();
+        let scroll = keep(UniformListScrollHandle::new(), Part::Interface, cx);
         let (backend, repo) = (Backend::default(), PathBuf::new());
         Self {
             model,
