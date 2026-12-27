@@ -954,6 +954,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         title = "Cambios";
         hide = "Ocultar los cambios";
         show = "Ver los cambios";
+        beside = "Volver junto a la conversación";
+        line(files, added, removed) = "{files} con cambios, {added} líneas añadidas y {removed} quitadas";
         too_many = "Son demasiados para verlos enteros: aquí no se pueden entregar.";
         delivered = "Todo lo que se entregó";
         to_deliver = "Todo lo que se entregaría";

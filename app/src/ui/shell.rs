@@ -690,8 +690,8 @@ impl Render for Root {
                 })
             }))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(View::Workflow, cx)))
-            .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| {
-                this.run.update(cx, |run, cx| run.toggle_changes(cx))
+            .on_action(cx.listener(|this, _: &ToggleChanges, window, cx| {
+                this.run.update(cx, |run, cx| run.toggle_changes(window, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleEvents, _, cx| {
                 act(&this.model, cx, |m| m.toggle_dock(DockTab::Events))

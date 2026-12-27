@@ -954,6 +954,8 @@ The agents work with it: if you do not want them to have access to your account,
         title = "Changes";
         hide = "Hide the changes";
         show = "Show the changes";
+        beside = "Back beside the conversation";
+        line(files, added, removed) = "{files} changed, {added} lines added and {removed} removed";
         too_many = "There are too many to show in full, so they cannot be delivered from here.";
         delivered = "Everything that was delivered";
         to_deliver = "Everything that would be delivered";
