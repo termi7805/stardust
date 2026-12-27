@@ -666,6 +666,38 @@ mod terminals {
     }
 
     #[test]
+    fn the_status_bar_switches_and_gives_the_keyboard_back() {
+        play(async |stage, cx| {
+            stage.in_project(cx);
+            let switch = |main: &mut Root, window: &mut Window, cx: &mut Context<Root>| {
+                main.terminals.update(cx, |all, cx| all.switch(window, cx));
+            };
+            let focused = |main: &mut Root, window: &mut Window, cx: &mut Context<Root>| {
+                let shown = main.terminals.read(cx).shown(cx);
+                shown.is_some_and(|view| view.focus_handle(cx).is_focused(window))
+            };
+            let before = stage.on(cx, |main, window, cx| {
+                window.focus(&main.focus, cx);
+                main.focus.clone()
+            });
+            stage.on(cx, switch);
+            assert!(stage.on(cx, focused));
+            stage.on(cx, |_, window, cx| window.blur(cx));
+            stage.on(cx, switch);
+            assert_eq!((stage.open(cx), stage.shown(cx)), (1, None), "se oculta sin tener el foco");
+
+            stage.on(cx, |main, window, cx| window.focus(&main.focus, cx));
+            stage.on(cx, switch);
+            assert!(stage.on(cx, focused) && stage.open(cx) == 1);
+            stage.on(cx, |main, _, cx| {
+                act(&main.model, cx, |m| m.toggle_dock(DockTab::Events));
+            });
+            assert_eq!(stage.shown(cx), Some(DockTab::Events));
+            assert!(stage.on(cx, move |_, window, _| before.is_focused(window)));
+        });
+    }
+
+    #[test]
     fn closing_asks_only_if_something_runs() {
         play(async |stage, cx| {
             stage.in_project(cx);

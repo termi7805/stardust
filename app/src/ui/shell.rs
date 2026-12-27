@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
-    StyleRefinement, Subscription, Task, Window, WindowHandle, div, prelude::*, px,
+    Action, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
+    Stateful, StyleRefinement, Subscription, Task, Window, WindowHandle, div, prelude::*, px,
 };
 use stardust_texts::t;
 
@@ -129,7 +129,7 @@ impl Root {
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
-            status: cx.new(|cx| StatusBar::new(model.clone(), cx)),
+            status: cx.new(|cx| StatusBar::new(model.clone(), terminals.clone(), cx)),
             sidebar: cx.new(|cx| Sidebar::new(model.clone(), manager.clone(), window, cx)),
             welcome: cx.new(|cx| Welcome::new(window, cx)),
             home: cx.new(|cx| Home::new(model.clone(), window, cx)),
@@ -851,19 +851,56 @@ impl Render for TopBar {
 }
 
 struct StatusBar {
+    model: Entity<Model>,
+    terminals: Entity<Terminals>,
     limits: Entity<Limits>,
     monitor: Entity<Monitor>,
 }
 
 impl StatusBar {
-    fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        let limits = cx.new(|cx| Limits::new(model, cx));
-        Self { limits, monitor: cx.new(|_| Monitor::default()) }
+    fn new(model: Entity<Model>, terminals: Entity<Terminals>, cx: &mut Context<Self>) -> Self {
+        let mask = Changes::DOCK | Changes::VIEW | Changes::SESSIONS | Changes::PROJECTS;
+        watch(&model, mask, cx);
+        let limits = cx.new(|cx| Limits::new(model.clone(), cx));
+        Self { model, terminals, limits, monitor: cx.new(|_| Monitor::default()) }
     }
 }
 
+fn status_tab(
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    tip: String,
+    enabled: bool,
+    shown: bool,
+) -> Stateful<Div> {
+    button(id, "", Look::Ghost, enabled)
+        .aria_label(label)
+        .h(px(24.))
+        .px_2()
+        .rounded(px(RADIUS_BADGE))
+        .text_size(SMALL)
+        .when(shown, |b| b.bg(veil(0.11)).text_color(COLOR_TEXT_PRIMARY))
+        .child(glyph(icon, 14., if shown { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED }))
+        .child(label)
+        .tooltip(move |_, cx| tip_view(tip.clone().into(), cx))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
 impl Render for StatusBar {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let here = model.owner_here().is_some();
+        let dock = model.dock();
+        let shown_events = dock == Some(DockTab::Events);
+        let shown = matches!(dock, Some(DockTab::Terminal(_)));
+        let tip = |label: &str, action: &dyn Action| [label, &shortcut(action, cx)].join("  ");
+        let events = tip(t!(palette.events), &ToggleEvents);
+        let tip = match here {
+            true => tip(t!(palette.terminal), &ToggleTerminal),
+            false => t!(terminal.no_place).into(),
+        };
+        let terminals = self.terminals.clone();
         div()
             .size_full()
             .pl_2()
@@ -874,16 +911,17 @@ impl Render for StatusBar {
             .text_size(SMALL)
             .text_color(COLOR_SYNTAX_COMMENT)
             .child(
-                button("events", "", Look::Ghost, true)
-                    .aria_label(t!(events.title))
-                    .h(px(24.))
-                    .px_2()
-                    .rounded(px(RADIUS_BADGE))
-                    .text_size(SMALL)
-                    .child(glyph("activity", 14., COLOR_TEXT_MUTED))
-                    .child(t!(events.title))
+                status_tab("events", "activity", t!(events.title), events, true, shown_events)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleEvents), cx)),
             )
+            .child(status_tab("terminal", "terminal", t!(terminal.title), tip, here, shown).when(
+                here,
+                |b| {
+                    b.on_click(move |_, window, cx| {
+                        terminals.update(cx, |all, cx| all.switch(window, cx));
+                    })
+                },
+            ))
             .child(div().flex_1())
             .child(self.limits.clone())
             .child(self.monitor.clone())
