@@ -484,8 +484,7 @@ impl Model {
                 let used = open.and_then(Open::talk).is_some_and(|talk| {
                     talk.entries.iter().any(|entry| matches!(entry.content, Content::Tool(_)))
                 });
-                let changed = open.is_some_and(|open| open.diff.is_some());
-                [None, any(used, Tab::Activity), any(changed, Tab::Changes)]
+                [None, any(used, Tab::Activity), None]
             }
             View::Workflow => {
                 let nodes = self.active_job().map_or(&[][..], |job| &job.nodes);
@@ -502,8 +501,17 @@ impl Model {
     }
 
     pub fn tab(&self) -> Tab {
-        let known = self.tabs();
-        if known.contains(&self.tab) { self.tab } else { Tab::Talk }
+        let known = self.tab == Tab::Changes && self.compared() || self.tabs().contains(&self.tab);
+        if known { self.tab } else { Tab::Talk }
+    }
+
+    pub fn compared(&self) -> bool {
+        matches!(self.view, View::Session(_))
+            && self.open.as_ref().is_some_and(|open| open.diff.is_some())
+    }
+
+    pub fn expanded(&self) -> bool {
+        !self.viewing && self.compared() && self.tab() == Tab::Changes
     }
 
     pub fn aside(&self) -> Option<Tab> {
@@ -1546,6 +1554,7 @@ impl Model {
     pub fn open_beside(&mut self) {
         if let View::Session(id) = self.view {
             self.viewing = false;
+            self.tab = Tab::Talk;
             self.beside.insert(id);
             self.changes |= Changes::VIEW;
         }
@@ -1654,6 +1663,9 @@ impl Model {
         }
         let Some(commit) = commit else {
             self.open.as_mut().expect("está abierta").diff = None;
+            if self.tab == Tab::Changes {
+                self.show_tab(Tab::Talk);
+            }
             self.changes |= Changes::TALK;
             self.follow_comments(id);
             return;
@@ -1946,6 +1958,9 @@ impl Model {
             self.viewing = false;
             self.changes |= Changes::VIEW;
             return;
+        }
+        if self.expanded() {
+            return self.show_tab(Tab::Talk);
         }
         if self.leave_subagent() {
             return;
@@ -2263,7 +2278,7 @@ fn sanitized(mut job: Job) -> Job {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::sync::mpsc::Receiver;
 
     use stardust_core::{
@@ -2387,6 +2402,34 @@ mod tests {
         let (job, node) = model.selection().unwrap();
         let folder = job.folder_of(&node.spec.id).as_str();
         assert_eq!(model.phase_folder(), Some(PathBuf::from("/d/wf-1").join(folder)));
+    }
+
+    #[test]
+    fn the_changes_of_a_session_expand_and_go_back() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        model.receive(Incoming::Message(ServerMessage::Run(session().run().into())));
+        let id = SessionId(3);
+        model.open_session(id);
+        model.show_tab(Tab::Changes);
+        assert!(!model.expanded() && model.tab() == Tab::Talk, "sin cambios no hay nada que ver");
+
+        let text = Rc::new(RefCell::new(DiffText::parse("")));
+        model.open.as_mut().unwrap().diff = Some(("aaa".into(), text, false));
+        model.show_tab(Tab::Changes);
+        assert!(model.expanded() && !model.tabs().contains(&Tab::Changes));
+        model.back();
+        assert_eq!((model.expanded(), model.view), (false, View::Session(id)));
+
+        model.show_tab(Tab::Changes);
+        model.open_beside();
+        assert_eq!((model.expanded(), model.file_beside()), (false, Some(id)), "se ve el fichero");
+        model.show_tab(Tab::Changes);
+        model.view_files();
+        assert!(!model.expanded());
+        model.back();
+        assert!(model.expanded());
+        model.read_session_diff();
+        assert_eq!((model.compared(), model.tab()), (false, Tab::Talk), "ya no hay cambios");
     }
 
     #[test]
@@ -2769,7 +2812,7 @@ mod tests {
         assert_eq!((model.view, &model.selected), (View::Work, &None));
     }
 
-    pub(super) fn session() -> Session {
+    pub fn session() -> Session {
         Session {
             id: SessionId(3),
             title: "Resta".into(),
@@ -2783,7 +2826,7 @@ mod tests {
         }
     }
 
-    pub(super) fn worktree(id: u32, repo: &str, commit: Option<&str>) -> Worktree {
+    pub fn worktree(id: u32, repo: &str, commit: Option<&str>) -> Worktree {
         let origin = Origin {
             repo: repo.into(),
             path: "/w".into(),

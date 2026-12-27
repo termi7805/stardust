@@ -1,12 +1,22 @@
-use std::{cell::Cell, fs, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    rc::Rc,
+};
 
 use gpui::{AnyWindowHandle, AsyncApp, EntityInputHandler, Focusable, Keystroke, QuitMode};
+use stardust_core::protocol::ServerMessage;
 use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    client::Link,
+    client::{Incoming, Link},
+    diff::DiffText,
     files::{Clash, Order},
+    model::{
+        Tab,
+        tests::{session, worktree},
+    },
     ui::Quit,
 };
 
@@ -537,6 +547,52 @@ fn closed_files_open_again_from_the_last_one() {
 }
 
 #[cfg(unix)]
+#[test]
+fn the_changes_of_a_session_show_expand_and_give_the_keyboard_back() {
+    play(async |stage, cx| {
+        stage.on(cx, |main, window, cx| {
+            act(&main.model, cx, |m| {
+                let run = ServerMessage::Run(session().run().into());
+                m.receive(Incoming::Message(run));
+                m.open_session(session().id);
+            });
+            let run = main.run.clone();
+            assert!(!run.update(cx, |run, cx| run.switch_changes(window, cx)), "no hay cambios");
+            act(&main.model, cx, |m| {
+                let worktree = worktree(8, "/r", Some("aaa1"));
+                m.receive(Incoming::Message(ServerMessage::Worktree { worktree }));
+                let text = Rc::new(RefCell::new(DiffText::parse("")));
+                m.open.as_mut().unwrap().diff = Some(("aaa1".into(), text, false));
+            });
+        });
+        let shows = |main: &mut Root, window: &mut Window, cx: &mut Context<Root>| {
+            main.run.read(cx).shows_changes(window, cx)
+        };
+        let switch = |main: &mut Root, window: &mut Window, cx: &mut Context<Root>| {
+            main.run.update(cx, |run, cx| run.switch_changes(window, cx));
+        };
+        let expanded = |main: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+            main.model.read(cx).expanded()
+        };
+        if stage.on(cx, shows) {
+            stage.on(cx, switch);
+        }
+        stage.on(cx, switch);
+        assert!(stage.on(cx, shows) && !stage.on(cx, expanded));
+
+        stage.on(cx, |main, _, cx| act(&main.model, cx, |m| m.show_tab(Tab::Changes)));
+        let before = stage.on(cx, |_, window, cx| window.focused(cx).unwrap());
+        assert!(stage.on(cx, expanded) && stage.on(cx, shows));
+        stage.on(cx, |main, window, cx| main.dismiss(&Dismiss, window, cx));
+        assert!(!stage.on(cx, expanded) && stage.on(cx, shows));
+        assert!(stage.on(cx, move |_, window, _| !before.is_focused(window)), "vuelve al mensaje");
+
+        stage.on(cx, |main, _, cx| act(&main.model, cx, |m| m.show_tab(Tab::Changes)));
+        stage.on(cx, switch);
+        assert!(!stage.on(cx, expanded) && !stage.on(cx, shows));
+    });
+}
+
 mod terminals {
     use std::{path::Path, sync::Mutex};
 

@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, FontWeight, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, Stateful, Window,
+    div, prelude::*, px,
 };
 use stardust_core::{
     DeliveryKind, DeliveryState, Job, Node, NodeKind, Problem, Worktree, WorktreeError,
@@ -63,6 +63,27 @@ impl ChangesPanel {
 
     pub fn fit(&mut self, width: f32) {
         self.width = width;
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.list.focus_handle(cx), cx);
+    }
+
+    fn whole(&self, cx: &mut Context<Self>) -> AnyElement {
+        let label = |expanded| if expanded { t!(changes.beside) } else { t!(viewer.whole) };
+        let expanded = self.model.read(cx).expanded();
+        let (icon, tab) = match expanded {
+            true => ("restore", Tab::Talk),
+            false => ("maximize", Tab::Changes),
+        };
+        let model = self.model.clone();
+        keeps_focus(icon_button("whole", icon, label(expanded), Look::Ghost, true))
+            .size(px(26.))
+            .tooltip(move |_, cx| tip_view(label(model.read(cx).expanded()).into(), cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                act(&this.model, cx, |m| m.show_tab(tab));
+            }))
+            .into_any_element()
     }
 
     pub fn reject(&mut self, key: NodeKey, cx: &mut Context<Self>) {
@@ -326,6 +347,7 @@ impl ChangesPanel {
             title: t!(changes.title),
             stat: files(worktree.diff).map(|n| div().child(n)),
             extra: self.to_files(root, cx).map(IntoElement::into_any_element),
+            whole: Some(self.whole(cx)),
             warnings,
             truncated,
             body: self.drawn(shown, window, cx),
@@ -366,7 +388,7 @@ impl ChangesPanel {
                 self.drawn(shown, window, cx)
             }
         };
-        Some(Sheet { title, stat, extra, warnings, truncated: false, body, foot })
+        Some(Sheet { title, stat, extra, whole: None, warnings, truncated: false, body, foot })
     }
 
     fn commit(&self, commit: String) -> AnyElement {
@@ -394,6 +416,7 @@ struct Sheet {
     title: &'static str,
     stat: Option<Div>,
     extra: Option<AnyElement>,
+    whole: Option<AnyElement>,
     warnings: Vec<(String, &'static str)>,
     truncated: bool,
     body: Div,
@@ -472,7 +495,8 @@ impl Render for ChangesPanel {
                     )
                     .child(muted().flex_none().text_size(SMALL).children(sheet.stat))
                     .child(div().flex_1())
-                    .children(sheet.extra),
+                    .children(sheet.extra)
+                    .children(sheet.whole),
             )
             .when(!warnings.is_empty(), |d| {
                 let lines = warnings.into_iter().take(MAX_WARNINGS).map(|(file, why)| {

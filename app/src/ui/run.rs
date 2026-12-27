@@ -5,11 +5,11 @@ use gpui::{
     Pixels, Point, ScrollHandle, Stateful, StyleRefinement, Subscription, Task, Window, canvas,
     div, point, prelude::*, px,
 };
-use stardust_core::{AttentionKind, Job, JobId, Node, NodeKind, NodeStatus, SessionId};
+use stardust_core::{AttentionKind, DiffStat, Job, JobId, Node, NodeKind, NodeStatus, SessionId};
 use stardust_texts::t;
 
 use super::{
-    ShowFiles, ToggleProject, act,
+    ShowFiles, ToggleChanges, ToggleProject, act,
     activity::Activity,
     answer::Answers,
     changes::ChangesPanel,
@@ -29,6 +29,7 @@ use super::{
     queue::{Left, QueuePanel},
     setup::SetupPanel,
     shell::center_width,
+    shortcuts::shortcut,
     tray::drops,
     watch,
     widgets::*,
@@ -67,6 +68,7 @@ pub struct RunView {
     spot: Rc<Cell<Point<Pixels>>>,
     phases: ScrollHandle,
     changes_hidden: bool,
+    expanded: bool,
     side: Option<f32>,
     saving: Task<()>,
 }
@@ -126,6 +128,7 @@ impl RunView {
             spot: Rc::default(),
             phases: ScrollHandle::new(),
             changes_hidden: settings.changes_hidden,
+            expanded: false,
             side: settings.side_width,
             saving: Task::ready(()),
         }
@@ -134,7 +137,18 @@ impl RunView {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let moved = self.conversation.update(cx, |talk, cx| talk.sync(cx));
         self.composer.update(cx, |composer, cx| composer.sync(cx));
+        let model = self.model.read(cx);
+        let expanded = model.expanded();
+        let was = std::mem::replace(&mut self.expanded, expanded);
         if !moved {
+            let talks = model.tab() == Tab::Talk && !model.viewing && model.file_beside().is_none();
+            match (was, expanded) {
+                (false, true) => self.changes.update(cx, |changes, cx| changes.focus(window, cx)),
+                (true, false) if talks => {
+                    self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+                }
+                _ => {}
+            }
             return;
         }
         (self.menu, self.removing) = (None, None);
@@ -162,19 +176,32 @@ impl RunView {
         });
     }
 
-    pub fn toggle_changes(&mut self, cx: &mut Context<Self>) {
+    pub fn shows_changes(&self, window: &Window, cx: &App) -> bool {
         let model = self.model.read(cx);
-        let shown = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
-        if model.viewing || !shown || model.tab() != Tab::Talk {
-            return;
+        let beside = !self.changes_hidden && roomy(center_width(window));
+        let beside = beside && model.tab() == Tab::Talk && model.file_beside().is_none();
+        model.expanded() || model.compared() && beside
+    }
+
+    pub fn toggle_changes(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.switch_changes(window, cx) {
+            self.remember(cx);
         }
-        self.changes_hidden = match model.file_beside() {
-            Some(_) => false,
-            None => !self.changes_hidden,
-        };
-        act(&self.model, cx, Model::close_beside);
-        self.remember(cx);
+    }
+
+    pub fn switch_changes(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let model = self.model.read(cx);
+        if model.viewing || !model.compared() {
+            return false;
+        }
+        self.changes_hidden = self.shows_changes(window, cx);
+        let whole = !self.changes_hidden && !roomy(center_width(window));
+        act(&self.model, cx, |m| {
+            m.close_beside();
+            m.show_tab(if whole { Tab::Changes } else { Tab::Talk });
+        });
         cx.notify();
+        true
     }
 
     fn remember(&self, cx: &mut Context<Self>) {
@@ -296,7 +323,7 @@ impl RunView {
                 });
                 let state = div().flex_none().flex().items_center().gap_1().children(on);
                 let state = state.child(badge(label, color).text_size(SMALL)).into_any_element();
-                let under = self.place(&session, cx).map(IntoElement::into_any_element);
+                let under = self.place(&session, window, cx).map(IntoElement::into_any_element);
                 (session.title.clone(), under, Some(state), self.session_actions(&session, cx))
             }
             _ => {
@@ -329,64 +356,71 @@ impl RunView {
         )
     }
 
-    fn place(&self, session: &Session, cx: &App) -> Option<Div> {
+    fn place(&self, session: &Session, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let model = self.model.read(cx);
-        let worktree = model.worktree(session.worktree);
+        let worktree = model.worktree(session.worktree)?;
         let shared = match model.sharing(session) {
             0 => None,
             n => Some(t!(session.shared, n = n)),
         };
-        worktree.map(|worktree| {
-            let name = worktree.repo.file_name().unwrap_or_default().to_string_lossy();
-            let text = |text: String| muted().flex_none().max_w(px(200.)).truncate().child(text);
-            muted()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_3()
-                .text_size(SMALL)
-                .child(text(name.into_owned()))
-                .child(
-                    self.copy(
-                        ("branch", "branch"),
-                        match worktree.in_place {
-                            true => worktree.branch.clone(),
-                            false => format!("{} → {}", worktree.branch, worktree.base_branch),
-                        },
-                        worktree.branch.clone(),
-                        || t!(session.branch_copied),
-                    )
-                    .flex_none()
-                    .max_w(px(220.)),
-                )
-                .child(self.copy(
-                    ("worktree", "folder"),
-                    short_path(&worktree.path),
-                    worktree.path.display().to_string(),
-                    || t!(session.path_copied),
-                ))
-                .children(shared.map(text))
-        })
+        let name = worktree.repo.file_name().unwrap_or_default().to_string_lossy();
+        let text = |text: String| muted().min_w_0().max_w(px(200.)).truncate().child(text);
+        let branch = match worktree.in_place {
+            true => worktree.branch.clone(),
+            false => format!("{} → {}", worktree.branch, worktree.base_branch),
+        };
+        let path = worktree.path.display().to_string();
+        let folder = worktree.path.file_name().map(|name| name.to_string_lossy().into_owned());
+        let folder = folder.unwrap_or_else(|| path.clone());
+        let full = worktree.branch.clone();
+        let branch_tip = branch.clone();
+        let branch =
+            self.copy(("branch", "branch"), branch, branch_tip, full, || t!(session.branch_copied));
+        let folder = self
+            .copy(("worktree", "folder"), folder, path.clone(), path, || t!(session.path_copied));
+        let line = muted().min_w_0().flex().items_center().gap_3().text_size(SMALL);
+        Some(
+            line.child(text(name.into_owned()).flex_shrink(1.))
+                .child(branch.max_w(px(260.)).flex_shrink(20.))
+                .child(folder.max_w(px(260.)).flex_shrink(1000.))
+                .children(self.changed(worktree.diff, window, cx))
+                .children(shared.map(|shared| text(shared).flex_shrink(200.))),
+        )
+    }
+
+    fn changed(&self, diff: DiffStat, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let count = files(diff).filter(|_| self.model.read(cx).compared())?;
+        let shown = self.shows_changes(window, cx);
+        let does = |shown| if shown { t!(changes.hide) } else { t!(changes.show) };
+        let label = t!(changes.line, files = count, added = diff.added, removed = diff.removed);
+        let run = cx.entity();
+        let lines = |n: u32, sign: &str, color| {
+            (n > 0).then(|| div().text_color(color).child(format!("{sign}{n}")))
+        };
+        let item = keeps_focus(button("changes", "", Look::Ghost, true))
+            .aria_label(format!("{label}. {}", does(shown)))
+            .h(px(20.))
+            .px_1p5()
+            .mx(px(-4.))
+            .gap_1()
+            .rounded(px(RADIUS_BADGE))
+            .text_size(SMALL)
+            .font_weight(FontWeight::NORMAL)
+            .when(shown, |b| b.bg(veil(0.11)))
+            .child(glyph("changes", 13., COLOR_TEXT_MUTED))
+            .child(count)
+            .children(lines(diff.added, "+", COLOR_SEMANTIC_VERIFIED))
+            .children(lines(diff.removed, "−", COLOR_SEMANTIC_FAULT))
+            .tooltip(move |window, cx| {
+                let does = does(run.read(cx).shows_changes(window, cx));
+                tip_view([does, &shortcut(&ToggleChanges, cx)].join("  ").into(), cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_changes(window, cx)));
+        Some(item.into_any_element())
     }
 
     fn session_actions(&self, session: &Session, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let model = self.model.read(cx);
         let id = session.id;
-        let worktree = model.worktree(session.worktree);
-        let compared = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
-        let changes = worktree.filter(|_| compared && model.tab() == Tab::Talk).map(|worktree| {
-            let hidden = self.changes_hidden || model.file_beside().is_some();
-            let (label, count) = match hidden {
-                true => (t!(changes.show), files(worktree.diff)),
-                false => (t!(changes.hide), None),
-            };
-            button("changes", "", Look::Ghost, true)
-                .aria_label(label)
-                .px_2()
-                .child(glyph("panel", 16., COLOR_TEXT_MUTED))
-                .children(count)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)))
-        });
         let more = icon_button("more", "more", t!(session.more), Look::Ghost, true)
             .when(self.menu.is_some(), |b| b.bg(veil(0.11)))
             .on_click(cx.listener(move |this, _, window, cx| this.show_menu(id, window, cx)));
@@ -403,8 +437,7 @@ impl RunView {
             .child(mark.absolute().inset_0())
             .child(more)
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()));
-        let changes = changes.map(IntoElement::into_any_element);
-        changes.into_iter().chain([files.into_any_element(), more.into_any_element()]).collect()
+        vec![files.into_any_element(), more.into_any_element()]
     }
 
     fn job_actions(&self, wf: &Job, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -482,6 +515,7 @@ impl RunView {
         &self,
         (id, icon): (&'static str, &'static str),
         text: String,
+        tip: String,
         full: String,
         done: Hint,
     ) -> Stateful<Div> {
@@ -490,11 +524,12 @@ impl RunView {
             .id(id)
             .tab_index(0)
             .aria_label(done())
-            .min_w_0()
+            .min_w(px(13.))
             .flex()
             .items_center()
             .gap_1()
             .rounded(px(RADIUS_BADGE))
+            .tooltip(move |_, cx| tip_view(tip.clone().into(), cx))
             .cursor_pointer()
             .hover(|s| s.text_color(COLOR_TEXT_PRIMARY))
             .focus_visible(|s| s.text_color(COLOR_TEXT_PRIMARY))
@@ -699,12 +734,11 @@ impl Render for RunView {
         };
         let model = self.model.read(cx);
         let (view, tab, aside) = (model.view, model.tab(), model.aside());
-        let compared = model.open_one().is_some_and(|(_, open)| open.diff.is_some());
         let (center, width) = (center_width(window), self.side_width(window));
         let (room, whole) = (roomy(center), center - 2. * pane::GAP);
         let beside = match (view, tab) {
             (View::Session(_), Tab::Talk) => {
-                let shown = compared && !self.changes_hidden;
+                let shown = self.shows_changes(window, cx);
                 let file = self.file(window, cx);
                 let alone = file.is_some() && !room;
                 let changes = || side(width).child(self.fit_changes(width, cx));
