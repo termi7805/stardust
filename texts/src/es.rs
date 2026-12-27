@@ -454,12 +454,24 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         back = "Volver a Ajustes";
         shown = "Avisos en Stardust";
         shown_note = "Solo cambia lo que ves en Stardust, no lo que Stardome revisa.";
-        rules = "Reglas del proyecto";
+        rules = "Reglas";
         rules_note = "Se guardan en stardome.toml, dentro del proyecto, y valen para todo el equipo.";
-        no_projects = "Crea un proyecto para elegir sus reglas.";
+        level = "Nivel";
+        older = "Tu versión de Stardome es anterior y no tiene valores por defecto. Actualízala o elige un proyecto.";
+        for_all = "Por defecto (todos los proyectos)";
+        default_note = "Se guardan en este equipo, fuera de los proyectos. Si un proyecto pone otra cosa en su stardome.toml, manda el proyecto.";
+        all_projects = "Valen ya en todos tus proyectos, salvo donde un proyecto tenga su propio valor.";
+        different(names) = "Con algún valor propio, que no cambia: {names}.";
+        follows_all = "Este proyecto sigue en todo tus valores por defecto.";
+        all_default = "Seguir en todo por defecto";
+        default_value(value) = "Por defecto: {value}";
+        by_default(what) = "Por defecto. {what}";
+        back_to_default(value) = "Volver al valor por defecto: {value}";
+        one_apart(note) = "{note} Salvo 1 módulo.";
+        apart(note, n) = "{note} Salvo {n} módulos.";
         reading = "Leyendo…";
         applied(base) = "En uso: la rama {base} ya tiene estas reglas.";
-        defaults = "Este proyecto no tiene reglas propias: se usa el perfil recomendado.";
+        defaults = "Este proyecto no tiene reglas propias: se usa el nivel recomendado.";
         pending(base) = "Todavía no se usan. Haz commit y llévalas a la rama {base} para que cuenten.";
         no_base = "No hay una rama base clara: se usan las reglas de la carpeta.";
         one_exception(file) = "Hay 1 excepción. Se cambia en {file}.";
@@ -471,7 +483,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         recommended_note = "Bloquea lo grave en todos los módulos.";
         strict = "Estricto";
         strict_note = "Bloquea lo grave y lo de gravedad media en todos los módulos.";
-        by_profile = "Según el perfil";
+        by_level = "Según el nivel";
+        default = "Por defecto";
+        broken_default = "Tus valores por defecto tienen errores y no se usan. Corrige el archivo:";
         block = "Bloquea";
         warn = "Avisa";
         skip = "No revisar";
@@ -486,8 +500,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         until(date) = "Hasta el {date}";
         no_folder(folder) = "No se encuentra la carpeta {folder}.";
         late = "Stardome ha tardado demasiado y se ha detenido.";
-        chosen = "Elegido";
-        choose = "Elegir";
         remove = "Quitar";
         more(n, file) = "Hay {n} más en {file}.";
     }

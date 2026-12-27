@@ -454,12 +454,24 @@ The agents work with it: if you do not want them to have access to your account,
         back = "Back to Settings";
         shown = "Findings in Stardust";
         shown_note = "It only changes what you see in Stardust, not what Stardome reviews.";
-        rules = "Project rules";
+        rules = "Rules";
         rules_note = "They are saved in stardome.toml, inside the project, and apply to the whole team.";
-        no_projects = "Create a project to choose its rules.";
+        level = "Level";
+        older = "Your version of Stardome is older and has no default settings. Update it or choose a project.";
+        for_all = "Default (all projects)";
+        default_note = "They are saved on this computer, outside the projects. If a project sets something else in its stardome.toml, the project wins.";
+        all_projects = "Already in use in all your projects, except where a project has its own value.";
+        different(names) = "With a value of their own, which does not change: {names}.";
+        follows_all = "This project follows your default settings in everything.";
+        all_default = "Follow the default in everything";
+        default_value(value) = "Default: {value}";
+        by_default(what) = "Default. {what}";
+        back_to_default(value) = "Back to the default: {value}";
+        one_apart(note) = "{note} Except 1 module.";
+        apart(note, n) = "{note} Except {n} modules.";
         reading = "Reading…";
         applied(base) = "In use: the {base} branch already has these rules.";
-        defaults = "This project has no rules of its own: the recommended profile is used.";
+        defaults = "This project has no rules of its own: the recommended level is used.";
         pending(base) = "Not in use yet. Commit them and take them to the {base} branch so that they count.";
         no_base = "There is no clear base branch: the rules in the folder are used.";
         one_exception(file) = "There is 1 exception. It is changed in {file}.";
@@ -471,7 +483,9 @@ The agents work with it: if you do not want them to have access to your account,
         recommended_note = "Blocks serious findings in every module.";
         strict = "Strict";
         strict_note = "Blocks serious and medium findings in every module.";
-        by_profile = "As the profile says";
+        by_level = "By level";
+        default = "Default";
+        broken_default = "Your default settings have mistakes and are not used. Fix the file:";
         block = "Blocks";
         warn = "Warns";
         skip = "Do not review";
@@ -486,8 +500,6 @@ The agents work with it: if you do not want them to have access to your account,
         until(date) = "Until {date}";
         no_folder(folder) = "The folder {folder} was not found.";
         late = "Stardome took too long and was stopped.";
-        chosen = "Chosen";
-        choose = "Choose";
         remove = "Remove";
         more(n, file) = "There are {n} more in {file}.";
     }
