@@ -29,6 +29,7 @@ mod settings;
 mod sheet;
 mod sign_in;
 mod snippets;
+mod supplies;
 mod syntax;
 mod talk;
 mod terminal;

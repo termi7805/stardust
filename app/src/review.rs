@@ -13,12 +13,13 @@ use serde::{Deserialize, Serialize};
 use stardust_system::process::{Group, is_program, own_group};
 use stardust_texts::{Lang, lang, t};
 
-use crate::text::clean;
+use crate::{supplies::kinds, text::clean};
 
 const NAME: &str = "stardome";
 const FORMAT: u32 = 1;
 pub const MAX_TEXT: usize = 1000;
 pub const MAX_NAME: usize = 40;
+const MAX_REMARKS: usize = 5;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const LIMIT: Duration = Duration::from_secs(300);
 const SHORT_LIMIT: Duration = Duration::from_secs(10);
@@ -51,9 +52,17 @@ pub struct Review {
     pub title: String,
     pub base: String,
     pub note: Option<String>,
+    pub remarks: Vec<String>,
+    pub pending: Option<Pending>,
     pub findings: Vec<Finding>,
     pub left_out: usize,
     files: HashMap<PathBuf, Level>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Pending {
+    pub kinds: Vec<String>,
+    pub size: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +92,10 @@ struct Told {
     title: String,
     findings: Vec<Alike>,
     notes: Vec<String>,
+    #[serde(default)]
+    remarks: Vec<String>,
+    #[serde(default)]
+    pending: Vec<Pending>,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +160,16 @@ impl Review {
         let mut review = Self {
             title: clean(&told.title, MAX_TEXT),
             note: told.notes.first().map(|note| clean(note, MAX_TEXT)),
+            remarks: told
+                .remarks
+                .iter()
+                .take(MAX_REMARKS)
+                .map(|one| clean(one, MAX_TEXT))
+                .collect(),
+            pending: told.pending.into_iter().find_map(|pending| {
+                let kinds = kinds(pending.kinds);
+                (!kinds.is_empty()).then_some(Pending { kinds, ..pending })
+            }),
             ..Self::default()
         };
         for group in told.findings {
@@ -326,6 +349,18 @@ mod tests {
         assert_eq!((review.findings[2].columns, &review.findings[2].name), (None, &None));
         assert_eq!(review.note.as_deref(), Some("a note"));
         assert!(!review.title.contains('\u{202e}'), "{}", review.title);
+    }
+
+    #[test]
+    fn what_waits_for_a_download_is_apart() {
+        let review = Review::parse(ANSWER.as_bytes()).unwrap();
+        assert_eq!((&review.pending, review.remarks.len()), (&None, 0));
+        let more = r#""remarks": ["Data\u202e"], "pending": [{"module": "x", "title": null,
+            "text": "t", "kinds": ["npm", "--remove"], "size": 9, "from": ["a"]}], "findings""#;
+        let told = Review::parse(ANSWER.replacen("\"findings\"", more, 1).as_bytes()).unwrap();
+        assert_eq!(told.pending, Some(Pending { kinds: vec!["npm".into()], size: Some(9) }));
+        assert!(told.remarks[0].starts_with("Data") && !told.remarks[0].contains('\u{202e}'));
+        assert_eq!(told.findings, review.findings);
     }
 
     #[test]

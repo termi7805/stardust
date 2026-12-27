@@ -13,8 +13,8 @@ use crate::{
     text::{clean, clean_block},
 };
 
-const FORMAT: u32 = 1;
-const LIMIT: Duration = Duration::from_secs(60);
+pub const FORMAT: u32 = 1;
+pub const LIMIT: Duration = Duration::from_secs(60);
 const MOST_MISTAKES: usize = 10;
 const MOST_MODULES: usize = 50;
 const MOST_DISMISSALS: usize = 200;
@@ -131,7 +131,7 @@ fn shorten(texts: &mut [&mut String], max: usize) {
     texts.iter_mut().for_each(|text| **text = clean(text, max));
 }
 
-fn told<T: DeserializeOwned>(answer: &[u8]) -> Result<T, Snag> {
+pub fn told<T: DeserializeOwned>(answer: &[u8]) -> Result<T, Snag> {
     serde_json::from_slice(answer).map_err(|_| Snag::Failed(t!(findings.other_format).into()))
 }
 
@@ -226,11 +226,11 @@ impl NewDismissal {
     }
 }
 
-fn command(folder: &Path) -> Result<Command, Snag> {
+pub fn command(folder: &Path) -> Result<Command, Snag> {
     review::program(Some(folder)).map(Command::new).ok_or(Snag::Missing)
 }
 
-fn ask(
+pub fn ask(
     mut command: Command,
     folder: &Path,
     args: &[&str],

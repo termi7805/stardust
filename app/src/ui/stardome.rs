@@ -1,12 +1,15 @@
 use std::path::PathBuf;
 
-use gpui::{Context, Div, Entity, FontWeight, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{
+    Context, Div, Entity, FontWeight, SharedString, Stateful, Task, Window, div, prelude::*, px,
+};
 use stardust_core::ProjectId;
 use stardust_texts::t;
 
 use super::{
     ShowSettings, ShowStardome, act,
     settings::{WIDTH, line, lines, section},
+    supplies::{Downloads, Step, downloads},
     watch,
     widgets::*,
 };
@@ -15,6 +18,7 @@ use crate::{
     review::{self, Level, MAX_TEXT, Trouble},
     rules::{Action, Change, Dismissal, Module, Profile, Rules, Snag},
     settings::Settings,
+    supplies::{State, Supplies, megabytes},
     text::{clean, live},
     theme::*,
 };
@@ -35,6 +39,11 @@ pub struct StardomeView {
     changing: Option<Task<()>>,
     refused: Option<Snag>,
     removing: Option<Finding>,
+    downloads: Entity<Downloads>,
+    downloaded: usize,
+    supplies: Option<Result<Supplies, Snag>>,
+    counting: Option<Task<()>>,
+    dropping: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +106,15 @@ fn mistakes(file: &str, all: &[String]) -> Option<Div> {
 impl StardomeView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::SESSIONS | Changes::STATUS, cx);
+        let downloads = downloads(cx);
+        cx.observe(&downloads, |this, downloads, cx| {
+            let finished = downloads.read(cx).finished;
+            if std::mem::replace(&mut this.downloaded, finished) != finished {
+                this.count(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         Self {
             model,
             findings: Findings::of(&Settings::load()),
@@ -108,13 +126,19 @@ impl StardomeView {
             changing: None,
             refused: None,
             removing: None,
+            downloaded: downloads.read(cx).finished,
+            downloads,
+            supplies: None,
+            counting: None,
+            dropping: false,
         }
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
-        (self.refused, self.removing) = (None, None);
+        (self.refused, self.removing, self.dropping) = (None, None, false);
         self.look(cx);
         self.read(cx);
+        self.count(cx);
         cx.notify();
     }
 
@@ -157,9 +181,48 @@ impl StardomeView {
         if self.changing.is_none() && self.project != Some(id) {
             (self.project, self.rules) = (Some(id), None);
             (self.refused, self.removing) = (None, None);
+            (self.supplies, self.dropping) = (None, false);
             self.read(cx);
+            self.count(cx);
             cx.notify();
         }
+    }
+
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let Some((_, folder)) = self.chosen(cx).filter(|_| self.findings.on) else {
+            (self.supplies, self.counting) = (None, None);
+            return;
+        };
+        let supplies = cx.background_spawn(async move { Supplies::read(&folder) });
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let supplies = supplies.await;
+            let _ = this.update(cx, |this, cx| {
+                (this.supplies, this.counting) = (Some(supplies), None);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn install(&mut self, kinds: Vec<String>, cx: &mut Context<Self>) {
+        if let Some((_, folder)) = self.chosen(cx) {
+            self.downloads.update(cx, |downloads, cx| downloads.start(folder, kinds, cx));
+        }
+    }
+
+    fn drop_supplies(&mut self, cx: &mut Context<Self>) {
+        let Some((_, folder)) = self.chosen(cx) else { return };
+        (self.dropping, self.supplies) = (false, None);
+        let done = cx.background_spawn(async move { Supplies::remove(&folder) });
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let done = done.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(snag) = done {
+                    act(&this.model, cx, |m| m.fail(live!(supplies.not_removed, reason = snag)));
+                }
+                this.downloads.update(cx, |downloads, cx| downloads.renew(cx));
+            });
+        }));
+        cx.notify();
     }
 
     fn write(
@@ -391,6 +454,127 @@ impl StardomeView {
         lines(all)
     }
 
+    fn supplies(&self, cx: &mut Context<Self>) -> Div {
+        let known = match &self.supplies {
+            Some(Err(snag)) => return lines(vec![plain(snag.to_string())]),
+            Some(Ok(supplies)) => Some(supplies),
+            None => None,
+        };
+        let downloads = self.downloads.read(cx);
+        let (told, bar, hint) = (downloads.told(), downloads.bar(), downloads.hint);
+        let stopping = downloads.is_stopping();
+        let failed = match &downloads.step {
+            Step::Failed(reason) => Some(reason.clone()),
+            _ => None,
+        };
+        let head = |detail: String| wide().child(words(t!(supplies.name), detail));
+        if let Some(told) = told {
+            let stop = button("stop-download", t!(common.cancel), Look::Soft, !stopping).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.downloads.update(cx, |downloads, cx| downloads.stop(cx));
+                }),
+            );
+            let bar = bar.map(|bar| bar.w_full());
+            return lines(vec![head(told).child(stop).children(bar)]);
+        }
+        let Some(supplies) = known else { return lines(vec![plain(t!(stardome.reading))]) };
+        let state = supplies.state();
+        let size = |bytes: Option<u64>| megabytes(bytes.unwrap_or_default());
+        let used = megabytes(supplies.size);
+        let (date, days) = supplies.oldest().unwrap_or_default();
+        let kinds = |names: &[String]| names.join(", ");
+        let detail = match state {
+            State::Unusable => t!(supplies.unusable).to_owned(),
+            State::Unneeded => t!(supplies.unneeded).to_owned(),
+            State::Absent => {
+                let needed = kinds(&supplies.missing);
+                t!(supplies.absent, kinds = needed, size = size(supplies.install))
+            }
+            State::Partial if supplies.missing.is_empty() => {
+                t!(supplies.no_scanner, size = size(supplies.install))
+            }
+            State::Partial => {
+                let missing = kinds(&supplies.missing);
+                t!(supplies.partial, kinds = missing, size = size(supplies.install))
+            }
+            State::Old => t!(supplies.old, date = date, days = days),
+            State::Good => t!(supplies.good, date = date, size = used.clone()),
+        };
+        let accent = Look::Solid(COLOR_ACCENT_CERENKOV);
+        let missing = supplies.missing.clone();
+        let fetch = |id, label, look, kinds: Vec<String>| {
+            button(id, label, look, true)
+                .on_click(cx.listener(move |this, _, _, cx| this.install(kinds.clone(), cx)))
+        };
+        let main = match state {
+            _ if failed.is_some() || self.dropping => None,
+            State::Absent | State::Partial => {
+                Some(fetch("install", t!(supplies.install), accent, missing))
+            }
+            State::Old => Some(fetch("update", t!(supplies.update), accent, vec![])),
+            State::Good => Some(fetch("update", t!(supplies.update), Look::Soft, vec![])),
+            State::Unusable | State::Unneeded => None,
+        };
+        let row = head(detail).children(main);
+        let row = row.when(supplies.size > 0 && !self.dropping, |row| {
+            row.child(self.drop_button("ask-drop", Look::Ghost, true, cx))
+        });
+        let asked = self.dropping.then(|| {
+            let ask = div().flex_1().min_w(px(WORDS)).text_size(SMALL);
+            let keep = button("keep-supplies", t!(common.cancel), Look::Ghost, true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.dropping = false;
+                    cx.notify();
+                }),
+            );
+            wide()
+                .child(ask.child(t!(supplies.ask_remove, size = used)))
+                .child(keep)
+                .child(self.drop_button("drop", Look::Solid(COLOR_SEMANTIC_FAULT), false, cx))
+        });
+        let failed = failed.filter(|_| state != State::Unneeded).map(|reason| {
+            let again = button("retry", t!(supplies.retry), Look::Soft, true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.downloads.update(cx, |downloads, cx| downloads.retry(cx));
+                }),
+            );
+            let close = button("forget", t!(common.close), Look::Ghost, true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.downloads.update(cx, |downloads, cx| downloads.forget(cx));
+                }),
+            );
+            let told = div().flex_1().min_w(px(WORDS)).text_color(COLOR_SEMANTIC_FAULT);
+            wide().child(told.text_size(SMALL).child(reason)).child(close).child(again)
+        });
+        let show_hint = |this: &mut Self, on: bool, cx: &mut Context<Self>| {
+            let model = this.model.clone();
+            this.downloads.update(cx, |downloads, cx| downloads.show_hint(on, &model, cx));
+        };
+        let hint = (state == State::Absent || !hint).then(|| {
+            wide()
+                .child(words(t!(supplies.remind), t!(supplies.remind_note)))
+                .child(self.switch("hint", hint, show_hint, cx))
+        });
+        lines([Some(row), asked, failed, hint].into_iter().flatten().collect())
+    }
+
+    fn drop_button(
+        &self,
+        id: &'static str,
+        look: Look,
+        asks: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        button(id, t!(stardome.remove), look, true).on_click(cx.listener(move |this, _, _, cx| {
+            if asks {
+                this.dropping = true;
+                cx.notify();
+            } else {
+                this.drop_supplies(cx);
+            }
+        }))
+    }
+
     fn dismissal(&self, ix: usize, entry: &Dismissal, can: bool, cx: &mut Context<Self>) -> Div {
         let (color, state) = match entry {
             Dismissal { expired: true, .. } => (COLOR_TEXT_MUTED, t!(stardome.expired)),
@@ -481,6 +665,9 @@ impl StardomeView {
             section(t!(stardome.dismissals), t!(stardome.dismissals_note), body)
         });
         let mut all = vec![shown, section(t!(stardome.rules), t!(stardome.rules_note), rules)];
+        if self.project.is_some() {
+            all.push(section(t!(supplies.title), t!(supplies.note), self.supplies(cx)));
+        }
         all.extend(dismissals);
         all
     }
