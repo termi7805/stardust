@@ -145,7 +145,7 @@ impl Root {
                 RunView::new(model.clone(), answers, files, manager, window, cx)
             }),
             project: cx.new(|cx| ProjectView::new(model.clone(), terminals.clone(), cx)),
-            settings: cx.new(|cx| SettingsView::new(model.clone(), stardome.clone(), cx)),
+            settings: cx.new(|cx| SettingsView::new(model.clone(), stardome.clone(), window, cx)),
             stardome,
             files,
             explorer,

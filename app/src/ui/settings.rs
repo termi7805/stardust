@@ -1,19 +1,25 @@
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, SharedString, Stateful, Window, div, prelude::*,
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Stateful, Window, div,
+    prelude::*,
 };
 use stardust_core::Backend;
 use stardust_system::process::LINKS;
 use stardust_texts::t;
 
 use super::{
-    LargerText, OpenSignIn, SmallerText, UsualText, accounts, act, desk, menus,
-    shortcuts::shortcut, stardome::StardomeView, watch, widgets::*,
+    Confirm, Dismiss, LargerText, OpenSignIn, SmallerText, UsualText, accounts, act, desk,
+    input::{TextInput, Typed},
+    menus,
+    shortcuts::shortcut,
+    stardome::StardomeView,
+    watch,
+    widgets::*,
 };
 use crate::{
     client::Status,
     launch,
     model::{Changes, Model},
-    scale::{self, Part, Step},
+    scale::{self, Part, Sizes, Step, Unit},
     settings::{Language, Settings},
     text::{explain, live},
     theme::*,
@@ -30,6 +36,8 @@ pub struct SettingsView {
     notifies: bool,
     pairs: bool,
     stardome: Entity<StardomeView>,
+    sizes: [Entity<TextInput>; 2],
+    wrong: Option<Part>,
 }
 
 pub fn line(icon: AnyElement, name: &str, detail: String) -> Div {
@@ -71,6 +79,7 @@ impl SettingsView {
     pub fn new(
         model: Entity<Model>,
         stardome: Entity<StardomeView>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&stardome, |_, _, cx| cx.notify()).detach();
@@ -78,7 +87,9 @@ impl SettingsView {
         watch(&model, mask, cx);
         let Settings { language, notifications_off, pairs_off, .. } = Settings::load();
         let notifies = !notifications_off;
-        Self {
+        let sizes = Part::ALL.map(|part| Self::size_field(part, window, cx));
+        cx.observe_global::<Sizes>(|this, cx| this.show_sizes(cx)).detach();
+        let this = Self {
             model,
             confirming: false,
             leaving: None,
@@ -87,11 +98,72 @@ impl SettingsView {
             notifies,
             pairs: !pairs_off,
             stardome,
+            sizes,
+            wrong: None,
+        };
+        this.write_sizes(cx);
+        this
+    }
+
+    fn size_field(part: Part, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextInput> {
+        let input = cx.new(|cx| TextInput::new(|| "", 1, cx).bare());
+        let focus = input.focus_handle(cx);
+        cx.subscribe(&input, |this, _, _: &Typed, cx| {
+            this.wrong = None;
+            cx.notify();
+        })
+        .detach();
+        let field = input.clone();
+        cx.on_focus(&focus, window, move |_, _, cx| {
+            field.update(cx, |input, cx| input.select(0..input.text().len(), cx));
+        })
+        .detach();
+        cx.on_blur(&focus, window, move |this, window, cx| {
+            if window.is_window_active() {
+                this.read_size(part, cx);
+                this.write_sizes(cx);
+            }
+        })
+        .detach();
+        input
+    }
+
+    fn write_sizes(&self, cx: &mut Context<Self>) {
+        let sizes = scale::sizes(cx);
+        for part in Part::ALL {
+            let text = sizes.of(part).to_string();
+            self.sizes[part as usize].update(cx, |input, cx| input.set_text(text, cx));
+        }
+    }
+
+    fn show_sizes(&mut self, cx: &mut Context<Self>) {
+        self.wrong = None;
+        self.write_sizes(cx);
+        cx.notify();
+    }
+
+    fn read_size(&mut self, part: Part, cx: &mut Context<Self>) {
+        let sizes = scale::sizes(cx).written(part, self.sizes[part as usize].read(cx).text());
+        match sizes {
+            Some(sizes) => self.resize(sizes, cx),
+            None => {
+                self.wrong = Some(part);
+                cx.notify();
+            }
+        }
+    }
+
+    fn resize(&mut self, sizes: Sizes, cx: &mut Context<Self>) {
+        self.wrong = None;
+        cx.notify();
+        if let Err(e) = scale::set(sizes, cx) {
+            act(&self.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
         }
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.confirming = false;
+        self.show_sizes(cx);
         self.leaving = self.leaving.filter(|(_, sent)| *sent);
         self.off_path = LINKS && !Settings::load().path_notice_closed && !launch::on_path();
         act(&self.model, cx, Model::read_backends);
@@ -167,9 +239,7 @@ impl SettingsView {
         let by = |button: Stateful<Div>, step| {
             button.flex_none().when(can(step), |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
-                    if let Err(e) = scale::change(&[part], step, cx) {
-                        act(&this.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
-                    }
+                    this.resize(scale::sizes(cx).after(&[part], step), cx);
                 }))
             })
         };
@@ -178,12 +248,66 @@ impl SettingsView {
             .then(|| by(button(id("usual"), t!(settings.usual), Look::Ghost, true), Step::Usual));
         let less = icon_button(id("less"), "minus", smaller, Look::Soft, can(Step::Smaller));
         let more = icon_button(id("more"), "plus", larger, Look::Soft, can(Step::Larger));
-        let size = format!("{} %", sizes.of(part));
-        line(glyph(icon, 18., COLOR_TEXT_MUTED).into_any_element(), name, detail.to_owned())
+        let line = line(glyph(icon, 18., COLOR_TEXT_MUTED).into_any_element(), name, detail.into())
             .children(usual)
             .child(by(less, Step::Smaller))
-            .child(div().flex_none().w(px(48.)).flex().justify_center().child(size))
-            .child(by(more, Step::Larger))
+            .child(self.size_box(part, name, sizes.unit, cx))
+            .child(by(more, Step::Larger));
+        let wrong = (self.wrong == Some(part)).then(|| {
+            let (least, most) = sizes.ends(part);
+            let text = t!(settings.size_ends, least = least, most = most, unit = sizes.unit.sign());
+            div().px_4().pb_3().flex().justify_end().text_size(SMALL).child(text)
+        });
+        div().child(line).children(wrong.map(|note| note.text_color(COLOR_SEMANTIC_FAULT)))
+    }
+
+    fn size_box(
+        &self,
+        part: Part,
+        name: &'static str,
+        unit: Unit,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let input = &self.sizes[part as usize];
+        let read = scale::sizes(cx).written(part, input.read(cx).text());
+        let border = match self.wrong == Some(part) && read.is_none() {
+            true => COLOR_SEMANTIC_FAULT,
+            false => COLOR_BORDER_STRONG,
+        };
+        div()
+            .id(("size", part as usize))
+            .aria_label(name)
+            .key_context("Menu")
+            .on_action(cx.listener(move |this, _: &Confirm, _, cx| this.read_size(part, cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.show_sizes(cx)))
+            .flex_none()
+            .w(px(76.))
+            .h(px(30.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(RADIUS_PANEL_CONTROL))
+            .border_1()
+            .border_color(border)
+            .bg(COLOR_SURFACE_VOID)
+            .child(div().flex_1().min_w_0().child(input.clone()))
+            .child(muted().flex_none().child(unit.sign()))
+    }
+
+    fn text_sizes(&self, cx: &mut Context<Self>) -> Div {
+        let sizes = scale::sizes(cx);
+        let options =
+            [(Unit::Percent, t!(settings.in_percent)), (Unit::Pixels, t!(settings.in_pixels))];
+        let units = div().p_2().flex().gap_1().children(options.map(|(unit, label)| {
+            tab(("unit", unit as usize), label, sizes.unit == unit).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.resize(scale::sizes(cx).in_unit(unit), cx);
+                },
+            ))
+        }));
+        let parts = Part::ALL.map(|part| self.size(part, cx));
+        lines([units].into_iter().chain(parts).collect())
     }
 
     fn notifications(&self, cx: &mut Context<Self>) -> Div {
@@ -352,13 +476,16 @@ impl Render for SettingsView {
         let accounts = Backend::ALL.map(|b| self.account(b, cx)).into();
         let service = self.service(cx);
         let languages = self.languages(cx);
-        let sizes = lines(Part::ALL.map(|part| self.size(part, cx)).into());
-        let sizes_note = t!(
+        let sizes = self.text_sizes(cx);
+        let mut sizes_note = t!(
             settings.sizes_note,
             larger = shortcut(&LargerText, cx),
             smaller = shortcut(&SmallerText, cx),
             usual = shortcut(&UsualText, cx)
         );
+        if scale::sizes(cx).unit == Unit::Pixels {
+            sizes_note = format!("{sizes_note} {}", t!(settings.pixels_note));
+        }
         let notifications = self.notifications(cx);
         let pairs = self.pairs(cx);
         let stardome = self.stardome.update(cx, |stardome, cx| stardome.card(cx));

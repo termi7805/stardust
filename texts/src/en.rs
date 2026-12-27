@@ -1057,6 +1057,10 @@ The agents work with it: if you do not want them to have access to your account,
         interface_size_note = "Menus, lists, buttons and conversations.";
         code_size = "Code";
         code_size_note = "Editor, changes, output and terminal.";
+        in_percent = "Percentage";
+        in_pixels = "Pixels";
+        pixels_note = "The pixels are those of the main text: messages and lists in the interface, and the line of code in the editor. The rest keeps its proportion. If your screen has its own scale, it is applied afterwards.";
+        size_ends(least, most, unit) = "Write a number between {least} and {most} {unit}.";
         smaller = "Smaller";
         larger = "Larger";
         usual = "Usual size";
