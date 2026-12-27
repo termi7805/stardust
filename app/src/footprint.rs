@@ -272,6 +272,13 @@ impl Ledger {
         self.open = false;
     }
 
+    pub fn only_mine(&self) -> Option<String> {
+        let end = self.end.as_ref().filter(|end| !end.cut && !self.open)?;
+        let is_mine = |path: &String| self.mine.contains(path) && !self.others.contains(path);
+        let sure = !self.together && !self.unsure && !self.excludes;
+        (sure && end.files.keys().all(is_mine)).then(|| end.digest())
+    }
+
     pub fn whose(&self, path: &Path, alone: bool) -> Whose {
         let path = key(path);
         let known = self.end.as_ref().filter(|end| !end.cut && end.files.contains_key(&path));

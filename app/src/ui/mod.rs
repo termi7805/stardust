@@ -25,6 +25,7 @@ mod file_view;
 mod files_window;
 mod folder_picker;
 mod galaxy;
+mod history;
 mod home;
 mod inline;
 mod input;

@@ -157,6 +157,11 @@ pub fn has(repo: &Path, commit: &str, file: &str) -> bool {
     git(repo, None, &["cat-file", "-e", &format!("{commit}:{file}")]).is_ok()
 }
 
+pub fn text_at(repo: &Path, commit: &str, file: &str) -> Option<String> {
+    let text = git(repo, None, &["cat-file", "blob", &format!("{commit}:{file}")]).ok()?;
+    String::from_utf8(text).ok()
+}
+
 #[derive(Debug, Default)]
 pub struct Listed {
     pub changed: Vec<PathBuf>,

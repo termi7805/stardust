@@ -16,7 +16,8 @@ use crate::{
 const FAKE: &str = r#"#!/bin/sh
 data="$(dirname "$0")"
 [ "$1" = settings ] && { cat "$data/settings"; exit 0; }
-echo "$PWD $6" >> "$data/runs"
+[ "$1" = info ] && { echo '{"historyFormat":1}'; exit 0; }
+echo "$PWD $6 $7 $8" >> "$data/runs"
 echo $$ >> "$data/pids"
 [ -e "$data/slow" ] && sleep 60
 while [ -e "$data/hold" ]; do sleep 0.02; done
@@ -312,6 +313,40 @@ fn what_was_already_there_is_not_blamed_on_the_session() {
         let seen = stage.reviewed(1, cx).await;
         assert_eq!(paths(&seen), ["mine.txt", "both.txt"], "lo de antes sigue siendo suyo");
         assert!(seen.coverage.excludes && !seen.finished());
+    });
+}
+
+#[test]
+fn stardome_is_only_told_who_made_a_change_when_it_is_certain() {
+    play(async |stage, cx| {
+        stage.write("bin/answer", &answer(true, &["mine.txt"]));
+        let by = |stage: &Stage| {
+            let runs = fs::read_to_string(stage.path("bin/runs")).unwrap();
+            let last: Vec<_> = runs.lines().last().unwrap().split(' ').skip(2).collect();
+            last.join(" ").trim().to_owned()
+        };
+        let turn = async |stage: &Stage, number: u32, model: &str, cx: &mut AsyncApp| {
+            let told = |working| {
+                let session = session(1, 1, number, working);
+                let engine = Engine::new(stardust_core::Backend::Claude, Some(model));
+                let session = Session { engine, ..session };
+                ServerMessage::Run(session.run().into())
+            };
+            stage.send(told(true), cx);
+            stage.started(1, cx).await;
+            stage.write("p/mine.txt", &format!("{number}\n"));
+            stage.send(told(false), cx);
+            stage.reviewed(1, cx).await;
+        };
+        stage.tree(1, "p", false, &[], cx);
+        turn(stage, 1, "one", cx).await;
+        assert_eq!(by(stage), "--agent=claude --model=one");
+        turn(stage, 2, "two", cx).await;
+        assert_eq!(by(stage), "--agent=claude --model=two");
+        stage.write("p/other.txt", "de la persona\n");
+        cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+        turn(stage, 3, "two", cx).await;
+        assert_eq!(by(stage), "", "hay cambios de otra mano");
     });
 }
 

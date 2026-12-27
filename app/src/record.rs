@@ -19,6 +19,7 @@ use stardust_texts::t;
 use crate::{
     footprint::{Footprint, Ledger},
     git::{self, Listed},
+    history::{self, Author},
     review::{Busy, LIMIT, Review, Trouble},
     rules,
     settings::write,
@@ -49,6 +50,10 @@ pub struct Record {
     pub due: bool,
     pub turn: u32,
     pub outcome: Option<Arc<Outcome>>,
+    #[serde(default)]
+    pub by: Vec<Author>,
+    #[serde(default)]
+    pub noted: bool,
 }
 
 pub struct Job {
@@ -57,6 +62,7 @@ pub struct Job {
     pub base: String,
     pub commit: Option<String>,
     pub known: Vec<Arc<Outcome>>,
+    pub by: Vec<(Author, Option<String>)>,
 }
 
 #[derive(Deserialize)]
@@ -106,7 +112,26 @@ impl Outcome {
     }
 }
 
+impl Record {
+    pub fn worked(&mut self, author: Author) {
+        if std::mem::take(&mut self.noted) {
+            self.by.clear();
+        }
+        if !self.by.contains(&author) {
+            self.by.push(author);
+        }
+    }
+}
+
 impl Job {
+    fn author(&self, before: Option<&Footprint>) -> Vec<String> {
+        let now = before.map(Footprint::digest);
+        let is_now = |print: &&(Author, Option<String>)| print.1.is_none() || print.1 == now;
+        let by: Vec<_> = self.by.iter().filter(is_now).map(|(author, _)| author.clone()).collect();
+        let author = Author::common(&by).filter(|_| history::is_kept_by(&self.program));
+        author.map(|author| author.words()).unwrap_or_default()
+    }
+
     pub fn run(mut self, stop: &AtomicBool) -> Arc<Outcome> {
         self.base = git::commit(&self.folder, &self.base).unwrap_or(self.base);
         let program = mark_of(&self.program);
@@ -123,7 +148,8 @@ impl Job {
             return Arc::new(Outcome { old: false, ..Outcome::clone(known) });
         }
         let mut blocks = false;
-        let answer = Review::ask(&self.program, &self.folder, &self.base, LIMIT, stop);
+        let by = self.author(before.as_ref());
+        let answer = Review::ask(&self.program, &self.folder, &self.base, &by, LIMIT, stop);
         let answer = answer.and_then(|answer| {
             let review = Review::told(&answer, &self.base)?;
             blocks = review.findings.iter().any(|finding| finding.blocks);
