@@ -132,3 +132,48 @@ fn what_is_selected_is_copied_without_hidden_letters() {
     shell.typed(vec![b'a']);
     assert_eq!(shell.selected(), None);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_what_the_person_started_is_running() {
+    for (program, args) in [("bash", "--norc --noprofile"), ("zsh", "-f"), ("fish", "-N")] {
+        let program = format!("/usr/bin/{program}");
+        if !Path::new(&program).exists() {
+            continue;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let args = args.split(' ').map(String::from).chain(["-i".into()]).collect();
+        let shell = Some((program.clone(), args));
+        let launch = Launch { shell, folder: folder.path().into(), apart: None };
+        let (shell, _woken) = Shell::start(launch, SIZE).unwrap();
+        let types = |line: &str| shell.typed(format!("{line}\r").into_bytes());
+        let running = |names: &[&str]| {
+            until(&format!("{names:?} en {program}"), || shell.running() == names);
+        };
+        types("mkfifo cola; echo li''sto");
+        sees(&shell, "listo");
+        running(&[]);
+        if !program.ends_with("fish") {
+            types("exec 7< <( (tail -f /dev/null 2>/dev/null &) ); echo ser''vido");
+            sees(&shell, "servido");
+            until("el ayudante", || shell.family.members().len() == 1);
+            running(&[]);
+            types("read x <> cola &");
+            running(&[program.trim_start_matches("/usr/bin/")]);
+            types("kill %1; wait; clear");
+            running(&[]);
+        }
+        types("sleep 300 &");
+        running(&["sleep"]);
+        types("kill %1; wait; clear; echo li''bre");
+        sees(&shell, "libre");
+        running(&[]);
+        types("sleep 301");
+        running(&["sleep"]);
+        shell.typed(vec![26]);
+        sleep(Duration::from_millis(200));
+        types("echo pa''rado");
+        sees(&shell, "parado");
+        running(&["sleep"]);
+    }
+}
