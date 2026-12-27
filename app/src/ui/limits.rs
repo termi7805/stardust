@@ -1,6 +1,6 @@
 use gpui::{
     Context, Div, Entity, FontWeight, MouseButton, Window, anchored, deferred, div, point,
-    prelude::*, px,
+    prelude::*,
 };
 use stardust_core::{Backend, Billing, UsageNote};
 use stardust_texts::t;

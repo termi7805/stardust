@@ -1,7 +1,7 @@
 use gpui::{
     App, BoxShadow, CursorStyle, Decorations, Div, FontWeight, MouseButton, OperatingSystem,
     ResizeEdge, Stateful, Tiling, Window, WindowButton, WindowControlArea, black, div, prelude::*,
-    px, svg,
+    svg,
 };
 use stardust_texts::t;
 
@@ -23,7 +23,7 @@ fn tiling(window: &Window) -> Tiling {
 pub fn inner_width(window: &Window) -> f32 {
     let Tiling { left, right, .. } = tiling(window);
     let free = [left, right].into_iter().filter(|tiled| !tiled).count();
-    f32::from(window.viewport_size().width) - free as f32 * (MARGIN + 1.)
+    units(window.viewport_size().width - gpui::px(free as f32 * (MARGIN + 1.)))
 }
 
 pub fn rounded(content: Div, window: &Window) -> Div {
@@ -38,10 +38,11 @@ pub fn rounded(content: Div, window: &Window) -> Div {
 
 pub fn framed(content: Div, window: &mut Window) -> Div {
     let server = window.window_decorations() == Decorations::Server;
-    window.set_client_inset(px(if server { 0. } else { MARGIN }));
+    window.set_client_inset(gpui::px(if server { 0. } else { MARGIN }));
+    window.set_rem_size(px(REM));
     let tiled = tiling(window);
     let Tiling { top, left, right, bottom } = tiled;
-    let margin = px(MARGIN);
+    let margin = gpui::px(MARGIN);
     let shadow = BoxShadow::new(px(0.), px(1.), black().opacity(0.5)).blur_radius(margin / 2.);
     div()
         .relative()
@@ -66,8 +67,8 @@ pub fn framed(content: Div, window: &mut Window) -> Div {
 fn handles(tiled: Tiling) -> impl Iterator<Item = Div> {
     use ResizeEdge::*;
     let Tiling { top, left, right, bottom } = tiled;
-    let side = px(MARGIN);
-    let corner = px(MARGIN * 2.);
+    let side = gpui::px(MARGIN);
+    let corner = gpui::px(MARGIN * 2.);
     let at = || div().absolute();
     [
         (Top, top, at().top_0().left_0().w_full().h(side)),
@@ -155,7 +156,7 @@ pub fn controls(side: Side, window: &Window, cx: &App) -> Option<Div> {
     match cx.platform_info().os {
         OperatingSystem::Mac => {
             let shown = side == Side::Left && !window.is_fullscreen();
-            shown.then(|| div().flex_none().w(px(TRAFFIC_LIGHTS)))
+            shown.then(|| div().flex_none().w(gpui::px(TRAFFIC_LIGHTS)))
         }
         OperatingSystem::Windows => (side == Side::Right).then(|| {
             let buttons = [Minimize, Maximize, Close].map(|button| caption(button, window));

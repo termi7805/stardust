@@ -2,16 +2,16 @@ use std::ops::Range;
 
 use gpui::{
     Action, App, Context, Entity, EventEmitter, Focusable, ScrollStrategy, SharedString,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
 use stardust_core::{JobId, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
-    Confirm, FindFile, FindInTalk, FindText, FixFindings, NewProject, NewSession, OpenWindow,
-    ReopenFile, ReplaceText, ReviewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome,
-    ShowSettings, ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel,
-    ToggleProject, ToggleTerminal, act,
+    Confirm, FindFile, FindInTalk, FindText, FixFindings, LargerText, NewProject, NewSession,
+    OpenWindow, ReopenFile, ReplaceText, ReviewSession, SelectDown, SelectUp, ShowFiles, ShowGraph,
+    ShowHome, ShowSettings, ShowWork, SmallerText, StartProject, StopProject, ToggleChanges,
+    ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, UsualText, act,
     explorer::OpenFolder,
     file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
     input::{Changed, TextInput},
@@ -26,11 +26,13 @@ use crate::{
     fuzzy,
     model::{Deed, DockTab, Model, NodeKey, Tab, View},
     page::split_lines,
+    scale::{Part, keep},
     text::clean,
     theme::*,
 };
 
 const ITEM_H: f32 = 36.;
+const AROUND: f32 = 260.;
 
 pub struct Picked(pub Option<Box<dyn Action>>);
 
@@ -85,7 +87,7 @@ impl Palette {
         let items = items(model.read(cx), offer, cx);
         let known = items.len();
         let matches = (0..known).collect();
-        let scroll = UniformListScrollHandle::new();
+        let scroll = keep(UniformListScrollHandle::new(), Part::Interface, cx);
         Self { model, root, query, items, known, matches, selected: 0, scroll }
     }
 
@@ -163,6 +165,9 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
         action("replace", t!(palette.replace_text), Box::new(ReplaceText)),
         action("window", t!(palette.window), Box::new(OpenWindow)),
         action("settings", t!(nav.settings), Box::new(ShowSettings)),
+        action("plus", t!(palette.larger_text), Box::new(LargerText)),
+        action("minus", t!(palette.smaller_text), Box::new(SmallerText)),
+        action("text", t!(palette.usual_text), Box::new(UsualText)),
         action("activity", t!(palette.events), Box::new(ToggleEvents)),
     ];
     if offer.talk {
@@ -242,7 +247,7 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
 }
 
 impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = uniform_list(
             "items",
             self.matches.len(),
@@ -277,6 +282,8 @@ impl Render for Palette {
             }),
         );
         let height = (self.matches.len().clamp(1, 10) as f32) * ITEM_H;
+        let room = units(window.viewport_size().height) - AROUND;
+        let height = height.min(room.max(ITEM_H * 3.));
         floating()
             .key_context("Palette")
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))

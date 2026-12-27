@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    Context, Div, Pixels, Render, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
+    Context, Div, Pixels, Render, SharedString, Stateful, WeakEntity, Window, div, prelude::*,
     relative,
 };
 

@@ -905,6 +905,9 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     palette {
+        larger_text = "Make the text larger";
+        smaller_text = "Make the text smaller";
+        usual_text = "Bring back the usual text size";
         home = "Go to Home";
         work = "Go to Pending";
         events = "Show or hide events";
@@ -1048,6 +1051,15 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     settings {
+        sizes = "Text size";
+        sizes_note(larger, smaller, usual) = "{larger} and {smaller} change both at once, in every window, and {usual} brings the usual size back.";
+        interface_size = "Interface";
+        interface_size_note = "Menus, lists, buttons and conversations.";
+        code_size = "Code";
+        code_size_note = "Editor, changes, output and terminal.";
+        smaller = "Smaller";
+        larger = "Larger";
+        usual = "Usual size";
         notifications = "Notifications";
         notifications_note = "Tells you on the desktop when an agent finishes or needs you and you are not in the app.";
         notify_on = "On";

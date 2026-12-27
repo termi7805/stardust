@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, App, Context, Div, Entity, StyleRefinement, Window, div, prelude::*, px, relative,
+    AnyElement, App, Context, Div, Entity, StyleRefinement, Window, div, prelude::*, relative,
 };
 use stardust_core::{
     Node, NodeKind, ToolCall,
@@ -10,7 +10,7 @@ use stardust_texts::t;
 use super::{log_view::LogView, pane::edge, phases::engine_label, watch, widgets::*};
 use crate::{
     model::{Changes, Model, View},
-    text,
+    scale, text,
     theme::*,
 };
 
@@ -59,7 +59,8 @@ impl Activity {
         (all.into_iter().skip(hidden).collect(), hidden + forgotten)
     }
 
-    fn list(&self, cx: &App) -> AnyElement {
+    fn list(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let scroll = scale::scroll("tools-scroll", window, cx);
         let (lines, hidden) = self.lines(cx);
         let roomy = self.width >= ROOMY;
         let (name, track) = if roomy { (120., 220.) } else { (64., 56.) };
@@ -100,6 +101,7 @@ impl Activity {
         div()
             .id("tools")
             .size_full()
+            .track_scroll(&scroll)
             .overflow_y_scroll()
             .child(
                 div()
@@ -188,14 +190,14 @@ fn bar(from: u64, took: u64, span: u64) -> (f32, f32) {
 }
 
 impl Render for Activity {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let page = div().size_full().flex().flex_col().text_size(TEXT).line_height(LINE);
         let node = match model.view {
             View::Workflow => model.selection().map(|(_, node)| node.clone()),
             _ => None,
         };
-        let Some(node) = node else { return page.child(self.list(cx)) };
+        let Some(node) = node else { return page.child(self.list(window, cx)) };
         let logged = node.log_lines > 0 && (self.logged || node.tools() == 0);
         let body = match logged {
             true => {
@@ -207,7 +209,7 @@ impl Render for Activity {
                 _ => t!(log.none),
             })
             .into_any_element(),
-            false => self.list(cx),
+            false => self.list(window, cx),
         };
         page.children(self.facts(&node, logged, cx)).child(div().flex_1().min_h_0().child(body))
     }

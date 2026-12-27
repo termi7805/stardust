@@ -1,4 +1,4 @@
-use gpui::{Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px};
+use gpui::{Context, Entity, FocusHandle, Subscription, Window, div, prelude::*};
 
 use super::{
     CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, ReopenFile, ReplaceText,
@@ -220,7 +220,12 @@ impl Render for FilesWindow {
             .font_family(sans())
             .child(bar)
             .child(div().flex_1().min_h_0().px(px(FRAME)).pb(px(FRAME)).flex().child(
-                sheet().flex_1().min_w_0().child(desk::bench(&self.explorer, &self.files, cx)),
+                sheet().flex_1().min_w_0().child(desk::bench(
+                    &self.explorer,
+                    &self.files,
+                    window,
+                    cx,
+                )),
             ))
             .children(told)
             .children(modal);

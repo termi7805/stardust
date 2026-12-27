@@ -9,6 +9,7 @@ use stardust_texts::t;
 use super::{act, watch, widgets::*};
 use crate::{
     model::{Changes, Model, NodeKey},
+    scale::{Part, keep},
     theme::*,
 };
 
@@ -34,7 +35,7 @@ impl LogView {
         })
         .detach();
         let source = model.read(cx).log.source().cloned();
-        let scroll = UniformListScrollHandle::new();
+        let scroll = keep(UniformListScrollHandle::new(), Part::Code, cx);
         scroll.scroll_to_bottom();
         Self { model, scroll, source }
     }
@@ -64,7 +65,7 @@ impl Render for LogView {
                     .map(|ix| {
                         let line = log.line(ix as u64).cloned();
                         div()
-                            .h(ROW)
+                            .h(code_row())
                             .px_5()
                             .flex()
                             .gap_3()
@@ -87,7 +88,7 @@ impl Render for LogView {
             .size_full()
             .py_2()
             .font_family(mono())
-            .text_size(SMALL)
+            .text_size(code_small())
             .text_color(COLOR_TEXT_MUTED)
             .on_scroll(cx.listener(|this, _, _, _| {
                 this.scroll.0.borrow_mut().deferred_scroll_to_item = None;

@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter,
     Focusable, FontWeight, SharedString, Task, Transformation, Window, div, percentage, prelude::*,
-    px, svg,
+    svg,
 };
 use stardust_core::Backend;
 use stardust_texts::t;

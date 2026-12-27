@@ -1,4 +1,4 @@
-use gpui::{Context, Div, div, prelude::*, px};
+use gpui::{Context, Div, div, prelude::*};
 use stardust_texts::t;
 
 use super::{Ask, Doc, FileView, LeaveText};

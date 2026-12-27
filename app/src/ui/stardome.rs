@@ -1,7 +1,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use gpui::{
-    Context, Div, Entity, FontWeight, SharedString, Stateful, Task, Window, div, prelude::*, px,
+    Context, Div, Entity, FontWeight, SharedString, Stateful, Task, Window, div, prelude::*,
 };
 use stardust_core::ProjectId;
 use stardust_texts::t;
@@ -20,6 +20,7 @@ use crate::{
     model::{Changes, Model},
     review::{self, Level, MAX_NAME, MAX_TEXT, Trouble},
     rules::{Action, Change, Dismissal, Module, Place, Rules, Scope, Snag},
+    scale,
     settings::Settings,
     supplies::{State, Supplies, megabytes},
     text::{clean, live},
@@ -838,6 +839,7 @@ impl StardomeView {
 
 impl Render for StardomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = scale::scroll("stardome-scroll", window, cx);
         let back = icon_button("back", "back", t!(stardome.back), Look::Ghost, true)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowSettings), cx));
         let title = div()
@@ -860,7 +862,7 @@ impl Render for StardomeView {
             .child(painted("stardome", 56.))
             .child(title)
             .child(self.use_it(cx));
-        div().id("stardome").size_full().overflow_y_scroll().child(
+        div().id("stardome").size_full().track_scroll(&scroll).overflow_y_scroll().child(
             div()
                 .mx_auto()
                 .w(px(WIDTH))

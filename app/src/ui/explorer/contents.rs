@@ -9,7 +9,7 @@ use std::{
 use gpui::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
     ScrollStrategy, Stateful, StyledText, Task, UniformListScrollHandle, Window, actions, div,
-    prelude::*, px, uniform_list,
+    prelude::*, uniform_list,
 };
 use stardust_texts::t;
 
@@ -17,6 +17,7 @@ use super::{NAME_CHARS, PAGE, PageDown, PageUp, agent_in, line, name};
 use crate::{
     files::Root,
     replace::{Change, Order, Outcome, Progress, Rewrite, Why, undo as undo_all},
+    scale::{Part, keep},
     search::{Ask, Batch, Hit, Matches, Search, Wrong, excerpt, literal},
     text::{clean, count},
     theme::*,
@@ -309,7 +310,7 @@ impl Contents {
             old: false,
             state: State::Quiet,
             running: None,
-            scroll: UniformListScrollHandle::new(),
+            scroll: keep(UniformListScrollHandle::new(), Part::Interface, cx),
         }
     }
 
@@ -988,7 +989,7 @@ impl Contents {
         Some(tools.when(!shown, |d| d.invisible().group_hover("file", |s| s.visible())))
     }
 
-    fn row(&self, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn row(&self, ix: usize, tight: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let picked = self.results.picked == Some(ix);
         let row = line(ix, picked, true)
             .cursor_pointer()
@@ -1044,9 +1045,12 @@ impl Contents {
                     _ => (text.clone(), marks.clone()),
                 };
                 let whole = gpui::SharedString::from(text.clone());
-                let far =
-                    marks.first().is_some_and(|mark| text[..mark.start].chars().count() > FAR);
-                let (text, marks) = excerpt(&text, &marks, if far { NEAR } else { FAR }, SHOWN);
+                let near = |chars: usize| (chars as f32 * tight) as usize;
+                let far = marks
+                    .first()
+                    .is_some_and(|mark| text[..mark.start].chars().count() > near(FAR));
+                let (text, marks) =
+                    excerpt(&text, &marks, near(if far { NEAR } else { FAR }), SHOWN);
                 let color = match (self.results.both, new) {
                     (false, _) => COLOR_SEMANTIC_CHECKPOINT,
                     (true, false) => COLOR_SEMANTIC_FAULT,
@@ -1099,8 +1103,9 @@ impl Contents {
             };
             return whole.child(placeholder(text));
         }
-        let rows = cx.processor(|this, range: Range<usize>, _, cx| {
-            range.map(|ix| this.row(ix, cx)).collect()
+        let rows = cx.processor(|this, range: Range<usize>, window, cx| {
+            let tight = super::tight(this.desk.room(window));
+            range.map(|ix| this.row(ix, tight, cx)).collect()
         });
         let list = uniform_list("found", self.results.rows.len(), rows);
         let list = list.track_scroll(&self.scroll).size_full();

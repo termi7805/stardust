@@ -905,6 +905,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     palette {
+        larger_text = "Hacer el texto más grande";
+        smaller_text = "Hacer el texto más pequeño";
+        usual_text = "Volver al tamaño normal del texto";
         home = "Ir a Home";
         work = "Ir a Pendientes";
         events = "Mostrar u ocultar los eventos";
@@ -1048,6 +1051,15 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     settings {
+        sizes = "Tamaño del texto";
+        sizes_note(larger, smaller, usual) = "{larger} y {smaller} cambian los dos a la vez, en todas las ventanas, y {usual} vuelve al tamaño normal.";
+        interface_size = "Interfaz";
+        interface_size_note = "Menús, listas, botones y conversaciones.";
+        code_size = "Código";
+        code_size_note = "Editor, cambios, salida y terminal.";
+        smaller = "Más pequeño";
+        larger = "Más grande";
+        usual = "Tamaño normal";
         notifications = "Notificaciones";
         notifications_note = "Te avisa en el escritorio cuando un agente termina o te necesita y no estás en la app.";
         notify_on = "Activadas";

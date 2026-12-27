@@ -14,7 +14,7 @@ use std::{
 use gpui::{
     Action, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Stateful, Task,
-    UniformListScrollHandle, Window, actions, canvas, div, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, actions, canvas, div, prelude::*, uniform_list,
 };
 use stardust_core::{SessionId, Worktree, WorktreeStatus};
 use stardust_texts::t;
@@ -42,6 +42,7 @@ use crate::{
     git::{Change, State},
     model::{Changes, Model},
     review::{self, Review},
+    scale::{Part, keep},
     settings::Settings,
     supplies::megabytes,
     talk::Session,
@@ -50,7 +51,10 @@ use crate::{
     tree::{Tree, What, search},
 };
 
-pub const WIDTH: f32 = 284.;
+const WIDTH: f32 = 284.;
+const SHARE: f32 = 0.42;
+const BESIDE: f32 = 120.;
+const SHORT: f32 = 400.;
 const ROW_H: f32 = 26.;
 const INDENT: f32 = 14.;
 const PAGE: isize = 20;
@@ -176,7 +180,19 @@ fn place(model: &Model, root: &Root) -> Place {
     }
 }
 
+pub fn width(room: f32) -> f32 {
+    WIDTH.min(room * SHARE)
+}
+
+fn tight(room: f32) -> f32 {
+    ((width(room) - BESIDE) / (WIDTH - BESIDE)).clamp(0., 1.)
+}
+
 impl Explorer {
+    pub fn width(&self, window: &Window) -> f32 {
+        width(self.desk.room(window))
+    }
+
     pub fn new(
         desk: Desk,
         files: Entity<FileView>,
@@ -242,7 +258,7 @@ impl Explorer {
             aim: None,
             missed: None,
             search: Search::default(),
-            scroll: UniformListScrollHandle::new(),
+            scroll: keep(UniformListScrollHandle::new(), Part::Interface, cx),
             awake: false,
             seen: None,
             reading: None,
@@ -931,7 +947,7 @@ impl Explorer {
         }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn header(&self, short: bool, cx: &mut Context<Self>) -> Option<Div> {
         let place = place(self.desk.model.read(cx), self.root.as_ref()?);
         let color = if place.apart { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
         let back = icon_button("back", "back", t!(viewer.back), Look::Ghost, true)
@@ -969,7 +985,7 @@ impl Explorer {
             .text_size(SMALL)
             .child(line("folder", place.what))
             .children(branch.map(|branch| line("branch", branch)));
-        Some(div().flex_none().child(title).child(about))
+        Some(div().flex_none().child(title).when(!short, |d| d.child(about)))
     }
 
     fn kinds(&self, cx: &mut Context<Self>) -> Div {
@@ -989,7 +1005,7 @@ impl Explorer {
         div().flex_none().mx_3().mb_2().flex().gap_1().child(names).child(text)
     }
 
-    fn finder(&self, cx: &App) -> Div {
+    fn finder(&self, window: &Window, cx: &App) -> Div {
         div()
             .flex_none()
             .mx_3()
@@ -1003,7 +1019,7 @@ impl Explorer {
             .bg(COLOR_SURFACE_VOID)
             .child(glyph("search", 14., COLOR_TEXT_MUTED))
             .child(div().flex_1().min_w_0().child(self.query.clone()))
-            .child(keys(shortcut(&FindFile, cx)))
+            .when(self.width(window) >= WIDTH, |d| d.child(keys(shortcut(&FindFile, cx))))
     }
 
     fn row(&self, ix: usize, focused: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1235,6 +1251,7 @@ fn mark(change: Change) -> Stateful<Div> {
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.seat_name(window, cx);
+        let short = units(window.viewport_size().height) < SHORT;
         let whole =
             div().size_full().flex().flex_col().border_r_1().border_color(COLOR_BORDER_SUBTLE);
         if self.in_text {
@@ -1242,7 +1259,7 @@ impl Render for Explorer {
                 .key_context("Contents")
                 .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.show_names(window, cx)))
-                .children(self.header(cx))
+                .children(self.header(short, cx))
                 .child(self.kinds(cx))
                 .child(self.contents.clone())
                 .children(self.verdict(cx))
@@ -1302,9 +1319,9 @@ impl Render for Explorer {
                     false => cx.propagate(),
                 }
             }))
-            .children(self.header(cx))
+            .children(self.header(short, cx))
             .child(self.kinds(cx))
-            .child(self.finder(cx))
+            .child(self.finder(window, cx))
             .children(self.scope(cx))
             .children(self.failure(cx))
             .children(missed)

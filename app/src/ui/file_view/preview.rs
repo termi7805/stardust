@@ -6,8 +6,7 @@ use std::{
 
 use gpui::{
     Action, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    ListAlignment, ListOffset, ListState, Pixels, Task, Window, canvas, div, img, list, prelude::*,
-    px,
+    ListAlignment, ListOffset, ListState, Task, Window, canvas, div, img, list, prelude::*,
 };
 use stardust_texts::t;
 
@@ -15,6 +14,7 @@ use super::{Doc, FileView, Move};
 use crate::{
     files::Root,
     page::Page,
+    scale::{Part, keep},
     settings::{Reading, Settings},
     sheet::{Motion, Sheet},
     syntax::Lang,
@@ -37,7 +37,7 @@ use crate::{
 const PAUSE: Duration = Duration::from_millis(120);
 const TEXT_W: f32 = 860.;
 const SPLIT_W: f32 = 760.;
-const EDGE: Pixels = px(24.);
+const EDGE: f32 = 24.;
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = stardust, no_json)]
@@ -76,7 +76,7 @@ impl Focusable for Preview {
 
 impl Preview {
     fn new(root: Root, path: PathBuf, cx: &mut Context<Self>) -> Self {
-        let list = ListState::new(0, ListAlignment::Top, px(400.));
+        let list = keep(ListState::new(0, ListAlignment::Top, px(400.)), Part::Interface, cx);
         let selection = cx.new(|cx| Selection::new(list.clone(), cx));
         let pictures = cx.new(Pictures::new);
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();
@@ -241,7 +241,7 @@ impl Preview {
             *paced = Some(sheet.top);
             return;
         }
-        let page_height = self.list.viewport_bounds().size.height.to_f64() / ROW.to_f64();
+        let page_height = self.list.viewport_bounds().size.height.to_f64() / px(LINE_PX).to_f64();
         if height.is_none() && sheet.is_moving() && page_height > 0. {
             sheet.place(page_height);
         }
@@ -282,10 +282,10 @@ impl Preview {
     }
 
     fn travel(&mut self, Move(motion, _): &Move, cx: &mut Context<Self>) {
-        let page = self.list.viewport_bounds().size.height - ROW;
+        let page = self.list.viewport_bounds().size.height - px(LINE_PX);
         match motion {
-            Motion::Up => self.list.scroll_by(-ROW * 3.),
-            Motion::Down => self.list.scroll_by(ROW * 3.),
+            Motion::Up => self.list.scroll_by(px(-LINE_PX * 3.)),
+            Motion::Down => self.list.scroll_by(px(LINE_PX * 3.)),
             Motion::PageUp => self.list.scroll_by(-page),
             Motion::PageDown => self.list.scroll_by(page),
             Motion::Top => self.list.scroll_to(ListOffset::default()),
@@ -332,7 +332,7 @@ impl Sheaf {
         };
         let follows = matches!(block.kind, Kind::Row(_) | Kind::Code { .. });
         let gap = match (block.join, &block.kind) {
-            _ if ix == 0 => EDGE / 2.,
+            _ if ix == 0 => px(EDGE / 2.),
             (Join::Break, Kind::Title(1 | 2)) => px(20.),
             (Join::Break, _) => px(12.),
             (Join::Line, _) if !follows => px(4.),
@@ -344,8 +344,8 @@ impl Sheaf {
         let inside = div().w_full().max_w(px(TEXT_W)).child(wrap(outer, inside));
         div()
             .w_full()
-            .px(EDGE)
-            .when(last, |d| d.pb(EDGE))
+            .px(px(EDGE))
+            .when(last, |d| d.pb(px(EDGE)))
             .flex()
             .justify_center()
             .child(inside)

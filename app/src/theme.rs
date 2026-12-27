@@ -1,10 +1,11 @@
 use std::sync::OnceLock;
 
-use gpui::{App, Pixels, Rgba, SharedString, px};
+use gpui::{App, Pixels, Rems, Rgba, SharedString};
 use stardust_core::{Attention, AttentionKind, EventKind, Job, JobStatus, Node, NodeStatus, Role};
 use stardust_texts::t;
 
 use crate::model::{rejected, stopped};
+pub use crate::scale::{code_px, px, units};
 
 #[allow(dead_code)]
 mod tokens {
@@ -14,12 +15,25 @@ mod tokens {
 }
 pub use tokens::*;
 
-pub const SMALL: Pixels = px(TYPOGRAPHY_MIN_SIZE_PX);
-pub const TEXT: Pixels = px(TYPOGRAPHY_BASE_SIZE_PX);
-pub const TITLE: Pixels = px(TYPOGRAPHY_TITLE_SIZE_PX);
-pub const HEADLINE: Pixels = px(TYPOGRAPHY_HEADLINE_SIZE_PX);
-pub const LINE: Pixels = px(20.);
-pub const ROW: Pixels = px(20.);
+pub const REM: f32 = 16.;
+pub const LINE_PX: f32 = 20.;
+pub const SMALL: Rems = Rems(TYPOGRAPHY_MIN_SIZE_PX / REM);
+pub const TEXT: Rems = Rems(TYPOGRAPHY_BASE_SIZE_PX / REM);
+pub const TITLE: Rems = Rems(TYPOGRAPHY_TITLE_SIZE_PX / REM);
+pub const HEADLINE: Rems = Rems(TYPOGRAPHY_HEADLINE_SIZE_PX / REM);
+pub const LINE: Rems = Rems(LINE_PX / REM);
+
+pub fn code_small() -> Pixels {
+    code_px(TYPOGRAPHY_MIN_SIZE_PX)
+}
+
+pub fn code_text() -> Pixels {
+    code_px(TYPOGRAPHY_BASE_SIZE_PX)
+}
+
+pub fn code_row() -> Pixels {
+    code_px(LINE_PX)
+}
 
 static SANS: OnceLock<SharedString> = OnceLock::new();
 static MONO: OnceLock<SharedString> = OnceLock::new();

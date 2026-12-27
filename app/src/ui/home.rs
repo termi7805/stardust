@@ -1,10 +1,9 @@
-use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div, prelude::*};
 
 use super::{NewProject, NewSession, act, comets::Comets, watch, welcome::sky, widgets::*};
 use crate::{
     model::{Changes, Model, View},
+    scale,
     text::now_ms,
     theme::*,
 };
@@ -122,7 +121,8 @@ fn action(
 }
 
 impl Render for Home {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = scale::scroll("home-scroll", window, cx);
         let model = self.model.read(cx);
         let project = |p| self.project(p, model.sessions_of(Some(p.id)).count());
         let tiles: Vec<_> = model.projects.iter().map(project).collect();
@@ -142,7 +142,7 @@ impl Render for Home {
             .children(sky())
             .child(self.comets.clone())
             .child(
-                div().id("home").size_full().overflow_y_scroll().child(
+                div().id("home").size_full().track_scroll(&scroll).overflow_y_scroll().child(
                     div()
                         .min_h_full()
                         .py_8()
@@ -158,6 +158,8 @@ impl Render for Home {
                                 .text_size(px(26.))
                                 .line_height(px(34.))
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .px_4()
+                                .text_center()
                                 .child(greeting(self.greeting)),
                         )
                         .child(div().flex().gap_3().child(start).child(add))
@@ -166,6 +168,7 @@ impl Render for Home {
                                 div()
                                     .mt_12()
                                     .w(px(CARD_W * 3. + GAP * 2.))
+                                    .max_w(gpui::relative(0.95))
                                     .flex()
                                     .flex_col()
                                     .gap_3()

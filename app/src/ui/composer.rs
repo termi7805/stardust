@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, Focusable, Window, actions, div,
-    prelude::*, px,
+    prelude::*,
 };
 use stardust_core::{Engine, Failure, Problem, SessionId, Worktree, WorktreeError};
 use stardust_texts::t;

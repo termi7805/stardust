@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{Div, FontWeight, Pixels, div, prelude::*, px, relative};
+use gpui::{Div, FontWeight, div, prelude::*, relative};
 
 use super::{
     inline::{Inline, paint, parse},
@@ -202,7 +202,7 @@ pub fn wrap(layers: &[Layer], inside: Div) -> Div {
         Layer::Item { mark, depth, first } => {
             let sign = match (mark, first) {
                 (Mark::Task(done), true) => div().pt(px(4.)).child(tick(*done)),
-                (Mark::Task(_), false) => div().w(TICK),
+                (Mark::Task(_), false) => div().w(px(TICK)),
                 (mark, true) => div().child(mark.shown()),
                 (mark, false) => div().invisible().child(mark.shown()),
             };
@@ -213,11 +213,11 @@ pub fn wrap(layers: &[Layer], inside: Div) -> Div {
     })
 }
 
-const TICK: Pixels = px(14.);
+const TICK: f32 = 14.;
 
 fn tick(done: bool) -> Div {
     div()
-        .size(TICK)
+        .size(px(TICK))
         .flex()
         .items_center()
         .justify_center()
@@ -248,8 +248,8 @@ pub fn within(block: &Block, pieces: &mut Pieces, root: Option<&Root>) -> Div {
                 .when(!ends.first, |d| d.pt_0().rounded_t(px(0.)))
                 .when(!ends.last, |d| d.pb_0().rounded_b(px(0.)))
                 .font_family(mono())
-                .text_size(TEXT)
-                .line_height(LINE)
+                .text_size(code_text())
+                .line_height(code_row())
                 .child(text)
         }
         Kind::Title(level) => {
@@ -264,8 +264,8 @@ pub fn within(block: &Block, pieces: &mut Pieces, root: Option<&Root>) -> Div {
         Kind::Text => div().child(written(inline, pieces, root)),
         Kind::Html => muted()
             .font_family(mono())
-            .text_size(SMALL)
-            .line_height(LINE)
+            .text_size(code_small())
+            .line_height(code_row())
             .child(written(inline, pieces, root)),
         Kind::Rule => div().py_2().child(div().h(px(1.)).bg(COLOR_BORDER_STRONG)),
         Kind::Row(row) => table_row(row, pieces, root),

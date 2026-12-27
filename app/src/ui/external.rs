@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, FontWeight, Rgba, Stateful, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
 use stardust_core::run::{Ask, Id, Need, Order, Outcome, Run, Status, Step, StepKind};
 use stardust_texts::t;

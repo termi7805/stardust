@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, ScrollHandle, Stateful, StyleRefinement,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
 use stardust_core::{ProjectTask, SessionId, Subject, TaskKind, TaskStatus, run::RunId};
 use stardust_texts::t;
@@ -11,7 +11,7 @@ use super::{
     act,
     output_view::{OutputView, shown_task},
     phases::phase_name,
-    shell::sheet,
+    shell::{center_width, sheet},
     shortcuts::shortcut,
     terminals::{self, Terminals},
     watch,
@@ -19,12 +19,15 @@ use super::{
 };
 use crate::{
     model::{Changes, DockTab, Model, NodeKey, Tab, TerminalId, View},
+    scale::{Part, keep},
     text::{self, told},
     theme::*,
 };
 
 const TALL: f32 = 380.;
 const MOST: f32 = 0.5;
+const ABOVE: f32 = 280.;
+const TIGHT: f32 = 600.;
 
 pub struct Dock {
     model: Entity<Model>,
@@ -249,9 +252,11 @@ impl Render for Dock {
             (DockTab::Terminal(_), _) => self.yours().into_any_element(),
             _ => div().flex_1().into_any_element(),
         };
-        let most = window.viewport_size().height * MOST;
+        let whole = window.viewport_size().height;
+        let most = (whole * MOST).min(whole - px(ABOVE));
         let tall = self.tall.unwrap_or(matches!(shown, DockTab::Terminal(_)));
-        let height = if tall { px(TALL).min(most) } else { px(LAYOUT_BOTTOM_DOCK_HEIGHT_PX) };
+        let height =
+            if tall { px(TALL).min(most) } else { px(LAYOUT_BOTTOM_DOCK_HEIGHT_PX).min(most) };
         let resize = cx.listener(move |this, _, _, cx| {
             this.tall = Some(!tall);
             cx.notify();
@@ -324,7 +329,7 @@ impl EventBus {
             }
         })
         .detach();
-        Self { model, scroll: UniformListScrollHandle::new() }
+        Self { model, scroll: keep(UniformListScrollHandle::new(), Part::Interface, cx) }
     }
 }
 
@@ -337,7 +342,8 @@ impl Render for EventBus {
         let list = uniform_list(
             "events",
             total,
-            cx.processor(|this, range: Range<usize>, _, cx| {
+            cx.processor(|this, range: Range<usize>, window, cx| {
+                let tight = center_width(window) < TIGHT;
                 let model = this.model.read(cx);
                 let events = &model.events;
                 range
@@ -352,7 +358,7 @@ impl Render for EventBus {
                         let cell = |width: f32| div().w(px(width)).flex_none().truncate();
                         div()
                             .id(ix)
-                            .h(ROW)
+                            .h(LINE)
                             .w_full()
                             .px_4()
                             .flex()
@@ -360,7 +366,11 @@ impl Render for EventBus {
                             .whitespace_nowrap()
                             .text_color(COLOR_TEXT_MUTED)
                             .child(cell(64.).child(text::clock(event.at)))
-                            .child(cell(180.).text_color(COLOR_TEXT_PRIMARY).children(about))
+                            .child(
+                                cell(if tight { 130. } else { 180. })
+                                    .text_color(COLOR_TEXT_PRIMARY)
+                                    .children(about),
+                            )
                             .child(
                                 cell(92.)
                                     .font_family(sans())
@@ -368,7 +378,7 @@ impl Render for EventBus {
                                     .text_color(color)
                                     .child(kind),
                             )
-                            .child(cell(100.).children(phase))
+                            .when(!tight, |d| d.child(cell(100.).children(phase)))
                             .child(div().flex_1().min_w_0().truncate().child(told(&event.notice)))
                             .when_some(key, |d, key| {
                                 d.cursor_pointer().hover(|s| s.bg(veil(0.06))).on_click(

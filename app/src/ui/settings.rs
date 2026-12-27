@@ -1,13 +1,19 @@
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, FontWeight, SharedString, Stateful, Window, div, prelude::*,
+};
 use stardust_core::Backend;
 use stardust_system::process::LINKS;
 use stardust_texts::t;
 
-use super::{OpenSignIn, accounts, act, desk, menus, stardome::StardomeView, watch, widgets::*};
+use super::{
+    LargerText, OpenSignIn, SmallerText, UsualText, accounts, act, desk, menus,
+    shortcuts::shortcut, stardome::StardomeView, watch, widgets::*,
+};
 use crate::{
     client::Status,
     launch,
     model::{Changes, Model},
+    scale::{self, Part, Step},
     settings::{Language, Settings},
     text::{explain, live},
     theme::*,
@@ -51,14 +57,14 @@ pub fn lines(all: Vec<Div>) -> Div {
     )
 }
 
-pub fn section(name: &'static str, note: &'static str, body: Div) -> Div {
+pub fn section(name: &'static str, note: impl Into<SharedString>, body: Div) -> Div {
     div()
         .flex()
         .flex_col()
         .gap_2()
         .child(heading(name))
         .child(body)
-        .child(muted().text_size(SMALL).child(note))
+        .child(muted().text_size(SMALL).child(note.into()))
 }
 
 impl SettingsView {
@@ -146,6 +152,38 @@ impl SettingsView {
             tab(("language", language as usize), label, self.language == language)
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(language, cx)))
         }))
+    }
+
+    fn size(&self, part: Part, cx: &mut Context<Self>) -> Div {
+        let sizes = scale::sizes(cx);
+        let (icon, name, detail) = match part {
+            Part::Interface => {
+                ("text", t!(settings.interface_size), t!(settings.interface_size_note))
+            }
+            Part::Code => ("code", t!(settings.code_size), t!(settings.code_size_note)),
+        };
+        let id = |name| (name, part as usize);
+        let can = |step| sizes.can(part, step);
+        let by = |button: Stateful<Div>, step| {
+            button.flex_none().when(can(step), |button| {
+                button.on_click(cx.listener(move |this, _, _, cx| {
+                    if let Err(e) = scale::change(&[part], step, cx) {
+                        act(&this.model, cx, |m| m.fail(live!(settings.not_saved, error = e)));
+                    }
+                }))
+            })
+        };
+        let (smaller, larger) = (t!(settings.smaller), t!(settings.larger));
+        let usual = can(Step::Usual)
+            .then(|| by(button(id("usual"), t!(settings.usual), Look::Ghost, true), Step::Usual));
+        let less = icon_button(id("less"), "minus", smaller, Look::Soft, can(Step::Smaller));
+        let more = icon_button(id("more"), "plus", larger, Look::Soft, can(Step::Larger));
+        let size = format!("{} %", sizes.of(part));
+        line(glyph(icon, 18., COLOR_TEXT_MUTED).into_any_element(), name, detail.to_owned())
+            .children(usual)
+            .child(by(less, Step::Smaller))
+            .child(div().flex_none().w(px(48.)).flex().justify_center().child(size))
+            .child(by(more, Step::Larger))
     }
 
     fn notifications(&self, cx: &mut Context<Self>) -> Div {
@@ -309,15 +347,23 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = scale::scroll("settings-scroll", window, cx);
         let accounts = Backend::ALL.map(|b| self.account(b, cx)).into();
         let service = self.service(cx);
         let languages = self.languages(cx);
+        let sizes = lines(Part::ALL.map(|part| self.size(part, cx)).into());
+        let sizes_note = t!(
+            settings.sizes_note,
+            larger = shortcut(&LargerText, cx),
+            smaller = shortcut(&SmallerText, cx),
+            usual = shortcut(&UsualText, cx)
+        );
         let notifications = self.notifications(cx);
         let pairs = self.pairs(cx);
         let stardome = self.stardome.update(cx, |stardome, cx| stardome.card(cx));
         let path = self.off_path.then(|| self.path_notice(cx));
-        div().id("settings").size_full().overflow_y_scroll().child(
+        div().id("settings").size_full().track_scroll(&scroll).overflow_y_scroll().child(
             div()
                 .mx_auto()
                 .w(px(WIDTH))
@@ -336,6 +382,7 @@ impl Render for SettingsView {
                 )
                 .children(path)
                 .child(section(t!(settings.language), t!(settings.language_note), languages))
+                .child(section(t!(settings.sizes), sizes_note, sizes))
                 .child(section(
                     t!(settings.notifications),
                     t!(settings.notifications_note),

@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollStrategy, SharedString, Stateful,
     StyledText, Subscription, TextRun, UniformListScrollHandle, Window, actions, div, font,
-    prelude::*, px, uniform_list,
+    prelude::*, uniform_list,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;
@@ -28,6 +28,7 @@ use crate::{
     diff::{DiffText, LineKind, Row},
     files::Root,
     model::{Model, NodeKey},
+    scale::Sizes,
     text::live,
     theme::*,
 };
@@ -114,6 +115,9 @@ pub struct DiffList {
     reveal: bool,
     aim: Option<usize>,
     width: f32,
+    row: Pixels,
+    placed: Vec<(usize, usize)>,
+    held: Option<usize>,
     menu: Option<(Entity<ContextMenu>, Subscription)>,
     laid: Option<Laid>,
     current: Option<usize>,
@@ -132,6 +136,7 @@ impl Focusable for DiffList {
 
 impl DiffList {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<Sizes>(|this, _| this.hold()).detach();
         Self {
             model,
             shown: None,
@@ -144,6 +149,9 @@ impl DiffList {
             reveal: false,
             aim: None,
             width: 0.,
+            row: code_row(),
+            placed: vec![],
+            held: None,
             menu: None,
             laid: None,
             current: None,
@@ -156,9 +164,9 @@ impl DiffList {
     pub fn show(&mut self, shown: Shown, width: f32, window: &Window, cx: &mut Context<Self>) {
         self.width = width;
         let font = window.text_system().resolve_font(&font(mono()));
-        let char_w = window.text_system().ch_advance(font, SMALL).unwrap_or(px(8.));
-        let room = width - GUTTER - EDGE;
-        shown.text.borrow_mut().wrap((room / f32::from(char_w)) as usize);
+        let char_w = window.text_system().ch_advance(font, code_small()).unwrap_or(code_px(8.));
+        let room = px(width) - code_px(GUTTER + EDGE);
+        shown.text.borrow_mut().wrap((room / char_w) as usize);
         let old = self.shown.replace(shown);
         let now = self.shown.as_ref();
         if old.as_ref().map(|old| &old.owner) != now.map(|now| &now.owner) {
@@ -181,6 +189,17 @@ impl DiffList {
         }
         let text = text.borrow();
         writing.lines = writing.anchor.track(&text);
+    }
+
+    fn hold(&mut self) {
+        let Some(shown) = &self.shown else { return };
+        let top = -self.scroll.0.borrow().base_handle.offset().y;
+        let row = match spot((top / self.row).round() as usize, self.placed.iter().copied()) {
+            _ if top <= px(0.) => return,
+            Spot::Row(row) => row,
+            Spot::Card { at, .. } => self.placed[at].0.saturating_sub(1),
+        };
+        self.held = shown.text.borrow().line_of(row);
     }
 
     fn session(&self) -> Option<SessionId> {
@@ -355,13 +374,13 @@ impl DiffList {
         let all = all.filter(|comment| writing.and_then(|w| w.id) != Some(comment.id));
         let comments = all.map(|comment| Card {
             before: place(&comment.lines, &comment.anchor),
-            rows: 2 + comment.outdated as usize + self.high(&comment.text, window),
+            rows: rows(2 + comment.outdated as usize + self.high(&comment.text, window)),
             what: What::Comment(Rc::new(comment.clone())),
         });
         let mut cards: Vec<_> = laid.chain(comments).collect();
         cards.extend(writing.map(|writing| Card {
             before: place(&writing.lines, &writing.anchor),
-            rows: WRITING_ROWS,
+            rows: rows(WRITING_ROWS),
             what: What::Writing,
         }));
         cards.sort_by_key(|card| card.before);
@@ -379,7 +398,13 @@ impl DiffList {
         };
         let room = px(self.width - 2. * (CARD_X + CARD_PAD) - 4.);
         let text = SharedString::from(text.to_owned());
-        let lines = window.text_system().shape_text(text, TEXT, &[run], Some(room), None);
+        let lines = window.text_system().shape_text(
+            text,
+            px(TYPOGRAPHY_BASE_SIZE_PX),
+            &[run],
+            Some(room),
+            None,
+        );
         let lines = lines.map_or(1, |lines| {
             lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>()
         });
@@ -393,10 +418,10 @@ impl DiffList {
             What::Finding(ix) => self.finding(*ix, cx),
             What::More(n) => self.more(*n, cx),
         };
-        let height = ROW * card.rows as f32;
+        let height = code_row() * card.rows as f32;
         let body = body
             .absolute()
-            .top(ROW * -(part as f32) + px(3.))
+            .top(code_row() * -(part as f32) + px(3.))
             .left(px(CARD_X))
             .right(px(CARD_X))
             .h(height - px(6.))
@@ -405,7 +430,7 @@ impl DiffList {
             .text_size(TEXT)
             .line_height(LINE)
             .whitespace_normal();
-        div().relative().h(ROW).w_full().child(body)
+        div().relative().h(code_row()).w_full().child(body)
     }
 
     fn comment(&self, comment: &Rc<Comment>, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -596,12 +621,16 @@ impl DiffList {
     }
 }
 
+fn rows(lines: usize) -> usize {
+    (px(LINE_PX) * lines as f32 / code_row()).ceil() as usize
+}
+
 type Line = Stateful<gpui::Div>;
 
 fn paint(ix: usize, row: Row, (color, background): (gpui::Rgba, gpui::Rgba)) -> Line {
     div()
         .id(ix)
-        .h(ROW)
+        .h(code_row())
         .w_full()
         .flex()
         .whitespace_nowrap()
@@ -609,7 +638,7 @@ fn paint(ix: usize, row: Row, (color, background): (gpui::Rgba, gpui::Rgba)) -> 
         .bg(background)
         .child(
             div()
-                .w(px(GUTTER))
+                .w(code_px(GUTTER))
                 .flex_none()
                 .pr_3()
                 .text_right()
@@ -640,6 +669,14 @@ impl Render for DiffList {
         let rows = shown.map_or(0, |s| s.text.borrow().len() + s.truncated as usize);
         let rows = rows + cards.iter().map(|card| card.rows).sum::<usize>();
         let taken = |cards: &[Card]| cards.iter().map(|card| card.rows).sum::<usize>();
+        self.row = code_row();
+        self.placed = cards.iter().map(|card| (card.before, card.rows)).collect();
+        if let Some((line, shown)) = self.held.take().zip(shown) {
+            let row = shown.text.borrow().row_of(line);
+            let above = cards.partition_point(|card| card.before <= row);
+            let at = row + taken(&cards[..above]);
+            self.scroll.scroll_to_item_strict(at, ScrollStrategy::Top);
+        }
         if let Some(row) = self.aim.take() {
             let above = cards.partition_point(|card| card.before <= row);
             let at = row + taken(&cards[..above]);
@@ -678,7 +715,7 @@ impl Render for DiffList {
                             Spot::Card { at, part } if part == 0 || ix == start => {
                                 return this.card(&cards[at], part, cx).into_any_element();
                             }
-                            Spot::Card { .. } => return div().h(ROW).into_any_element(),
+                            Spot::Card { .. } => return div().h(code_row()).into_any_element(),
                         };
                         if let Some(line) = text.line_of(row) {
                             let on = focused && line == this.cursor;
@@ -721,7 +758,7 @@ impl Render for DiffList {
             )
             .size_full()
             .font_family(mono())
-            .text_size(SMALL)
+            .text_size(code_small())
             .child(rows.track_scroll(&self.scroll).size_full())
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
     }

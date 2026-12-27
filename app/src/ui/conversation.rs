@@ -5,7 +5,7 @@ use std::{path::Path, rc::Rc, sync::Arc};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FollowMode, HighlightStyle,
     ListAlignment, ListOffset, ListState, Pixels, Rgba, Stateful, StyledText, Window, canvas, div,
-    image_cache, list, prelude::*, px, retain_all,
+    image_cache, list, prelude::*, retain_all,
 };
 use stardust_core::{
     Failure, Node, NodeKind, NodeStatus, Notice, SessionId, ToolCall, ToolEnd, ToolKind,
@@ -26,6 +26,7 @@ use super::{
 use crate::{
     files::Root,
     model::{Changes, Inside, Model, NodeKey, Open, View, github_url},
+    scale::{Part, keep},
     talk::Talk,
     text::{self, LINE_CHARS, Live, clean, told},
     theme::*,
@@ -60,7 +61,7 @@ impl Conversation {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         let mask = Changes::SESSIONS | Changes::TALK | Changes::STATUS | Changes::VIEW;
         watch(&model, mask, cx);
-        let list = ListState::new(0, ListAlignment::Top, px(400.));
+        let list = keep(ListState::new(0, ListAlignment::Top, px(400.)), Part::Interface, cx);
         list.set_follow_mode(FollowMode::Tail);
         let selection = cx.new(|cx| Selection::new(list.clone(), cx));
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();

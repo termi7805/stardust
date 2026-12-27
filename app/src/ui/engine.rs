@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use gpui::{
     Anchor, AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, MouseButton, SharedString, Window, anchored, deferred, div, prelude::*,
-    px,
 };
 use stardust_core::{Backend, Engine, Failure, SessionId, protocol::ModelInfo};
 use stardust_texts::t;

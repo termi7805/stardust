@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, Focusable, SharedString, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, Focusable, SharedString, Window, div, prelude::*,
 };
 use stardust_core::{Pause, Queue, QueueChange, Queued, SessionId};
 use stardust_texts::t;

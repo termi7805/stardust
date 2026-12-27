@@ -5,7 +5,7 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels,
     Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    WrappedLine, actions, div, fill, point, prelude::*, relative, size,
 };
 
 use super::select::line_quads;
@@ -26,7 +26,6 @@ actions!(
 pub struct Move(pub Motion, pub bool);
 
 const MAX_BYTES: usize = 64 * 1024;
-const LINE_H: Pixels = LINE;
 
 pub type Hint = fn() -> &'static str;
 
@@ -198,7 +197,7 @@ impl TextInput {
         let Some(layout) = &self.layout else { return };
         let mut at = layout.position(self.cursor());
         at.x = self.column.unwrap_or(at.x);
-        at.y += LINE_H * (rows + 0.5);
+        at.y += line_height() * (rows + 0.5);
         let to = if at.y < px(0.) { 0 } else { self.valid(layout.index(at)) };
         self.sheet.move_to(to, extend);
         self.column = Some(at.x);
@@ -405,7 +404,7 @@ impl EntityInputHandler for TextInput {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let at = self.layout.as_ref()?.position(self.utf8_range(&range).start);
-        Some(Bounds::new(bounds.origin + self.scroll + at, size(px(1.), LINE_H)))
+        Some(Bounds::new(bounds.origin + self.scroll + at, size(px(1.), line_height())))
     }
 
     fn character_index_for_point(
@@ -426,6 +425,10 @@ fn last_letter(text: &str, at: usize) -> usize {
     at - last.map_or(0, char::len_utf8)
 }
 
+fn line_height() -> Pixels {
+    px(LINE_PX)
+}
+
 struct Layout {
     lines: Vec<(usize, Pixels, WrappedLine)>,
     len: usize,
@@ -440,7 +443,7 @@ impl Layout {
             .map(|line| {
                 let entry = (start, top, line);
                 start += entry.2.len() + 1;
-                top += LINE_H * (entry.2.wrap_boundaries().len() + 1) as f32;
+                top += line_height() * (entry.2.wrap_boundaries().len() + 1) as f32;
                 entry
             })
             .collect();
@@ -450,7 +453,7 @@ impl Layout {
     fn position(&self, index: usize) -> Point<Pixels> {
         let line = self.lines.iter().rev().find(|(start, ..)| *start <= index);
         let Some((start, top, line)) = line else { return Point::default() };
-        let at = line.position_for_index(index - start, LINE_H).unwrap_or_default();
+        let at = line.position_for_index(index - start, line_height()).unwrap_or_default();
         point(at.x, at.y + *top)
     }
 
@@ -458,22 +461,22 @@ impl Layout {
         let line = self.lines.iter().rev().find(|(_, top, _)| *top <= at.y);
         let Some((start, top, line)) = line.or(self.lines.first()) else { return 0 };
         let at = point(at.x.max(px(0.)), (at.y - *top).max(px(0.)));
-        if at.y >= line.size(LINE_H).height {
+        if at.y >= line.size(line_height()).height {
             return self.len;
         }
-        let (Ok(index) | Err(index)) = line.closest_index_for_position(at, LINE_H);
+        let (Ok(index) | Err(index)) = line.closest_index_for_position(at, line_height());
         start + index
     }
 
     fn letter(&self, at: Point<Pixels>) -> Option<usize> {
         let (start, top, line) = self.lines.iter().rev().find(|(_, top, _)| *top <= at.y)?;
-        let on = line.index_for_position(point(at.x, at.y - *top), LINE_H).ok()?;
+        let on = line.index_for_position(point(at.x, at.y - *top), line_height()).ok()?;
         Some(start + on)
     }
 
     fn selection(&self, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
         let quads = |(start, top, line): &(usize, Pixels, WrappedLine)| {
-            line_quads(line, *start, range, point(px(0.), *top), LINE_H)
+            line_quads(line, *start, range, point(px(0.), *top), line_height())
         };
         self.lines.iter().flat_map(quads).collect()
     }
@@ -511,7 +514,7 @@ impl Element for TextElement {
         style.size.width = relative(1.).into();
         let input = self.0.read(cx);
         if !(input.bare && input.multiline()) {
-            style.size.height = (LINE_H * input.rows as f32).into();
+            style.size.height = (line_height() * input.rows as f32).into();
             return (window.request_layout(style, [], cx), ());
         }
         let (rows, text) = (input.rows, input.content.clone());
@@ -529,7 +532,7 @@ impl Element for TextElement {
             let used: usize = lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum();
             let widest = lines.iter().map(|line| line.width()).fold(px(0.), Pixels::max).ceil();
             let natural = if space.width == AvailableSpace::MaxContent { widest } else { px(0.) };
-            size(width.unwrap_or(natural), LINE_H * used.clamp(1, rows) as f32)
+            size(width.unwrap_or(natural), line_height() * used.clamp(1, rows) as f32)
         });
         (id, ())
     }
@@ -559,6 +562,17 @@ impl Element for TextElement {
             }),
             strikethrough: None,
         };
+        let size_px = style.font_size.to_pixels(window.rem_size());
+        let hint = empty && bounds.size.height < line_height() * 2.;
+        let text = match hint {
+            true => {
+                let mut wrapper = window.text_system().line_wrapper(style.font(), size_px);
+                let runs = [run(text.len(), false)];
+                let from = gpui::TruncateFrom::End;
+                wrapper.truncate_line(text, bounds.size.width, "…", &runs, from).0
+            }
+            false => text,
+        };
         let runs = match &input.sheet.marked {
             Some(m) if !empty => vec![
                 run(m.start, false),
@@ -567,8 +581,7 @@ impl Element for TextElement {
             ],
             _ => vec![run(text.len(), false)],
         };
-        let size_px = style.font_size.to_pixels(window.rem_size());
-        let wrap = input.multiline().then_some(bounds.size.width);
+        let wrap = (input.multiline() && !hint).then_some(bounds.size.width);
         let lines =
             window.text_system().shape_text(text, size_px, &runs, wrap, None).unwrap_or_default();
         let layout = Layout::new(lines, bounds);
@@ -585,10 +598,11 @@ impl Element for TextElement {
         };
         let scroll = point(
             keep(input.scroll.x, at.x, px(2.), bounds.size.width),
-            keep(input.scroll.y, at.y, LINE_H, bounds.size.height),
+            keep(input.scroll.y, at.y, line_height(), bounds.size.height),
         );
         let origin = bounds.origin + scroll;
-        let cursor = fill(Bounds::new(origin + at, size(px(1.5), LINE_H)), COLOR_ACCENT_CERENKOV);
+        let cursor =
+            fill(Bounds::new(origin + at, size(px(1.5), line_height())), COLOR_ACCENT_CERENKOV);
         let selection = if empty || input.sheet.selected().is_empty() {
             vec![]
         } else {
@@ -618,7 +632,7 @@ impl Element for TextElement {
         let origin = bounds.origin + prepaint.scroll;
         for (_, top, line) in &prepaint.layout.lines {
             let at = point(origin.x, origin.y + *top);
-            let _ = line.paint(at, LINE_H, TextAlign::Left, None, window, cx);
+            let _ = line.paint(at, line_height(), TextAlign::Left, None, window, cx);
         }
         if focus.is_focused(window) {
             window.paint_quad(prepaint.cursor.clone());

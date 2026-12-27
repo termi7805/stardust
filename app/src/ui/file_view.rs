@@ -19,7 +19,7 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
     ScrollEvent, ShapedLine, SharedString, Subscription, Task, TextAlign, TextRun, UTF16Selection,
-    Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
+    Window, actions, canvas, div, fill, font, point, prelude::*, size,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;
@@ -60,7 +60,7 @@ pub use moves::Moving;
 pub use preview::OpenSection;
 pub use typing::is_for_text;
 
-const PAD: Pixels = px(20.);
+const PAD: f32 = 20.;
 const GAP: usize = 2;
 const PULL_EVERY: Duration = Duration::from_millis(30);
 const QUICK_BYTES: usize = 128 * 1024;
@@ -709,7 +709,7 @@ impl FileView {
     }
 
     fn height(&self) -> f64 {
-        self.bounds.size.height.to_f64() / ROW.to_f64()
+        self.bounds.size.height.to_f64() / code_row().to_f64()
     }
 
     fn travel(&mut self, Move(motion, extend): &Move, cx: &mut Context<Self>) {
@@ -722,11 +722,11 @@ impl FileView {
     }
 
     fn scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
-        self.roll(-ev.delta.pixel_delta(ROW).y, cx);
+        self.roll(-ev.delta.pixel_delta(code_row()).y, cx);
     }
 
     fn roll(&mut self, by: Pixels, cx: &mut Context<Self>) {
-        let (by, height) = (by.to_f64() / ROW.to_f64(), self.height());
+        let (by, height) = (by.to_f64() / code_row().to_f64(), self.height());
         if self.sheet_mut().is_some_and(|sheet| sheet.roll(by, height)) {
             cx.notify();
         }
@@ -742,7 +742,7 @@ impl FileView {
     fn hit(&self, position: Point<Pixels>, window: &Window) -> Option<usize> {
         let sheet = self.sheet()?;
         let (page, rows) = sheet.page.as_ref()?;
-        let down = (position.y - self.bounds.top()).to_f64() / ROW.to_f64();
+        let down = (position.y - self.bounds.top()).to_f64() / code_row().to_f64();
         let row = ((sheet.top + down).max(0.) as usize).min(rows.len() - 1);
         let range = page.row(rows, row);
         let line = shape(reveal(&page.text[range]), COLOR_TEXT_PRIMARY, window);
@@ -836,7 +836,7 @@ impl FileView {
         }
         let paint = |row: usize| {
             let range = page.row(rows, row);
-            let top = bounds.top() + px(((row as f64 - sheet.top) * ROW.to_f64()) as f32);
+            let top = bounds.top() + code_row() * (row as f64 - sheet.top) as f32;
             let line = page.line_of(range.start);
             let spans = ink.as_ref().map(|ink| ink.line(line)).unwrap_or_default();
             let text = dyed(&page.text[range.clone()], &spans, range.start - page.start_of(line));
@@ -848,12 +848,14 @@ impl FileView {
             });
             let mut quads = vec![];
             if marked {
-                let whole = Bounds::new(point(bounds.left(), top), size(bounds.size.width, ROW));
+                let whole =
+                    Bounds::new(point(bounds.left(), top), size(bounds.size.width, code_row()));
                 quads.push((whole, fade(COLOR_ACCENT_CERENKOV, 0.12).into()));
             }
             let warned = flagged.get(&line);
             if let Some(mark) = warned {
-                let whole = Bounds::new(point(bounds.left(), top), size(bounds.size.width, ROW));
+                let whole =
+                    Bounds::new(point(bounds.left(), top), size(bounds.size.width, code_row()));
                 quads.push((whole, mark.glow()));
             }
             let x = |at: usize| text.x_for_index(page.shown_at(&range, at));
@@ -865,7 +867,7 @@ impl FileView {
                     let tail = if breaks { char_w } else { px(0.) };
                     let spot = point(left + x(from), top);
                     quads.push((
-                        Bounds::new(spot, size(x(to) - x(from) + tail, ROW)),
+                        Bounds::new(spot, size(x(to) - x(from) + tail, code_row())),
                         Background::from(color),
                     ));
                 }
@@ -884,14 +886,18 @@ impl FileView {
             }
             if focused && rows.row_of(sheet.head) == row {
                 let spot = point(left + x(sheet.head), top);
-                quads.push((Bounds::new(spot, size(px(1.5), ROW)), COLOR_ACCENT_CERENKOV.into()));
+                quads.push((
+                    Bounds::new(spot, size(code_px(1.5), code_row())),
+                    COLOR_ACCENT_CERENKOV.into(),
+                ));
             }
             let flag = warned.map(|mark| {
                 let part = mark.part(page, line);
                 let (from, to) = (part.start.max(range.start), part.end.min(range.end));
                 let ends = (part.start >= range.start, part.end <= range.end);
                 let part = (from < to).then(|| (left + x(from)..left + x(to), ends.0, ends.1));
-                let whole = Bounds::new(point(bounds.left(), top), size(bounds.size.width, ROW));
+                let whole =
+                    Bounds::new(point(bounds.left(), top), size(bounds.size.width, code_row()));
                 mark.flag(line, part, number.is_some(), left + text.width, whole, window)
             });
             Painted { top, number, text, quads, flag }
@@ -932,11 +938,11 @@ impl FileView {
                     }
                     let mut paint = |shaped: &ShapedLine, x: Pixels| {
                         let at = point(bounds.left() + x, line.top);
-                        let _ = shaped.paint(at, ROW, TextAlign::Left, None, window, cx);
+                        let _ = shaped.paint(at, code_row(), TextAlign::Left, None, window, cx);
                     };
                     paint(&line.text, text);
                     if let Some(number) = &line.number {
-                        paint(number, PAD);
+                        paint(number, code_px(PAD));
                     }
                     if let Some(flag) = &line.flag {
                         flag.paint(window, cx);
@@ -1012,8 +1018,8 @@ impl FileView {
     fn columns(&self, window: &Window, cx: &App) -> usize {
         let room = self.width_of(window, cx);
         let room = if self.is_split(room, cx) { room / 2. } else { room };
-        let room = (room - 2. * f32::from(PAD)).max(0.);
-        ((room / f32::from(char_width(window))) as usize).saturating_sub(GAP)
+        let room = (px(room) - code_px(2. * PAD)).max(px(0.));
+        ((room / char_width(window)) as usize).saturating_sub(GAP)
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
@@ -1299,8 +1305,8 @@ impl EntityInputHandler for FileView {
         let range = page.row(rows, row);
         let line = shape(reveal(&page.text[range.clone()]), COLOR_TEXT_PRIMARY, window);
         let x = gutter(page, window) + line.x_for_index(page.shown_at(&range, at));
-        let y = px(((row as f64 - sheet.top) * ROW.to_f64()) as f32);
-        Some(Bounds::new(self.bounds.origin + point(x, y), size(px(1.), ROW)))
+        let y = code_row() * (row as f64 - sheet.top) as f32;
+        Some(Bounds::new(self.bounds.origin + point(x, y), size(px(1.), code_row())))
     }
 
     fn character_index_for_point(
@@ -1316,7 +1322,7 @@ impl EntityInputHandler for FileView {
 
 fn char_width(window: &Window) -> Pixels {
     let font = window.text_system().resolve_font(&font(mono()));
-    window.text_system().ch_advance(font, TEXT).unwrap_or(px(8.))
+    window.text_system().ch_advance(font, code_text()).unwrap_or(code_px(8.))
 }
 
 fn gutter(page: &Page, window: &Window) -> Pixels {
@@ -1324,7 +1330,7 @@ fn gutter(page: &Page, window: &Window) -> Pixels {
 }
 
 fn gutter_width(digits: usize, window: &Window) -> Pixels {
-    PAD + char_width(window) * (digits + GAP) as f32
+    code_px(PAD) + char_width(window) * (digits + GAP) as f32
 }
 
 fn shape(text: String, color: Rgba, window: &Window) -> ShapedLine {
@@ -1333,7 +1339,7 @@ fn shape(text: String, color: Rgba, window: &Window) -> ShapedLine {
 }
 
 fn shape_runs((text, runs): (String, Vec<TextRun>), window: &Window) -> ShapedLine {
-    window.text_system().shape_line(SharedString::from(text), TEXT, &runs, None)
+    window.text_system().shape_line(SharedString::from(text), code_text(), &runs, None)
 }
 
 fn dyed(row: &str, spans: &Spans, from: usize) -> (String, Vec<TextRun>) {

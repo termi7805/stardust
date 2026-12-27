@@ -2,12 +2,16 @@ use gpui::{App, Menu, MenuItem, OsAction, SystemMenuType, Window};
 use stardust_texts::t;
 
 use super::{
-    CloseWindow, FindFile, FindInTalk, FindText, Hide, HideOthers, Minimize, NewProject,
-    NewSession, OpenPalette, OpenWindow, Quit, ReopenFile, ReplaceText, ShowAll, ShowFiles,
-    ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, ToggleProject,
-    ToggleTerminal, Zoom, desk,
+    CloseWindow, FindFile, FindInTalk, FindText, Hide, HideOthers, LargerText, Minimize,
+    NewProject, NewSession, OpenPalette, OpenWindow, Quit, ReopenFile, ReplaceText, ShowAll,
+    ShowFiles, ShowHome, ShowSettings, ShowWork, SmallerText, ToggleChanges, ToggleEvents,
+    ToggleFullScreen, ToggleProject, ToggleTerminal, UsualText, Zoom, act, desk,
     file_view::{Down, Duplicate, Save, ToggleComment, Up},
     input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
+};
+use crate::{
+    scale::{self, Part, Step},
+    text::live,
 };
 
 pub fn init(cx: &mut App) {
@@ -17,6 +21,9 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| on_active(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| on_active(cx, |window| window.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| on_active(cx, |window| window.toggle_fullscreen()));
+    cx.on_action(|_: &LargerText, cx| resize_text(Step::Larger, cx));
+    cx.on_action(|_: &SmallerText, cx| resize_text(Step::Smaller, cx));
+    cx.on_action(|_: &UsualText, cx| resize_text(Step::Usual, cx));
     cx.on_action(|_: &Quit, cx| {
         cx.defer(|cx| match desk::main(cx) {
             Some(main) => drop(main.update(cx, |main, window, cx| main.close(window, cx))),
@@ -24,6 +31,13 @@ pub fn init(cx: &mut App) {
         });
     });
     set(cx);
+}
+
+fn resize_text(step: Step, cx: &mut App) {
+    let Err(error) = scale::change(&Part::ALL, step, cx) else { return };
+    if let Some(post) = desk::all(cx).first() {
+        act(&post.desk.model, cx, |m| m.fail(live!(settings.not_saved, error = error)));
+    }
 }
 
 fn on_active(cx: &mut App, run: impl FnOnce(&mut Window) + 'static) {
@@ -94,6 +108,10 @@ fn menus() -> [Menu; 5] {
             MenuItem::action(t!(palette.project_output), ToggleProject),
             MenuItem::action(t!(palette.terminal), ToggleTerminal),
             MenuItem::action(t!(palette.events), ToggleEvents),
+            line(),
+            MenuItem::action(t!(palette.larger_text), LargerText),
+            MenuItem::action(t!(palette.smaller_text), SmallerText),
+            MenuItem::action(t!(palette.usual_text), UsualText),
             line(),
             MenuItem::action(t!(menu.full_screen), ToggleFullScreen),
         ]),

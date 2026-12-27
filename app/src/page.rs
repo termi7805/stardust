@@ -11,7 +11,7 @@ use crate::text::reveal;
 
 pub type Lines = RangeInclusive<usize>;
 
-const MIN_COLS: usize = 20;
+const MIN_COLS: usize = 10;
 const WORD_BYTES: usize = 512;
 const NEAR: usize = 20;
 const LOOKED: usize = 1000;

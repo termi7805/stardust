@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window,
-    anchored, deferred, div, prelude::*, px,
+    anchored, deferred, div, prelude::*,
 };
 use stardust_core::{Engine, Place, Project, ProjectId, Worktree, WorktreeId};
 use stardust_texts::t;

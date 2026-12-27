@@ -28,6 +28,7 @@ mod replace;
 mod review;
 mod route;
 mod rules;
+mod scale;
 mod search;
 mod settings;
 mod sheet;
@@ -69,6 +70,7 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             theme::init(cx);
+            scale::init(settings.sizes, cx);
             cx.on_app_quit(|_| {
                 review::leave();
                 terminal::wait();

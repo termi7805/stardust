@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{App, Context, Div, Entity, Global, Task, div, prelude::*, px, relative};
+use gpui::{App, Context, Div, Entity, Global, Task, div, prelude::*, relative};
 use stardust_texts::t;
 
 use super::{act, widgets::*};

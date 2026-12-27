@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     Action, AnyElement, ClipboardItem, Context, Div, Entity, Focusable, ObjectFit,
-    PathPromptOptions, Stateful, Window, div, image_cache, img, prelude::*, px, retain_all,
+    PathPromptOptions, Stateful, Window, div, image_cache, img, prelude::*, retain_all,
 };
 use stardust_core::{Attachment, Failure, SessionId};
 use stardust_texts::t;

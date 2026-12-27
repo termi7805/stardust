@@ -1,15 +1,14 @@
 use std::{cmp::Reverse, collections::HashMap, path::Path, rc::Rc, sync::Arc};
 
-use gpui::{
-    Context, Div, Entity, FontWeight, ScrollStrategy, Stateful, Window, div, prelude::*, px,
-};
+use gpui::{Context, Div, Entity, FontWeight, ScrollStrategy, Stateful, Window, div, prelude::*};
 use stardust_texts::t;
 
-use super::{Card, DiffList, What};
+use super::{Card, DiffList, What, rows};
 use crate::{
     diff::Spot,
     fixes::{level_label as label_of, request},
     review::{Finding, Level, Review},
+    scale::{self, Sizes},
     text::clean,
     theme::*,
     ui::{
@@ -40,6 +39,7 @@ struct Key {
     width: u32,
     cols: usize,
     all: bool,
+    sizes: Sizes,
     form: Option<(usize, usize)>,
 }
 
@@ -114,6 +114,7 @@ impl DiffList {
             width: self.width.to_bits(),
             cols: text.borrow().len(),
             all: self.all_top,
+            sizes: scale::sizes(cx),
             form,
         };
         if self.laid.as_ref().is_some_and(|laid| laid.key == key) {
@@ -128,17 +129,17 @@ impl DiffList {
         let apart = self.has_actions_apart();
         let card = |ix: usize| {
             let (finding, line) = (&findings[ix], lines[ix]);
-            let more = form.filter(|(at, _)| *at == ix).map_or(0, |(_, rows)| rows);
+            let more = form.filter(|(at, _)| *at == ix).map_or(0, |(_, lines)| lines);
             let texts = self.high(&finding.text, window) + self.high(&finding.fix, window);
             Card {
                 before: line.map_or(0, |line| text.row_of(line + 1)),
-                rows: 2 + line.is_none() as usize + apart as usize + texts + more,
+                rows: rows(2 + line.is_none() as usize + apart as usize + texts + more),
                 what: What::Finding(ix),
             }
         };
         let mut cards: Vec<_> = order[..kept].iter().map(|ix| card(*ix)).collect();
         if top > kept {
-            cards.push(Card { before: 0, rows: 2, what: What::More(top - kept) });
+            cards.push(Card { before: 0, rows: rows(2), what: What::More(top - kept) });
         }
         cards.extend(order[top..].iter().map(|ix| card(*ix)));
         let mut marks: HashMap<usize, Level> = HashMap::new();
@@ -253,7 +254,7 @@ impl DiffList {
         };
         let can = self.found().is_some_and(|found| found.in_session);
         let apart = self.has_actions_apart();
-        let high = if apart { LINE } else { px(24.) };
+        let high = if apart { px(LINE_PX) } else { px(24.) };
         let ask = can.then(|| self.shown.as_ref()?.root.clone()).flatten().map(|root| {
             let ask = AskAgent { root, text: request(std::iter::once(finding)) };
             button(("fix", ix), t!(fixes.ask), Look::Ghost, true)

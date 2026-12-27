@@ -5,7 +5,7 @@ use gpui::{
     GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, LayoutId,
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
     SharedString, StyledText, Task, TextLayout, TransformationMatrix, Window, WrappedLineLayout,
-    canvas, div, fill, point, prelude::*, px, size,
+    canvas, div, fill, point, prelude::*, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -15,9 +15,9 @@ use super::{
 };
 use crate::{files::Root, snippets::Snippets, theme::*};
 
-const ICON: Pixels = px(14.);
+const ICON: f32 = 14.;
 const AIM: f32 = 0.35;
-const EDGE: Pixels = px(24.);
+const EDGE: f32 = 24.;
 const PULL_EVERY: Duration = Duration::from_millis(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -239,7 +239,7 @@ pub fn aim(selection: &Entity<Selection>, spot: Bounds<Pixels>, cx: &mut App) {
 }
 
 fn too_far(spot: Bounds<Pixels>, view: Bounds<Pixels>) -> Pixels {
-    if spot.top() >= view.top() + EDGE && spot.bottom() <= view.bottom() - EDGE {
+    if spot.top() >= view.top() + px(EDGE) && spot.bottom() <= view.bottom() - px(EDGE) {
         return px(0.);
     }
     spot.top() - view.top() - (view.size.height * AIM).min(px(300.))
@@ -450,8 +450,9 @@ impl Element for Selectable {
         }
         for (at, icon) in &self.icons {
             let Some(from) = layout.position_for_index(*at) else { continue };
-            let top = from.y + (layout.line_height() - ICON) / 2.;
-            let spot = Bounds::new(point(from.x, top), size(ICON, ICON));
+            let side = px(ICON);
+            let top = from.y + (layout.line_height() - side) / 2.;
+            let spot = Bounds::new(point(from.x, top), size(side, side));
             let (still, blue) = (TransformationMatrix::unit(), COLOR_ACCENT_CERENKOV.into());
             let _ = window.paint_svg(spot, (*icon).into(), None, still, blue, cx);
         }

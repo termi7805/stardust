@@ -11,6 +11,7 @@ use super::{act, watch, widgets::*};
 use crate::{
     model::{Changes, DockTab, Model, View},
     output::Source,
+    scale::{Part, keep},
     theme::*,
 };
 
@@ -39,7 +40,7 @@ impl OutputView {
             cx.notify();
         })
         .detach();
-        Self { model, scroll: UniformListScrollHandle::new(), source: None }
+        Self { model, scroll: keep(UniformListScrollHandle::new(), Part::Code, cx), source: None }
     }
 }
 
@@ -81,7 +82,7 @@ impl Render for OutputView {
             cx.processor(move |this, range: Range<usize>, _, cx| {
                 let lines = this.model.read(cx).output().lines();
                 let line = |ix: usize| {
-                    let row = div().h(ROW).px_4().whitespace_nowrap();
+                    let row = div().h(code_row()).px_4().whitespace_nowrap();
                     match ix.checked_sub(cut) {
                         Some(ix) => row.children(lines.get(ix).cloned()),
                         None => row.text_color(COLOR_SYNTAX_COMMENT).child(t!(serving.cut)),
@@ -94,7 +95,7 @@ impl Render for OutputView {
             .size_full()
             .pb_2()
             .font_family(mono())
-            .text_size(SMALL)
+            .text_size(code_small())
             .text_color(COLOR_TEXT_PRIMARY)
             .on_scroll(cx.listener(|this, _, _, _| {
                 this.scroll.0.borrow_mut().deferred_scroll_to_item = None;

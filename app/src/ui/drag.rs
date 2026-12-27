@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gpui::{
     App, Context, ExternalDragPayload, ExternalPaths, FileDragPaths, Pixels, Point, Render,
-    Stateful, StyleRefinement, Window, div, prelude::*, px,
+    Stateful, StyleRefinement, Window, div, prelude::*,
 };
 
 use super::widgets::*;

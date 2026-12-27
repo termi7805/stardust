@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui::{
     Context, Div, FontWeight, MouseButton, Rgba, Task, Window, anchored, deferred, div, point,
-    prelude::*, px, relative,
+    prelude::*, relative,
 };
 use stardust_texts::t;
 

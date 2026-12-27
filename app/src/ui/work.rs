@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, Rgba, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
 use stardust_core::{Attention, AttentionKind, Delivery, Job, Node, NodeStatus};
 use stardust_texts::t;
@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     model::{Changes, Model, Tab, current, github_url, rejected, stopped},
+    scale,
     talk::Session,
     text::{self, explain, first_line, short_commit},
     theme::*,
@@ -342,12 +343,14 @@ fn section(name: &'static str, count: usize, color: Rgba) -> Div {
 }
 
 impl Render for Work {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = scale::scroll("work-scroll", window, cx);
         let model = self.model.read(cx);
         let page = |content: Div| {
             div()
                 .id("work")
                 .size_full()
+                .track_scroll(&scroll)
                 .overflow_y_scroll()
                 .child(content.mx_auto().w_full().max_w(px(1000.)).px_6().py_6())
         };

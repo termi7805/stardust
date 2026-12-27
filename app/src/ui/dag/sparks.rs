@@ -5,7 +5,7 @@ use std::{
 
 use gpui::{
     App, Bounds, Context, Pixels, Rgba, ScrollHandle, Subscription, Task, TransformationMatrix,
-    Window, canvas, fill, percentage, point, prelude::*, px, size,
+    Window, canvas, fill, percentage, point, prelude::*, size,
 };
 
 use super::seen;
