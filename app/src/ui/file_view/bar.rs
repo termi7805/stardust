@@ -46,6 +46,30 @@ impl Bar {
     }
 }
 
+pub fn row(input: Entity<TextInput>) -> Div {
+    div()
+        .key_context("FileBar")
+        .flex_none()
+        .h(px(38.))
+        .pl_3()
+        .pr_1()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(RADIUS_PANEL_CONTROL))
+        .bg(COLOR_SURFACE_VOID)
+        .child(glyph("search", 15., COLOR_TEXT_MUTED))
+        .child(div().flex_1().min_w_0().child(input))
+}
+
+pub fn tally(n: usize, at: Option<usize>) -> String {
+    match at {
+        _ if n == 0 => t!(viewer.none).into(),
+        Some(ix) => t!(viewer.match_of, ix = ix + 1, n = n),
+        None => t!(viewer.matches, n = n),
+    }
+}
+
 impl FileView {
     pub(super) fn show_bar(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
         self.bar.open = Some(ask);
@@ -117,21 +141,7 @@ impl FileView {
         let input = bar.input(bar.open?);
         let close = dismiss("close-bar")
             .on_click(cx.listener(|this, _, window, cx| this.hide_bar(window, cx)));
-        let row = div()
-            .key_context("FileBar")
-            .flex_none()
-            .mx_3()
-            .mb_2()
-            .h(px(38.))
-            .pl_3()
-            .pr_1()
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded(px(RADIUS_PANEL_CONTROL))
-            .bg(COLOR_SURFACE_VOID)
-            .child(glyph("search", 15., COLOR_TEXT_MUTED))
-            .child(div().flex_1().min_w_0().child(input.clone()));
+        let row = row(input.clone()).mx_3().mb_2();
         if bar.open == Some(Ask::Line) {
             return Some(row.child(close));
         }
@@ -139,9 +149,7 @@ impl FileView {
         let empty = bar.query.read(cx).text().is_empty() || bar.finding.is_some();
         let count = match bar.matches.len() {
             0 if empty => String::new(),
-            0 => t!(viewer.none).into(),
-            n if on => t!(viewer.match_of, ix = ix + 1, n = n),
-            n => t!(viewer.matches, n = n),
+            n => tally(n, on.then_some(ix)),
         };
         let some = !bar.matches.is_empty();
         let go = |id, icon, label, by| {

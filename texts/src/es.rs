@@ -1143,6 +1143,13 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         retired = "Retirado";
     }
 
+    finding {
+        open = "Buscar en la conversación";
+        hint = "Buscar en la conversación…";
+        forgotten = "El principio de esta conversación ya no se guarda y no se busca en él.";
+        subagents = "No se busca dentro de los subagentes. Abre uno para buscar en él.";
+    }
+
     queue {
         placeholder = "Escribe el siguiente mensaje…";
         add = "Poner en cola";

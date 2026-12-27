@@ -2,9 +2,9 @@ use gpui::{App, Menu, MenuItem, OsAction, SystemMenuType, Window};
 use stardust_texts::t;
 
 use super::{
-    CloseWindow, FindFile, FindText, Hide, HideOthers, Minimize, NewProject, NewSession,
-    OpenPalette, OpenWindow, Quit, ReopenFile, ReplaceText, ShowAll, ShowFiles, ShowHome,
-    ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, ToggleProject,
+    CloseWindow, FindFile, FindInTalk, FindText, Hide, HideOthers, Minimize, NewProject,
+    NewSession, OpenPalette, OpenWindow, Quit, ReopenFile, ReplaceText, ShowAll, ShowFiles,
+    ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents, ToggleFullScreen, ToggleProject,
     ToggleTerminal, Zoom, desk,
     file_view::{Down, Duplicate, Save, ToggleComment, Up},
     input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
@@ -75,6 +75,8 @@ fn menus() -> [Menu; 5] {
             MenuItem::os_action(t!(explorer.copy), Copy, OsAction::Copy),
             MenuItem::os_action(t!(explorer.paste), Paste, OsAction::Paste),
             MenuItem::os_action(t!(menu.select_all), SelectAll, OsAction::SelectAll),
+            line(),
+            MenuItem::action(t!(finding.open), FindInTalk),
             line(),
             MenuItem::action(t!(palette.comment), ToggleComment),
             MenuItem::action(t!(palette.move_up), Up),

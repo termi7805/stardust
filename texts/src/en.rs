@@ -1143,6 +1143,13 @@ The agents work with it: if you do not want them to have access to your account,
         retired = "Retired";
     }
 
+    finding {
+        open = "Find in the conversation";
+        hint = "Find in the conversation…";
+        forgotten = "The beginning of this conversation is no longer kept, so it is not searched.";
+        subagents = "What subagents say is not searched. Open one to search in it.";
+    }
+
     queue {
         placeholder = "Write the next message…";
         add = "Add to the queue";

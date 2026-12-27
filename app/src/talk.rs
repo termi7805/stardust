@@ -172,6 +172,24 @@ impl Talk {
         &self.said
     }
 
+    pub fn earlier(&self, from: Option<u64>) -> Option<(u64, &str)> {
+        self.person().rev().find(|(at, _)| from.is_none_or(|from| *at < from))
+    }
+
+    pub fn later(&self, from: u64) -> Option<(u64, &str)> {
+        self.person().find(|(at, _)| *at > from)
+    }
+
+    fn person(&self) -> impl DoubleEndedIterator<Item = (u64, &str)> {
+        let first = self.said.first;
+        self.said.entries.iter().enumerate().filter_map(move |(ix, entry)| match &entry.content {
+            Content::Person { text, .. } if !text.trim().is_empty() => {
+                Some((first + ix as u64, text.as_str()))
+            }
+            _ => None,
+        })
+    }
+
     pub fn write(&mut self, write: Write) -> Result<(), Lost> {
         let Write::Entry { position, id, change } = write else {
             return self.said.write(write).map(drop).map_err(|_| Lost);
@@ -284,6 +302,20 @@ mod tests {
             change: Change::Add { content: Content::Agent { text: "x".into() } },
         };
         assert_eq!(talk.write(gap), Err(Lost));
+    }
+
+    #[test]
+    fn the_messages_of_the_person_are_walked_one_by_one() {
+        let person = |text: &str| Content::Person { text: text.into(), files: vec![] };
+        let agent = Content::Agent { text: "hecho".into() };
+        let all = [person("uno"), agent.clone(), person(" "), person("dos"), agent];
+        let entries = all.into_iter().map(|content| Entry { id: 1.into(), content }).collect();
+        let talk = Talk::from(Transcript { first: 10, entries, ..Transcript::default() });
+        assert_eq!(talk.earlier(None), Some((13, "dos")));
+        assert_eq!(talk.earlier(Some(13)), Some((10, "uno")));
+        assert_eq!(talk.earlier(Some(10)), None);
+        assert_eq!((talk.later(10), talk.later(13)), (Some((13, "dos")), None));
+        assert_eq!(Talk::default().earlier(None), None);
     }
 
     #[test]

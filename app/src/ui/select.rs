@@ -1,18 +1,23 @@
-use std::{ops::Range, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 
 use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Div, ElementId, Entity, FocusHandle,
     GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, LayoutId,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
     SharedString, StyledText, Task, TextLayout, TransformationMatrix, Window, WrappedLineLayout,
     canvas, div, fill, point, prelude::*, px, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::inline::{Goal, SLOT};
+use super::{
+    finder::Finder,
+    inline::{Goal, SLOT},
+};
 use crate::{files::Root, snippets::Snippets, theme::*};
 
 const ICON: Pixels = px(14.);
+const AIM: f32 = 0.35;
+const EDGE: Pixels = px(24.);
 const PULL_EVERY: Duration = Duration::from_millis(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,6 +25,24 @@ pub struct Place {
     pub entry: u64,
     block: usize,
     at: usize,
+}
+
+impl Place {
+    pub fn new(entry: u64, block: usize, at: usize) -> Self {
+        Self { entry, block, at }
+    }
+
+    pub fn start(entry: u64) -> Self {
+        Self::new(entry, 0, 0)
+    }
+
+    pub fn is(&self, block: usize, at: usize) -> bool {
+        (self.block, self.at) == (block, at)
+    }
+
+    pub fn is_after(&self, block: usize) -> bool {
+        self.block > block
+    }
 }
 
 pub struct Piece {
@@ -52,6 +75,9 @@ pub struct Selection {
     mouse: Point<Pixels>,
     pull: Option<Task<()>>,
     snippets: Snippets,
+    finder: Option<Arc<Finder>>,
+    sought: Option<Place>,
+    aiming: bool,
 }
 
 impl Selection {
@@ -65,11 +91,30 @@ impl Selection {
             mouse: Point::default(),
             pull: None,
             snippets: Snippets::default(),
+            finder: None,
+            sought: None,
+            aiming: false,
         }
     }
 
     pub fn focus(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    pub fn seek(&mut self, finder: Option<Arc<Finder>>) {
+        self.finder = finder;
+    }
+
+    pub fn finder(&self) -> Option<&Arc<Finder>> {
+        self.finder.as_ref()
+    }
+
+    pub fn point_at(&mut self, place: Option<Place>) {
+        (self.sought, self.aiming) = (place, place.is_some());
+    }
+
+    pub fn sought(&self) -> Option<Place> {
+        self.sought
     }
 
     pub fn range(&self) -> Option<Range<Place>> {
@@ -177,6 +222,27 @@ impl Selection {
         cx.notify();
         true
     }
+}
+
+pub fn aim(selection: &Entity<Selection>, spot: Bounds<Pixels>, cx: &mut App) {
+    let far = selection.update(cx, |s, _| {
+        std::mem::take(&mut s.aiming).then(|| too_far(spot, s.list.viewport_bounds()))
+    });
+    let Some(far) = far.filter(|far| *far != px(0.)) else { return };
+    let selection = selection.clone();
+    cx.defer(move |cx| {
+        selection.update(cx, |s, cx| {
+            s.list.scroll_by(far);
+            cx.notify();
+        });
+    });
+}
+
+fn too_far(spot: Bounds<Pixels>, view: Bounds<Pixels>) -> Pixels {
+    if spot.top() >= view.top() + EDGE && spot.bottom() <= view.bottom() - EDGE {
+        return px(0.);
+    }
+    spot.top() - view.top() - (view.size.height * AIM).min(px(300.))
 }
 
 pub fn surface(selection: &Entity<Selection>, rows: impl IntoElement, cx: &mut App) -> Div {
@@ -355,16 +421,32 @@ impl Element for Selectable {
             });
         }
         let layout = self.styled.layout().clone();
-        let range = self.selection.read(cx).range();
-        match range.and_then(|range| part(&range, self.entry, self.block, &self.text)) {
-            Some(range) => {
-                let _ = layout.paint_background(window, cx);
-                for quad in quads(&layout, &range) {
-                    window.paint_quad(fill(quad, fade(COLOR_ACCENT_CERENKOV, 0.3)));
+        let selection = self.selection.read(cx);
+        let range = selection.range();
+        let range = range.and_then(|range| part(&range, self.entry, self.block, &self.text));
+        let sought = selection.sought;
+        let found = selection.finder.as_ref().map_or(vec![], |finder| finder.find(&self.text));
+        let mut covers: Vec<_> = found
+            .into_iter()
+            .map(|range| {
+                let own = sought == Some(Place::new(self.entry, self.block, range.start));
+                (range, own)
+            })
+            .map(|(range, own)| (range, found_color(own), own))
+            .collect();
+        covers.extend(range.map(|range| (range, fade(COLOR_ACCENT_CERENKOV, 0.3), false)));
+        if covers.is_empty() {
+            self.styled.paint(id, inspector, bounds, state, &mut (), window, cx);
+        } else {
+            let _ = layout.paint_background(window, cx);
+            for (range, color, own) in covers {
+                let quads = quads(&layout, &range);
+                if let Some(quad) = quads.first().filter(|_| own) {
+                    aim(&self.selection, *quad, cx);
                 }
-                let _ = layout.paint_foreground(window, cx);
+                quads.into_iter().for_each(|quad| window.paint_quad(fill(quad, color)));
             }
-            None => self.styled.paint(id, inspector, bounds, state, &mut (), window, cx),
+            let _ = layout.paint_foreground(window, cx);
         }
         for (at, icon) in &self.icons {
             let Some(from) = layout.position_for_index(*at) else { continue };
@@ -376,6 +458,13 @@ impl Element for Selectable {
         let text = self.text.clone();
         let painted = Painted { entry: self.entry, block: self.block, text, layout };
         self.selection.update(cx, |s, _| s.painted.push(painted));
+    }
+}
+
+pub fn found_color(own: bool) -> Rgba {
+    match own {
+        true => fade(COLOR_ACCENT_CERENKOV, 0.45),
+        false => fade(COLOR_SEMANTIC_CHECKPOINT, 0.28),
     }
 }
 
@@ -541,6 +630,15 @@ mod tests {
     fn copying_inside_a_bullet_leaves_the_dash_out() {
         assert_eq!(copied(&(place(6, 2, 0)..place(6, 2, 3)), talk()), "uno");
         assert_eq!(copied(&(place(6, 2, 3)..place(6, 3, 0)), talk()), "");
+    }
+
+    #[test]
+    fn what_is_found_is_left_away_from_the_edges() {
+        let view = Bounds::new(point(px(0.), px(100.)), size(px(500.), px(400.)));
+        let far =
+            |top: f32| too_far(Bounds::new(point(px(0.), px(top)), size(px(9.), px(20.))), view);
+        assert_eq!((far(124.), far(456.)), (px(0.), px(0.)));
+        assert_eq!((far(100.), far(490.)), (px(-140.), px(250.)));
     }
 
     #[test]

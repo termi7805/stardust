@@ -5,9 +5,9 @@ use stardust_texts::t;
 
 use super::terminals::{self, ScrollBy, ScrollTo};
 use super::{
-    CloseWindow, Confirm, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, Hide, HideOthers,
-    Minimize, NewSession, OpenPalette, Quit, ReopenFile, ReplaceText, SelectDown, SelectUp,
-    ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents,
+    CloseWindow, Confirm, Dismiss, FindFile, FindInTalk, FindText, FocusNext, FocusPrevious, Hide,
+    HideOthers, Minimize, NewSession, OpenPalette, Quit, ReopenFile, ReplaceText, SelectDown,
+    SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, ToggleChanges, ToggleEvents,
     ToggleFullScreen, ToggleProject, ToggleTerminal, composer,
     context_menu::OpenMenu,
     diff_list::{Annotate, ExtendDown, ExtendUp, NextFinding, PreviousFinding},
@@ -53,6 +53,7 @@ fn common() -> Vec<Shortcut> {
             "secondary-g" => ShowGraph,
             "secondary-e" => ShowFiles,
             "secondary-p" => FindFile,
+            "secondary-f" => FindInTalk,
             "secondary-shift-f" => FindText,
             "secondary-shift-t" => ReopenFile,
             "secondary-j" => ToggleEvents,
@@ -196,8 +197,11 @@ fn common() -> Vec<Shortcut> {
         }
         "Talk" {
             "secondary-c" => Copy,
+            "f3" => Next,
+            "shift-f3" => Previous,
         }
         "Changes" {
+            "secondary-f" => NoAction {},
             "f8" => NextFinding,
             "shift-f8" => PreviousFinding,
         }
@@ -499,7 +503,9 @@ mod tests {
             }
         }
         let mac = read(OperatingSystem::Mac);
-        let given = mac.iter().filter(|(_, _, action)| action.partial_eq(&NoAction {}));
+        let given = mac
+            .iter()
+            .filter(|(place, _, action)| *place == "Terminal" && action.partial_eq(&NoAction {}));
         assert_eq!(given.count(), 3, "en macOS solo tab, shift-tab y escape");
     }
 
@@ -555,6 +561,7 @@ mod tests {
         assert_eq!([Mac, Linux].map(|os| on(os, &Discard)), ["⌘⌫", t!(explorer.delete_key)]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Refresh)), ["F5", "F5"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &FindText)), ["⇧⌘F", "Ctrl Shift F"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &FindInTalk)), ["⌘F", "Ctrl F"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &ReplaceText)), ["⇧⌘R", "Ctrl Shift H"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &MatchCase)), ["⌥⌘C", "Alt C"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &ToggleTerminal)), ["⇧⌘J", "Ctrl Shift J"]);

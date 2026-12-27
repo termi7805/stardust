@@ -2,19 +2,19 @@ use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
     Action, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Entity,
-    FontWeight, Pixels, Point, ScrollHandle, SharedString, Stateful, StyleRefinement, Subscription,
-    Task, Window, canvas, div, point, prelude::*, px,
+    FocusHandle, FontWeight, Pixels, Point, ScrollHandle, SharedString, Stateful, StyleRefinement,
+    Subscription, Task, Window, canvas, div, point, prelude::*, px,
 };
 use stardust_core::{AttentionKind, DiffStat, Job, JobId, Node, NodeKind, NodeStatus, SessionId};
 use stardust_texts::t;
 
 use super::{
-    ShowFiles, ToggleChanges, ToggleProject, act,
+    FindInTalk, ShowFiles, ToggleChanges, ToggleProject, act,
     activity::Activity,
     answer::Answers,
     changes::ChangesPanel,
     composer::{Composer, Sent},
-    context_menu::{Closed, ContextMenu},
+    context_menu::{Choice, Closed, ContextMenu},
     conversation::{Conversation, TEXT_W},
     dag::Dag,
     discard::discard_button,
@@ -187,11 +187,57 @@ impl RunView {
         self.composer.read(cx).draft(cx)
     }
 
+    #[cfg(test)]
+    pub fn found(&self, cx: &App) -> Option<(usize, Option<usize>)> {
+        self.conversation.read(cx).tally(cx)
+    }
+
     pub fn write(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |composer, cx| {
             composer.write(text, cx);
             composer.focus(window, cx);
         });
+    }
+
+    pub fn talks(&self, window: &Window, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        let tab = match model.view {
+            _ if model.viewing => return false,
+            View::Session(_) | View::External(_) => Some(model.tab()),
+            View::Workflow if model.tab() == Tab::Graph => model.aside(),
+            View::Workflow => Some(model.tab()),
+            _ => None,
+        };
+        let room = model.file_beside().is_none() || self.room_beside(window).is_some();
+        tab == Some(Tab::Talk) && room && self.conversation.read(cx).has_text(cx)
+    }
+
+    pub fn show_find(
+        &self,
+        from: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.conversation.update(cx, |talk, cx| talk.show_find(from, window, cx));
+    }
+
+    pub fn hide_find(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.talks(window, cx) {
+            return false;
+        }
+        let Some(from) = self.conversation.update(cx, |talk, cx| talk.hide_find(cx)) else {
+            return false;
+        };
+        let model = self.model.read(cx);
+        let says = model.open.as_ref().is_some_and(|open| open.inside.is_empty());
+        match from {
+            Some(from) => window.focus(&from, cx),
+            None if says && matches!(model.view, View::Session(_)) => {
+                self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+            }
+            None => self.conversation.update(cx, |talk, cx| talk.focus(window, cx)),
+        }
+        true
     }
 
     pub fn shows_changes(&self, window: &Window, cx: &App) -> bool {
@@ -281,7 +327,12 @@ impl RunView {
 
     fn show_menu(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         let away = |deed| !matches!(deed, Deed::Open | Deed::Files | Deed::Rename | Deed::Stop);
-        let groups = self.manager.update(cx, |manager, cx| manager.choices(id, away, cx));
+        let mut groups = self.manager.update(cx, |manager, cx| manager.choices(id, away, cx));
+        let find = Choice::new("search", t!(finding.open), |window, cx| {
+            window.dispatch_action(Box::new(FindInTalk), cx);
+        });
+        let find = find.keys(shortcut(&FindInTalk, cx)).enabled(self.talks(window, cx));
+        groups.insert(0, vec![find]);
         let menu = ContextMenu::open(self.spot.get(), groups, window, cx);
         let closed = cx.subscribe(&menu, |this, _, _: &Closed, cx| {
             this.menu = None;

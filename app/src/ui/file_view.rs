@@ -1,4 +1,4 @@
-mod bar;
+pub mod bar;
 mod doubts;
 pub mod findings;
 mod moves;

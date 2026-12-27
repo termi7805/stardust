@@ -12,7 +12,7 @@ use super::{
     commands::{self, Asked, CommandMenu, Own},
     conversation::TEXT_W,
     engine::{EngineEvent, EnginePicker},
-    input::{Changed, TextInput},
+    input::{Changed, Move, TextInput},
     manager::start_again,
     tray::Tray,
     watch,
@@ -22,6 +22,7 @@ use crate::{
     attach::{Files, Message},
     comments::InBox,
     model::{Changes, Model, NodeKey, View},
+    sheet::Motion,
     talk::{Session, SessionStatus},
     theme::*,
 };
@@ -46,6 +47,7 @@ pub struct Composer {
     tray: Entity<Tray>,
     to: Option<To>,
     drafts: Vec<(To, Message)>,
+    recalled: Option<(u64, String)>,
     width: f32,
 }
 
@@ -85,7 +87,7 @@ impl Composer {
         })
         .detach();
         let (to, drafts, width) = (None, vec![], TEXT_W);
-        Self { model, input, commands, engine, tray, to, drafts, width }
+        Self { model, input, commands, engine, tray, to, drafts, recalled: None, width }
     }
 
     pub fn tray(&self) -> &Entity<Tray> {
@@ -204,6 +206,7 @@ impl Composer {
     }
 
     fn turn_to(&mut self, to: To, cx: &mut Context<Self>) {
+        self.recalled = None;
         if let Some(old) = self.to.replace(to.clone()) {
             let text = self.input.read(cx).text().to_owned();
             let files = self.tray.read(cx).files().clone();
@@ -220,6 +223,35 @@ impl Composer {
         let draft = self.drafts.iter().position(|(of, _)| *of == to);
         let draft = draft.map(|ix| self.drafts.remove(ix).1).unwrap_or_default();
         self.put(draft, cx);
+    }
+
+    fn recall(&mut self, step: &Move, _: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let recalled = self.recalled.as_ref();
+        let recalled = recalled.filter(|(_, text)| input.text() == text && input.at_end());
+        let from = recalled.map(|(at, _)| *at);
+        let back = match step {
+            Move(Motion::Up, false) if from.is_some() || input.text().is_empty() => true,
+            Move(Motion::Down, false) if from.is_some() => false,
+            _ => return,
+        };
+        let Some(To::Session(id)) = self.to else { return };
+        let open = self.model.read(cx).open.as_ref().filter(|open| open.id == id);
+        let Some(talk) = open.and_then(|open| open.conversation.as_ref()) else { return };
+        let found = match from {
+            Some(from) if !back => talk.later(from),
+            from => talk.earlier(from),
+        };
+        let found = found.map(|(at, text)| (at, text.to_owned()));
+        if found.is_none() && back {
+            return if from.is_some() {
+                cx.stop_propagation()
+            };
+        }
+        let text = found.as_ref().map(|(_, text)| text.clone()).unwrap_or_default();
+        self.recalled = found;
+        self.input.update(cx, |input, cx| input.rewrite(&text, cx));
+        cx.stop_propagation();
     }
 
     fn put(&self, Message { text, files }: Message, cx: &mut Context<Self>) {
@@ -372,6 +404,7 @@ impl Render for Composer {
         let body = body
             .text_size(TITLE)
             .line_height(px(22.))
+            .capture_action(cx.listener(Self::recall))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)));
         match session {
             Some(session) => {
