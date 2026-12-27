@@ -4,7 +4,7 @@ use gpui::{
     Action, AnyElement, ClipboardItem, Context, Div, Entity, Focusable, ObjectFit,
     PathPromptOptions, Stateful, Window, div, image_cache, img, prelude::*, px, retain_all,
 };
-use stardust_core::{Attachment, Failure};
+use stardust_core::{Attachment, Failure, SessionId};
 use stardust_texts::t;
 
 use super::{
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     attach::{Files, is_picture},
-    model::{Model, View},
+    model::Model,
     text::{clean, live},
     theme::*,
 };
@@ -22,14 +22,16 @@ use crate::{
 const SIDE: f32 = 32.;
 const PATH_CHARS: usize = 1000;
 
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = stardust, no_json)]
-pub struct AttachFile(pub PathBuf);
+#[derive(Clone, PartialEq)]
+pub enum To {
+    Session(SessionId),
+    New(PathBuf),
+}
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = stardust, no_json)]
 pub struct BringFiles {
-    pub to: View,
+    pub to: To,
     pub paths: Vec<PathBuf>,
 }
 
@@ -62,12 +64,7 @@ impl Tray {
         cx.notify();
     }
 
-    pub fn add(
-        &mut self,
-        paths: Vec<PathBuf>,
-        repo: Option<&Path>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn add(&mut self, paths: Vec<PathBuf>, repo: Option<&Path>, cx: &mut Context<Self>) {
         let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
         if !folders.is_empty() {
             let near = repo.map(|repo| self.model.read(cx).copies(repo)).unwrap_or_default();
@@ -75,9 +72,7 @@ impl Tray {
             self.input.update(cx, |input, cx| input.add_word(&named.join(" "), cx));
         }
         let added = self.files.add(files);
-        let well = added.is_ok();
         self.told(added, cx);
-        well
     }
 
     fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
@@ -100,9 +95,7 @@ impl Tray {
             let _ = this.update(cx, |this, cx| {
                 this.open = false;
                 match answer {
-                    Ok(Ok(paths)) => {
-                        this.add(paths.unwrap_or_default(), None, cx);
-                    }
+                    Ok(Ok(paths)) => this.add(paths.unwrap_or_default(), None, cx),
                     _ => act(&this.model, cx, |m| m.fail(live!(attach.picker_failed))),
                 }
             });

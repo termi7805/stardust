@@ -20,7 +20,7 @@ use super::{
     manager::{Manager, Renaming},
     phases::{dots, elapsed},
     shortcuts::shortcut,
-    tray::BringFiles,
+    tray::{BringFiles, To},
     watch,
     widgets::*,
 };
@@ -109,9 +109,9 @@ fn place(
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
-fn brings(row: Stateful<Div>, to: View) -> Stateful<Div> {
+fn brings(row: Stateful<Div>, to: To) -> Stateful<Div> {
     takes(row, 0.2, move |paths, window, cx| {
-        window.dispatch_action(Box::new(BringFiles { to, paths }), cx);
+        window.dispatch_action(Box::new(BringFiles { to: to.clone(), paths }), cx);
     })
 }
 
@@ -279,7 +279,7 @@ impl Sidebar {
         let row = match self.field(id, cx) {
             Some(field) => row.child(field),
             None => self
-                .managed(brings(row, View::Session(id)), Target { session: id, subagent: None }, cx)
+                .managed(brings(row, To::Session(id)), Target { session: id, subagent: None }, cx)
                 .on_click(move |_, _, cx| act(&model, cx, |m| m.open_session(id)))
                 .child(
                     div()
@@ -405,7 +405,7 @@ impl Sidebar {
             .flex_col()
             .gap_0p5()
             .child(
-                brings(row(("project", id.0), active), View::Project(id))
+                brings(row(("project", id.0), active), To::New(project.repo.clone()))
                     .on_click(move |_, _, cx| act(&target, cx, |m| m.show(View::Project(id))))
                     .child(glyph("folder", 16., color))
                     .child(div().flex_1().min_w_0().truncate().child(project.name.clone()))

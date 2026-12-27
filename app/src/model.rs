@@ -1596,6 +1596,14 @@ impl Model {
         self.read_session_diff();
     }
 
+    pub fn talk_to(&mut self, id: SessionId) {
+        if !self.on(View::Session(id)) {
+            self.open_session(id);
+        }
+        while self.leave_subagent() {}
+        self.show_tab(Tab::Talk);
+    }
+
     pub fn open_subagent(&mut self, id: SessionId, subagent: Id) {
         if self.viewing || self.view != View::Session(id) {
             self.open_session(id);

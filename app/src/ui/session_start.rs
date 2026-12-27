@@ -133,9 +133,9 @@ impl SessionStart {
         }
     }
 
-    pub fn attach(&self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+    pub fn attach(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let repo = self.repo(cx);
-        self.tray.update(cx, |tray, cx| tray.add(vec![path], Some(&repo), cx))
+        self.tray.update(cx, |tray, cx| tray.add(paths, Some(&repo), cx));
     }
 
     pub fn write(&self, text: &str, cx: &mut Context<Self>) {
@@ -164,6 +164,26 @@ impl SessionStart {
         }
         self.read_branches(cx);
         self.close(window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn draft(&self, cx: &gpui::App) -> ((String, Vec<PathBuf>), FocusHandle) {
+        let text = self.input.read(cx).text().to_owned();
+        ((text, self.tray.read(cx).files().paths()), self.input.focus_handle(cx))
+    }
+
+    #[cfg(test)]
+    pub fn place_name(&self, cx: &gpui::App) -> Option<String> {
+        Some(self.model.read(cx).project(self.project?)?.name.clone())
+    }
+
+    pub fn go_to(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.model.read(cx).project_of(repo);
+        match project {
+            _ if self.project == project && self.repo(cx) == repo => self.enter(window, cx),
+            Some(id) => self.choose_project(id, window, cx),
+            None => self.choose_repo(repo.display().to_string(), window, cx),
+        }
     }
 
     pub fn choose_worktree(

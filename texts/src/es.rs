@@ -422,9 +422,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         add = "Adjuntar archivos";
         remove = "Quitar";
         capture = "captura";
-        to_message = "Añadir al mensaje";
-        added(name) = "{name} añadido al mensaje.";
-        added_to_new(name) = "{name} añadido al mensaje de la nueva sesión.";
+        to_session = "Añadir a una sesión";
+        to = "Añadir a";
+        search = "Buscar sesión";
+        none = "Ninguna sesión con ese nombre";
+        current = "actual";
         picker_failed = "No se ha podido abrir el selector de archivos. Arrástralos a la conversación o pégalos.";
     }
     stardome {
@@ -577,7 +579,6 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         missed(path, why) = "No se puede abrir {path}. {why}";
         no_projects = "Crea un proyecto para ver sus ficheros";
         open = "Abrir";
-        attach = "Adjuntar a la sesión";
         see_changes = "Ver cambios";
         new_file = "Nuevo archivo";
         new_folder = "Nueva carpeta";

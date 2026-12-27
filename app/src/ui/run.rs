@@ -175,8 +175,16 @@ impl RunView {
         }
     }
 
-    pub fn attach(&self, path: PathBuf, cx: &mut Context<Self>) -> bool {
-        self.composer.update(cx, |composer, cx| composer.attach(path, cx))
+    pub fn attach(&self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            composer.attach(paths, cx);
+            composer.focus(window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub fn draft(&self, cx: &App) -> ((String, Vec<PathBuf>), gpui::FocusHandle) {
+        self.composer.read(cx).draft(cx)
     }
 
     pub fn write(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {

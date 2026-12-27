@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, Focusable, Window, actions, div,
     prelude::*, px,
 };
-use stardust_core::{Engine, Failure, Problem, SessionId, Worktree};
+use stardust_core::{Engine, Failure, Problem, SessionId, Worktree, WorktreeError};
 use stardust_texts::t;
 
 use super::{
@@ -96,9 +96,9 @@ impl Composer {
         &self.engine
     }
 
-    pub fn attach(&self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+    pub fn attach(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let repo = self.model.read(cx).repo();
-        self.tray.update(cx, |tray, cx| tray.add(vec![path], repo.as_deref(), cx))
+        self.tray.update(cx, |tray, cx| tray.add(paths, repo.as_deref(), cx));
     }
 
     pub fn write(&self, text: &str, cx: &mut Context<Self>) {
@@ -145,6 +145,12 @@ impl Composer {
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn draft(&self, cx: &App) -> ((String, Vec<PathBuf>), gpui::FocusHandle) {
+        let text = self.input.read(cx).text().to_owned();
+        ((text, self.tray.read(cx).files().paths()), self.input.focus_handle(cx))
     }
 
     pub fn fit(&mut self, width: f32) {
@@ -375,6 +381,13 @@ impl Render for Composer {
             None => body.key_context("Composer"),
         }
     }
+}
+
+pub fn can_receive(model: &Model, session: &Session) -> bool {
+    use WorktreeError::*;
+    let worktree = model.worktree(session.worktree);
+    let gone = |w: &Worktree| matches!(w.can_enter(), Err(Gone | NoFolder | OfJob(_) | Retiring));
+    model.can(session.id).say && worktree.is_some_and(|w| !gone(w))
 }
 
 fn can_write(model: &Model, session: &Session) -> bool {

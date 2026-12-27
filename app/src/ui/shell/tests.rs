@@ -546,6 +546,225 @@ fn closed_files_open_again_from_the_last_one() {
     });
 }
 
+mod attaching {
+    use std::path::PathBuf;
+
+    use stardust_core::{
+        DiffStat, Origin, Project, ProjectDefaults, ProjectId, SessionId, Worktree, WorktreeId,
+        protocol::{Reply, ServerMessage, System},
+        run::{Abilities, Report},
+    };
+
+    use super::*;
+    use crate::{
+        client::{Incoming, SUBSCRIBE_ID, Status},
+        talk::{Session, SessionStatus},
+    };
+
+    impl Stage {
+        fn with_sessions(&self, sessions: &[(u32, &str, &str)], cx: &mut AsyncApp) {
+            let project = |id, name: &str| Project {
+                id: ProjectId(id),
+                name: name.into(),
+                repo: self.dir.path().join(name),
+                created_at: 0,
+                defaults: ProjectDefaults::default(),
+            };
+            let run = |(id, title, _): &(u32, &str, &str)| {
+                let mut run = Session {
+                    id: SessionId(*id),
+                    title: (*title).into(),
+                    worktree: WorktreeId(*id),
+                    engine: Default::default(),
+                    status: SessionStatus::Done,
+                    turn: crate::talk::Turn { number: 1, started_at: 0 },
+                    archived: *title == "archivada",
+                    model: None,
+                    created_at: u64::from(*id),
+                    subagents: vec![],
+                }
+                .run();
+                let can = Abilities { say: *title != "muda", ..Abilities::default() };
+                run.apply(Report::Connected { can }).unwrap();
+                run.into()
+            };
+            let worktree = |(id, _, folder): &(u32, &str, &str)| {
+                let origin = Origin {
+                    repo: self.dir.path().join(folder),
+                    path: self.dir.path().join(format!("copia-{id}")),
+                    branch: format!("rama-{id}"),
+                    base_branch: "main".into(),
+                    base: "c0".into(),
+                };
+                let mut worktree = Worktree::new(WorktreeId(*id), origin, 0);
+                worktree.enter(SessionId(*id)).unwrap();
+                worktree.created();
+                worktree.leave(SessionId(*id));
+                worktree.saved(Some(("c0".into(), DiffStat::default())));
+                worktree
+            };
+            let state = Reply::State {
+                events: vec![],
+                system: System { running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 },
+                runs: sessions.iter().map(run).collect(),
+                projects: vec![project(1, "uno"), project(2, "dos")],
+                worktrees: sessions.iter().map(worktree).collect(),
+                commands: vec![],
+                tasks: vec![],
+            };
+            self.on(cx, |main, _, cx| {
+                act(&main.model, cx, |m| {
+                    m.receive(Incoming::Status(Status::Online));
+                    let reply = ServerMessage::Reply { id: SUBSCRIBE_ID, result: Ok(state) };
+                    m.receive(Incoming::Message(reply));
+                });
+            });
+        }
+
+        fn go(&self, view: View, cx: &mut AsyncApp) {
+            self.on(cx, |main, _, cx| act(&main.model, cx, |m| m.show(view)));
+        }
+
+        fn ask(&self, folder: &str, path: &str, cx: &mut AsyncApp) {
+            let root = self.root(folder);
+            self.on(cx, |main, window, cx| {
+                main.explorer.update(cx, |explorer, cx| {
+                    explorer.enter(window, cx);
+                    explorer.go(&root, cx);
+                    explorer.attach(path.as_ref(), Default::default(), window, cx);
+                });
+            });
+        }
+
+        fn press(&self, window: impl Into<AnyWindowHandle>, keys: &str, cx: &mut AsyncApp) {
+            let window = window.into();
+            for keys in keys.split(' ') {
+                let os = cx.update(|cx| cx.platform_info().os);
+                let keys = Keystroke::parse_with_os(keys, os).unwrap();
+                let press = |_, window: &mut Window, cx: &mut App| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(keys, cx);
+                };
+                window.update(cx, press).unwrap();
+            }
+        }
+
+        fn offered(&self, cx: &mut AsyncApp) -> Option<Vec<String>> {
+            self.on(cx, |main, _, cx| main.explorer.read(cx).offered(cx))
+        }
+
+        fn draft(&self, cx: &mut AsyncApp) -> (View, String, Vec<PathBuf>, bool) {
+            self.on(cx, |main, window, cx| {
+                let view = main.model.read(cx).view;
+                let ((text, files), focus) = match view {
+                    View::Session(_) => main.run.read(cx).draft(cx),
+                    _ => main.start.read(cx).draft(cx),
+                };
+                (view, text, files, focus.is_focused(window) && !main.model.read(cx).viewing)
+            })
+        }
+    }
+
+    const THREE: [(u32, &str, &str); 6] = [
+        (1, "primera", "uno"),
+        (2, "segunda", "uno"),
+        (3, "de otro", "dos"),
+        (4, "archivada", "uno"),
+        (5, "muda", "uno"),
+        (6, "tercera", "uno"),
+    ];
+
+    #[test]
+    fn a_file_goes_to_the_chosen_session_and_keeps_what_was_written() {
+        play(async |stage, cx| {
+            stage.with_sessions(&THREE, cx);
+            stage.go(View::Session(SessionId(1)), cx);
+            stage.on(cx, |main, window, cx| {
+                main.run.update(cx, |run, cx| run.write("ya escrito", window, cx));
+            });
+            stage.ask("uno", "a.txt", cx);
+            assert_eq!(stage.offered(cx).unwrap(), ["primera", "tercera", "segunda"]);
+
+            stage.press(stage.main, "down down enter", cx);
+            let file = |path: &str| stage.dir.path().join(path);
+            let (view, text, files, focused) = stage.draft(cx);
+            assert_eq!((view, &text[..]), (View::Session(SessionId(6)), ""));
+            assert_eq!((files, focused), (vec![file("uno/a.txt")], true));
+            assert_eq!(stage.offered(cx), None);
+
+            stage.ask("uno", "dentro", cx);
+            assert_eq!(stage.offered(cx).unwrap(), ["tercera", "segunda", "primera"]);
+            stage.press(stage.main, "up enter", cx);
+            let (view, text, files, focused) = stage.draft(cx);
+            assert_eq!((view, files), (View::Session(SessionId(1)), vec![]));
+            assert!(text.starts_with("ya escrito") && text.contains("dentro/`") && focused);
+
+            stage.ask("uno", "b.txt", cx);
+            stage.press(stage.main, "down enter", cx);
+            let (view, again, files, focused) = stage.draft(cx);
+            assert_eq!((view, again), (View::Session(SessionId(1)), text));
+            assert!(files == [file("uno/b.txt")] && focused, "en la que ya se veía");
+        });
+    }
+
+    #[test]
+    fn a_new_session_starts_in_the_project_of_the_file() {
+        play(async |stage, cx| {
+            stage.with_sessions(&THREE, cx);
+            for (folder, path) in [("dos", "d.txt"), ("uno", "a.txt")] {
+                stage.ask(folder, path, cx);
+                stage.press(stage.main, "enter", cx);
+                let (view, _, files, focused) = stage.draft(cx);
+                assert!(view == View::NewSession && focused);
+                assert_eq!(files.last(), Some(&stage.dir.path().join(folder).join(path)));
+                let repo = stage.on(cx, |main, _, cx| main.start.read(cx).place_name(cx));
+                assert_eq!(repo.as_deref(), Some(folder));
+            }
+        });
+    }
+
+    #[test]
+    fn many_sessions_are_searched_and_escape_gives_the_focus_back() {
+        play(async |stage, cx| {
+            let names: Vec<_> = (1..=30).map(|n| format!("tarea {n}")).collect();
+            let all: Vec<_> = (1..).zip(&names).map(|(id, name)| (id, &name[..], "uno")).collect();
+            stage.with_sessions(&all, cx);
+            stage.ask("uno", "a.txt", cx);
+            assert_eq!(stage.offered(cx).unwrap().len(), 30);
+            stage.press(stage.main, "escape", cx);
+            assert_eq!(stage.offered(cx), None);
+            stage.on(cx, |main, window, cx| {
+                assert!(main.explorer.read(cx).in_tree_focus(window));
+            });
+            stage.ask("uno", "a.txt", cx);
+            stage.press(stage.main, "z z enter", cx);
+            assert_eq!(stage.offered(cx), Some(vec![]), "sin resultados no elige nada");
+            stage.press(stage.main, "backspace backspace 1 7", cx);
+            assert_eq!(stage.offered(cx).unwrap(), ["tarea 17"]);
+            stage.press(stage.main, "enter", cx);
+            assert_eq!(stage.draft(cx).0, View::Session(SessionId(17)));
+        });
+    }
+
+    #[test]
+    fn the_files_window_attaches_in_the_main_one() {
+        play(async |stage, cx| {
+            stage.with_sessions(&THREE, cx);
+            let own = stage.apart("uno", cx).await;
+            own.update(cx, |own, window, cx| {
+                own.explorer().update(cx, |explorer, cx| {
+                    explorer.attach("a.txt".as_ref(), Default::default(), window, cx);
+                });
+            })
+            .unwrap();
+            stage.press(own, "down enter", cx);
+            let (view, _, files, focused) = stage.draft(cx);
+            assert_eq!(view, View::Session(SessionId(6)));
+            assert!(files == [stage.dir.path().join("uno/a.txt")] && focused);
+        });
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn the_changes_of_a_session_show_expand_and_give_the_keyboard_back() {

@@ -7,7 +7,11 @@ use gpui::{
 use stardust_system::trash;
 use stardust_texts::t;
 
-use super::{Discard, Explorer, NAME_CHARS, Refresh, Rename, Restaged, agent_in, name, worktree};
+use super::{
+    Discard, Explorer, NAME_CHARS, Refresh, Rename, Restaged, agent_in,
+    attach_menu::{Ask as Attaching, AttachMenu},
+    name, worktree,
+};
 use crate::{
     files::{Clash, Kind, Order, Root, Trouble, check_name},
     git::Change,
@@ -22,7 +26,6 @@ use crate::{
         file_changes::{self, FileChanges},
         input::{Changed, Copy, Cut, Paste, TextInput},
         shortcuts::shortcut,
-        tray::AttachFile,
         widgets::*,
     },
 };
@@ -72,6 +75,7 @@ pub struct Failed {
 #[derive(Default)]
 pub struct Manage {
     pub menu: Option<(Entity<ContextMenu>, Subscription)>,
+    pub attaching: Option<(Entity<AttachMenu>, PathBuf, Subscription)>,
     pub compared: Option<(Entity<FileChanges>, PathBuf, Subscription)>,
     pub naming: Option<Naming>,
     pub question: Option<Question>,
@@ -138,7 +142,7 @@ impl Explorer {
         if self.root.is_none() {
             return;
         }
-        let groups = self.choices(path, cx);
+        let groups = self.choices(path, at, cx);
         let menu = ContextMenu::open(at, groups, window, cx);
         let closed = cx.subscribe(&menu, |this, _, _: &Closed, cx| {
             this.manage.menu = None;
@@ -153,7 +157,29 @@ impl Explorer {
         self.show_menu(&path, self.spot.get(), window, cx);
     }
 
-    fn choices(&self, path: &Path, cx: &mut Context<Self>) -> Vec<Vec<Choice>> {
+    pub fn attach(
+        &mut self,
+        path: &Path,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root.clone() else { return };
+        let ask = Attaching { path: root.join(path), root, apart: self.desk.is_own(), at };
+        let menu = AttachMenu::open(self.desk.model.clone(), ask, window, cx);
+        let closed = cx.subscribe(&menu, |this, _, _: &Closed, cx| {
+            this.manage.attaching = None;
+            cx.notify();
+        });
+        self.manage.attaching = Some((menu, path.to_owned(), closed));
+        cx.notify();
+    }
+
+    pub(super) fn is_attaching(&self, path: &Path) -> bool {
+        self.manage.attaching.as_ref().is_some_and(|(_, of, _)| of == path)
+    }
+
+    fn choices(&self, path: &Path, at: Point<Pixels>, cx: &mut Context<Self>) -> Vec<Vec<Choice>> {
         let row = self.tree.find(path).map(|ix| &self.tree.rows[ix].what);
         let (kind, ignored) = match row {
             _ if path == Path::new("") => (Kind::Folder, false),
@@ -188,15 +214,11 @@ impl Explorer {
             return vec![make(), vec![paste], vec![refresh.keys(shortcut(&Refresh, cx))]];
         }
         let open = choice("link", t!(explorer.open), Self::open_it).enabled(file || folder);
-        let mut first = vec![open];
-        if !folder {
-            let attach = choice("plus", t!(explorer.attach), |this, path, window, cx| {
-                if let Some(root) = &this.root {
-                    window.dispatch_action(Box::new(AttachFile(root.join(path))), cx);
-                }
-            });
-            first.push(attach.enabled(file));
-        }
+        let (this, attached) = (cx.weak_entity(), path.to_owned());
+        let attach = Choice::new("plus", t!(attach.to_session), move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.attach(&attached, at, window, cx));
+        });
+        let mut first = vec![open, attach.enabled(file || folder && !gone)];
         if !folder && changed {
             first.push(choice("edit", t!(explorer.see_changes), Self::compare));
         }

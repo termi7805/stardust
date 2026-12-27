@@ -422,9 +422,11 @@ The agents work with it: if you do not want them to have access to your account,
         add = "Attach files";
         remove = "Remove";
         capture = "screenshot";
-        to_message = "Add to message";
-        added(name) = "{name} added to the message.";
-        added_to_new(name) = "{name} added to the message of the new session.";
+        to_session = "Add to a session";
+        to = "Add to";
+        search = "Find a session";
+        none = "No session with that name";
+        current = "current";
         picker_failed = "The file picker could not be opened. Drag the files into the conversation or paste them.";
     }
     stardome {
@@ -577,7 +579,6 @@ The agents work with it: if you do not want them to have access to your account,
         missed(path, why) = "{path} cannot be opened. {why}";
         no_projects = "Create a project to see its files";
         open = "Open";
-        attach = "Attach to the session";
         see_changes = "See changes";
         new_file = "New file";
         new_folder = "New folder";
