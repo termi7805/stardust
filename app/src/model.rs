@@ -355,6 +355,7 @@ pub struct Model {
     pub arrived: Vec<(SessionId, Message)>,
     pub view: View,
     pub viewing: bool,
+    pub reviewed: bool,
     tab: Tab,
     aside: Option<Tab>,
     can: HashMap<RunId, Abilities>,
@@ -412,6 +413,7 @@ impl Model {
             arrived: vec![],
             view: View::Welcome,
             viewing: false,
+            reviewed: false,
             tab: Tab::Talk,
             aside: None,
             can: HashMap::new(),
@@ -613,6 +615,11 @@ impl Model {
 
     pub fn pending(&self) -> usize {
         self.groups().needs.len() + self.pending_sessions().count() + self.external_needs().count()
+    }
+
+    pub fn offer_reviews(&mut self, on: bool) {
+        self.reviewed = on;
+        self.changes |= Changes::SESSIONS;
     }
 
     pub fn attend(&mut self, session: SessionId) {
@@ -2823,6 +2830,7 @@ pub mod tests {
             model: None,
             created_at: 0,
             subagents: vec![],
+            turn: crate::talk::Turn { number: 1, started_at: 0 },
         }
     }
 

@@ -21,6 +21,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 stardust-core.workspace = true
 stardust-system.workspace = true
 stardust-texts.workspace = true

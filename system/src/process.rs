@@ -4,7 +4,7 @@ mod kind;
 
 pub use kind::{
     Group, LINKS, adopt_orphans, close_inherited, detach, inherits, is_program, link, own_group,
-    unblock,
+    restrain, unblock,
 };
 #[cfg(feature = "tokio")]
 pub use kind::{Pipe, pipe, told_to_stop};

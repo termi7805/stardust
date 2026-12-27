@@ -68,6 +68,18 @@ The terminal of the bottom panel is **the person's**, and the panel says so: the
 - It keeps the last 5000 lines of each terminal, only in memory. Nothing is saved or logged.
 - With a project inside WSL, on Windows, the terminal runs inside that distribution. Stardust does not see what runs there, so it always asks before closing it.
 
+## Reviewing with Stardome
+
+Stardome is a separate, optional program that the person installs. The app runs it, outside the sandbox, on what an agent has written, and shows its answer. It is a help and **never a guarantee**: no findings does not mean that the code is secure.
+
+- **What is compared.** In a worktree, everything since the commit it was created from. In the person's folder, everything since the commit where the first turn of the session found it. That commit is kept by the app and not read from the branch again, so an agent that commits does not hide its changes, nor makes its own `stardome.toml` or dismissals count: Stardome takes both from that commit, and reports as a finding that they have been changed.
+- **Whose changes they are.** The app notes the content of the changed files when a turn starts and when it ends. In the person's folder, or in a worktree used by several sessions, only the files that changed during the turns of the session are shown. If someone else had changed one of them too, it says so. It cannot tell who wrote what while the agent is working, or apart by line within a file. If it did not see the turn start, it says that it does not know what was there before.
+- **Which program.** The first `stardome` in the `PATH` of the app, or in `~/.local/bin` or `~/.cargo/bin`, that is not inside the folder under review, also through links.
+- **Limits.** One review at a time and with low priority, five minutes, 8 MB of answer and 2000 findings; on Linux also 2 GB of memory for each process. A new turn, archiving or deleting the session, or closing the app ends the review and its processes. If the app dies suddenly, a running review ends by itself.
+- **The answer is not trusted.** Its text is cleaned and cut, and paths outside the project are dropped.
+- **What is kept.** The last result of each session, in Stardust's state folder, until the session is deleted. Stardome never includes the secrets it finds.
+- **What stays out.** Files ignored by Git, except the settings of agents. In the person's folder `.git` is writable, so an agent can make Git ignore more files: the app says so if `.git/info/exclude` changes during a turn. Worktrees that an agent creates by itself are not reviewed.
+
 ## External programs
 
 A program on the computer can show its work and receive what the person asks for. The protocol and its limits are in [external.md](./external.md). What it tells is not trusted: it chooses its own name, and Stardust does not check that the name is true or that the program does what it says.

@@ -15,7 +15,7 @@ use gpui::{
     MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Stateful, Task,
     UniformListScrollHandle, Window, actions, canvas, div, prelude::*, px, uniform_list,
 };
-use stardust_core::{Worktree, WorktreeStatus};
+use stardust_core::{SessionId, Worktree, WorktreeStatus};
 use stardust_texts::t;
 
 use self::{
@@ -31,6 +31,7 @@ use super::{
         findings::{color_of, sign_of, summary_of},
     },
     input::{Changed, Copy, Cut, Paste, SelectAll, TextInput},
+    reviews::{About, Reviewed, Reviews, reviews, told},
     shortcuts::shortcut,
     supplies::{Downloads, Step, downloads},
     tray::AttachFile,
@@ -113,10 +114,11 @@ pub struct Explorer {
     waiting: Option<Task<()>>,
     spot: Rc<Cell<Point<Pixels>>>,
     manage: Manage,
-    reviewing: Option<Task<()>>,
-    review_again: bool,
     review: Option<Result<Arc<Review>, review::Trouble>>,
+    reviews: Entity<Reviews>,
+    session: Option<SessionId>,
     toured: usize,
+    renew: bool,
     in_code: bool,
     in_tree: bool,
     downloads: Entity<Downloads>,
@@ -184,7 +186,11 @@ impl Explorer {
         })
         .detach();
         cx.subscribe(&files, |_, _, _: &Touched, cx| cx.notify()).detach();
-        cx.subscribe(&files, |this, _, _: &Saved, cx| this.refresh(cx)).detach();
+        cx.subscribe(&files, |this, _, _: &Saved, cx| {
+            this.refresh(cx);
+            this.reviews.update(cx, |reviews, cx| reviews.look_open(cx));
+        })
+        .detach();
         cx.subscribe_in(&files, window, |this, _, Shown(shown), window, cx| match shown {
             Some((root, path)) => {
                 this.stop_comparing(cx);
@@ -199,6 +205,17 @@ impl Explorer {
             this.search.picked = 0;
             this.scroll.scroll_to_item(0, ScrollStrategy::Top);
             this.find(window, cx);
+        })
+        .detach();
+        let reviews = reviews(&desk.model, cx);
+        cx.subscribe(&reviews, |this, _, Reviewed(about), cx| {
+            let here = match about {
+                About::Folder(root) => this.session.is_none() && this.root.as_ref() == Some(root),
+                About::Session(id) => this.session == Some(*id),
+            };
+            if here {
+                this.take_review(cx);
+            }
         })
         .detach();
         let downloads = downloads(cx);
@@ -229,10 +246,11 @@ impl Explorer {
             waiting: None,
             spot: Rc::default(),
             manage: Manage::default(),
-            reviewing: None,
-            review_again: false,
             review: None,
+            reviews,
+            session: None,
             toured: 0,
+            renew: false,
             in_code: true,
             in_tree: true,
             downloaded: downloads.read(cx).finished,
@@ -270,7 +288,15 @@ impl Explorer {
         Some(clean(&parts.join(" · "), NAME_CHARS))
     }
 
+    fn leave_session(&mut self, cx: &mut Context<Self>) {
+        if self.session.take().is_some() {
+            self.reviewed(None, cx);
+            self.check(cx);
+        }
+    }
+
     pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_session(cx);
         if self.desk.shown(cx) {
             let to_tree = self.files.read(cx).is_empty() || !self.has_focus(window, cx);
             return match to_tree {
@@ -339,6 +365,7 @@ impl Explorer {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.renew = true;
         self.refresh(cx);
         if self.in_text {
             self.contents.update(cx, |contents, cx| contents.start(cx));
@@ -346,6 +373,7 @@ impl Explorer {
     }
 
     pub fn open_folder(&mut self, ask: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_session(cx);
         self.in_text = false;
         self.reveal(&ask.root, &ask.path, true, window, cx);
         self.show(window, cx);
@@ -364,14 +392,16 @@ impl Explorer {
 
     pub fn go(&mut self, root: &Root, cx: &mut Context<Self>) {
         if self.root.as_ref() != Some(root) {
-            self.root = Some(root.clone());
+            if let Some(old) = self.root.replace(root.clone()) {
+                self.reviews.update(cx, |reviews, _| reviews.leave_folder(&old));
+            }
             (self.tree, self.aim, self.missed) = (Tree::default(), None, None);
             (self.manage.naming, self.manage.failed) = (None, None);
             self.unask(cx);
             self.stop_comparing(cx);
             (self.branch, self.no_git) = (None, None);
             (self.reading, self.listing, self.again) = (None, None, false);
-            (self.reviewing, self.review_again) = (None, false);
+            self.session = None;
             self.reviewed(None, cx);
             self.query.update(cx, |query, cx| query.set_text("", cx));
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -421,6 +451,7 @@ impl Explorer {
             self.look_again(cx);
         }
         if !shown {
+            self.session = None;
             (self.reading, self.listing, self.waiting) = (None, None, None);
             self.contents.update(cx, |contents, _| contents.pause());
             self.unask(cx);
@@ -467,39 +498,63 @@ impl Explorer {
     }
 
     fn check(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone().filter(|_| self.no_git.is_none()) else {
+        let settings = Settings::load();
+        let shown = (!settings.findings_off_code, !settings.findings_off_tree);
+        if (self.in_code, self.in_tree) != shown {
+            (self.in_code, self.in_tree) = shown;
+            cx.notify();
+        }
+        let known = settings.findings && self.no_git.is_none();
+        let Some(root) = self.root.clone().filter(|_| known) else {
             return self.reviewed(None, cx);
         };
         let here = worktree(self.desk.model.read(cx), &root);
         if here.is_some_and(|w| w.status == WorktreeStatus::Busy) {
             return;
         }
-        self.review_again = self.reviewing.is_some();
-        if self.review_again {
-            return;
+        let again = std::mem::take(&mut self.renew);
+        if let Some(id) = self.session {
+            return self.reviews.update(cx, |reviews, cx| match again {
+                true => reviews.ask(id, cx),
+                false => reviews.look(id, cx),
+            });
         }
         let base = here.filter(|w| !w.in_place).map_or("HEAD".to_owned(), |w| w.base.clone());
-        let review = cx.background_spawn(async move {
-            let settings = Settings::load();
-            let least = settings.findings_from;
-            let read = || Review::read(root.path(), &base).map(|review| review.from(least));
-            let review = settings.findings.then(|| read().map(Arc::new));
-            (review, [!settings.findings_off_code, !settings.findings_off_tree])
-        });
-        self.reviewing = Some(cx.spawn(async move |this, cx| {
-            let (review, [in_code, in_tree]) = review.await;
-            let _ = this.update(cx, |this, cx| {
-                this.reviewing = None;
-                if (this.in_code, this.in_tree) != (in_code, in_tree) {
-                    (this.in_code, this.in_tree) = (in_code, in_tree);
-                    cx.notify();
-                }
-                this.reviewed(review, cx);
-                if this.review_again {
-                    this.check(cx);
-                }
-            });
-        }));
+        let on = self.reviews.update(cx, |reviews, cx| reviews.is_on(cx));
+        if on {
+            self.reviews.update(cx, |reviews, cx| reviews.ask_folder(&root, &base, again, cx));
+        } else {
+            self.reviewed(Some(Err(review::Trouble::Missing)), cx);
+        }
+    }
+
+    fn take_review(&mut self, cx: &mut Context<Self>) {
+        let reviews = self.reviews.read(cx);
+        let review = match (self.session, &self.root) {
+            (Some(id), _) => reviews.of(id).map(|seen| seen.review.clone()),
+            (None, Some(root)) => reviews.in_folder(root),
+            (None, None) => None,
+        };
+        self.reviewed(review, cx);
+        cx.notify();
+    }
+
+    pub fn show_findings(
+        &mut self,
+        root: &Root,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.in_text = false;
+        self.go(root, cx);
+        self.show(window, cx);
+        self.session = Some(session);
+        self.take_review(cx);
+        self.toured = 0;
+        if let Some(open) = self.next_finding() {
+            self.files.update(cx, |files, cx| files.open(&open, None, window, cx));
+        }
     }
 
     fn reviewed(
@@ -519,6 +574,7 @@ impl Explorer {
     fn supplied(&mut self, downloads: &Entity<Downloads>, cx: &mut Context<Self>) {
         let finished = downloads.read(cx).finished;
         if std::mem::replace(&mut self.downloaded, finished) != finished {
+            self.renew = true;
             self.check(cx);
         }
         cx.notify();
@@ -593,13 +649,19 @@ impl Explorer {
         self.downloads.update(cx, |downloads, cx| downloads.show_hint(false, &model, cx));
     }
 
-    fn tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(root), Some(Ok(review))) = (&self.root, &self.review) else { return };
+    fn next_finding(&mut self) -> Option<OpenFile> {
+        let (Some(root), Some(Ok(review))) = (&self.root, &self.review) else { return None };
         let count = review.findings.len().max(1);
-        let Some(finding) = review.findings.get(self.toured % count) else { return };
+        let finding = review.findings.get(self.toured % count)?;
         let (path, lines) = (finding.path.clone(), finding.line.map(|line| line..=line));
         self.toured = (self.toured + 1) % count;
-        window.dispatch_action(Box::new(OpenFile { root: root.clone(), path, lines }), cx);
+        Some(OpenFile { root: root.clone(), path, lines })
+    }
+
+    fn tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.next_finding() {
+            window.dispatch_action(Box::new(open), cx);
+        }
     }
 
     fn alarm(&self, ix: usize, path: &Path) -> Option<Stateful<Div>> {
@@ -621,7 +683,13 @@ impl Explorer {
     }
 
     fn verdict(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let seen = self.session.and_then(|id| self.reviews.read(cx).of(id));
         let (title, note, level) = match self.review.as_ref()? {
+            Ok(review) if let Some(seen) = &seen => {
+                let notes = seen.covers().into_iter().chain(review.note.clone());
+                let notes = notes.collect::<Vec<_>>().join(" ");
+                (told(seen), Some(notes).filter(|notes| !notes.is_empty()), review.level())
+            }
             Ok(review) => {
                 let left_out = Some(review.left_out).filter(|n| *n > 0);
                 let left_out = left_out.map(|n| t!(findings.left_out, n = n));
@@ -630,19 +698,23 @@ impl Explorer {
             Err(trouble) => (trouble.to_string(), None, None),
         };
         let good = self.review.as_ref().and_then(|review| review.as_ref().ok());
-        let remarks = good.map(|review| review.remarks.join("\n")).filter(|told| !told.is_empty());
+        let whole = note.as_ref().filter(|_| seen.is_some()).into_iter();
+        let remarks = good.into_iter().flat_map(|review| &review.remarks);
+        let remarks = whole.chain(remarks).map(String::as_str).collect::<Vec<_>>().join("\n");
+        let remarks = Some(remarks).filter(|told| !told.is_empty());
         let doubtful = note.is_some() || good.is_none_or(|review| review.pending.is_some());
+        let old = seen.as_ref().is_some_and(|seen| seen.old);
         let color = match level {
-            Some(level) => color_of(level),
-            None if doubtful => COLOR_TEXT_MUTED,
-            None => COLOR_SEMANTIC_VERIFIED,
+            Some(level) if !old => color_of(level),
+            _ if old || doubtful => COLOR_TEXT_MUTED,
+            _ => COLOR_SEMANTIC_VERIFIED,
         };
         let icon = glyph("dome", 16., color);
         let about = div()
             .flex_1()
             .min_w_0()
             .child(title)
-            .children(note.map(|note| muted().line_clamp(3).child(note)));
+            .children(note.map(|note| muted().line_clamp(4).text_ellipsis().child(note)));
         let line = div()
             .id("verdict")
             .flex_none()

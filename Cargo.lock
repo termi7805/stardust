@@ -5055,6 +5055,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "stardust-core",
  "stardust-system",
  "stardust-texts",

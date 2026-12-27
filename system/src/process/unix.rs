@@ -10,6 +10,7 @@ use std::{
     },
     path::Path,
     process::Command,
+    time::Duration,
 };
 
 use nix::{
@@ -43,6 +44,22 @@ pub fn link(program: &Path, place: &Path) -> io::Result<()> {
 pub fn own_group(command: &mut Command) {
     command.process_group(0);
 }
+
+#[cfg(target_os = "linux")]
+pub fn restrain(pid: u32, memory: u64, cpu: Duration) {
+    use rustix::process::{Pid, Resource, Rlimit, prlimit, setpriority_process};
+    const PATIENCE: i32 = 10;
+    let Some(pid) = Pid::from_raw(pid as i32) else { return };
+    let _ = setpriority_process(Some(pid), PATIENCE);
+    let limits =
+        [(Resource::Data, memory), (Resource::Cpu, cpu.as_secs().max(1)), (Resource::Core, 0)];
+    for (resource, most) in limits {
+        let _ = prlimit(Some(pid), resource, Rlimit { current: Some(most), maximum: Some(most) });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn restrain(_: u32, _: u64, _: Duration) {}
 
 pub struct Group(Option<Pid>);
 

@@ -4,6 +4,7 @@ use std::{
     os::windows::{io::AsHandle, process::CommandExt},
     path::Path,
     process::{Command, Stdio},
+    time::Duration,
 };
 
 const DETACHED_PROCESS: u32 = 0x8;
@@ -50,6 +51,8 @@ pub fn link(_: &Path, _: &Path) -> io::Result<()> {
 pub fn own_group(command: &mut Command) {
     command.creation_flags(NEW_PROCESS_GROUP | NO_WINDOW);
 }
+
+pub fn restrain(_: u32, _: u64, _: Duration) {}
 
 pub struct Group(Option<u32>);
 

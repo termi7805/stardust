@@ -428,6 +428,10 @@ The agents work with it: if you do not want them to have access to your account,
         picker_failed = "The file picker could not be opened. Drag the files into the conversation or paste them.";
     }
     stardome {
+        moment = "When to review";
+        moment_note = "Files are reviewed when you open them. The changes of a session, also from its menu.";
+        on_finish = "When an agent finishes";
+        on_finish_note = "Reviews its changes at the end of the turn. You only see something if there are findings or the review could not finish";
         title = "Security";
         note = "Stardome reviews the changes of each project on your computer, without AI. It is optional: if you turn it off, it does not run.";
         on = "Yes";
@@ -511,7 +515,30 @@ The agents work with it: if you do not want them to have access to your account,
         hint_unusable(kinds) = "Dependencies not reviewed ({kinds}): not possible on this system.";
         hide = "Do not show again";
     }
+    reviews {
+        ask = "Review the security of the changes";
+        none = "No findings in what was reviewed. This does not guarantee that it is secure.";
+        part = "No findings, but the review is not complete.";
+        one = "1 security finding in the changes of the session.";
+        count(n) = "{n} security findings in the changes of the session.";
+        old = "The code has changed since this review.";
+        one_more = "There is 1 more finding that does not fit.";
+        more(n) = "There are {n} more findings that do not fit.";
+        one_left_out = "1 is hidden by the severity chosen in Settings.";
+        one_before = "1 file that changed outside this session is not counted.";
+        before(n) = "{n} files that changed outside this session are not counted.";
+        one_both = "1 file with findings also has changes from you or another session.";
+        both(n) = "{n} files with findings also have changes from you or another session.";
+        unsure = "It is not known what was there before: some findings may not be from this session.";
+        together = "Another session was working in this folder at the same time: some findings may be from it.";
+        together_apart = "Another session was working in this worktree at the same time: some findings may be from it.";
+        excludes = "What Git ignores (.git/info/exclude) changed during the turn: some changes may not be reviewed.";
+        ignores = "The session has changed a .gitignore: what Git ignores is not reviewed.";
+    }
     findings {
+        too_long = "the answer from Stardome is too long.";
+        cut_short = "Stardome closed before finishing. It may have needed more memory than allowed.";
+        no_base = "The commit to compare with was not found.";
         left_out(n) = "{n} not shown because of the severity chosen in Settings.";
         high = "High";
         medium = "Medium";

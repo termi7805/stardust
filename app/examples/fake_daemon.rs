@@ -4,6 +4,7 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     net::Shutdown,
     path::{Path, PathBuf},
+    process::Command as Git,
     sync::{Arc, Mutex},
     thread,
     time::{Duration, UNIX_EPOCH},
@@ -287,6 +288,12 @@ fn projects() -> Vec<Project> {
     if sessions_wanted() { [(1, "payments-api"), (2, "web")].map(project).into() } else { vec![] }
 }
 
+fn base(repo: &Path) -> Option<String> {
+    let told = Git::new("git").arg("-C").arg(repo).args(["rev-parse", "main"]).output().ok()?;
+    let commit = String::from_utf8(told.stdout).ok()?.trim().to_owned();
+    (commit.len() == 40).then_some(commit)
+}
+
 fn worktrees(jobs: &[Job]) -> Vec<Worktree> {
     let tree = |project: Project| Worktree {
         id: WorktreeId(project.id.0),
@@ -294,9 +301,9 @@ fn worktrees(jobs: &[Job]) -> Vec<Worktree> {
         unprepared: false,
         path: if project.id.0 == 1 { project.repo.clone() } else { project.repo.join("copia") },
         branch: if project.id.0 == 1 { "main" } else { "stardust/token" }.into(),
+        base: base(&project.repo).unwrap_or_else(|| "a".repeat(40)),
         repo: project.repo,
         base_branch: "main".into(),
-        base: "a".repeat(40),
         tip: "b".repeat(40),
         diff: match project.id.0 {
             1 => DiffStat::default(),
@@ -776,8 +783,21 @@ impl State {
         self.broadcast(&ServerMessage::Writes { run, step, attempt: 1, writes });
     }
 
+    fn turn(&mut self, line: &str) -> Option<()> {
+        let (order, id) = line.split_once(' ')?;
+        let id = SessionId(id.parse().ok()?);
+        let talk = transcript(self.session(id)?);
+        let write = match order {
+            "empieza" => talk.starting(now()),
+            "termina" => talk.finishing(Outcome::Done, None, now())?,
+            _ => return None,
+        };
+        self.change(id, Report::Write { step: Id::chat(), attempt: 1, write }).ok()
+    }
+
     fn console(&mut self, line: &str) {
         match line {
+            _ if self.turn(line).is_some() => {}
             "trabaja" => {
                 self.say(|t| t.finishing(Outcome::Done, None, now()).into_iter().collect());
                 self.say(|t| vec![t.starting(now())]);
