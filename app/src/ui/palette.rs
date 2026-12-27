@@ -8,10 +8,10 @@ use stardust_core::{JobId, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
-    Confirm, FindFile, FindInTalk, FindText, NewProject, NewSession, OpenWindow, ReopenFile,
-    ReplaceText, ReviewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings,
-    ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject,
-    ToggleTerminal, act,
+    Confirm, FindFile, FindInTalk, FindText, FixFindings, NewProject, NewSession, OpenWindow,
+    ReopenFile, ReplaceText, ReviewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome,
+    ShowSettings, ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel,
+    ToggleProject, ToggleTerminal, act,
     explorer::OpenFolder,
     file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
     input::{Changed, TextInput},
@@ -66,6 +66,7 @@ pub struct Offer {
     pub text: bool,
     pub closed: bool,
     pub talk: bool,
+    pub fixes: bool,
 }
 
 impl EventEmitter<Picked> for Palette {}
@@ -194,6 +195,9 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
         }
         if model.allows(session, Deed::Review) {
             items.push(action("dome", t!(reviews.ask), Box::new(ReviewSession)));
+        }
+        if offer.fixes {
+            items.push(action("dome", t!(fixes.ask_all), Box::new(FixFindings)));
         }
         if model.dock_tabs().contains(&DockTab::Project) {
             items.push(action("terminal", t!(palette.project_output), Box::new(ToggleProject)));

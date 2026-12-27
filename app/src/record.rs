@@ -31,6 +31,13 @@ const LONGEST_ANSWER: usize = 1024 * 1024;
 const SHORT: Duration = Duration::from_secs(20);
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Earlier {
+    print: String,
+    base: String,
+    answer: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub base: String,
@@ -41,6 +48,8 @@ pub struct Outcome {
     pub old: bool,
     #[serde(default)]
     pub chosen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<Arc<Earlier>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +71,7 @@ pub struct Job {
     pub base: String,
     pub commit: Option<String>,
     pub known: Vec<Arc<Outcome>>,
+    pub last: Option<Arc<Outcome>>,
     pub by: Vec<(Author, Option<String>)>,
 }
 
@@ -99,6 +109,16 @@ impl Outcome {
             .as_ref()
             .map_err(Trouble::clone)
             .and_then(|answer| Review::told(answer.as_bytes(), &self.base))
+            .map(|review| if self.since.is_some() { review } else { review.alone() })
+    }
+
+    fn as_earlier(&self) -> Option<Arc<Earlier>> {
+        let answer = self.answer.as_ref().ok().filter(|answer| answer.len() <= LONGEST_ANSWER)?;
+        let found = self.review().is_ok_and(|review| !review.findings.is_empty());
+        found.then(|| {
+            let (print, base) = (self.print.clone(), self.base.clone());
+            Arc::new(Earlier { print, base, answer: answer.clone() })
+        })
     }
 
     pub fn is_of(&self, now: &Footprint) -> bool {
@@ -124,12 +144,20 @@ impl Record {
 }
 
 impl Job {
-    fn author(&self, before: Option<&Footprint>) -> Vec<String> {
+    fn earlier(&self, now: &Footprint) -> Option<Arc<Earlier>> {
+        let last = self.last.as_ref()?;
+        let earlier = match last.answer.is_ok() && !last.is_of(now) {
+            true => last.as_earlier(),
+            false => last.since.clone(),
+        };
+        earlier.filter(|earlier| earlier.base == self.base)
+    }
+
+    fn author(&self, before: Option<&Footprint>) -> Option<Author> {
         let now = before.map(Footprint::digest);
         let is_now = |print: &&(Author, Option<String>)| print.1.is_none() || print.1 == now;
         let by: Vec<_> = self.by.iter().filter(is_now).map(|(author, _)| author.clone()).collect();
-        let author = Author::common(&by).filter(|_| history::is_kept_by(&self.program));
-        author.map(|author| author.words()).unwrap_or_default()
+        Author::common(&by)
     }
 
     pub fn run(mut self, stop: &AtomicBool) -> Arc<Outcome> {
@@ -138,18 +166,26 @@ impl Job {
         if self.commit.as_ref().is_some_and(|commit| !is_at(&self.folder, commit)) {
             let answer = Err(Trouble::Failed(t!(reviews.moved).into()));
             let (print, at) = (String::new(), now_ms());
-            let (base, old, chosen) = (self.base, false, false);
-            return Arc::new(Outcome { base, print, program, at, answer, old, chosen });
+            let (base, old, chosen, since) = (self.base, false, false, None);
+            return Arc::new(Outcome { base, print, program, at, answer, old, chosen, since });
         }
         let before = Footprint::read(&self.folder, &self.base).ok();
+        let since = before.as_ref().and_then(|before| self.earlier(before));
+        let compares = |one: &Outcome| self.last.is_none() || one.since == since;
         if let Some(before) = &before
-            && let Some(known) = self.known.iter().find(|one| one.serves(&self, before, &program))
+            && let Some(known) =
+                self.known.iter().find(|one| compares(one) && one.serves(&self, before, &program))
         {
-            return Arc::new(Outcome { old: false, ..Outcome::clone(known) });
+            return Arc::new(Outcome { old: false, since, ..Outcome::clone(known) });
         }
         let mut blocks = false;
         let by = self.author(before.as_ref());
-        let answer = Review::ask(&self.program, &self.folder, &self.base, &by, LIMIT, stop);
+        let asks = by.is_some() || since.is_some();
+        let offers = if asks { history::offers(&self.program) } else { Default::default() };
+        let by = by.filter(|_| offers.history).map(|author| author.words()).unwrap_or_default();
+        let earlier = since.as_ref().filter(|_| offers.earlier).map(|one| one.answer.as_str());
+        let answer =
+            Review::ask(&self.program, &self.folder, &self.base, &by, earlier, LIMIT, stop);
         let answer = answer.and_then(|answer| {
             let review = Review::told(&answer, &self.base)?;
             blocks = review.findings.iter().any(|finding| finding.blocks);
@@ -159,7 +195,8 @@ impl Job {
         let after = before.as_ref().and_then(|_| Footprint::read(&self.folder, &self.base).ok());
         let print = before.as_ref().map(Footprint::digest).unwrap_or_default();
         let old = before.is_some() && after.is_none_or(|after| after.digest() != print);
-        Arc::new(Outcome { base: self.base, print, program, at: now_ms(), answer, old, chosen })
+        let at = now_ms();
+        Arc::new(Outcome { base: self.base, print, program, at, answer, old, chosen, since })
     }
 }
 

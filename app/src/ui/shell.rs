@@ -4,13 +4,15 @@ use gpui::{
     Action, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
     Stateful, StyleRefinement, Subscription, Task, Window, WindowHandle, div, prelude::*, px,
 };
+use stardust_core::SessionId;
 use stardust_texts::t;
 
 use super::{
-    CloseWindow, Dismiss, FindFile, FindInTalk, FindText, FocusNext, FocusPrevious, NewProject,
-    NewSession, OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText, ReviewSession,
-    ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowStardome, ShowWork, StartProject,
-    StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, act,
+    CloseWindow, Dismiss, FindFile, FindInTalk, FindText, FixFindings, FocusNext, FocusPrevious,
+    NewProject, NewSession, OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText,
+    ReviewSession, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowStardome, ShowWork,
+    StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject,
+    ToggleTerminal, act,
     answer::Answers,
     desk::{self, Desk, Post},
     dock::Dock,
@@ -184,8 +186,15 @@ impl Root {
         let model = self.model.read(cx);
         let shown = model.viewing || model.file_beside().is_some();
         let talk = self.run.read(cx).talks(window, cx);
-        let text = shown && files.is_editable();
-        let offer = Offer { text, closed: files.has_closed(), talk };
+        let (text, closed) = (shown && files.is_editable(), files.has_closed());
+        let open = match model.view {
+            View::Session(id) => model.session(id).filter(|session| !session.archived),
+            _ => None,
+        };
+        let open = open.map(|session| session.id);
+        let all = reviews(&self.model, cx);
+        let fixes = open.is_some_and(|id| all.read(cx).to_fix(id).is_some());
+        let offer = Offer { text, closed, talk, fixes };
         let palette = cx.new(|cx| Palette::new(self.model.clone(), root, offer, window, cx));
         let picked = cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
             this.close_palette(window, cx);
@@ -376,12 +385,22 @@ impl Root {
             _ => None,
         };
         let session = open.or(apart.map(|session| session.id));
+        self.propose(session, ask.text.clone(), window, cx);
+    }
+
+    fn propose(
+        &mut self,
+        session: Option<SessionId>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match session {
-            Some(id) if model.on(View::Session(id)) => {}
+            Some(id) if self.model.read(cx).on(View::Session(id)) => {}
             Some(id) => act(&self.model, cx, |m| m.open_session(id)),
             None => self.new_session(&NewSession, window, cx),
         }
-        let (this, text) = (cx.weak_entity(), ask.text.clone());
+        let this = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             let _ = this.update(cx, |this, cx| match session {
                 Some(_) => this.run.update(cx, |run, cx| run.write(&text, window, cx)),
@@ -403,6 +422,15 @@ impl Root {
     fn review(&mut self, _: &ReviewSession, _: &mut Window, cx: &mut Context<Self>) {
         if let View::Session(id) = self.model.read(cx).view {
             reviews(&self.model, cx).update(cx, |reviews, cx| reviews.ask(id, cx));
+        }
+    }
+
+    fn fix_findings(&mut self, _: &FixFindings, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        if let View::Session(id) = self.model.read(cx).view
+            && let Some(text) = reviews(&self.model, cx).read(cx).to_fix(id)
+        {
+            self.propose(Some(id), text, window, cx);
         }
     }
 
@@ -653,6 +681,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::show_findings))
             .on_action(cx.listener(Self::review))
             .on_action(cx.listener(Self::find_in_talk))
+            .on_action(cx.listener(Self::fix_findings))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))

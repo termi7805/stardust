@@ -701,7 +701,8 @@ impl Explorer {
         let seen = self.session.and_then(|id| self.reviews.read(cx).of(id));
         let (title, note, level) = match self.review.as_ref()? {
             Ok(review) if let Some(seen) = &seen => {
-                let notes = seen.covers().into_iter().chain(review.note.clone());
+                let notes = seen.since().into_iter().chain(seen.covers());
+                let notes = notes.chain(review.note.clone());
                 let notes = notes.collect::<Vec<_>>().join(" ");
                 (told(seen), Some(notes).filter(|notes| !notes.is_empty()), review.level())
             }

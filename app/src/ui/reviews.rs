@@ -15,12 +15,13 @@ use stardust_texts::t;
 use super::act;
 use crate::{
     files::Root,
+    fixes::{path_of, request},
     footprint::{Coverage, Footprint, Ledger, Whose},
     git,
     history::Author,
     model::{Changes, Gate, Model, NodeKey},
     record::{self, Job, Outcome, Record, Records},
-    review::{self, Level, Review, Trouble},
+    review::{self, Level, Past, Review, Since, Trouble},
     settings::Settings,
     talk::{Session, SessionStatus},
     text::{Live, now_ms},
@@ -74,8 +75,53 @@ impl Seen {
         self.review.as_ref().is_ok_and(|review| review.whole) && !self.coverage.excludes
     }
 
+    fn compared(&self) -> Option<&Since> {
+        self.review.as_ref().ok().filter(|_| !self.old)?.since.as_ref()
+    }
+
+    fn unclear(&self) -> usize {
+        self.compared().map_or(0, |since| since.unclear.len())
+    }
+
+    pub fn settled(&self) -> bool {
+        self.finished() && self.unclear() == 0
+    }
+
     pub fn matters(&self) -> bool {
-        self.found() > 0 || !self.finished()
+        self.found() > 0 || !self.settled()
+    }
+
+    pub fn since(&self) -> Option<String> {
+        let (since, review) = (self.compared()?, self.review.as_ref().ok()?);
+        let (gone, unclear) = (since.gone.len(), since.unclear.len());
+        let (left, new) = (review.known(true), review.known(false));
+        let parts = [
+            (gone, t!(reviews.one_solved), t!(reviews.solved, n = gone)),
+            (left, t!(reviews.one_left), t!(reviews.left, n = left)),
+            (new, t!(reviews.one_new), t!(reviews.new, n = new)),
+            (unclear, t!(reviews.one_unclear), t!(reviews.unclear, n = unclear)),
+        ];
+        let parts = parts.into_iter().filter_map(|(n, one, many)| match n {
+            0 => None,
+            1 => Some(one.to_owned()),
+            _ => Some(many),
+        });
+        let parts = parts.collect::<Vec<_>>().join(", ");
+        (!parts.is_empty()).then(|| t!(reviews.since, parts = parts))
+    }
+
+    pub fn doubts(&self) -> Vec<String> {
+        let unclear = self.compared().into_iter().flat_map(|since| &since.unclear);
+        let doubt = |past: &Past| {
+            t!(reviews.doubt, name = past.name(), path = path_of(&past.path), reason = past.reason)
+        };
+        unclear.map(doubt).collect()
+    }
+
+    pub fn solved(&self) -> Vec<String> {
+        let gone = self.compared().into_iter().flat_map(|since| &since.gone);
+        let one = |past: &Past| t!(reviews.gone, name = past.name(), path = path_of(&past.path));
+        gone.map(one).collect()
     }
 
     pub fn covers(&self) -> Vec<String> {
@@ -88,10 +134,12 @@ impl Seen {
         };
         let more = self.review.as_ref().map_or(0, |review| review.more);
         let left_out = self.review.as_ref().map_or(0, |review| review.left_out);
+        let partial = self.compared().is_some_and(|since| since.partial);
         [
             some(self.old, t!(reviews.old)),
             count(more, t!(reviews.one_more), t!(reviews.more, n = more)),
             count(left_out, t!(reviews.one_left_out), t!(findings.left_out, n = left_out)),
+            some(partial, t!(reviews.partial)),
             some(excludes, t!(reviews.excludes)),
             some(ignores && !excludes, t!(reviews.ignores)),
             some(unsure, t!(reviews.unsure)),
@@ -632,6 +680,12 @@ impl Reviews {
             folder: ask.folder.clone(),
             base: ask.base.clone(),
             commit: ask.commit.clone(),
+            last: match &ask.about {
+                About::Session(id) => {
+                    self.records.get(id).and_then(|record| record.outcome.clone())
+                }
+                About::Folder(_) | About::Gate(_) => None,
+            },
             known: if ask.again { vec![] } else { known.collect() },
             by: self.authors(&ask, cx),
         };
@@ -708,6 +762,11 @@ impl Reviews {
 
     pub fn of(&self, id: SessionId) -> Option<Arc<Seen>> {
         self.seen.get(&id).cloned()
+    }
+
+    pub fn to_fix(&self, id: SessionId) -> Option<String> {
+        let seen = self.seen.get(&id).filter(|seen| seen.found() > 0)?;
+        Some(request(seen.review.as_ref().ok()?.findings.iter()))
     }
 
     pub fn in_folder(&self, root: &Root) -> Option<Result<Arc<Review>, Trouble>> {

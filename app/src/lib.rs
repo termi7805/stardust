@@ -7,6 +7,7 @@ mod diff;
 mod edits;
 mod file_icon;
 pub mod files;
+mod fixes;
 mod footprint;
 mod frame;
 mod fuzzy;

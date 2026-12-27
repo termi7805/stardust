@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     env, fmt,
-    fs::{File, Metadata},
+    fs::{self, File, Metadata},
     io::{self, Read, Seek},
     path::{Component, Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use stardust_system::process::{Group, is_program, own_group, restrain};
 use stardust_texts::{Lang, lang, t};
 
-use crate::{supplies::kinds, text::clean};
+use crate::{fixes::level_label, supplies::kinds, text::clean};
 
 const NAME: &str = "stardome";
 const FORMAT: u32 = 1;
@@ -75,6 +75,7 @@ pub struct Finding {
     pub level: Level,
     pub blocks: bool,
     pub name: Option<String>,
+    pub known: Option<bool>,
     pub text: String,
     pub fix: String,
 }
@@ -90,7 +91,25 @@ pub struct Review {
     pub left_out: usize,
     pub whole: bool,
     pub more: usize,
+    pub since: Option<Since>,
     files: HashMap<PathBuf, Level>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Since {
+    #[serde(default)]
+    pub partial: bool,
+    pub gone: Vec<Past>,
+    pub unclear: Vec<Past>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Past {
+    severity: Level,
+    pub name: Option<String>,
+    pub path: PathBuf,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -134,6 +153,7 @@ struct Told {
     complete: bool,
     #[serde(default, rename = "moreFindings")]
     more: usize,
+    earlier: Option<Since>,
 }
 
 fn yes() -> bool {
@@ -164,6 +184,26 @@ struct Place {
     #[serde(rename = "endColumn")]
     end_column: Option<usize>,
     removed: bool,
+    earlier: Option<bool>,
+}
+
+impl Since {
+    fn plain(mut self) -> Self {
+        for past in self.gone.iter_mut().chain(&mut self.unclear) {
+            let name = past.name.take().map(|name| clean(&name, MAX_NAME));
+            past.name = name.filter(|name| !name.is_empty());
+            past.reason = clean(&past.reason, MAX_TEXT);
+        }
+        self.gone.truncate(MAX_FINDINGS);
+        self.unclear.truncate(MAX_FINDINGS);
+        self
+    }
+}
+
+impl Past {
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(level_label(self.severity))
+    }
 }
 
 impl Place {
@@ -180,6 +220,7 @@ impl Review {
         folder: &Path,
         base: &str,
         by: &[String],
+        earlier: Option<&str>,
         limit: Duration,
         stop: &AtomicBool,
     ) -> Result<Vec<u8>, Trouble> {
@@ -189,10 +230,16 @@ impl Review {
             _ => Trouble::Failed(clean(&e.to_string(), MAX_TEXT)),
         };
         let own = tempfile::Builder::new().prefix("stardust-review-").tempdir().map_err(failed)?;
+        let compared = earlier.map(|text| {
+            let file = own.path().join("earlier.json");
+            fs::write(&file, text).map(|()| ["--earlier".into(), file.into_os_string()])
+        });
+        let compared = compared.transpose().map_err(failed)?;
         let mut command = Command::new(program);
         command
             .args(["check", "--changes", "--format", "summary", "--base", base])
             .args(by)
+            .args(compared.iter().flatten())
             .current_dir(folder)
             .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, own.path())))
             .env("LC_ALL", locale());
@@ -232,6 +279,7 @@ impl Review {
             }),
             whole: told.complete,
             more: told.more,
+            since: told.earlier.map(Since::plain),
             ..Self::default()
         };
         for group in told.findings {
@@ -247,7 +295,7 @@ impl Review {
                     continue;
                 }
                 let columns = place.columns();
-                let Place { id, path, line, removed, .. } = place;
+                let Place { id, path, line, removed, earlier, .. } = place;
                 let line = line.filter(|line| *line > 0);
                 let level = review.files.entry(path.clone()).or_insert(group.severity);
                 *level = group.severity.max(*level);
@@ -260,6 +308,7 @@ impl Review {
                     level: group.severity,
                     blocks: group.blocks,
                     name: name.clone(),
+                    known: earlier,
                     text: text.clone(),
                     fix: fix.clone(),
                 });
@@ -272,6 +321,7 @@ impl Review {
         let all = self.findings.len();
         self.findings.retain(|finding| finding.level >= least);
         self.files.retain(|_, level| *level >= least);
+        self.keep_since(|past| past.severity >= least);
         self.left_out = all - self.findings.len();
         self
     }
@@ -279,7 +329,25 @@ impl Review {
     pub fn only(mut self, wanted: impl Fn(&Path) -> bool) -> Self {
         self.findings.retain(|finding| wanted(&finding.path));
         self.files.retain(|path, _| wanted(path));
+        self.keep_since(|past| wanted(&past.path));
         self
+    }
+
+    fn keep_since(&mut self, wanted: impl Fn(&Past) -> bool) {
+        if let Some(since) = &mut self.since {
+            since.gone.retain(&wanted);
+            since.unclear.retain(&wanted);
+        }
+    }
+
+    pub fn alone(mut self) -> Self {
+        self.since = None;
+        self.findings.iter_mut().for_each(|finding| finding.known = None);
+        self
+    }
+
+    pub fn known(&self, before: bool) -> usize {
+        self.findings.iter().filter(|finding| finding.known == Some(before)).count()
     }
 
     pub fn of(&self, path: &Path) -> impl Iterator<Item = &Finding> {
@@ -480,6 +548,7 @@ mod tests {
             end_line,
             end_column,
             removed: false,
+            earlier: None,
         };
         assert_eq!(place(Some(2), Some(3), Some(6)).columns(), Some((2, Some(6))));
         assert_eq!(place(Some(2), Some(5), Some(6)).columns(), Some((2, None)));
@@ -551,12 +620,13 @@ mod tests {
         assert_eq!(info("exit 2"), Err(Trouble::OtherFormat));
 
         let go = AtomicBool::new(false);
-        let failed = Review::ask(&found, &project, "HEAD", &[], LIMIT, &go);
+        let failed = Review::ask(&found, &project, "HEAD", &[], None, LIMIT, &go);
         assert_eq!(failed, Err(Trouble::Failed("no".into())));
 
         fs::write(project.join("slow"), "").unwrap();
         let start = Instant::now();
-        let late = Review::ask(&found, &project, "HEAD", &[], Duration::from_millis(200), &go);
+        let late =
+            Review::ask(&found, &project, "HEAD", &[], None, Duration::from_millis(200), &go);
         assert!(matches!(late, Err(Trouble::Failed(_))), "{late:?}");
         assert!(start.elapsed() < Duration::from_secs(20));
     }
@@ -586,7 +656,8 @@ mod tests {
             fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         };
-        let ask = |stop: &AtomicBool| Review::ask(&program, dir.path(), "HEAD", &[], LIMIT, stop);
+        let ask =
+            |stop: &AtomicBool| Review::ask(&program, dir.path(), "HEAD", &[], None, LIMIT, stop);
         let go = AtomicBool::new(false);
         write(
             "sleep 0.5; ulimit -d; ulimit -t; echo $TMPDIR > where; [ -d \"$TMPDIR\" ] || exit 2",

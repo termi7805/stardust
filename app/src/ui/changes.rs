@@ -38,6 +38,8 @@ use crate::{
 
 const MAX_WARNINGS: usize = 6;
 const NARROW: f32 = 440.;
+const MOST_DOUBTS: usize = 2;
+const MOST_TOLD: usize = 20;
 const LEAST: f32 = 96.;
 
 pub struct ChangesPanel {
@@ -161,11 +163,11 @@ impl ChangesPanel {
         }
     }
 
-    fn found(&self, dismissible: bool, cx: &App) -> Option<Found> {
+    fn found(&self, in_session: bool, cx: &App) -> Option<Found> {
         let Some(Reviewing::Ready(seen)) = self.seen(cx) else { return None };
         let review = seen.review.as_ref().ok().filter(|_| self.reviews.read(cx).in_code())?;
         let (review, blocks) = (review.clone(), seen.blocks > 0);
-        (!review.findings.is_empty()).then_some(Found { review, dismissible, blocks })
+        (!review.findings.is_empty()).then_some(Found { review, in_session, blocks })
     }
 
     fn review(&mut self, cx: &mut Context<Self>) {
@@ -241,6 +243,10 @@ impl ChangesPanel {
     fn verdict(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let seen = self.seen(cx)?;
         let line = |text: String| (text, vec![], None, COLOR_TEXT_MUTED);
+        let (since, doubts, solved) = match &seen {
+            Reviewing::Ready(seen) => (seen.since(), seen.doubts(), seen.solved()),
+            _ => (None, vec![], vec![]),
+        };
         let (title, notes, level, color) = match &seen {
             Reviewing::Working => line(t!(reviews.when_done).into()),
             Reviewing::Running => line(t!(reviews.running).into()),
@@ -252,7 +258,7 @@ impl ChangesPanel {
                 let notes: Vec<_> = seen.covers().into_iter().chain(said.cloned()).collect();
                 let color = match level {
                     Some(level) if !seen.old => color_of(level),
-                    None if !seen.old && !seen.finished() => COLOR_SEMANTIC_CHECKPOINT,
+                    None if !seen.old && !seen.settled() => COLOR_SEMANTIC_CHECKPOINT,
                     _ => COLOR_TEXT_MUTED,
                 };
                 (told(seen), notes, level, color)
@@ -278,10 +284,18 @@ impl ChangesPanel {
             let again = button("review-again", label, Look::Soft, true).h(px(24.)).px_2();
             again.text_size(SMALL).on_click(cx.listener(|this, _, _, cx| this.review(cx)))
         });
-        let about = gpui::SharedString::from(notes.join("\n"));
+        let whole = since.iter().chain(&doubts).chain(solved.iter().take(MOST_TOLD));
+        let about = whole.chain(&notes).map(String::as_str).collect::<Vec<_>>().join("\n");
+        let about = gpui::SharedString::from(about);
         let short = (!notes.is_empty())
             .then(|| muted().line_clamp(2).text_ellipsis().child(notes.join(" ")));
-        let text = div().flex_1().min_w_0().child(title).children(short);
+        let more = doubts.len().saturating_sub(MOST_DOUBTS);
+        let more = (more > 0).then(|| t!(reviews.more_doubts, n = more));
+        let doubts = doubts.into_iter().take(MOST_DOUBTS).chain(more).map(|doubt| {
+            div().line_clamp(2).text_ellipsis().text_color(COLOR_SEMANTIC_CHECKPOINT).child(doubt)
+        });
+        let text = div().flex_1().min_w_0().child(title).children(since);
+        let text = text.children(doubts).children(short);
         let icon = glyph(level.map_or("dome", sign_of), 16., color);
         Some(
             div()
