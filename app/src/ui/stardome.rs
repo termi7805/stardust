@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use gpui::{
     Context, Div, Entity, FontWeight, SharedString, Stateful, Task, Window, div, prelude::*, px,
@@ -8,6 +8,7 @@ use stardust_texts::t;
 
 use super::{
     ShowSettings, ShowStardome, act,
+    levels::Levels,
     reviews::reviews,
     settings::{WIDTH, line, lines, section},
     supplies::{Downloads, Step, downloads},
@@ -16,8 +17,8 @@ use super::{
 };
 use crate::{
     model::{Changes, Model},
-    review::{self, Level, MAX_TEXT, Trouble},
-    rules::{Action, Change, Dismissal, Module, Profile, Rules, Snag},
+    review::{self, Level, MAX_NAME, MAX_TEXT, Trouble},
+    rules::{Action, Change, Dismissal, Module, Place, Rules, Scope, Snag},
     settings::Settings,
     supplies::{State, Supplies, megabytes},
     text::{clean, live},
@@ -26,6 +27,8 @@ use crate::{
 
 const WORDS: f32 = 200.;
 const NAME: f32 = 180.;
+const MOST_COMPARED: usize = 30;
+const STALE: Duration = Duration::from_millis(400);
 
 type Finding = (String, String);
 
@@ -35,8 +38,12 @@ pub struct StardomeView {
     version: Option<Result<String, Trouble>>,
     looking: Option<Task<()>>,
     project: Option<ProjectId>,
+    different: Option<Vec<String>>,
+    comparing: Option<Task<()>>,
+    pub levels: Levels,
     rules: Option<Result<Rules, Snag>>,
     reading: Option<Task<()>>,
+    waiting: Option<Task<()>>,
     changing: Option<Task<()>>,
     refused: Option<Snag>,
     removing: Option<Finding>,
@@ -68,12 +75,32 @@ impl Findings {
     }
 }
 
-fn title_of(profile: Profile) -> (&'static str, &'static str) {
-    match profile {
-        Profile::Basic => (t!(stardome.basic), t!(stardome.basic_note)),
-        Profile::Recommended => (t!(stardome.recommended), t!(stardome.recommended_note)),
-        Profile::Strict => (t!(stardome.strict), t!(stardome.strict_note)),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Picked {
+    Yes,
+    Inherited,
+    No,
+}
+
+struct Choice {
+    label: &'static str,
+    about: Option<SharedString>,
+    state: Picked,
+    change: Change,
+}
+
+impl Picked {
+    fn of(is_value: bool, inherits: bool) -> Self {
+        match (is_value, inherits) {
+            (true, false) => Self::Yes,
+            (true, true) => Self::Inherited,
+            (false, _) => Self::No,
+        }
     }
+}
+
+fn default_value(action: Action) -> SharedString {
+    t!(stardome.default_value, value = label_of(action)).into()
 }
 
 fn label_of(action: Action) -> &'static str {
@@ -100,10 +127,10 @@ fn plain(text: impl Into<SharedString>) -> Div {
     div().px_4().py_3().child(muted().child(text.into()))
 }
 
-fn mistakes(file: &str, all: &[String]) -> Option<Div> {
+fn mistakes(title: &str, all: &[String]) -> Option<Div> {
     let first = all.first()?;
     let list = all.iter().skip(1).fold(first.clone(), |list, one| format!("{list}\n{one}"));
-    Some(div().p_3().child(fault(&format!("{}\n{list}", t!(stardome.mistakes, file = file)))))
+    Some(div().p_3().child(fault(&format!("{title}\n{list}"))))
 }
 
 impl StardomeView {
@@ -124,8 +151,12 @@ impl StardomeView {
             version: None,
             looking: None,
             project: None,
+            different: None,
+            comparing: None,
+            levels: Levels::new(cx),
             rules: None,
             reading: None,
+            waiting: None,
             changing: None,
             refused: None,
             removing: None,
@@ -139,6 +170,7 @@ impl StardomeView {
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         (self.refused, self.removing, self.dropping) = (None, None, false);
+        self.different = None;
         self.look(cx);
         self.read(cx);
         self.count(cx);
@@ -156,33 +188,74 @@ impl StardomeView {
         }));
     }
 
-    fn chosen(&self, cx: &Context<Self>) -> Option<(ProjectId, PathBuf)> {
+    fn chosen(&self, cx: &Context<Self>) -> Place {
         let projects = &self.model.read(cx).projects;
         let same = projects.iter().find(|project| Some(project.id) == self.project);
-        same.or(projects.first()).map(|project| (project.id, project.repo.clone()))
+        same.map_or(Place::Default, |project| Place::Project(project.repo.clone()))
+    }
+
+    fn folder(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        match self.chosen(cx) {
+            Place::Default => None,
+            Place::Project(folder) => Some(folder),
+        }
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
-        let Some((id, folder)) = self.chosen(cx).filter(|_| self.findings.on) else {
+        if !self.findings.on {
             (self.rules, self.reading) = (None, None);
             return;
-        };
-        if self.project.replace(id) != Some(id) {
-            self.rules = None;
         }
-        let rules = cx.background_spawn(async move { Rules::read(&folder) });
+        let place = self.chosen(cx);
+        if place == Place::Default {
+            self.project = None;
+        }
+        self.waiting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STALE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.reading.is_some() {
+                    this.rules = None;
+                    cx.notify();
+                }
+            });
+        }));
+        let rules = cx.background_spawn(async move { Rules::read(&place) });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let rules = rules.await;
             let _ = this.update(cx, |this, cx| {
                 (this.rules, this.reading) = (Some(rules), None);
+                this.compare(cx);
                 cx.notify();
             });
         }));
     }
 
-    fn choose(&mut self, id: ProjectId, cx: &mut Context<Self>) {
-        if self.changing.is_none() && self.project != Some(id) {
-            (self.project, self.rules) = (Some(id), None);
+    fn compare(&mut self, cx: &mut Context<Self>) {
+        let is_ready = matches!(&self.rules, Some(Ok(rules)) if rules.scope == Scope::Default);
+        if !is_ready || self.different.is_some() {
+            return;
+        }
+        let projects = self.model.read(cx).projects.iter().take(MOST_COMPARED);
+        let projects: Vec<_> = projects.map(|p| (p.name.clone(), p.repo.clone())).collect();
+        self.comparing = Some(cx.spawn(async move |this, cx| {
+            let mut different = Vec::new();
+            for (name, folder) in projects {
+                let rules = async move { Rules::read(&Place::Project(folder)) };
+                let rules = cx.background_spawn(rules).await;
+                if rules.is_ok_and(|rules| rules.has_own()) {
+                    different.push(clean(&name, MAX_NAME));
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                (this.different, this.comparing) = (Some(different), None);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn choose(&mut self, project: Option<ProjectId>, cx: &mut Context<Self>) {
+        if self.changing.is_none() && self.project != project {
+            self.project = project;
             (self.refused, self.removing) = (None, None);
             (self.supplies, self.dropping) = (None, false);
             self.read(cx);
@@ -192,7 +265,7 @@ impl StardomeView {
     }
 
     fn count(&mut self, cx: &mut Context<Self>) {
-        let Some((_, folder)) = self.chosen(cx).filter(|_| self.findings.on) else {
+        let Some(folder) = self.folder(cx).filter(|_| self.findings.on) else {
             (self.supplies, self.counting) = (None, None);
             return;
         };
@@ -207,13 +280,13 @@ impl StardomeView {
     }
 
     fn install(&mut self, kinds: Vec<String>, cx: &mut Context<Self>) {
-        if let Some((_, folder)) = self.chosen(cx) {
+        if let Some(folder) = self.folder(cx) {
             self.downloads.update(cx, |downloads, cx| downloads.start(folder, kinds, cx));
         }
     }
 
     fn drop_supplies(&mut self, cx: &mut Context<Self>) {
-        let Some((_, folder)) = self.chosen(cx) else { return };
+        let Some(folder) = self.folder(cx) else { return };
         (self.dropping, self.supplies) = (false, None);
         let done = cx.background_spawn(async move { Supplies::remove(&folder) });
         self.counting = Some(cx.spawn(async move |this, cx| {
@@ -230,16 +303,20 @@ impl StardomeView {
 
     fn write(
         &mut self,
-        write: impl FnOnce(PathBuf) -> Result<(), Snag> + Send + 'static,
+        write: impl FnOnce(&Place) -> Result<(), Snag> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, folder)) = self.chosen(cx).filter(|_| self.changing.is_none()) else {
+        if self.changing.is_some() || self.reading.is_some() {
             return;
-        };
-        (self.reading, self.refused, self.removing) = (None, None, None);
+        }
+        let place = self.chosen(cx);
+        (self.refused, self.removing) = (None, None);
+        if place != Place::Default {
+            (self.different, self.comparing) = (None, None);
+        }
         let done = cx.background_spawn(async move {
-            let written = write(folder.clone());
-            (written, Rules::read(&folder))
+            let written = write(&place);
+            (written, Rules::read(&place))
         });
         self.changing = Some(cx.spawn(async move |this, cx| {
             let (written, rules) = done.await;
@@ -251,8 +328,8 @@ impl StardomeView {
         cx.notify();
     }
 
-    fn change(&mut self, change: Change, cx: &mut Context<Self>) {
-        self.write(move |folder| Rules::change(&folder, &change), cx);
+    pub fn change(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.write(move |place| Rules::change(place, &change), cx);
     }
 
     fn set(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
@@ -350,85 +427,117 @@ impl StardomeView {
 
     fn projects(&self, cx: &mut Context<Self>) -> Div {
         let projects = &self.model.read(cx).projects;
-        let projects: Vec<_> = projects.iter().map(|p| (p.id, p.name.clone())).collect();
-        wide().gap_1().py_2().px_2().children(projects.into_iter().enumerate().map(
+        let projects = projects.iter().map(|p| (Some(p.id), p.name.clone()));
+        let default = (None, t!(stardome.for_all).to_owned());
+        let all: Vec<_> = std::iter::once(default).chain(projects).collect();
+        wide().gap_1().py_2().px_2().children(all.into_iter().enumerate().map(
             |(ix, (id, name))| {
-                tab(("project", ix), "", self.project == Some(id))
+                let on = self.project == id;
+                tab(("project", ix), "", on)
                     .aria_label(name.clone())
-                    .child(div().max_w(px(NAME)).truncate().child(name))
+                    .aria_selected(on)
+                    .child(div().when(id.is_some(), |d| d.max_w(px(NAME))).truncate().child(name))
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(id, cx)))
             },
         ))
     }
 
-    fn standing(rules: &Rules) -> Div {
+    fn standing(&self, rules: &Rules, can: bool, cx: &mut Context<Self>) -> Div {
+        let is_new = rules.profile_from.is_some();
         let (color, text) = match &rules.base {
+            _ if rules.scope == Scope::Default => {
+                (COLOR_SEMANTIC_VERIFIED, t!(stardome.all_projects).to_owned())
+            }
             None => (COLOR_SEMANTIC_CHECKPOINT, t!(stardome.no_base).to_owned()),
             Some(base) if !rules.applied => {
                 (COLOR_SEMANTIC_CHECKPOINT, t!(stardome.pending, base = base))
             }
+            Some(_) if is_new && !rules.has_own() => {
+                (COLOR_TEXT_MUTED, t!(stardome.follows_all).to_owned())
+            }
             Some(_) if !rules.exists => (COLOR_TEXT_MUTED, t!(stardome.defaults).to_owned()),
             Some(base) => (COLOR_SEMANTIC_VERIFIED, t!(stardome.applied, base = base)),
         };
-        let exceptions = match rules.exceptions.len() {
-            0 => None,
-            1 => Some(t!(stardome.one_exception, file = rules.file)),
-            n => Some(t!(stardome.exceptions, n = n, file = rules.file)),
+        let more = match (rules.scope, rules.exceptions.len()) {
+            (Scope::Default, _) => match self.different.as_deref() {
+                None | Some([]) => None,
+                Some(names) => Some(t!(stardome.different, names = names.join(", "))),
+            },
+            (_, 0) => None,
+            (_, 1) => Some(t!(stardome.one_exception, file = rules.file)),
+            (_, n) => Some(t!(stardome.exceptions, n = n, file = rules.file)),
         };
-        div().px_4().py_3().flex().items_center().gap_3().child(dot(color).flex_none()).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(SMALL)
-                .child(text)
-                .children(exceptions.map(|text| muted().child(text))),
-        )
-    }
-
-    fn profiles(&self, rules: &Rules, can: bool, cx: &mut Context<Self>) -> Vec<Div> {
-        let row = |profile: Profile| {
-            let (name, note) = title_of(profile);
-            let on = rules.profile == profile;
-            let label = if on { t!(stardome.chosen) } else { t!(stardome.choose) };
-            let choose = tab(("profile", profile as usize), label, on)
-                .when(!can, |b| b.opacity(0.45).cursor_default())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if can && !on {
-                        this.change(Change::Profile(profile), cx);
+        let clear = rules.has_own().then(|| {
+            button("all-default", t!(stardome.all_default), Look::Soft, can).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if can {
+                        this.change(Change::All, cx);
                     }
-                }));
-            wide().child(words(name, note)).child(choose)
-        };
-        Profile::ALL.map(row).into()
+                },
+            ))
+        });
+        div()
+            .px_4()
+            .py_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(dot(color).flex_none())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(SMALL)
+                    .child(text)
+                    .children(more.map(|text| muted().child(text))),
+            )
+            .children(clear)
     }
 
     fn options(
         &self,
         id: impl Fn(usize) -> (SharedString, usize),
-        options: Vec<(&'static str, bool, Change)>,
+        options: Vec<Choice>,
         can: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         div().flex_none().flex().gap_1().children(options.into_iter().enumerate().map(
-            |(ix, (label, on, change))| {
-                tab(id(ix), label, on).when(!can, |b| b.opacity(0.45).cursor_default()).on_click(
-                    cx.listener(move |this, _, _, cx| {
+            |(ix, Choice { label, about, state, change })| {
+                let on = state == Picked::Yes;
+                tab(id(ix), label, on)
+                    .aria_selected(on)
+                    .when(state == Picked::Inherited, |b| {
+                        b.bg(veil(0.04)).text_color(COLOR_TEXT_PRIMARY)
+                    })
+                    .when_some(about, |b, about| {
+                        b.aria_label(about.clone())
+                            .tooltip(move |_, cx| tip_view(about.clone(), cx))
+                    })
+                    .when(!can, |b| b.opacity(0.45).cursor_default())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         if can && !on {
                             this.change(change.clone(), cx);
                         }
-                    }),
-                )
+                    }))
             },
         ))
     }
 
-    fn module(&self, module: &Module, can: bool, cx: &mut Context<Self>) -> Div {
-        let Module { name, title, about, action, own } = module;
-        let each = [Action::Block, Action::Warn, Action::Off].map(|one| {
-            let on = *own && *action == one;
-            (label_of(one), on, Change::Module(name.clone(), Some(one)))
+    fn module(&self, module: &Module, rules: &Rules, can: bool, cx: &mut Context<Self>) -> Div {
+        let Module { name, title, about, action, own, followed, .. } = module;
+        let followed = followed.filter(|_| rules.scope == Scope::Project);
+        let usual = Choice {
+            label: if followed.is_some() { t!(stardome.default) } else { t!(stardome.by_level) },
+            about: followed.map(default_value),
+            state: if *own { Picked::No } else { Picked::Yes },
+            change: Change::Module(name.clone(), None),
+        };
+        let each = [Action::Block, Action::Warn, Action::Off].map(|one| Choice {
+            label: label_of(one),
+            about: None,
+            state: Picked::of(*action == one, !own),
+            change: Change::Module(name.clone(), Some(one)),
         });
-        let usual = (t!(stardome.by_profile), !own, Change::Module(name.clone(), None));
         let options = std::iter::once(usual).chain(each).collect();
         let id = SharedString::from(name.clone());
         wide().child(words(title.clone(), about.clone())).child(self.options(
@@ -439,29 +548,51 @@ impl StardomeView {
         ))
     }
 
-    fn rules(&self, cx: &mut Context<Self>) -> Div {
+    fn ignored(&self, rules: &Rules, can: bool, cx: &mut Context<Self>) -> Div {
+        let follows = rules.follows(rules.ignored_settings_from);
+        let followed = rules.followed.as_ref().filter(|_| rules.scope == Scope::Project);
+        let usual = followed.map(|followed| Choice {
+            label: t!(stardome.default),
+            about: Some(default_value(followed.ignored_settings)),
+            state: if follows { Picked::Yes } else { Picked::No },
+            change: Change::Ignored(None),
+        });
+        let each = [Action::Warn, Action::Block].map(|one| Choice {
+            label: label_of(one),
+            about: None,
+            state: Picked::of(rules.ignored_settings == one, follows),
+            change: Change::Ignored(Some(one)),
+        });
+        let options = usual.into_iter().chain(each).collect();
+        let options = self.options(|ix| ("ignored".into(), ix), options, can, cx);
+        wide().child(words(t!(stardome.ignored), t!(stardome.ignored_note))).child(options)
+    }
+
+    fn rules(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut all = vec![self.projects(cx)];
         let refused = self.refused.as_ref().map(|snag| div().p_3().child(fault(&snag.to_string())));
         match &self.rules {
             None => all.push(plain(t!(stardome.reading))),
+            Some(Err(Snag::Older)) => all.push(plain(t!(stardome.older))),
             Some(Err(snag)) => all.push(div().p_3().child(fault(&snag.to_string()))),
             Some(Ok(rules)) => {
-                let broken = mistakes(&rules.file, &rules.mistakes);
-                let can = broken.is_none() && self.changing.is_none();
-                let faulty = broken.is_some();
+                let can = self.changing.is_none();
+                let default = rules.default.as_ref();
                 all.extend(refused);
-                all.push(broken.unwrap_or_else(|| Self::standing(rules)));
-                if !faulty {
-                    all.extend(self.profiles(rules, can, cx));
-                    all.extend(rules.modules.iter().map(|module| self.module(module, can, cx)));
-                    let ignored = [Action::Warn, Action::Block].map(|one| {
-                        (label_of(one), rules.ignored_settings == one, Change::Ignored(one))
-                    });
-                    let options =
-                        self.options(|ix| ("ignored".into(), ix), ignored.into(), can, cx);
-                    let row = wide().child(words(t!(stardome.ignored), t!(stardome.ignored_note)));
-                    all.push(row.child(options));
+                let broken = t!(stardome.broken_default);
+                all.extend(default.and_then(|default| mistakes(broken, &default.mistakes)));
+                let title = match rules.scope {
+                    Scope::Default => broken.to_owned(),
+                    Scope::Project => t!(stardome.mistakes, file = rules.file),
+                };
+                if let Some(broken) = mistakes(&title, &rules.mistakes) {
+                    all.push(broken);
+                    return lines(all);
                 }
+                all.push(self.standing(rules, can, cx));
+                all.push(self.levels(rules, can, window, cx));
+                all.extend(rules.modules.iter().map(|module| self.module(module, rules, can, cx)));
+                all.push(self.ignored(rules, can, cx));
             }
         }
         lines(all)
@@ -636,14 +767,15 @@ impl StardomeView {
             button(("drop", ix), t!(stardome.remove), Look::Solid(COLOR_SEMANTIC_FAULT), can)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let (finding, path) = key.clone();
-                    this.write(move |folder| Rules::restore(&folder, &finding, &path), cx);
+                    this.write(move |place| Rules::restore(&place.folder(), &finding, &path), cx);
                 })),
         )
     }
 
     fn dismissals(&self, rules: &Rules, cx: &mut Context<Self>) -> Div {
         let dismissals = &rules.dismissals;
-        if let Some(mistakes) = mistakes(&dismissals.file, &dismissals.mistakes) {
+        let title = t!(stardome.mistakes, file = dismissals.file);
+        if let Some(mistakes) = mistakes(&title, &dismissals.mistakes) {
             return lines(vec![mistakes]);
         }
         let can = self.changing.is_none();
@@ -660,7 +792,7 @@ impl StardomeView {
         lines(all)
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> Vec<Div> {
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let shown = section(t!(stardome.shown), t!(stardome.shown_note), self.shown(cx));
         if !self.findings.on {
             return vec![];
@@ -668,18 +800,19 @@ impl StardomeView {
         if !matches!(self.version, Some(Ok(_))) {
             return vec![shown];
         }
-        let rules = match self.project {
-            Some(_) => self.rules(cx),
-            None => lines(vec![plain(t!(stardome.no_projects))]),
+        let rules_note = match self.project {
+            Some(_) => t!(stardome.rules_note),
+            None => t!(stardome.default_note),
         };
+        let rules = section(t!(stardome.rules), rules_note, self.rules(window, cx));
         let dismissals = self.rules.as_ref().and_then(|rules| rules.as_ref().ok());
+        let dismissals = dismissals.filter(|rules| rules.scope == Scope::Project);
         let dismissals = dismissals.map(|rules| {
             let body = self.dismissals(rules, cx);
             section(t!(stardome.dismissals), t!(stardome.dismissals_note), body)
         });
         let moment = section(t!(stardome.moment), t!(stardome.moment_note), self.moment(cx));
-        let mut all =
-            vec![moment, shown, section(t!(stardome.rules), t!(stardome.rules_note), rules)];
+        let mut all = vec![moment, shown, rules];
         if self.project.is_some() {
             all.push(section(t!(supplies.title), t!(supplies.note), self.supplies(cx)));
         }
@@ -689,7 +822,7 @@ impl StardomeView {
 }
 
 impl Render for StardomeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let back = icon_button("back", "back", t!(stardome.back), Look::Ghost, true)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowSettings), cx));
         let title = div()
@@ -723,7 +856,7 @@ impl Render for StardomeView {
                 .flex_col()
                 .gap_8()
                 .child(head)
-                .children(self.body(cx)),
+                .children(self.body(window, cx)),
         )
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    fmt, io,
+    env, fmt, io,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -23,6 +23,7 @@ const PREFIX: &str = "\nstardome: ";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snag {
     Missing,
+    Older,
     Failed(String),
     Refused(String),
 }
@@ -31,6 +32,7 @@ impl fmt::Display for Snag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Missing => t!(findings.missing),
+            Self::Older => t!(stardome.older),
             Self::Failed(reason) | Self::Refused(reason) => reason,
         })
     }
@@ -52,11 +54,36 @@ pub enum Action {
     Off,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum From {
+    Project,
+    Default,
+    #[serde(other)]
+    Usual,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Default,
+    #[default]
+    #[serde(other)]
+    Project,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    Default,
+    Project(PathBuf),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    Profile(Profile),
-    Ignored(Action),
+    Profile(Option<Profile>),
+    Ignored(Option<Action>),
     Module(String, Option<Action>),
+    All,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -66,6 +93,27 @@ pub struct Module {
     pub about: String,
     pub action: Action,
     pub own: bool,
+    pub from: Option<From>,
+    pub followed: Option<Action>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Followed {
+    pub profile: Profile,
+    pub ignored_settings: Action,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Defaults {
+    pub mistakes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Info {
+    #[serde(default)]
+    default_settings: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -103,6 +151,45 @@ pub struct Rules {
     pub modules: Vec<Module>,
     pub exceptions: Vec<serde_json::Value>,
     pub dismissals: Dismissals,
+    #[serde(default)]
+    pub scope: Scope,
+    pub profile_from: Option<From>,
+    pub ignored_settings_from: Option<From>,
+    pub followed: Option<Followed>,
+    pub default: Option<Defaults>,
+}
+
+impl Place {
+    pub fn folder(&self) -> PathBuf {
+        match self {
+            Self::Default => env::temp_dir(),
+            Self::Project(folder) => folder.clone(),
+        }
+    }
+
+    fn command(&self) -> Result<Command, Snag> {
+        match self {
+            Self::Default => review::program(None).map(Command::new).ok_or(Snag::Missing),
+            Self::Project(folder) => command(folder),
+        }
+    }
+
+    fn ask(&self, args: &[&str]) -> Result<Vec<u8>, Snag> {
+        let args = match self {
+            Self::Default => [args, &["--default"]].concat(),
+            Self::Project(_) => args.to_vec(),
+        };
+        ask(self.command()?, &self.folder(), &args, LIMIT)
+    }
+
+    fn check(&self) -> Result<(), Snag> {
+        if *self == Self::Default {
+            let info = ask(self.command()?, &self.folder(), &["info"], LIMIT)?;
+            let info: Info = told(&info)?;
+            return info.default_settings.then_some(()).ok_or(Snag::Older);
+        }
+        Ok(())
+    }
 }
 
 impl Profile {
@@ -147,8 +234,32 @@ impl Dismissal {
 }
 
 impl Rules {
-    pub fn read(folder: &Path) -> Result<Self, Snag> {
-        Self::parse(&ask(command(folder)?, folder, &["settings"], LIMIT)?)
+    pub fn read(place: &Place) -> Result<Self, Snag> {
+        place.check()?;
+        Self::parse(&place.ask(&["settings"])?)
+    }
+
+    pub fn is_inherited(&self, from: Option<From>) -> bool {
+        match (self.scope, from) {
+            (_, None) => false,
+            (Scope::Default, Some(from)) => from == From::Usual,
+            (Scope::Project, Some(from)) => from != From::Project,
+        }
+    }
+
+    pub fn follows(&self, from: Option<From>) -> bool {
+        self.scope == Scope::Project && self.is_inherited(from)
+    }
+
+    pub fn has_own(&self) -> bool {
+        let modules = self.modules.iter().map(|module| module.from);
+        let mut all = modules.chain([self.profile_from, self.ignored_settings_from]);
+        self.scope == Scope::Project && all.any(|from| from == Some(From::Project))
+    }
+
+    pub fn apart(&self) -> usize {
+        let is_apart = |module: &&Module| module.own || module.from == Some(From::Default);
+        self.modules.iter().filter(is_apart).count()
     }
 
     fn parse(answer: &[u8]) -> Result<Self, Snag> {
@@ -156,10 +267,12 @@ impl Rules {
         if rules.format != FORMAT {
             return Err(Snag::Failed(t!(findings.other_format).into()));
         }
-        let Self { file, base, mistakes, modules, dismissals, .. } = &mut rules;
-        shorten(&mut [file, &mut dismissals.file], MAX_NAME);
+        let Self { file, base, mistakes, modules, dismissals, default, .. } = &mut rules;
+        shorten(&mut [file], MAX_TEXT);
+        shorten(&mut [&mut dismissals.file], MAX_NAME);
         base.iter_mut().for_each(|base| shorten(&mut [base], MAX_NAME));
-        for mistakes in [mistakes, &mut dismissals.mistakes] {
+        let of_default = default.as_mut().map(|default| &mut default.mistakes);
+        for mistakes in [mistakes, &mut dismissals.mistakes].into_iter().chain(of_default) {
             mistakes.truncate(MOST_MISTAKES);
             mistakes.iter_mut().for_each(|mistake| shorten(&mut [mistake], MAX_TEXT));
         }
@@ -180,9 +293,9 @@ impl Rules {
         Ok(rules)
     }
 
-    pub fn change(folder: &Path, change: &Change) -> Result<(), Snag> {
+    pub fn change(place: &Place, change: &Change) -> Result<(), Snag> {
         let (key, value) = change.words();
-        ask(command(folder)?, folder, &["set", key, value], LIMIT).map(drop)
+        place.ask(&["set", key, value]).map(drop)
     }
 
     pub fn restore(folder: &Path, finding: &str, path: &str) -> Result<(), Snag> {
@@ -193,12 +306,13 @@ impl Rules {
 
 impl Change {
     fn words(&self) -> (&str, &'static str) {
-        match self {
-            Self::Profile(profile) => ("profile", profile.word()),
-            Self::Ignored(action) => ("ignored_settings", action.word()),
-            Self::Module(name, Some(action)) => (name, action.word()),
-            Self::Module(name, None) => (name, "default"),
-        }
+        let (key, value) = match self {
+            Self::Profile(profile) => ("profile", profile.map(Profile::word)),
+            Self::Ignored(action) => ("ignored_settings", action.map(Action::word)),
+            Self::Module(name, action) => (&name[..], action.map(Action::word)),
+            Self::All => ("all", None),
+        };
+        (key, value.unwrap_or("default"))
     }
 }
 
@@ -290,6 +404,42 @@ mod tests {
     }
 
     #[test]
+    fn an_older_stardome_has_no_default_and_the_rest_is_read() {
+        let rules = Rules::parse(ANSWER.as_bytes()).unwrap();
+        assert_eq!(
+            (rules.scope, rules.profile_from, &rules.followed),
+            (Scope::Project, None, &None)
+        );
+        assert!(!rules.follows(rules.profile_from) && !rules.has_own());
+        assert_eq!(rules.apart(), 1);
+        assert!(!told::<Info>(br#"{"version":"0.1.0"}"#).unwrap().default_settings);
+    }
+
+    #[test]
+    fn each_value_says_where_it_comes_from() {
+        let mut answer: serde_json::Value = serde_json::from_str(ANSWER).unwrap();
+        answer["scope"] = "project".into();
+        answer["profileFrom"] = "default".into();
+        answer["ignoredSettingsFrom"] = "builtin".into();
+        answer["followed"] = serde_json::json!({"profile": "strict", "ignoredSettings": "warn"});
+        answer["default"] =
+            serde_json::json!({"file": "~/a.toml", "exists": true, "mistakes": ["bad\u{202e}"]});
+        answer["modules"][0]["from"] = "project".into();
+        answer["modules"][0]["followed"] = "off".into();
+        let mut rules = Rules::parse(answer.to_string().as_bytes()).unwrap();
+        assert!(rules.follows(rules.profile_from) && rules.follows(rules.ignored_settings_from));
+        assert!(rules.has_own() && !rules.follows(rules.modules[0].from));
+        assert_eq!((rules.modules[0].followed, rules.apart()), (Some(Action::Off), 1));
+        let default = rules.default.as_ref().unwrap();
+        assert!(default.mistakes.len() == 1 && !default.mistakes[0].contains('\u{202e}'));
+        (rules.modules[0].own, rules.modules[0].from) = (false, Some(From::Usual));
+        assert!(!rules.has_own() && rules.apart() == 0);
+        rules.scope = Scope::Default;
+        assert!(rules.is_inherited(rules.ignored_settings_from));
+        assert!(!rules.is_inherited(rules.profile_from) && !rules.follows(Some(From::Usual)));
+    }
+
+    #[test]
     fn long_lists_are_cut_and_counted() {
         let mut answer: serde_json::Value = serde_json::from_str(ANSWER).unwrap();
         let one = answer["dismissals"]["entries"][0].clone();
@@ -312,8 +462,11 @@ mod tests {
     fn each_change_has_its_words() {
         let traps = || "stardome:traps".to_owned();
         for (change, words) in [
-            (Change::Profile(Profile::Basic), ("profile", "basic")),
-            (Change::Ignored(Action::Block), ("ignored_settings", "block")),
+            (Change::Profile(Some(Profile::Basic)), ("profile", "basic")),
+            (Change::Profile(None), ("profile", "default")),
+            (Change::Ignored(Some(Action::Block)), ("ignored_settings", "block")),
+            (Change::Ignored(None), ("ignored_settings", "default")),
+            (Change::All, ("all", "default")),
             (Change::Module(traps(), Some(Action::Off)), ("stardome:traps", "off")),
             (Change::Module(traps(), None), ("stardome:traps", "default")),
         ] {

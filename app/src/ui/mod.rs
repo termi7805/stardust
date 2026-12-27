@@ -27,6 +27,7 @@ mod galaxy;
 mod home;
 mod inline;
 mod input;
+mod levels;
 mod limits;
 mod log_view;
 mod manager;
