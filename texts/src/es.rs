@@ -485,6 +485,32 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         remove = "Quitar";
         more(n, file) = "Hay {n} más en {file}.";
     }
+    supplies {
+        title = "Dependencias";
+        note = "Es opcional. Al descargar, GitHub y el servidor de OSV ven tu dirección de internet y qué tipos de dependencias pides (npm, PyPI…), nunca cuáles tienes. Las revisiones no usan internet.";
+        name = "Vulnerabilidades conocidas";
+        absent(kinds, size) = "Avisa si un cambio trae una dependencia con vulnerabilidades conocidas o maliciosa. Hay que descargar unos {size} para {kinds}: el programa OSV-Scanner, de GitHub (google/osv-scanner), y los datos públicos de OSV.";
+        partial(kinds, size) = "Faltan los datos de {kinds}, o están dañados: esas dependencias no se revisan. Hay que descargar unos {size} de OSV.";
+        no_scanner(size) = "Falta el programa OSV-Scanner, o no es el de esta versión: las dependencias no se revisan. Hay que descargar unos {size} de GitHub (google/osv-scanner).";
+        old(date, days) = "Los datos son del {date}, de hace {days} días. Faltan las vulnerabilidades posteriores: las revisiones quedan incompletas hasta que los actualices.";
+        good(date, size) = "En uso, con datos del {date}. Ocupa {size}.";
+        unneeded = "Avisa si un cambio trae una dependencia con vulnerabilidades conocidas. Este proyecto no tiene dependencias que se puedan revisar: no hace falta descargar nada.";
+        unusable = "OSV-Scanner, el programa que hace falta, no se puede usar en este sistema.";
+        older = "Tu versión de Stardome es anterior y no permite instalar esto desde aquí. Actualiza Stardome.";
+        install = "Instalar";
+        update = "Actualizar";
+        retry = "Reintentar";
+        connecting = "Conectando…";
+        stopping = "Cancelando…";
+        progress(done, total) = "Descargando: {done} de {total}";
+        ask_remove(size) = "¿Borrar {size} y dejar de revisar dependencias?";
+        not_removed(reason) = "No se ha podido borrar: {reason}";
+        remind = "Recordar que falta";
+        remind_note = "Una línea en los archivos cuando un cambio toca dependencias que no se revisan";
+        hint(kinds, size) = "Dependencias sin revisar ({kinds}). Faltan {size} de GitHub y OSV.";
+        hint_unusable(kinds) = "Dependencias sin revisar ({kinds}): no se puede en este sistema.";
+        hide = "No volver a mostrar";
+    }
     findings {
         left_out(n) = "{n} no se ven por la gravedad elegida en Ajustes.";
         high = "Alta";

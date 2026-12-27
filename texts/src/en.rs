@@ -485,6 +485,32 @@ The agents work with it: if you do not want them to have access to your account,
         remove = "Remove";
         more(n, file) = "There are {n} more in {file}.";
     }
+    supplies {
+        title = "Dependencies";
+        note = "It is optional. When downloading, GitHub and the OSV server see your internet address and which kinds of dependencies you ask for (npm, PyPI…), never which ones you have. Reviews do not use the internet.";
+        name = "Known vulnerabilities";
+        absent(kinds, size) = "Warns if a change brings a dependency that is malicious or has known vulnerabilities. It takes a download of about {size} for {kinds}: the program OSV-Scanner, from GitHub (google/osv-scanner), and the public OSV data.";
+        partial(kinds, size) = "The data for {kinds} is missing or damaged: those dependencies are not reviewed. It takes a download of about {size} from OSV.";
+        no_scanner(size) = "The program OSV-Scanner is missing, or is not the one for this version: dependencies are not reviewed. It takes a download of about {size} from GitHub (google/osv-scanner).";
+        old(date, days) = "The data is from {date}, {days} days ago. Later vulnerabilities are missing: reviews are incomplete until you update it.";
+        good(date, size) = "In use, with data from {date}. It takes up {size}.";
+        unneeded = "Warns if a change brings a dependency with known vulnerabilities. This project has no dependencies that can be reviewed: there is nothing to download.";
+        unusable = "OSV-Scanner, the program it needs, cannot be used on this system.";
+        older = "Your version of Stardome is older and cannot install this from here. Update Stardome.";
+        install = "Install";
+        update = "Update";
+        retry = "Try again";
+        connecting = "Connecting…";
+        stopping = "Canceling…";
+        progress(done, total) = "Downloading: {done} of {total}";
+        ask_remove(size) = "Delete {size} and stop reviewing dependencies?";
+        not_removed(reason) = "It could not be deleted: {reason}";
+        remind = "Remind me that it is missing";
+        remind_note = "A line in the files when a change touches dependencies that are not reviewed";
+        hint(kinds, size) = "Dependencies not reviewed ({kinds}). Needs {size} from GitHub and OSV.";
+        hint_unusable(kinds) = "Dependencies not reviewed ({kinds}): not possible on this system.";
+        hide = "Do not show again";
+    }
     findings {
         left_out(n) = "{n} not shown because of the severity chosen in Settings.";
         high = "High";

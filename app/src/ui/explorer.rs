@@ -32,6 +32,7 @@ use super::{
     },
     input::{Changed, Copy, Cut, Paste, SelectAll, TextInput},
     shortcuts::shortcut,
+    supplies::{Downloads, Step, downloads},
     tray::AttachFile,
     widgets::*,
 };
@@ -41,6 +42,7 @@ use crate::{
     model::{Changes, Model},
     review::{self, Review},
     settings::Settings,
+    supplies::megabytes,
     talk::Session,
     text::{clean, live},
     theme::*,
@@ -117,6 +119,8 @@ pub struct Explorer {
     toured: usize,
     in_code: bool,
     in_tree: bool,
+    downloads: Entity<Downloads>,
+    downloaded: usize,
 }
 
 struct Place {
@@ -197,6 +201,8 @@ impl Explorer {
             this.find(window, cx);
         })
         .detach();
+        let downloads = downloads(cx);
+        cx.observe(&downloads, |this, downloads, cx| this.supplied(&downloads, cx)).detach();
         let contents = cx.new(|cx| Contents::new(desk.clone(), cx));
         cx.subscribe(&contents, |this, _, _: &Replaced, cx| this.refresh(cx)).detach();
         Self {
@@ -229,6 +235,8 @@ impl Explorer {
             toured: 0,
             in_code: true,
             in_tree: true,
+            downloaded: downloads.read(cx).finished,
+            downloads,
         }
     }
 
@@ -508,6 +516,83 @@ impl Explorer {
         self.files.update(cx, |files, cx| files.reviewed(good, cx));
     }
 
+    fn supplied(&mut self, downloads: &Entity<Downloads>, cx: &mut Context<Self>) {
+        let finished = downloads.read(cx).finished;
+        if std::mem::replace(&mut self.downloaded, finished) != finished {
+            self.check(cx);
+        }
+        cx.notify();
+    }
+
+    fn hint(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let review = self.review.as_ref()?.as_ref().ok()?;
+        let pending = review.pending.as_ref()?;
+        let downloads = self.downloads.read(cx);
+        if !downloads.hint || downloads.brought(&pending.kinds) {
+            return None;
+        }
+        let folder = self.root.as_ref()?.path().to_owned();
+        let kinds = pending.kinds.join(", ");
+        let link = |id: &'static str, label: &'static str, color| {
+            div()
+                .id(id)
+                .flex_none()
+                .cursor_pointer()
+                .text_color(color)
+                .hover(|s| s.underline())
+                .aria_label(label)
+                .child(label)
+        };
+        let line = div().flex_none().px_4().pb_2().pl(px(40.)).text_size(SMALL);
+        let line = line.flex().flex_col().gap_1();
+        let links = div().flex().flex_wrap().gap_x_3();
+        let hide = || {
+            link("hide-hint", t!(supplies.hide), COLOR_TEXT_MUTED)
+                .on_click(cx.listener(|this, _, _, cx| this.hide_hint(cx)))
+        };
+        let install = |label| {
+            let kinds = pending.kinds.clone();
+            link("install", label, COLOR_ACCENT_CERENKOV).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let (folder, kinds) = (folder.clone(), kinds.clone());
+                    this.downloads.update(cx, |downloads, cx| downloads.start(folder, kinds, cx));
+                },
+            ))
+        };
+        Some(match &downloads.step {
+            Step::Working { .. } => {
+                let stop = link("stop-download", t!(common.cancel), COLOR_TEXT_MUTED).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.downloads.update(cx, |downloads, cx| downloads.stop(cx));
+                    }),
+                );
+                let told = muted().flex_1().min_w_0().children(downloads.told());
+                let head = div().flex().gap_3().child(told);
+                line.child(head.when(!downloads.is_stopping(), |head| head.child(stop)))
+                    .children(downloads.bar())
+            }
+            Step::Failed(reason) => line
+                .child(div().text_color(COLOR_SEMANTIC_FAULT).child(reason.clone()))
+                .child(links.child(install(t!(supplies.retry))).child(hide())),
+            Step::Idle => match pending.size {
+                Some(size) => {
+                    let text = t!(supplies.hint, kinds = kinds, size = megabytes(size));
+                    let links = links.child(install(t!(supplies.install))).child(hide());
+                    line.child(muted().child(text)).child(links)
+                }
+                None => {
+                    let text = t!(supplies.hint_unusable, kinds = kinds);
+                    line.child(muted().child(text)).child(links.child(hide()))
+                }
+            },
+        })
+    }
+
+    fn hide_hint(&mut self, cx: &mut Context<Self>) {
+        let model = self.desk.model.clone();
+        self.downloads.update(cx, |downloads, cx| downloads.show_hint(false, &model, cx));
+    }
+
     fn tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(root), Some(Ok(review))) = (&self.root, &self.review) else { return };
         let count = review.findings.len().max(1);
@@ -544,7 +629,9 @@ impl Explorer {
             }
             Err(trouble) => (trouble.to_string(), None, None),
         };
-        let doubtful = note.is_some() || !matches!(self.review, Some(Ok(_)));
+        let good = self.review.as_ref().and_then(|review| review.as_ref().ok());
+        let remarks = good.map(|review| review.remarks.join("\n")).filter(|told| !told.is_empty());
+        let doubtful = note.is_some() || good.is_none_or(|review| review.pending.is_some());
         let color = match level {
             Some(level) => color_of(level),
             None if doubtful => COLOR_TEXT_MUTED,
@@ -569,6 +656,10 @@ impl Explorer {
             .text_size(SMALL)
             .child(div().flex_none().pt(px(2.)).child(icon))
             .child(about);
+        let line = line.when_some(remarks, |line, remarks| {
+            let remarks = SharedString::from(remarks);
+            line.tooltip(move |_, cx| tip_view(remarks.clone(), cx))
+        });
         Some(line.when(level.is_some(), |line| {
             line.aria_label(t!(findings.next))
                 .cursor_pointer()
@@ -1053,7 +1144,8 @@ impl Render for Explorer {
                 .children(self.header(cx))
                 .child(self.kinds(cx))
                 .child(self.contents.clone())
-                .children(self.verdict(cx));
+                .children(self.verdict(cx))
+                .children(self.hint(cx));
         }
         let missed = self.missed.as_ref().map(|(path, why)| {
             let path = clean(&path.to_string_lossy(), NAME_CHARS);
@@ -1135,6 +1227,7 @@ impl Render for Explorer {
                     .child(self.body(window, cx)),
             )
             .children(self.verdict(cx))
+            .children(self.hint(cx))
             .children(self.manage.menu.as_ref().map(|(menu, _)| menu.clone()))
     }
 }

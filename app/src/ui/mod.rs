@@ -50,6 +50,7 @@ mod shortcuts;
 mod sidebar;
 mod sign_in;
 mod stardome;
+mod supplies;
 mod terminals;
 mod titlebar;
 mod tray;
