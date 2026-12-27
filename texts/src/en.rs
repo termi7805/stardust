@@ -529,6 +529,51 @@ The agents work with it: if you do not want them to have access to your account,
         hint_unusable(kinds) = "Dependencies not reviewed ({kinds}): not possible on this system.";
         hide = "Do not show again";
     }
+    history {
+        title = "History";
+        note = "It is kept only on this computer, outside the projects: which rules fail, how many times, on what date and with which agent and model. No code, secrets or file names are kept.";
+        remember = "Remember which failures repeat";
+        about = "Counts the failures of each change that is reviewed and suggests guidelines so that agents avoid them. It is off at first and applies to all your projects.";
+        for_every = "Changing it here changes it in all your projects.";
+        older = "Your version of Stardome is older and keeps no history. Update it to use this.";
+        nothing = "There is nothing about this project yet. It will fill up with each review.";
+        reviewed_one = "1 change reviewed.";
+        reviewed(n) = "{n} changes reviewed.";
+        clean = "No failures.";
+        few = "They are few: no conclusion can be drawn yet.";
+        share_one(changes) = "in {changes} of 1 change";
+        share(changes, of) = "in {changes} of {of} changes";
+        few_of_one = "little data";
+        unknown = "Not known who";
+        more(n) = "Show {n} more";
+        fewer = "Show less";
+        erase = "Delete";
+        delete = "Delete the history of this project";
+        delete_note = "The other projects do not change";
+        sure = "Delete what is remembered of this project? It cannot be undone. Guidelines that are already in its files stay.";
+        delete_all = "Delete the whole history";
+        delete_all_note = "That of all your projects";
+        sure_all = "Delete what is remembered of all your projects? It cannot be undone. Guidelines that are already in their files stay.";
+        guidelines = "Guidelines for the agents";
+        guidelines_note = "They come from a fixed list of Stardome, no AI writes them. None reaches the agents unless you accept it. Claude Code reads CLAUDE.md, and Codex, OpenCode and Antigravity read AGENTS.md.";
+        no_guidelines = "None for now. One is suggested when the same failure appears in 3 of the last 50 changes.";
+        see = "See and accept";
+        accept = "Accept and write";
+        reject = "Reject";
+        creates(file) = "{file}, new file";
+        place(file, line) = "{file}, line {line}";
+        will_write = "It is written in the folder of the project. For new sessions to get it, commit it afterwards: Stardust does not do it for you.";
+        already = "It is already written in the files of the project: accepting it changes none of them.";
+        renewed = "The files have changed since you looked and nothing was written. This is what would be written now.";
+        overridden = "This project has AGENTS.override.md: Codex reads it instead of AGENTS.md. Copy the guideline there so that it gets it.";
+        and(first, last) = "{first} and {last}";
+        written(files) = "Accepted. It is in {files}.";
+        to_commit(files) = "Accepted. Commit {files} so that new sessions get it.";
+        not_written = "Accepted, but it is not in the files of the project folder.";
+        one_rejected = "Show 1 rejected";
+        rejected(n) = "Show {n} rejected";
+        hide_rejected = "Hide the rejected ones";
+    }
     reviews {
         ask = "Review the security of the changes";
         none = "No findings in what was reviewed. This does not guarantee that it is secure.";

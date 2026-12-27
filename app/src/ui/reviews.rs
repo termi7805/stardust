@@ -17,6 +17,7 @@ use crate::{
     files::Root,
     footprint::{Coverage, Footprint, Ledger, Whose},
     git,
+    history::Author,
     model::{Changes, Gate, Model, NodeKey},
     record::{self, Job, Outcome, Record, Records},
     review::{self, Level, Review, Trouble},
@@ -372,7 +373,8 @@ impl Reviews {
         let base = if worktree.in_place { "" } else { &worktree.base };
         let ledger = Ledger::new(worktree.id, !worktree.in_place, base);
         let turn = session.turn.number;
-        Record { born: session.created_at, ledger, due: false, turn, outcome: None }
+        let born = session.created_at;
+        Record { born, ledger, due: false, turn, outcome: None, by: vec![], noted: false }
     }
 
     fn begin(&mut self, session: &Session, cx: &mut Context<Self>) {
@@ -436,6 +438,7 @@ impl Reviews {
             }
             record.ledger.begin(None);
         }
+        record.worked(Author::of_session(session));
         record.turn = session.turn.number;
         let (folder, base) = (worktree.path, record.ledger.start_point());
         let reading = cx.background_spawn(async move { Footprint::read(&folder, &base).ok() });
@@ -589,6 +592,28 @@ impl Reviews {
         self.running.iter().map(|running| &running.ask).chain(&self.queue).any(|a| a.about == about)
     }
 
+    fn authors(&self, ask: &Ask, cx: &App) -> Vec<(Author, Option<String>)> {
+        let model = self.model.read(cx);
+        let one = match &ask.about {
+            About::Gate((job, node)) => {
+                let job = model.jobs.iter().find(|one| one.id == *job);
+                let author = job.and_then(|job| Author::before(job, node));
+                return author.map(|author| (author, None)).into_iter().collect();
+            }
+            About::Session(id) => Some(*id),
+            About::Folder(_) => None,
+        };
+        let is_here = |session: &&Session| {
+            let there = model.worktree(session.worktree).is_some_and(|w| w.path == ask.folder);
+            there && one.is_none_or(|id| id == session.id)
+        };
+        let sure = |session: &Session| {
+            let record = self.records.get(&session.id)?;
+            Some((Author::common(&record.by)?, Some(record.ledger.only_mine()?)))
+        };
+        model.sessions.iter().filter(is_here).filter_map(sure).collect()
+    }
+
     fn next(&mut self, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
@@ -608,6 +633,7 @@ impl Reviews {
             base: ask.base.clone(),
             commit: ask.commit.clone(),
             known: if ask.again { vec![] } else { known.collect() },
+            by: self.authors(&ask, cx),
         };
         let stop = Arc::new(AtomicBool::new(false));
         let (tell, told) = async_channel::bounded(1);
@@ -631,6 +657,7 @@ impl Reviews {
             match &ask.about {
                 About::Session(id) => {
                     if let Some(record) = self.records.get_mut(id) {
+                        record.noted |= outcome.answer.is_ok();
                         (record.due, record.outcome) = (false, Some(outcome));
                         self.writer.save(*id, record);
                     }

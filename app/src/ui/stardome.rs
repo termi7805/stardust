@@ -8,6 +8,7 @@ use stardust_texts::t;
 
 use super::{
     ShowSettings, ShowStardome, act,
+    history::HistoryView,
     levels::Levels,
     reviews::reviews,
     settings::{WIDTH, line, lines, section},
@@ -52,6 +53,7 @@ pub struct StardomeView {
     supplies: Option<Result<Supplies, Snag>>,
     counting: Option<Task<()>>,
     dropping: bool,
+    history: Entity<HistoryView>,
 }
 
 #[derive(Clone, Copy)]
@@ -136,6 +138,8 @@ fn mistakes(title: &str, all: &[String]) -> Option<Div> {
 impl StardomeView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         watch(&model, Changes::SESSIONS | Changes::STATUS, cx);
+        let history = cx.new(|_| HistoryView::new());
+        cx.observe(&history, |_, _, cx| cx.notify()).detach();
         let downloads = downloads(cx);
         cx.observe(&downloads, |this, downloads, cx| {
             let finished = downloads.read(cx).finished;
@@ -165,6 +169,14 @@ impl StardomeView {
             supplies: None,
             counting: None,
             dropping: false,
+            history,
+        }
+    }
+
+    fn remember(&self, cx: &mut Context<Self>) {
+        if self.findings.on {
+            let place = self.chosen(cx);
+            self.history.update(cx, |history, cx| history.enter(place, cx));
         }
     }
 
@@ -174,6 +186,7 @@ impl StardomeView {
         self.look(cx);
         self.read(cx);
         self.count(cx);
+        self.remember(cx);
         cx.notify();
     }
 
@@ -260,6 +273,7 @@ impl StardomeView {
             (self.supplies, self.dropping) = (None, false);
             self.read(cx);
             self.count(cx);
+            self.remember(cx);
             cx.notify();
         }
     }
@@ -817,6 +831,7 @@ impl StardomeView {
             all.push(section(t!(supplies.title), t!(supplies.note), self.supplies(cx)));
         }
         all.extend(dismissals);
+        all.push(div().child(self.history.clone()));
         all
     }
 }

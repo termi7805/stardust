@@ -529,6 +529,51 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         hint_unusable(kinds) = "Dependencias sin revisar ({kinds}): no se puede en este sistema.";
         hide = "No volver a mostrar";
     }
+    history {
+        title = "Historial";
+        note = "Se guarda solo en este equipo, fuera de los proyectos: qué reglas fallan, cuántas veces, en qué fecha y con qué agente y modelo. No se guarda código, claves ni nombres de archivos.";
+        remember = "Recordar qué fallos se repiten";
+        about = "Cuenta los fallos de cada cambio que se revisa y sugiere pautas para que los agentes los eviten. Viene apagado y vale para todos tus proyectos.";
+        for_every = "Al cambiarlo aquí, cambia en todos tus proyectos.";
+        older = "Tu versión de Stardome es anterior y no guarda historial. Actualízala para usarlo.";
+        nothing = "Todavía no hay nada de este proyecto. Se irá llenando con cada revisión.";
+        reviewed_one = "1 cambio revisado.";
+        reviewed(n) = "{n} cambios revisados.";
+        clean = "Sin fallos.";
+        few = "Son pocos: todavía no se puede sacar ninguna conclusión.";
+        share_one(changes) = "en {changes} de 1 cambio";
+        share(changes, of) = "en {changes} de {of} cambios";
+        few_of_one = "pocos datos";
+        unknown = "Sin saber quién";
+        more(n) = "Ver {n} más";
+        fewer = "Ver menos";
+        erase = "Borrar";
+        delete = "Borrar el historial de este proyecto";
+        delete_note = "Los demás proyectos no cambian";
+        sure = "¿Borrar lo que se recuerda de este proyecto? No se puede deshacer. Las pautas que ya están en sus archivos se quedan.";
+        delete_all = "Borrar todo el historial";
+        delete_all_note = "El de todos tus proyectos";
+        sure_all = "¿Borrar lo que se recuerda de todos tus proyectos? No se puede deshacer. Las pautas que ya están en sus archivos se quedan.";
+        guidelines = "Pautas para los agentes";
+        guidelines_note = "Salen de una lista fija de Stardome, no las escribe una IA. Ninguna llega a los agentes si no la aceptas. Claude Code lee CLAUDE.md, y Codex, OpenCode y Antigravity, AGENTS.md.";
+        no_guidelines = "Ninguna por ahora. Se sugiere una cuando el mismo fallo sale en 3 de los últimos 50 cambios.";
+        see = "Ver y aceptar";
+        accept = "Aceptar y escribir";
+        reject = "Rechazar";
+        creates(file) = "{file}, archivo nuevo";
+        place(file, line) = "{file}, línea {line}";
+        will_write = "Se escribe en la carpeta del proyecto. Para que llegue a las sesiones nuevas, haz commit después: Stardust no lo hace por ti.";
+        already = "Ya está escrita en los archivos del proyecto: al aceptarla no cambia ninguno.";
+        renewed = "Los archivos han cambiado desde que lo miraste y no se ha escrito nada. Esto es lo que se escribiría ahora.";
+        overridden = "Este proyecto tiene AGENTS.override.md: Codex lo lee en lugar de AGENTS.md. Copia ahí la pauta para que le llegue.";
+        and(first, last) = "{first} y {last}";
+        written(files) = "Aceptada. Está en {files}.";
+        to_commit(files) = "Aceptada. Haz commit de {files} para que llegue a las sesiones nuevas.";
+        not_written = "Aceptada, pero no está en los archivos de la carpeta del proyecto.";
+        one_rejected = "Ver 1 rechazada";
+        rejected(n) = "Ver {n} rechazadas";
+        hide_rejected = "Ocultar las rechazadas";
+    }
     reviews {
         ask = "Revisar la seguridad de los cambios";
         none = "Sin avisos en lo que se ha revisado. No garantiza que sea seguro.";

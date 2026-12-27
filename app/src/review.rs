@@ -179,6 +179,7 @@ impl Review {
         program: &Path,
         folder: &Path,
         base: &str,
+        by: &[String],
         limit: Duration,
         stop: &AtomicBool,
     ) -> Result<Vec<u8>, Trouble> {
@@ -191,6 +192,7 @@ impl Review {
         let mut command = Command::new(program);
         command
             .args(["check", "--changes", "--format", "summary", "--base", base])
+            .args(by)
             .current_dir(folder)
             .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, own.path())))
             .env("LC_ALL", locale());
@@ -549,12 +551,12 @@ mod tests {
         assert_eq!(info("exit 2"), Err(Trouble::OtherFormat));
 
         let go = AtomicBool::new(false);
-        let failed = Review::ask(&found, &project, "HEAD", LIMIT, &go);
+        let failed = Review::ask(&found, &project, "HEAD", &[], LIMIT, &go);
         assert_eq!(failed, Err(Trouble::Failed("no".into())));
 
         fs::write(project.join("slow"), "").unwrap();
         let start = Instant::now();
-        let late = Review::ask(&found, &project, "HEAD", Duration::from_millis(200), &go);
+        let late = Review::ask(&found, &project, "HEAD", &[], Duration::from_millis(200), &go);
         assert!(matches!(late, Err(Trouble::Failed(_))), "{late:?}");
         assert!(start.elapsed() < Duration::from_secs(20));
     }
@@ -584,7 +586,7 @@ mod tests {
             fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         };
-        let ask = |stop: &AtomicBool| Review::ask(&program, dir.path(), "HEAD", LIMIT, stop);
+        let ask = |stop: &AtomicBool| Review::ask(&program, dir.path(), "HEAD", &[], LIMIT, stop);
         let go = AtomicBool::new(false);
         write(
             "sleep 0.5; ulimit -d; ulimit -t; echo $TMPDIR > where; [ -d \"$TMPDIR\" ] || exit 2",

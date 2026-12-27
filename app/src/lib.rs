@@ -12,6 +12,7 @@ mod frame;
 mod fuzzy;
 mod git;
 mod graph;
+mod history;
 mod ink;
 mod launch;
 mod layout;
