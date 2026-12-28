@@ -12,6 +12,7 @@ const MAX_PROMPT_BYTES: usize = 112 * 1024;
 const MAX_CONTEXT_BYTES: usize = 48 * 1024;
 const MIN_CONTEXT_BYTES: usize = 12 * 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
+const MAX_FINDINGS_BYTES: usize = 32 * 1024;
 const TASK_MARKS: [&str; 2] = ["\n\nTask:\n", "\n\nTarea:\n"];
 const LANGUAGE: &str = "\n\n---\nAnswer in the language the task itself is written in, even though \
                         these instructions are in English.";
@@ -81,7 +82,7 @@ fn context(wf: &Job, node: &Node, mark: &str, used: usize) -> String {
         .filter(|n| !n.summary.is_empty())
         .filter(|n| match n.spec.kind {
             NodeKind::Agent { .. } => true,
-            NodeKind::Command { fix: Some(_), .. } => true,
+            NodeKind::Command { fix: Some(_), .. } | NodeKind::Security { .. } => true,
             _ => direct.contains(&n.spec.id),
         })
         .collect();
@@ -102,8 +103,7 @@ fn context(wf: &Job, node: &Node, mark: &str, used: usize) -> String {
 }
 
 pub fn fix(wf: &Job, node: &Node, run: &str) -> FixPrompt {
-    let mark = new_mark();
-    let mut head = format!(
+    let head = format!(
         "The check of this branch fails. Find the cause and fix it in the code with the smallest \
          change.\n\n\
          Do not loosen, delete, skip or disable tests, rules or types, and do not touch the check \
@@ -112,14 +112,32 @@ pub fn fix(wf: &Job, node: &Node, run: &str) -> FixPrompt {
          for. If you cannot fix it, leave the code as it is and explain the reason. End with a \
          short summary of the cause and the fix.\n\nCheck:\n{run}"
     );
+    told(wf, node, head, MAX_OUTPUT_BYTES)
+}
+
+fn told(wf: &Job, node: &Node, mut head: String, room: usize) -> FixPrompt {
+    let mark = new_mark();
     if let Some(task) = task(wf, node) {
         let _ = write!(head, "\n\nTask being implemented, as context:\n{}", reveal(task));
     }
     head.push_str(LANGUAGE);
     warn(&mut head, &mark);
-    let context = context(wf, node, &mark, head.len() + MAX_OUTPUT_BYTES);
+    let context = context(wf, node, &mark, head.len() + room);
     head.push_str(&context);
     FixPrompt { head, mark }
+}
+
+pub fn secure(wf: &Job, node: &Node) -> FixPrompt {
+    let head =
+        "Stardome, a security review, found problems in the changes of this branch that block \
+         their delivery. Fix the cause of each one in the code with the smallest change.\n\n\
+         Do not silence or dismiss findings, do not change the settings of Stardome (stardome.toml \
+         and stardome-dismissals.toml) and do not loosen, delete, skip or disable tests to make \
+         them go away: whoever reviews it will reject it. Do nothing the task does not ask for. If \
+         you think that one is not a problem, leave that code as it is and explain why. End with a \
+         short summary of what you fixed."
+            .to_owned();
+    told(wf, node, head, MAX_FINDINGS_BYTES)
 }
 
 pub struct FixPrompt {
@@ -129,8 +147,15 @@ pub struct FixPrompt {
 
 impl FixPrompt {
     pub fn with_output(&self, output: &str, before: &[String]) -> String {
+        self.with("End of the output", &clip_start(&reveal(output), MAX_OUTPUT_BYTES), before)
+    }
+
+    pub fn with_findings(&self, findings: &str, before: &[String]) -> String {
+        self.with("Findings to fix", &clip(&reveal(findings), MAX_FINDINGS_BYTES), before)
+    }
+
+    fn with(&self, title: &str, data: &str, before: &[String]) -> String {
         let Self { head, mark } = self;
-        let output = clip_start(&reveal(output), MAX_OUTPUT_BYTES);
         let mut tried = String::new();
         if !before.is_empty() {
             tried.push_str("\n## Previous attempts, which were not enough\n");
@@ -139,7 +164,7 @@ impl FixPrompt {
             let fix = reveal(fix);
             let _ = write!(tried, "\n<{mark} attempt=\"{}\">\n{fix}\n</{mark}>\n", i + 1);
         }
-        format!("{head}{tried}\n## End of the output\n\n<{mark}>\n{output}\n</{mark}>\n")
+        format!("{head}{tried}\n## {title}\n\n<{mark}>\n{data}\n</{mark}>\n")
     }
 }
 

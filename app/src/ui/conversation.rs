@@ -19,6 +19,7 @@ use super::{
     finder::Finder,
     input::Copy,
     markdown::{self, Block, draw},
+    phases::pending_lines,
     select::{self, Join, Piece, Pieces, Selection, aim, copied, found_color, surface},
     tray, watch,
     widgets::*,
@@ -388,6 +389,21 @@ pub fn step_talk(node: &Node, calls: Option<&Transcript>) -> Transcript {
     };
     if !node.summary.is_empty() {
         say("summary", node.summary.clone());
+    }
+    if let Some(verdict) = node.verdict.as_ref().filter(|_| !node.skipped) {
+        let list: Vec<_> = pending_lines(verdict).iter().map(|one| format!("- {one}")).collect();
+        match (verdict.count(), &verdict.trouble) {
+            (0, Some(_)) => {}
+            (0, None) => say("pending", t!(security.clean).into()),
+            (n, _) => {
+                let title = t!(security.pending, n = n);
+                say("pending", format!("{title}\n\n{}", list.join("\n")));
+            }
+        }
+        if let Some(failure) = &verdict.trouble {
+            let content = Content::Problem { failure: failure.clone() };
+            entries.push(Entry { id: id("trouble", 0), content });
+        }
     }
     let broken = |error: &&Failure| node.questions.is_empty() && !error.is_stop();
     if let Some(failure) = node.error.as_ref().filter(broken) {

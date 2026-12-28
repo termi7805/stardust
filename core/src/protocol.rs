@@ -9,7 +9,7 @@ use crate::{
     run::{Id, Order, Outline, RunId, Transcript, Write},
 };
 
-pub const VERSION: u32 = 26;
+pub const VERSION: u32 = 27;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -33,6 +33,10 @@ pub enum Command {
     Order {
         run: RunId,
         order: Order,
+    },
+    Secure {
+        run: RunId,
+        attempts: Option<u8>,
     },
     Rename {
         run: RunId,

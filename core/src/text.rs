@@ -24,6 +24,16 @@ pub fn clean(text: &str) -> String {
     reveal(&without_ansi(text))
 }
 
+pub fn short(s: &str, max: usize) -> String {
+    let mut out = clean(s.trim_end_matches(['\r', '\n'])).replace('\t', "    ");
+    if let Some((cut, _)) = out.char_indices().nth(max) {
+        let rest = out[cut..].chars().count();
+        out.truncate(cut);
+        out += &format!("… [+{rest}]");
+    }
+    out
+}
+
 fn without_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::Spent;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolKind {
@@ -29,11 +31,13 @@ pub struct ToolEnd {
     pub failed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolStep {
     pub id: String,
     #[serde(flatten)]
     pub call: ToolCall,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent: Option<Spent>,
 }
 
 impl ToolCall {

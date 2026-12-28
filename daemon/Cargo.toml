@@ -16,6 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 stardust-core.workspace = true
+stardust-review.workspace = true
 stardust-runtime.workspace = true
 stardust-system = { workspace = true, features = ["tokio"] }
 stardust-texts.workspace = true

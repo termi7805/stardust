@@ -64,7 +64,10 @@ impl Work {
             ),
             AttentionKind::Review => {
                 let files = t!(work.changed_files, n = node.diff.files);
-                let sentence = if wf.delivers_on_approve(&node.spec.id) {
+                let trouble = node.verdict.as_ref().and_then(|told| told.trouble.as_ref());
+                let sentence = if let Some(trouble) = trouble {
+                    format!("{phase}: {}", first_line(&explain(trouble)))
+                } else if wf.delivers_on_approve(&node.spec.id) {
                     t!(work.ready, files = files, delivery = delivery(wf))
                 } else {
                     t!(work.waits_approval, phase = phase, files = files)

@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     future::{Future, pending},
     path::{Path, PathBuf},
@@ -27,6 +27,7 @@ use stardust_core::{
         Transcript,
     },
 };
+use stardust_review::{Review, Trouble};
 use stardust_runtime::{
     git::{Checkout as Folder, Committed, Worktree},
     github::{Issue, PullRequest},
@@ -59,6 +60,7 @@ use crate::{
 
 mod externals;
 mod queue;
+mod security;
 mod tasks;
 
 const WF: JobId = JobId(1);
@@ -130,6 +132,9 @@ struct Fake {
     exposed: Cell<bool>,
     performed: RefCell<Vec<TaskRequest>>,
     performing: Cell<u32>,
+    reviews: RefCell<VecDeque<Result<Review, Trouble>>>,
+    reviewed: RefCell<Vec<String>>,
+    slow_review: Cell<bool>,
 }
 
 impl Fake {
@@ -191,7 +196,7 @@ impl Fake {
         let (rest, last) = request.name.rsplit_once('-').unwrap();
         let fixing = last.starts_with('f');
         let rest =
-            if last.starts_with(['f', 'r']) { rest.rsplit_once('-').unwrap().0 } else { rest };
+            if last.starts_with(['f', 'r', 'c']) { rest.rsplit_once('-').unwrap().0 } else { rest };
         let node = rest.split_once('-').unwrap().1;
         let held = self.hold.borrow().contains(if fixing { last } else { node });
         if held {
@@ -433,6 +438,21 @@ impl Backend for Fake {
         self.performing.set(self.performing.get() - 1);
         assert!(request.worktree.exists(), "la carpeta se ha borrado con algo en marcha");
         code
+    }
+
+    async fn review(
+        &self,
+        _: &Path,
+        _: &Path,
+        base: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Review, Trouble> {
+        self.reviewed.borrow_mut().push(base.into());
+        if self.slow_review.get() {
+            cancel.cancelled().await;
+        }
+        let answer = self.reviews.borrow_mut().pop_front();
+        answer.unwrap_or_else(|| security::found(&[]))
     }
 
     async fn commit(&self, _: &Target, wt: &Worktree, _: &str) -> Result<Committed> {
@@ -1649,7 +1669,7 @@ async fn reported(fake: Fake, spec: JobSpec, name: &str) -> (outline::Run, Resul
             run: run.clone(),
             fix: fix.clone().map(|fix| (fix, prompt::fix(&job, node, run))),
         },
-        NodeKind::Gate => Work::Gate,
+        NodeKind::Security { .. } | NodeKind::Gate => Work::Gate,
     };
     let dir = tempfile::tempdir().unwrap();
     let task = Task {

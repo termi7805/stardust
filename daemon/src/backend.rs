@@ -4,6 +4,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -12,6 +16,7 @@ use stardust_core::{
     DeliveryState, DiffStat, GithubRepo, Problem, Snapshot, Usage,
     protocol::{BackendInfo, Branch, CloneStage, ModelInfo},
 };
+use stardust_review::{Review, Trouble, judge};
 use stardust_runtime::{
     Tools, backends, clone,
     git::{Checkout, Committed, Repo, Worktree},
@@ -24,7 +29,10 @@ use stardust_runtime::{
     usage,
 };
 use stardust_system::meter::Memory;
-use tokio::sync::{Mutex, mpsc};
+use tokio::{
+    sync::{Mutex, mpsc},
+    task::spawn_blocking,
+};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
@@ -70,6 +78,13 @@ pub trait Backend: 'static {
         output: mpsc::Sender<Output>,
         cancel: CancellationToken,
     ) -> Result<Option<i32>>;
+    async fn review(
+        &self,
+        repo: &Path,
+        folder: &Path,
+        base: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Review, Trouble>;
     async fn commit(&self, target: &Target, wt: &Worktree, message: &str) -> Result<Committed>;
     async fn diff_stat(&self, target: &Target, from: &str, to: &str) -> Result<DiffStat>;
     async fn diff(
@@ -217,6 +232,27 @@ impl Backend for RealBackend {
         cancel: CancellationToken,
     ) -> Result<Option<i32>> {
         task::run(request, output, cancel).await
+    }
+
+    async fn review(
+        &self,
+        repo: &Path,
+        folder: &Path,
+        base: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Review, Trouble> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (repo, folder, base) = (repo.to_owned(), folder.to_owned(), base.to_owned());
+        let asked = stop.clone();
+        let mut work = spawn_blocking(move || judge(&repo, &folder, &base, &asked));
+        let done = tokio::select! {
+            done = &mut work => done,
+            () = cancel.cancelled() => {
+                stop.store(true, Ordering::Relaxed);
+                work.await
+            }
+        };
+        done.unwrap_or_else(|e| Err(Trouble::Failed(e.to_string())))
     }
 
     async fn commit(&self, target: &Target, wt: &Worktree, message: &str) -> Result<Committed> {

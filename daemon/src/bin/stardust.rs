@@ -568,6 +568,19 @@ fn describe(n: &Node) -> String {
     if let Some(e) = &n.error {
         line += &format!(" · {}", failure_line(e));
     }
+    if let Some(verdict) = &n.verdict {
+        if let Some(trouble) = &verdict.trouble {
+            line += &format!(" · {}", failure_line(trouble));
+        }
+        if verdict.count() > 0 {
+            line += &format!(" · {}", t!(security.pending, n = verdict.count()));
+        }
+        for one in &verdict.findings {
+            let at = one.line.map(|line| format!(":{line}")).unwrap_or_default();
+            line +=
+                &format!("\n      · {}", visible_line(&format!("{}{at} {}", one.path, one.text)));
+        }
+    }
     line.trim_end().to_owned() + "\n"
 }
 

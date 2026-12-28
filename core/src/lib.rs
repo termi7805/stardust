@@ -9,6 +9,7 @@ pub mod protocol;
 mod queue;
 pub mod run;
 mod schedule;
+mod security;
 mod session;
 mod spec;
 mod spent;
@@ -30,12 +31,13 @@ pub use problem::{Action, Failure, PathText, Problem};
 pub use project::{Place, Project, ProjectDefaults, ProjectId};
 pub use queue::{MAX_QUEUED, MAX_QUEUED_BYTES, Pause, Queue, QueueChange, Queued};
 pub use schedule::{Capacity, ready_nodes};
+pub use security::{Level, Verdict, Warning};
 pub use session::{
     Attachment, MAX_ATTACHED_MB, MAX_ATTACHMENTS, SessionId, StillWorking, split_text,
 };
 pub use spec::{
-    Backend, EdgeSpec, Engine, FixLoop, JobSpec, NodeId, NodeKind, NodeSpec, Role, SpecError,
-    Traits, valid_effort,
+    Backend, EdgeSpec, Engine, FixLoop, JobSpec, MAX_FIXES, NodeId, NodeKind, NodeSpec, Role,
+    SpecError, Traits, valid_effort,
 };
 pub use spent::Spent;
 pub use task::{ProjectTask, TaskKind, TaskStatus};

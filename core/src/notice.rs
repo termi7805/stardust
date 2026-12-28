@@ -17,6 +17,8 @@ pub enum Notice {
     Answered { text: String },
     Directive { text: String },
     Requeued,
+    Secured { attempts: u8 },
+    Unsecured,
     Tool { tool: String, detail: String },
     ToolsSkipped,
     ToolsHidden,

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     DeliveryKind, DiffStat, EdgeSpec, Job, Node, NodeId, NodeKind, NodeSpec, NodeStatus, Past,
-    Problem, Role, Spent, ToolCall, ToolEnd, ToolKind, ToolStep, job::JobHeader,
+    Problem, Role, Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Verdict, job::JobHeader,
 };
 
 const MAX_TOOLS: usize = 200;
@@ -46,6 +46,8 @@ pub struct Phase {
     pub skipped: bool,
     #[serde(default)]
     pub wanted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
 }
 
 impl From<Run> for Outline {
@@ -93,6 +95,7 @@ impl From<&Job> for Outline {
             needs_findings: node.spec.needs_findings.clone(),
             skipped: node.skipped,
             wanted: node.wanted,
+            verdict: node.verdict.clone(),
         };
         let plan = Plan {
             task: job.spec.task.clone(),
@@ -164,7 +167,7 @@ impl Node {
                 self.kept.drain(..extra);
             }
         }
-        self.steps.push(ToolStep { id, call: call.clone() });
+        self.steps.push(ToolStep { id, call: call.clone(), spent: None });
         entry(position, Change::Add { content: Content::Tool(call) })
     }
 
@@ -177,6 +180,11 @@ impl Node {
         let kept = self.kept.iter_mut().rfind(|step| open(step));
         kept.into_iter().for_each(|step| step.call.end(end));
         None
+    }
+
+    pub fn spend(&mut self, id: &str, spent: Spent) {
+        let all = self.kept.iter_mut().chain(&mut self.steps);
+        all.filter(|step| step.id == id).for_each(|step| step.spent = Some(spent));
     }
 
     pub fn transcript(&self) -> Transcript {
@@ -200,7 +208,7 @@ impl Node {
     }
 
     fn inside(&self, tool: &ToolStep) -> Option<StepKind> {
-        let repeats = matches!(self.spec.kind, NodeKind::Command { fix: Some(_), .. });
+        let repeats = self.spec.kind.fix().is_some();
         let own = tool.id.strip_prefix(self.spec.id.as_str()).filter(|_| repeats);
         match own {
             Some(rest) if rest.starts_with(':') => Some(StepKind::Command),
@@ -217,7 +225,7 @@ fn entry(position: u64, change: Change) -> Write {
 fn steps(node: &Node) -> Vec<Step> {
     let engine = match &node.spec.kind {
         NodeKind::Agent { engine, .. } => Some(engine.clone()),
-        NodeKind::Command { .. } | NodeKind::Gate => None,
+        _ => None,
     };
     let info = StepInfo {
         id: (&node.spec.id).into(),
@@ -225,7 +233,7 @@ fn steps(node: &Node) -> Vec<Step> {
         name: node.spec.name.clone(),
         kind: match &node.spec.kind {
             NodeKind::Agent { .. } => StepKind::Agent,
-            NodeKind::Command { .. } => StepKind::Command,
+            NodeKind::Command { .. } | NodeKind::Security { .. } => StepKind::Command,
             NodeKind::Gate => StepKind::Gate,
         },
         engine,
@@ -271,17 +279,13 @@ fn child(node: &Node, tool: &ToolStep, kind: StepKind, id: Id, parent: Parent) -
         error: None,
     });
     let name = if call.detail.trim().is_empty() { &call.tool } else { &call.detail };
-    let engine = match &node.spec.kind {
-        NodeKind::Command { fix: Some(fix), .. }
-            if parent.step.as_str() == node.spec.id.as_str() =>
-        {
-            (kind == StepKind::Agent).then(|| fix.engine.clone())
-        }
-        _ => None,
-    };
+    let own = kind == StepKind::Agent && parent.step.as_str() == node.spec.id.as_str();
+    let engine = node.spec.kind.fix().filter(|_| own).map(|fix| fix.engine.clone());
     let info =
         StepInfo { id, parent: Some(parent), name: name.clone(), kind, engine, worktree: None };
-    Step { info, attempts: vec![Attempt { started_at: Some(started_at), ended, ..blank(1) }] }
+    let Spent { tokens, cost_usd } = tool.spent.unwrap_or_default();
+    let attempt = Attempt { started_at: Some(started_at), ended, tokens, cost_usd, ..blank(1) };
+    Step { info, attempts: vec![attempt] }
 }
 
 fn blank(number: u32) -> Attempt {
@@ -320,7 +324,9 @@ fn tool(step: &Step) -> Option<ToolStep> {
         started_at: now.started_at,
         ended: now.ended.as_ref().map(end),
     };
-    Some(ToolStep { id: step.info.id.to_string(), call })
+    let spent = Spent { tokens: now.tokens, cost_usd: now.cost_usd };
+    let spent = Some(spent).filter(|spent| *spent != Spent::default());
+    Some(ToolStep { id: step.info.id.to_string(), call, spent })
 }
 
 fn node(phase: Phase, step: &Step, kept: Vec<ToolStep>) -> Node {
@@ -376,6 +382,7 @@ fn node(phase: Phase, step: &Step, kept: Vec<ToolStep>) -> Node {
         directives: phase.directives,
         skipped: phase.skipped,
         wanted: phase.wanted,
+        verdict: phase.verdict,
     }
 }
 
@@ -479,6 +486,9 @@ mod tests {
         }
         let failed = ToolEnd { at: Some(12), failed: true };
         assert!(node.end("plan:0", failed).is_some());
+        let spent = Spent { tokens: Some(9), cost_usd: Some(0.25) };
+        node.spend("plan/1/1", spent);
+        node.spent = spent;
         for n in 0..MAX_TOOLS {
             node.begin(format!("plan/1/1:{}", n + 2), call(ToolKind::Read, 13));
         }
@@ -500,7 +510,9 @@ mod tests {
             ("plan/1/1:1", "plan/1/1", StepKind::Agent, true),
         ];
         assert_eq!(inside, expected);
+        assert_eq!((run.tokens(), run.cost_usd()), (Some(9), Some(0.25)), "no se cuenta dos veces");
         let back = sent(&job).1;
+        assert_eq!(back.nodes[0].kept[1].spent, Some(spent));
         let kept: Vec<_> = back.nodes[0].kept.iter().map(|step| step.id.as_str()).collect();
         assert_eq!(kept, ["plan:0", "plan/1/1", "plan/1/1:1"]);
     }

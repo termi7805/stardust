@@ -12,10 +12,10 @@ use std::{
 
 use stardust_core::{
     Attachment, Backend, Billing, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
-    Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeSpec,
-    NodeStatus, Notice, Problem, Project, ProjectId, Role, SessionId, Spent, ToolCall, ToolEnd,
-    ToolKind, ToolStep, Usage, UsageRead, UsageWindow, Workflow, Worktree, WorktreeId,
-    WorktreeStatus,
+    Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, Level, Node, NodeId, NodeKind,
+    NodeSpec, NodeStatus, Notice, Problem, Project, ProjectId, Role, SessionId, Spent, ToolCall,
+    ToolEnd, ToolKind, ToolStep, Usage, UsageRead, UsageWindow, Verdict, Warning, Workflow,
+    Worktree, WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
@@ -695,6 +695,12 @@ impl State {
                 let step = StepInfo { engine: Some(engine), ..info };
                 self.change(session, Report::Step { step })?;
             }
+            Command::Secure { run: RunId::Workflow(job), attempts } => {
+                let ix = position(&self.jobs, job)?;
+                self.jobs[ix].secure(attempts).map_err(|e| e.to_string())?;
+                self.event(job.0, "security", EventKind::Directive, "fase de seguridad");
+                changed = Some(ix);
+            }
             Command::Rename { run: RunId::Session(session), title } => {
                 self.change(session, Report::Title { title })?;
             }
@@ -725,6 +731,7 @@ impl State {
             | Command::Order { .. }
             | Command::Queue { .. }
             | Command::Rename { .. }
+            | Command::Secure { .. }
             | Command::SetEngine { .. }
             | Command::Instruct { .. }
             | Command::ReadLog { .. }
@@ -1063,6 +1070,7 @@ impl State {
         }
 
         state.jobs.push(busy_job());
+        state.jobs.extend([(20, true), (21, false)].map(|(n, stuck)| secured_job(n, stuck)));
         if env::args().any(|a| a == "--pasos") {
             state.jobs.push(long_job());
         }
@@ -1175,6 +1183,76 @@ fn busy_job() -> Job {
     job
 }
 
+fn secured_job(number: u32, stuck: bool) -> Job {
+    let name = if stuck { "Importar facturas" } else { "Exportar facturas" };
+    let mut job = job(number, name, "payments-api", DeliveryKind::PullRequest);
+    job.secure(Some(2)).unwrap();
+    let before: Vec<_> = job.nodes.iter().map(|node| node.spec.clone()).collect();
+    for spec in before {
+        if spec.kind.is_security() || spec.kind == NodeKind::Gate {
+            continue;
+        }
+        let ms = if matches!(spec.kind, NodeKind::Agent { .. }) { 60_000 } else { 9_000 };
+        pass(&mut job, spec.id.as_str(), ms, 21_400, (3, 74, 9), "Hecho.");
+    }
+    let node = job.security().unwrap().spec.id.clone();
+    let start = now() - 90_000;
+    let attempt = job.start(&node, start).unwrap();
+    let steps = [
+        (":0", "Revisión 1", "stardome", 0, 3_000, true),
+        ("/1/1", "Corrección 1", "claude", 3_000, 31_000, false),
+        (":1", "Comprobación 1", "pnpm check", 34_000, 6_000, false),
+        (":2", "Revisión 2", "stardome", 40_000, 3_000, stuck),
+        ("/1/2", "Corrección 2", "claude", 43_000, 27_000, false),
+        (":3", "Revisión 3", "stardome", 70_000, 3_000, stuck),
+    ];
+    let shown = if stuck { 6 } else { 4 };
+    for (id, tool, detail, from, ms, failed) in steps.into_iter().take(shown) {
+        let mut one = step(tool, detail, start + from, Some(ms));
+        one.id = format!("{node}{id}");
+        one.call.ended.as_mut().unwrap().failed = failed;
+        if tool.starts_with("Corrección") {
+            one.call.kind = ToolKind::Subagent;
+            one.spent = Some(Spent { tokens: Some(18_300), cost_usd: Some(0.07) });
+        }
+        job.node_mut(&node).unwrap().steps.push(one);
+    }
+    let warning = |level, blocks, name: &str, path: &str, line, text: &str| Warning {
+        level,
+        blocks,
+        name: Some(name.into()),
+        path: path.into(),
+        line: Some(line),
+        text: text.into(),
+    };
+    let mut findings = vec![warning(
+        Level::Low,
+        false,
+        "Prueba quitada",
+        "tests/facturas.test.ts",
+        41,
+        "Se ha borrado una prueba que comprobaba los permisos.",
+    )];
+    if stuck {
+        let text = "La consulta se monta con texto que llega de fuera.";
+        let one =
+            warning(Level::High, true, "Consulta insegura", "src/facturas/buscar.ts", 88, text);
+        findings.insert(0, one);
+    }
+    let trouble = stuck.then(|| Problem::StillBlocked { count: 1, fixes: 2 }.into());
+    job.node_mut(&node).unwrap().spent =
+        Spent { tokens: Some(18_300), cost_usd: Some(if stuck { 0.14 } else { 0.07 }) };
+    job.review(&node, attempt, Verdict { trouble, findings, more: 0 }).unwrap();
+    let diff = DiffStat { files: 1, added: 6, removed: 2 };
+    let summary = "Security fixes by an agent:\n\n1. La clave ya no está en el código.\n";
+    job.finish(&node, attempt, COMMIT_A.into(), diff, summary.into(), now() - 12_000).unwrap();
+    if !stuck {
+        let gate = job.nodes.last().unwrap().spec.id.clone();
+        pass(&mut job, gate.as_str(), 200, 0, (4, 80, 11), "Lista para revisar.");
+    }
+    job
+}
+
 fn long_job() -> Job {
     let names: Vec<(String, String)> =
         (0..64).map(|i| (format!("paso-{i}"), format!("Módulo {i}"))).collect();
@@ -1245,6 +1323,7 @@ fn step(tool: &str, detail: &str, started_at: u64, ms: Option<u64>) -> ToolStep 
             started_at: Some(started_at),
             ended: ms.map(|ms| ToolEnd { at: Some(started_at + ms), failed: false }),
         },
+        spent: None,
     }
 }
 
