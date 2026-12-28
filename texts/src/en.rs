@@ -487,6 +487,8 @@ The agents work with it: if you do not want them to have access to your account,
         default = "Default";
         broken_default = "Your default settings have mistakes and are not used. Fix the file:";
         block = "Blocks";
+        block_high = "Blocks high";
+        block_medium = "Blocks medium and high";
         warn = "Warns";
         skip = "Do not review";
         ignored = "Permissions that Git ignores";

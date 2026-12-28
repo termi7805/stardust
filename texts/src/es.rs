@@ -487,6 +487,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         default = "Por defecto";
         broken_default = "Tus valores por defecto tienen errores y no se usan. Corrige el archivo:";
         block = "Bloquea";
+        block_high = "Bloquea alta";
+        block_medium = "Bloquea media y alta";
         warn = "Avisa";
         skip = "No revisar";
         ignored = "Permisos que Git ignora";

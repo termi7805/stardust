@@ -9,7 +9,7 @@ use stardust_texts::t;
 use super::{
     ShowSettings, ShowStardome, act,
     history::HistoryView,
-    levels::Levels,
+    levels::{Levels, blocks_of},
     reviews::reviews,
     settings::{WIDTH, line, lines, section},
     supplies::{Downloads, Step, downloads},
@@ -102,8 +102,8 @@ impl Picked {
     }
 }
 
-fn default_value(action: Action) -> SharedString {
-    t!(stardome.default_value, value = label_of(action)).into()
+fn default_value(value: &str) -> SharedString {
+    t!(stardome.default_value, value = value).into()
 }
 
 fn label_of(action: Action) -> &'static str {
@@ -541,14 +541,18 @@ impl StardomeView {
     fn module(&self, module: &Module, rules: &Rules, can: bool, cx: &mut Context<Self>) -> Div {
         let Module { name, title, about, action, own, followed, .. } = module;
         let followed = followed.filter(|_| rules.scope == Scope::Project);
+        let told = |action| match action {
+            Action::Block => blocks_of(rules.profile),
+            _ => label_of(action),
+        };
         let usual = Choice {
             label: if followed.is_some() { t!(stardome.default) } else { t!(stardome.by_level) },
-            about: followed.map(default_value),
+            about: followed.map(|followed| default_value(told(followed))),
             state: if *own { Picked::No } else { Picked::Yes },
             change: Change::Module(name.clone(), None),
         };
         let each = [Action::Block, Action::Warn, Action::Off].map(|one| Choice {
-            label: label_of(one),
+            label: told(one),
             about: None,
             state: Picked::of(*action == one, !own),
             change: Change::Module(name.clone(), Some(one)),
@@ -568,7 +572,7 @@ impl StardomeView {
         let followed = rules.followed.as_ref().filter(|_| rules.scope == Scope::Project);
         let usual = followed.map(|followed| Choice {
             label: t!(stardome.default),
-            about: Some(default_value(followed.ignored_settings)),
+            about: Some(default_value(label_of(followed.ignored_settings))),
             state: if follows { Picked::Yes } else { Picked::No },
             change: Change::Ignored(None),
         });
