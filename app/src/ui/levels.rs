@@ -4,14 +4,16 @@ use gpui::{
 };
 use stardust_texts::t;
 
-use super::{stardome::StardomeView, widgets::*};
+use super::{file_view::findings::color_of, stardome::StardomeView, widgets::*};
 use crate::{
+    review::Level,
     rules::{Change, From, Profile, Rules},
     theme::*,
 };
 
 const CHOSEN: Rgba = COLOR_ACCENT_CERENKOV;
 const ICON: f32 = 34.;
+const FADED: f32 = 0.55;
 
 pub struct Levels {
     focus: [FocusHandle; 3],
@@ -39,6 +41,22 @@ fn icon_of(profile: Profile) -> &'static str {
         Profile::Basic => "finding-low-large",
         Profile::Recommended => "finding-medium",
         Profile::Strict => "finding-high",
+    }
+}
+
+fn tint_of(profile: Profile, on: bool) -> Rgba {
+    let color = color_of(match profile {
+        Profile::Basic => Level::Low,
+        Profile::Recommended => Level::Medium,
+        Profile::Strict => Level::High,
+    });
+    if on { color } else { Rgba { a: FADED, ..color } }
+}
+
+pub fn blocks_of(profile: Profile) -> &'static str {
+    match profile {
+        Profile::Basic | Profile::Recommended => t!(stardome.block_high),
+        Profile::Strict => t!(stardome.block_medium),
     }
 }
 
@@ -82,10 +100,7 @@ impl StardomeView {
         let profile = Profile::ALL[at];
         let on = rules.profile == profile;
         let is_own = on && !rules.is_inherited(rules.profile_from);
-        let (icon, text) = match on {
-            true => (CHOSEN, COLOR_TEXT_PRIMARY),
-            false => (COLOR_TEXT_MUTED, COLOR_TEXT_MUTED),
-        };
+        let text = if on { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED };
         div()
             .id(("level-choice", at))
             .role(Role::RadioButton)
@@ -110,7 +125,7 @@ impl StardomeView {
             .when(!can, |tile| tile.opacity(0.45))
             .when(can && !is_own, |tile| tile.cursor_pointer())
             .when(can && !on, |tile| tile.hover(|s| s.bg(veil(0.06))))
-            .child(glyph(icon_of(profile), ICON, icon))
+            .child(glyph(icon_of(profile), ICON, tint_of(profile, on)))
             .child(
                 div()
                     .max_w_full()
