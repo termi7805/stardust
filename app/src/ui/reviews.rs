@@ -18,10 +18,9 @@ use crate::{
     fixes::{path_of, request},
     footprint::{Coverage, Footprint, Ledger, Whose},
     git,
-    history::Author,
     model::{Changes, Gate, Model, NodeKey},
     record::{self, Job, Outcome, Record, Records},
-    review::{self, Level, Past, Review, Since, Trouble},
+    review::{self, Author, Level, Past, Review, Since, Trouble},
     settings::Settings,
     talk::{Session, SessionStatus},
     text::{Live, now_ms},
@@ -486,7 +485,7 @@ impl Reviews {
             }
             record.ledger.begin(None);
         }
-        record.worked(Author::of_session(session));
+        record.worked(session.author());
         record.turn = session.turn.number;
         let (folder, base) = (worktree.path, record.ledger.start_point());
         let reading = cx.background_spawn(async move { Footprint::read(&folder, &base).ok() });

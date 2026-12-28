@@ -17,8 +17,7 @@ use stardust_texts::t;
 use crate::{
     footprint::{Footprint, Ledger},
     git::{self, Listed},
-    history::{self, Author},
-    review::{Busy, LIMIT, Review, Trouble, decided},
+    review::{Author, Busy, LIMIT, Review, Trouble, decided, offers},
     settings::write,
     text::now_ms,
 };
@@ -158,7 +157,7 @@ impl Job {
         let mut blocks = false;
         let by = self.author(before.as_ref());
         let asks = by.is_some() || since.is_some();
-        let offers = if asks { history::offers(&self.program) } else { Default::default() };
+        let offers = if asks { offers(&self.program) } else { Default::default() };
         let by = by.filter(|_| offers.history).map(|author| author.words()).unwrap_or_default();
         let earlier = since.as_ref().filter(|_| offers.earlier).map(|one| one.answer.as_str());
         let answer =

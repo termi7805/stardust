@@ -6,7 +6,7 @@ use std::{
 };
 
 pub use stardust_core::text::short as clean;
-use stardust_core::{Backend, Failure, Notice, text};
+use stardust_core::{Failure, Notice, text};
 use stardust_texts::t;
 
 pub const LINE_CHARS: usize = 400;
@@ -105,14 +105,7 @@ pub fn effort_label(effort: &str) -> String {
     .to_owned()
 }
 
-pub fn split_model(backend: Backend, model: &str) -> (&str, Option<&str>) {
-    match model.rsplit_once('-') {
-        Some((name, level)) if backend.traits().model_levels.contains(&level) => {
-            (name, Some(level))
-        }
-        _ => (model, None),
-    }
-}
+pub use stardust_core::split_model;
 
 pub fn model_label(name: &str) -> String {
     let plain = name.rsplit('/').next().unwrap_or(name);
@@ -262,7 +255,7 @@ pub fn unescaped(path: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::{Problem, WorktreeError};
+    use stardust_core::{Backend, Problem, WorktreeError};
     use stardust_texts::{Lang, set_lang};
 
     use super::*;

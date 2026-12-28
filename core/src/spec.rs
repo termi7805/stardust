@@ -149,6 +149,15 @@ impl Backend {
     }
 }
 
+pub fn split_model(backend: Backend, model: &str) -> (&str, Option<&str>) {
+    match model.rsplit_once('-') {
+        Some((name, level)) if backend.traits().model_levels.contains(&level) => {
+            (name, Some(level))
+        }
+        _ => (model, None),
+    }
+}
+
 const _: fn(Backend) = |backend| {
     const A: Backend = Backend::ALL[0];
     const B: Backend = Backend::ALL[1];

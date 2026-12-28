@@ -23,11 +23,12 @@ pub struct Scribe {
     next: u64,
     children: u32,
     tools: HashMap<String, (u64, Id)>,
+    pub model: Option<String>,
 }
 
 impl Scribe {
     pub fn new(step: Id, attempt: u32) -> Self {
-        Self { step, attempt, next: 0, children: 0, tools: HashMap::new() }
+        Self { step, attempt, next: 0, children: 0, tools: HashMap::new(), model: None }
     }
 
     pub fn child(&mut self, name: &str, engine: &Engine) -> (Self, Vec<Report>) {
@@ -75,6 +76,7 @@ impl Scribe {
             RunEvent::Model(model) => {
                 let model = clip(&visible_line(&model), 100);
                 let known = !model.trim().is_empty();
+                self.model = known.then(|| model.clone()).or(self.model.take());
                 known.then(|| self.progress(Some(model), Spent::default())).into_iter().collect()
             }
             RunEvent::Spent(spent) => vec![self.progress(None, spent)],

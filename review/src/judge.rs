@@ -3,7 +3,10 @@ use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration
 use serde::Deserialize;
 use stardust_texts::t;
 
-use crate::{FORMAT, LIMIT, Review, Trouble, failed, git, locale, program, refused, run_until};
+use crate::{
+    Author, FORMAT, LIMIT, Review, Trouble, author::offers_until, failed, git, locale, program,
+    refused, run_until,
+};
 
 const SHORT: Duration = Duration::from_secs(20);
 
@@ -44,22 +47,31 @@ fn decided_until(
     git::has(folder, base, &file).map_err(Trouble::Failed)
 }
 
-pub fn judge(repo: &Path, folder: &Path, base: &str, stop: &AtomicBool) -> Result<Review, Trouble> {
+pub fn judge(
+    repo: &Path,
+    folder: &Path,
+    base: &str,
+    by: Option<&Author>,
+    stop: &AtomicBool,
+) -> Result<Review, Trouble> {
     let outside = |program: &std::path::PathBuf| {
         !program.starts_with(repo.canonicalize().unwrap_or(repo.to_owned()))
     };
     let program = program(Some(folder)).filter(outside).ok_or(Trouble::Missing)?;
-    judge_with(&program, folder, base, LIMIT, stop)
+    judge_with(&program, folder, base, by, LIMIT, stop)
 }
 
 fn judge_with(
     program: &Path,
     folder: &Path,
     base: &str,
+    by: Option<&Author>,
     limit: Duration,
     stop: &AtomicBool,
 ) -> Result<Review, Trouble> {
-    let answer = Review::ask(program, folder, base, &[], None, limit, stop)?;
+    let by = by.filter(|_| offers_until(program, stop).history);
+    let by = by.map(Author::words).unwrap_or_default();
+    let answer = Review::ask(program, folder, base, &by, None, limit, stop)?;
     let mut review = Review::told(&answer, base)?;
     let listed = review.findings.iter().any(|finding| finding.blocks);
     if !listed && !review.blocking {

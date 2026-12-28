@@ -51,7 +51,7 @@ impl Desk {
         fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(Command::new("cp").args([&draft, &program]).status().unwrap().success());
         let limit = Duration::from_secs(30);
-        judge_with(&program, &self.repo(), "main", limit, &AtomicBool::new(false))
+        judge_with(&program, &self.repo(), "main", None, limit, &AtomicBool::new(false))
     }
 }
 
@@ -92,7 +92,7 @@ fn a_block_without_its_finding_is_trouble() {
     let missing = Path::new("/nowhere/stardome");
     let go = AtomicBool::new(false);
     let desk = Desk::new(true);
-    assert!(judge_with(missing, &desk.repo(), "main", SHORT, &go).is_err());
+    assert!(judge_with(missing, &desk.repo(), "main", None, SHORT, &go).is_err());
 }
 
 #[test]
@@ -106,4 +106,34 @@ fn rules_that_an_agent_has_just_written_do_not_count() {
     let desk = Desk::new(false);
     fs::write(desk.repo().join("stardome.toml"), "").unwrap();
     assert_eq!(blocks(&desk.judge(BLOCKING, 1, SETTINGS).unwrap()), [false]);
+}
+
+#[test]
+fn who_made_the_change_is_only_told_to_a_stardome_that_understands_it() {
+    use stardust_core::Backend;
+    let desk = Desk::new(true);
+    let (program, told) = (desk.dir.path().join("stardome"), desk.dir.path().join("told"));
+    let author = Author::new(Backend::Codex, Some("m"));
+    let limit = Duration::from_secs(30);
+    let cases = [
+        (r#"{"historyFormat":1}"#, Some(&author), " --agent=codex --model=m"),
+        (r#"{"historyFormat":1}"#, None, ""),
+        ("{}", Some(&author), ""),
+    ];
+    for (info, by, expected) in cases {
+        desk.judge(BLOCKING, 1, SETTINGS).unwrap();
+        let old = fs::read_to_string(&program).unwrap();
+        let extra = format!(
+            "#!/bin/sh\n[ \"$1\" = info ] && echo '{info}' && exit 0\n\
+             [ \"$1\" = check ] && echo \"$*\" > '{}'\n",
+            told.display()
+        );
+        let draft = program.with_extension("draft");
+        fs::write(&draft, old.replacen("#!/bin/sh\n", &extra, 1)).unwrap();
+        assert!(Command::new("cp").args([&draft, &program]).status().unwrap().success());
+        let go = AtomicBool::new(false);
+        judge_with(&program, &desk.repo(), "main", by, limit, &go).unwrap();
+        let words = fs::read_to_string(&told).unwrap();
+        assert_eq!(words.trim_end().split_once("--base main").unwrap().1, expected, "{info}");
+    }
 }

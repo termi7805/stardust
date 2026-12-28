@@ -10,6 +10,7 @@ use stardust_core::{
     Action, DiffStat, FixLoop, Problem, Verdict,
     run::{Outcome as Ending, Report},
 };
+use stardust_review::Author;
 use stardust_runtime::{
     problem::{Because, describe},
     run::{Job, Limits, Outcome, RunEvent, RunRequest},
@@ -58,9 +59,22 @@ pub struct Task {
 
 pub enum Work {
     Gate,
-    Agent { prompt: String, engine: stardust_core::Engine, may_ask: bool, read_only: bool },
-    Command { run: String, fix: Option<(FixLoop, FixPrompt)> },
-    Security { fix: FixLoop, prompt: FixPrompt, check: Option<(String, FixPrompt)> },
+    Agent {
+        prompt: String,
+        engine: stardust_core::Engine,
+        may_ask: bool,
+        read_only: bool,
+    },
+    Command {
+        run: String,
+        fix: Option<(FixLoop, FixPrompt)>,
+    },
+    Security {
+        fix: FixLoop,
+        prompt: FixPrompt,
+        check: Option<(String, FixPrompt)>,
+        by: Option<Author>,
+    },
 }
 
 pub enum Finish {
@@ -127,9 +141,9 @@ pub async fn execute<B: Backend>(
         Work::Command { run, fix } => {
             (runner.command(&mut scribe, run, fix.as_ref()).await?, false)
         }
-        Work::Security { fix, prompt, check } => {
+        Work::Security { fix, prompt, check, by } => {
             let (summary, verdict) =
-                runner.security(&mut scribe, (fix, prompt), check.as_ref()).await?;
+                runner.security(&mut scribe, (fix, prompt), check.as_ref(), by.clone()).await?;
             told = Some(verdict);
             (summary, false)
         }
@@ -261,7 +275,7 @@ impl<B: Backend> Runner<'_, B> {
             let output = self.output(&log, &tail).await;
             let ask = prompt.with_output(&output, &fixes);
             let round = round as u32;
-            let (reason, touched) = self.fix(scribe, &spec.engine, round, ask).await?;
+            let (reason, touched, _) = self.fix(scribe, &spec.engine, round, ask).await?;
             if !touched {
                 bail!(Problem::FixChangedNothing { round, reason, tail });
             }
@@ -275,7 +289,7 @@ impl<B: Backend> Runner<'_, B> {
         engine: &stardust_core::Engine,
         round: u32,
         prompt: String,
-    ) -> Result<(String, bool)> {
+    ) -> Result<(String, bool, Author)> {
         let title = t!(attempt.fix, round = round);
         let (mut fixer, started) = scribe.child(&title, engine);
         self.reporter.tell(started).await;
@@ -293,8 +307,9 @@ impl<B: Backend> Runner<'_, B> {
             Err(error) => (Ending::after(&describe(error)), Some(describe(error))),
         };
         let result = fixed.as_ref().cloned().unwrap_or_default();
+        let author = Author::of_engine(engine, fixer.model.as_deref());
         self.reporter.tell(vec![fixer.ended(outcome, error, result)]).await;
-        Ok((fixed?, self.backend.touched(&self.task.path, since).await))
+        Ok((fixed?, self.backend.touched(&self.task.path, since).await, author))
     }
 
     async fn security(
@@ -302,12 +317,13 @@ impl<B: Backend> Runner<'_, B> {
         scribe: &mut Scribe,
         (spec, prompt): (&FixLoop, &FixPrompt),
         check: Option<&(String, FixPrompt)>,
+        mut by: Option<Author>,
     ) -> Result<(String, Verdict)> {
         let mut fixes: Vec<String> = vec![];
         let (mut reviews, mut checks) = (0, 0);
         loop {
             reviews += 1;
-            let judged = self.review(scribe, reviews).await?;
+            let judged = self.review(scribe, reviews, by).await?;
             let used = fixes.len() as u32;
             let left = used < spec.max_attempts.into();
             let blocked;
@@ -327,12 +343,14 @@ impl<B: Backend> Runner<'_, B> {
             }
             let round = used + 1;
             let ask = prompt.with_findings(&blocking, &fixes);
-            let (reason, touched) = self.fix(scribe, &spec.engine, round, ask).await?;
+            let (reason, touched, author) = self.fix(scribe, &spec.engine, round, ask).await?;
             if !touched {
                 found.trouble = Some(Problem::FixSettled { round, reason }.into());
                 return Ok((fixed_summary(&fixes), found));
             }
             fixes.push(reason);
+            let mut fixers = vec![author];
+            by = Author::common(&fixers);
             let Some((run, prompt)) = check else { continue };
             loop {
                 checks += 1;
@@ -352,16 +370,18 @@ impl<B: Backend> Runner<'_, B> {
                 let round = fixes.len() as u32 + 1;
                 let output = self.output(&log, &tail).await;
                 let ask = prompt.with_output(&output, &fixes);
-                let (reason, touched) = self.fix(scribe, &spec.engine, round, ask).await?;
+                let (reason, touched, author) = self.fix(scribe, &spec.engine, round, ask).await?;
                 if !touched {
                     bail!(Problem::FixChangedNothing { round, reason, tail });
                 }
                 fixes.push(reason);
+                fixers.push(author);
+                by = Author::common(&fixers);
             }
         }
     }
 
-    async fn review(&self, scribe: &mut Scribe, round: u32) -> Result<Judged> {
+    async fn review(&self, scribe: &mut Scribe, round: u32, by: Option<Author>) -> Result<Judged> {
         if self.cancel.is_cancelled() {
             bail!(Problem::Cancelled);
         }
@@ -373,7 +393,7 @@ impl<B: Backend> Runner<'_, B> {
         let segment = Some(Segment { title: Some(title), path, lines: 0 });
         self.reporter.send(Batch { segment, reports, ..Batch::default() }).await;
         let Task { target, path, base, .. } = self.task;
-        let answer = self.backend.review(&target.repo, path, base, self.cancel).await;
+        let answer = self.backend.review(&target.repo, path, base, by, self.cancel).await;
         if self.cancel.is_cancelled() {
             bail!(Problem::Cancelled);
         }
