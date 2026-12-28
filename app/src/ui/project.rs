@@ -159,7 +159,7 @@ impl ProjectView {
             input.update(cx, |input, cx| input.set_text(text.to_owned(), cx));
             input
         };
-        let ProjectDefaults { setup, check, start, engine } = &project.defaults;
+        let ProjectDefaults { setup, check, start, engine, .. } = &project.defaults;
         let model = engine.as_ref().and_then(|e| e.model.as_deref()).unwrap_or_default();
         let effort = engine.as_ref().and_then(|e| e.effort.as_deref()).unwrap_or_default();
         let editing = Editing {
@@ -191,6 +191,7 @@ impl ProjectView {
             check: text(&editing.check),
             start: text(&editing.start),
             engine: editing.backend.map(|b| Engine::new(b, model).with_effort(effort)),
+            security: self.model.read(cx).project(id).and_then(|p| p.defaults.security),
         };
         if name.is_empty() {
             editing.error = Some(|| t!(project.needs_name));

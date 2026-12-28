@@ -13,9 +13,9 @@ use std::{
 use stardust_core::{
     Attachment, Backend, Billing, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
     Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, Level, Node, NodeId, NodeKind,
-    NodeSpec, NodeStatus, Notice, Problem, Project, ProjectId, Role, SessionId, Spent, ToolCall,
-    ToolEnd, ToolKind, ToolStep, Usage, UsageRead, UsageWindow, Verdict, Warning, Workflow,
-    Worktree, WorktreeId, WorktreeStatus,
+    NodeSpec, NodeStatus, Notice, Problem, Project, ProjectId, Role, SecurityDefault, SessionId,
+    Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Usage, UsageRead, UsageWindow, Verdict, Warning,
+    Workflow, Worktree, WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
@@ -42,6 +42,8 @@ struct State {
     externals: Vec<Run>,
     inside: HashMap<(SessionId, Id), Transcript>,
     truncated: bool,
+    projects: Vec<Project>,
+    security: SecurityDefault,
 }
 
 fn externals() -> Vec<Run> {
@@ -450,13 +452,14 @@ impl State {
                         .chain(self.externals.iter().map(|run| run.outline().into()))
                         .chain(self.jobs.iter().map(Into::into))
                         .collect(),
-                    projects: projects(),
+                    projects: self.projects.clone(),
                     worktrees: worktrees(&self.jobs),
                     commands: vec![
                         offered(Backend::Claude, "payments-api", commands()),
                         offered(Backend::Claude, "web", commands().split_off(4)),
                     ],
                     tasks: vec![],
+                    security: self.security,
                 });
             }
             Command::Create { spec } => {
@@ -701,6 +704,17 @@ impl State {
                 self.event(job.0, "security", EventKind::Directive, "fase de seguridad");
                 changed = Some(ix);
             }
+            Command::SetSecurityDefault { security } => {
+                self.security = security;
+                self.broadcast(&ServerMessage::SecurityDefault { security });
+            }
+            Command::UpdateProject { project, name, defaults } => {
+                let known = self.projects.iter_mut().find(|known| known.id == project);
+                let known = known.ok_or("no existe el proyecto")?;
+                (known.name, known.defaults) = (name, defaults);
+                let project = known.clone();
+                self.broadcast(&ServerMessage::Project { project });
+            }
             Command::Rename { run: RunId::Session(session), title } => {
                 self.change(session, Report::Title { title })?;
             }
@@ -725,7 +739,6 @@ impl State {
             Command::CreateProject { .. }
             | Command::CloneProject { .. }
             | Command::CancelClone { .. }
-            | Command::UpdateProject { .. }
             | Command::RemoveProject { .. }
             | Command::Open { .. }
             | Command::Order { .. }
@@ -936,6 +949,8 @@ impl State {
             externals: externals(),
             inside: HashMap::new(),
             truncated: false,
+            projects: projects(),
+            security: SecurityDefault::default(),
         };
 
         let mut oauth = custom_job(

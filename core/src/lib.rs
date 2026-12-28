@@ -28,7 +28,7 @@ pub use job::{
 };
 pub use notice::Notice;
 pub use problem::{Action, Failure, PathText, Problem};
-pub use project::{Place, Project, ProjectDefaults, ProjectId};
+pub use project::{Place, Project, ProjectDefaults, ProjectId, SecurityDefault};
 pub use queue::{MAX_QUEUED, MAX_QUEUED_BYTES, Pause, Queue, QueueChange, Queued};
 pub use schedule::{Capacity, ready_nodes};
 pub use security::{Level, Verdict, Warning};

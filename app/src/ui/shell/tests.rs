@@ -636,6 +636,7 @@ mod attaching {
                 worktrees: sessions.iter().map(worktree).collect(),
                 commands: vec![],
                 tasks: vec![],
+                security: Default::default(),
             };
             self.on(cx, |main, _, cx| {
                 act(&main.model, cx, |m| {
@@ -968,6 +969,7 @@ mod terminals {
                 worktrees: vec![],
                 commands: vec![],
                 tasks: vec![],
+                security: Default::default(),
             };
             self.on(cx, |main, _, cx| {
                 main.terminals.update(cx, |all, _| {

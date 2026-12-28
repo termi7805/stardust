@@ -16,8 +16,8 @@ use stardust_core::{
     AttentionKind, Backend as Tool, DeliveryKind, DeliveryState, DiffStat, EdgeSpec, Engine,
     Engines, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId, JobSpec, JobStatus, Node,
     NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project, ProjectDefaults, Role,
-    SessionId, Snapshot, Spent, ToolCall, ToolEnd, ToolKind, Usage, Workflow, Worktree as Tree,
-    WorktreeId, WorktreeStatus,
+    SecurityDefault, SessionId, Snapshot, Spent, ToolCall, ToolEnd, ToolKind, Usage, Workflow,
+    Worktree as Tree, WorktreeId, WorktreeStatus,
     protocol::{
         self, AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo,
         Reply, Request, ServerMessage,
@@ -2673,6 +2673,7 @@ async fn a_project_groups_sessions_and_outlives_them() {
                 check: "pnpm check".into(),
                 start: "pnpm dev".into(),
                 engine: Some(Engine::new(Tool::Codex, None)),
+                security: Some(SecurityDefault::UpTo(2)),
             };
             let bad = ProjectDefaults { check: "a\u{202e}b".into(), ..defaults.clone() };
             let name = "Cobros".into();

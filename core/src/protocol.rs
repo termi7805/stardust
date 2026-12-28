@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Access, Backend, DeliveryKind, Engine, Event, Failure, JobSpec, Place, Project,
-    ProjectDefaults, ProjectId, ProjectTask, Queue, QueueChange, SessionId, TaskKind, UsageRead,
-    Worktree, WorktreeId,
+    ProjectDefaults, ProjectId, ProjectTask, Queue, QueueChange, SecurityDefault, SessionId,
+    TaskKind, UsageRead, Worktree, WorktreeId,
     run::{Id, Order, Outline, RunId, Transcript, Write},
 };
 
-pub const VERSION: u32 = 27;
+pub const VERSION: u32 = 28;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -97,6 +97,9 @@ pub enum Command {
         name: String,
         defaults: ProjectDefaults,
     },
+    SetSecurityDefault {
+        security: SecurityDefault,
+    },
     RemoveProject {
         project: ProjectId,
     },
@@ -174,6 +177,7 @@ pub enum Reply {
         worktrees: Vec<Worktree>,
         commands: Vec<AgentCommands>,
         tasks: Vec<ProjectTask>,
+        security: SecurityDefault,
     },
     ProjectCreated {
         project: ProjectId,
@@ -289,6 +293,7 @@ pub enum ServerMessage {
     Reply { id: u64, result: Result<Reply, Failure> },
     Project { project: Project },
     ProjectRemoved { project: ProjectId },
+    SecurityDefault { security: SecurityDefault },
     Cloning { dest: PathBuf, stage: CloneStage, percent: u8 },
     Run(Outline),
     RunRemoved { run: RunId },
