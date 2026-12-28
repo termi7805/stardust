@@ -647,6 +647,16 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
     security {
         menu = "Fase de seguridad…";
+        new_workflows = "Workflows nuevos";
+        new_workflows_note = "Cada proyecto puede elegir otra cosa. Los workflows que ya existen no cambian, y en cada uno la fase se puede cambiar o quitar desde su menú. Se guarda en este equipo, no en stardome.toml.";
+        project_note(name) = "Solo para los workflows nuevos de {name}. Los que ya existen no cambian, y en cada uno la fase se puede cambiar o quitar desde su menú. Se guarda en este equipo, no en stardome.toml.";
+        phase = "Fase de seguridad";
+        phase_note = "Stardome revisa los cambios antes de la aprobación. Si algo bloquea, un agente lo arregla, con el límite que elijas";
+        review_only = "Solo revisar";
+        up_to(n) = match n { 1 => "1 arreglo", _ => "{n}" };
+        default_off = "Los workflows nuevos empiezan sin la fase.";
+        default_fixes(n) = match n { 1 => "Stardome revisa los cambios. Si algo bloquea, un agente lo arregla y se vuelve a revisar, una sola vez.", _ => "Stardome revisa los cambios. Si algo bloquea, un agente lo arregla y se vuelve a revisar, hasta {n} veces." };
+        default_saved = "Guardado para los workflows nuevos";
         only_review = "Seguridad: solo revisar";
         one_fix = "Seguridad: hasta 1 corrección";
         two_fixes = "Seguridad: hasta 2 correcciones";

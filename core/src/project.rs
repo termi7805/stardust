@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Engine, WorktreeId, is_deceptive};
+use crate::{Engine, MAX_FIXES, WorktreeId, is_deceptive};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -17,6 +17,27 @@ impl fmt::Display for ProjectId {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityDefault {
+    #[default]
+    Off,
+    UpTo(u8),
+}
+
+impl SecurityDefault {
+    pub fn attempts(self) -> Option<u8> {
+        match self {
+            Self::Off => None,
+            Self::UpTo(attempts) => Some(attempts),
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        self.attempts().is_none_or(|attempts| attempts <= MAX_FIXES)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectDefaults {
@@ -24,6 +45,8 @@ pub struct ProjectDefaults {
     pub check: String,
     pub start: String,
     pub engine: Option<Engine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security: Option<SecurityDefault>,
 }
 
 impl ProjectDefaults {
@@ -37,6 +60,7 @@ impl ProjectDefaults {
             && command(&self.check)
             && command(&self.start)
             && self.engine.as_ref().is_none_or(Engine::valid)
+            && self.security.is_none_or(SecurityDefault::valid)
     }
 }
 

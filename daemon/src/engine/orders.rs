@@ -75,6 +75,18 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
+    pub(super) fn secure_new(&mut self, id: JobId) -> Result<()> {
+        let job = &self.record(id)?.job;
+        let (repo, has_own) = (job.spec.repo.clone(), job.security().is_some());
+        let Some(attempts) = self.security_of(&repo).attempts().filter(|_| !has_own) else {
+            return Ok(());
+        };
+        if let Err(e) = self.secure(id.into(), Some(attempts)) {
+            self.event(id, EventKind::Fault, Notice::Failed(failure(e)));
+        }
+        Ok(())
+    }
+
     pub(super) fn rename(&mut self, run: RunId, title: &str) -> Result<()> {
         self.rename_session(session(run)?, title)
     }

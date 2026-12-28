@@ -1,4 +1,4 @@
-use stardust_core::{Place, Project, ProjectDefaults, ProjectId};
+use stardust_core::{Place, Project, ProjectDefaults, ProjectId, SecurityDefault};
 use stardust_runtime::git::OWN;
 
 use super::*;
@@ -71,6 +71,21 @@ impl<B: Backend> Engine<B> {
         self.projects.insert(id, project.clone());
         self.broadcast(|| ServerMessage::Project { project });
         Ok(())
+    }
+
+    pub(super) fn set_security_default(&mut self, security: SecurityDefault) -> Result<()> {
+        if !security.valid() {
+            bail!(Problem::BadDefaults);
+        }
+        self.store.save_security(security)?;
+        self.security = security;
+        self.broadcast(|| ServerMessage::SecurityDefault { security });
+        Ok(())
+    }
+
+    pub(super) fn security_of(&self, repo: &Path) -> SecurityDefault {
+        let project = self.projects.values().find(|project| project.owns(repo));
+        project.and_then(|project| project.defaults.security).unwrap_or(self.security)
     }
 
     pub(super) fn remove_project(&mut self, id: ProjectId) -> Result<()> {

@@ -1,7 +1,8 @@
 use std::{path::PathBuf, time::Duration};
 
 use gpui::{
-    Context, Div, Entity, FontWeight, SharedString, Stateful, Task, Window, div, prelude::*,
+    Context, Div, ElementId, Entity, FontWeight, SharedString, Stateful, Task, Window, div,
+    prelude::*,
 };
 use stardust_core::ProjectId;
 use stardust_texts::t;
@@ -26,6 +27,8 @@ use crate::{
     text::{clean, live},
     theme::*,
 };
+
+mod phase;
 
 const WORDS: f32 = 200.;
 const NAME: f32 = 180.;
@@ -122,6 +125,23 @@ fn words(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div 
         .child(muted().text_size(SMALL).child(detail.into()))
 }
 
+fn shape(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    about: Option<SharedString>,
+    state: Picked,
+    can: bool,
+) -> Stateful<Div> {
+    let on = state == Picked::Yes;
+    tab(id, label, on)
+        .aria_selected(on)
+        .when(state == Picked::Inherited, |b| b.bg(veil(0.04)).text_color(COLOR_TEXT_PRIMARY))
+        .when_some(about, |b, about| {
+            b.aria_label(about.clone()).tooltip(move |_, cx| tip_view(about.clone(), cx))
+        })
+        .when(!can, |b| b.opacity(0.45).cursor_default())
+}
+
 fn wide() -> Div {
     div().px_4().py_3().flex().flex_wrap().items_center().gap_3()
 }
@@ -138,7 +158,7 @@ fn mistakes(title: &str, all: &[String]) -> Option<Div> {
 
 impl StardomeView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        watch(&model, Changes::SESSIONS | Changes::STATUS, cx);
+        watch(&model, Changes::SESSIONS | Changes::STATUS | Changes::PROJECTS, cx);
         let history = cx.new(|_| HistoryView::new());
         cx.observe(&history, |_, _, cx| cx.notify()).detach();
         let downloads = downloads(cx);
@@ -519,21 +539,13 @@ impl StardomeView {
         div().flex_none().flex().gap_1().children(options.into_iter().enumerate().map(
             |(ix, Choice { label, about, state, change })| {
                 let on = state == Picked::Yes;
-                tab(id(ix), label, on)
-                    .aria_selected(on)
-                    .when(state == Picked::Inherited, |b| {
-                        b.bg(veil(0.04)).text_color(COLOR_TEXT_PRIMARY)
-                    })
-                    .when_some(about, |b, about| {
-                        b.aria_label(about.clone())
-                            .tooltip(move |_, cx| tip_view(about.clone(), cx))
-                    })
-                    .when(!can, |b| b.opacity(0.45).cursor_default())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                shape(id(ix), label, about, state, can).on_click(cx.listener(
+                    move |this, _, _, cx| {
                         if can && !on {
                             this.change(change.clone(), cx);
                         }
-                    }))
+                    },
+                ))
             },
         ))
     }
@@ -813,11 +825,15 @@ impl StardomeView {
 
     fn body(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let shown = section(t!(stardome.shown), t!(stardome.shown_note), self.shown(cx));
+        let used = self.phase_is_used(cx);
         if !self.findings.on {
-            return vec![];
+            return used.then(|| self.phase(true, cx)).into_iter().collect();
         }
         if !matches!(self.version, Some(Ok(_))) {
-            return vec![shown];
+            return [Some(shown), used.then(|| self.phase(true, cx))]
+                .into_iter()
+                .flatten()
+                .collect();
         }
         let rules_note = match self.project {
             Some(_) => t!(stardome.rules_note),
@@ -831,7 +847,7 @@ impl StardomeView {
             section(t!(stardome.dismissals), t!(stardome.dismissals_note), body)
         });
         let moment = section(t!(stardome.moment), t!(stardome.moment_note), self.moment(cx));
-        let mut all = vec![moment, shown, rules];
+        let mut all = vec![moment, shown, rules, self.phase(false, cx)];
         if self.project.is_some() {
             all.push(section(t!(supplies.title), t!(supplies.note), self.supplies(cx)));
         }

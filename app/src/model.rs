@@ -10,7 +10,8 @@ use std::{
 use stardust_core::{
     Attention, AttentionKind, Backend, Delivery, DeliveryKind, Engine, Event, Failure, FixLoop,
     Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project, ProjectDefaults,
-    ProjectId, Queue, QueueChange, SessionId, Subject, UsageRead, Worktree, WorktreeId,
+    ProjectId, Queue, QueueChange, SecurityDefault, SessionId, Subject, UsageRead, Worktree,
+    WorktreeId,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
         ServerMessage, System,
@@ -341,6 +342,7 @@ pub struct Model {
     pub events: VecDeque<Event>,
     pub system: Option<System>,
     pub projects: Vec<Project>,
+    pub security: SecurityDefault,
     pub sessions: Vec<Session>,
     pub externals: Vec<Run>,
     pub worktrees: Vec<Worktree>,
@@ -399,6 +401,7 @@ impl Model {
             events: VecDeque::new(),
             system: None,
             projects: vec![],
+            security: SecurityDefault::default(),
             sessions: vec![],
             externals: vec![],
             worktrees: vec![],
@@ -895,7 +898,17 @@ impl Model {
         match message {
             ServerMessage::Hello { .. } => {}
             ServerMessage::Reply { id: SUBSCRIBE_ID, result } => match result {
-                Ok(Reply::State { events, system, runs, projects, worktrees, commands, tasks }) => {
+                Ok(Reply::State {
+                    events,
+                    system,
+                    runs,
+                    projects,
+                    worktrees,
+                    commands,
+                    tasks,
+                    security,
+                }) => {
+                    self.security = security;
                     self.commands = commands.into_iter().map(clean_commands).collect();
                     self.projects = projects.into_iter().map(clean_project).collect();
                     self.changes |= Changes::PROJECTS;
@@ -967,6 +980,10 @@ impl Model {
                     Ok(ix) => self.projects[ix] = project,
                     Err(ix) => self.projects.insert(ix, project),
                 }
+                self.changes |= Changes::PROJECTS;
+            }
+            ServerMessage::SecurityDefault { security } => {
+                self.security = security;
                 self.changes |= Changes::PROJECTS;
             }
             ServerMessage::ProjectRemoved { project } => {
@@ -1822,6 +1839,19 @@ impl Model {
         self.action(Command::UpdateProject { project, name, defaults }, live!(toast.project_saved));
     }
 
+    pub fn secure_new(&mut self, project: Option<ProjectId>, security: Option<SecurityDefault>) {
+        let command = match project.map(|id| self.project(id)) {
+            None => Command::SetSecurityDefault { security: security.unwrap_or_default() },
+            Some(None) => return,
+            Some(Some(Project { id, name, defaults, .. })) => Command::UpdateProject {
+                project: *id,
+                name: name.clone(),
+                defaults: ProjectDefaults { security, ..defaults.clone() },
+            },
+        };
+        self.action(command, live!(security.default_saved));
+    }
+
     pub fn remove_project(&mut self, project: ProjectId) {
         let done = match self.sessions_of(Some(project)).next() {
             Some(_) => live!(toast.project_removed_keeping_sessions),
@@ -2386,6 +2416,7 @@ pub mod tests {
                 worktrees: vec![],
                 commands: vec![],
                 tasks: vec![],
+                security: Default::default(),
             }),
         );
         model.open_job(JobId(1));
@@ -2443,6 +2474,37 @@ pub mod tests {
         merged.approve(&gate().1, 3).unwrap();
         update(&mut model, merged);
         assert_eq!(model.approval(&gate()), Approval::None);
+    }
+
+    #[test]
+    fn the_phase_by_default_is_asked_for_everyone_or_for_a_project() {
+        use SecurityDefault::{Off, UpTo};
+        let (mut model, rx) = model(at_gate("a"));
+        let defaults = ProjectDefaults { check: "true".into(), ..ProjectDefaults::default() };
+        let (id, name, repo) = (ProjectId(4), "Pagos".into(), "/r".into());
+        let project = Project { id, name, repo, created_at: 0, defaults: defaults.clone() };
+        model.receive(Incoming::Message(ServerMessage::Project { project }));
+        sent(&rx);
+        assert_eq!(model.security, Off, "viene apagada");
+        model.secure_new(None, Some(UpTo(2)));
+        model.secure_new(Some(id), Some(Off));
+        model.secure_new(Some(id), None);
+        model.secure_new(Some(ProjectId(9)), Some(Off));
+        let asked: Vec<_> = sent(&rx).into_iter().map(|request| request.command).collect();
+        let [Command::SetSecurityDefault { security }, one, back] = &asked[..] else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(*security, UpTo(2));
+        for (command, security) in [(one, Some(Off)), (back, None)] {
+            let Command::UpdateProject { project, name, defaults: told } = command else {
+                panic!("{command:?}")
+            };
+            let expected = ProjectDefaults { security, ..defaults.clone() };
+            assert_eq!((project, name.as_str(), told), (&id, "Pagos", &expected));
+        }
+        let told = ServerMessage::SecurityDefault { security: UpTo(2) };
+        model.receive(Incoming::Message(told));
+        assert_eq!(model.security, UpTo(2));
     }
 
     #[test]
@@ -2896,6 +2958,7 @@ pub mod tests {
             worktrees: vec![],
             commands: vec![],
             tasks: vec![],
+            security: Default::default(),
         };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));
         assert_eq!((model.view, &model.selected), (View::Work, &None));

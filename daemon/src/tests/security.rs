@@ -1,4 +1,7 @@
-use stardust_core::Verdict;
+use stardust_core::{
+    SecurityDefault::{self, Off, UpTo},
+    Verdict,
+};
 
 use super::*;
 
@@ -269,5 +272,101 @@ fn a_job_without_the_phase_never_calls_stardome() {
         let wf = c.until_status(JobStatus::Checkpoint).await;
         assert_eq!((wf.security(), wf.nodes.len()), (None, 4));
         assert!(d.fake.reviewed.borrow().is_empty());
+    });
+}
+
+async fn general(c: &mut Client, security: SecurityDefault) -> Result<Reply, String> {
+    c.call(Command::SetSecurityDefault { security }).await
+}
+
+async fn chosen(c: &mut Client, security: Option<SecurityDefault>) {
+    let project = c.projects().await[0].id;
+    let defaults = ProjectDefaults { security, ..ProjectDefaults::default() };
+    let update = Command::UpdateProject { project, name: "Pagos".into(), defaults };
+    c.call(update).await.unwrap();
+}
+
+async fn limits(c: &mut Client) -> Vec<Option<u8>> {
+    let Ok(Reply::State { runs, .. }) = c.call(Command::Subscribe).await else { panic!() };
+    let limit = |job: &Job| Some(job.security()?.spec.kind.fix()?.max_attempts);
+    jobs(runs).iter().map(limit).collect()
+}
+
+#[test]
+fn a_new_job_gets_the_phase_that_was_left_on() {
+    local(async {
+        let mut d = Daemon::new(fake([])).await;
+        d.fake.hold.borrow_mut().insert("plan".into());
+        let mut c = d.client().await;
+        c.create(d.fixing(3)).await;
+        assert_eq!(limits(&mut c).await, [None], "viene apagada");
+
+        assert!(general(&mut c, UpTo(6)).await.is_err());
+        general(&mut c, UpTo(2)).await.unwrap();
+        assert_eq!(limits(&mut c).await, [None], "los que ya existen no cambian");
+        c.create(d.fixing(3)).await;
+        assert_eq!(limits(&mut c).await, [None, Some(2)]);
+
+        let repo = d.dir.path().join("repo");
+        c.call(Command::CreateProject { name: "Pagos".into(), repo }).await.unwrap();
+        for (choice, expected) in [(None, Some(2)), (Some(Off), None), (Some(UpTo(0)), Some(0))] {
+            chosen(&mut c, choice).await;
+            c.create(d.fixing(3)).await;
+            assert_eq!(limits(&mut c).await.last(), Some(&expected), "{choice:?}");
+        }
+
+        d.restart().await;
+        let mut c = d.client().await;
+        let Ok(Reply::State { security, projects, .. }) = c.call(Command::Subscribe).await else {
+            panic!()
+        };
+        assert_eq!((security, projects[0].defaults.security), (UpTo(2), Some(UpTo(0))));
+        assert_eq!(limits(&mut c).await, [None, Some(2), Some(2), None, Some(0)]);
+    });
+}
+
+#[test]
+fn the_phase_by_default_can_be_changed_and_asks_if_stardome_is_missing() {
+    local(async {
+        let d = Daemon::new(fake([Err(Trouble::Missing)])).await;
+        let mut c = d.client().await;
+        general(&mut c, UpTo(3)).await.unwrap();
+        d.fake.hold.borrow_mut().insert("plan".into());
+        c.create(d.fixing(3)).await;
+        c.call(secure(None)).await.unwrap();
+        assert_eq!(limits(&mut c).await, [None]);
+        c.call(secure(Some(1))).await.unwrap();
+        assert_eq!(limits(&mut c).await, [Some(1)]);
+        d.fake.hold.borrow_mut().clear();
+        d.fake.release.notify_one();
+        let wf = c.until_node("security", NodeStatus::Checkpoint).await;
+        assert_eq!(*trouble(&wf), Problem::NoStardome);
+        assert_eq!(node(&wf, "gate").status, NodeStatus::Queued);
+    });
+}
+
+#[test]
+fn a_job_with_its_own_phase_or_no_approval_is_left_as_it_is() {
+    local(async {
+        let d = Daemon::new(fake([])).await;
+        let mut c = d.client().await;
+        general(&mut c, UpTo(3)).await.unwrap();
+        d.fake.hold.borrow_mut().insert("plan".into());
+        let mut own = Job::new(WF, d.fixing(3), 0).unwrap();
+        own.secure(Some(1)).unwrap();
+        let nodes = own.nodes.iter().map(|node| node.spec.clone()).collect();
+        let name = own.spec.name.clone();
+        let workflow = Workflow { name, nodes, edges: own.spec.edges };
+        c.create(JobSpec { workflow, ..d.fixing(3) }).await;
+        assert_eq!(limits(&mut c).await, [Some(1)]);
+
+        let mut open = d.fixing(3);
+        open.workflow.nodes.retain(|node| node.id.as_str() != "gate");
+        open.workflow.edges.retain(|edge| edge.to.as_str() != "gate");
+        c.create(open).await;
+        assert_eq!(limits(&mut c).await, [Some(1), None]);
+        let Ok(Reply::State { events, .. }) = c.call(Command::Subscribe).await else { panic!() };
+        let told = Notice::Failed(Problem::NoFinalApproval.into());
+        assert!(events.iter().any(|event| event.notice == told), "se dice por qué no la tiene");
     });
 }

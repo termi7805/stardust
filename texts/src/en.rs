@@ -647,6 +647,16 @@ The agents work with it: if you do not want them to have access to your account,
     }
     security {
         menu = "Security phase…";
+        new_workflows = "New workflows";
+        new_workflows_note = "Each project can choose something else. Workflows that already exist do not change, and in each one the phase can be changed or removed from its menu. It is kept on this computer, not in stardome.toml.";
+        project_note(name) = "Only for the new workflows of {name}. The ones that already exist do not change, and in each one the phase can be changed or removed from its menu. It is kept on this computer, not in stardome.toml.";
+        phase = "Security phase";
+        phase_note = "Stardome reviews the changes before the approval. If something blocks, an agent fixes it, with the limit you choose";
+        review_only = "Only review";
+        up_to(n) = match n { 1 => "1 fix", _ => "{n}" };
+        default_off = "New workflows start without the phase.";
+        default_fixes(n) = match n { 1 => "Stardome reviews the changes. If something blocks, an agent fixes it and it is reviewed again, only once.", _ => "Stardome reviews the changes. If something blocks, an agent fixes it and it is reviewed again, up to {n} times." };
+        default_saved = "Saved for new workflows";
         only_review = "Security: only review";
         one_fix = "Security: up to 1 fix";
         two_fixes = "Security: up to 2 fixes";

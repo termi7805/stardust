@@ -14,8 +14,8 @@ use anyhow::{Result, anyhow, bail};
 use stardust_core::{
     Action, Backend as Tool, Capacity, Delivery, DeliveryKind, Event, EventKind, Failure, Job,
     JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project,
-    ProjectId, SessionId, SpecError, Spent, Subject, ToolCall, ToolEnd, Usage, UsageRead,
-    is_deceptive,
+    ProjectId, SecurityDefault, SessionId, SpecError, Spent, Subject, ToolCall, ToolEnd, Usage,
+    UsageRead, is_deceptive,
     protocol::{
         AgentCommands, BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply,
         ServerMessage, System,
@@ -151,6 +151,7 @@ pub struct Engine<B> {
     worktrees: Worktrees,
     externals: Externals,
     commands: Vec<AgentCommands>,
+    security: SecurityDefault,
     next_job: u32,
     next_event: u64,
     recent: VecDeque<Event>,
@@ -195,6 +196,7 @@ impl<B: Backend> Engine<B> {
             events,
             externals,
             commands,
+            security,
             next_job,
             next_session,
             next_worktree,
@@ -226,6 +228,7 @@ impl<B: Backend> Engine<B> {
             worktrees: Worktrees::new(worktrees, next_worktree),
             externals: Externals::new(externals, next_external),
             commands,
+            security,
             next_job,
             next_event,
             recent: events.into(),
@@ -468,6 +471,7 @@ impl<B: Backend> Engine<B> {
             Command::UpdateProject { project, name, defaults } => {
                 self.update_project(project, &name, defaults)
             }
+            Command::SetSecurityDefault { security } => self.set_security_default(security),
             Command::RemoveProject { project } => self.remove_project(project),
             Command::StartTask { session, kind, command } => {
                 self.start_task(session, kind, command)
@@ -600,6 +604,7 @@ impl<B: Backend> Engine<B> {
         };
         self.records.insert(id, record);
         self.event(id, EventKind::Spawn, Notice::JobCreated { name });
+        self.secure_new(id)?;
         self.touch(id);
         Ok(id)
     }
@@ -1446,7 +1451,8 @@ impl<B: Backend> Engine<B> {
             }
         }
         let system = self.system();
-        Reply::State { events, system, runs, projects, worktrees, commands, tasks }
+        let security = self.security;
+        Reply::State { events, system, runs, projects, worktrees, commands, tasks, security }
     }
 }
 
