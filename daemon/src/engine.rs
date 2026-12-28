@@ -23,6 +23,7 @@ use stardust_core::{
     ready_nodes,
     run::{self, Change, Content, Id, Outline, Report, Write},
 };
+use stardust_review::Author;
 use stardust_runtime::{
     github::PullRequest,
     problem::{Because, explain, failure},
@@ -1076,6 +1077,7 @@ impl<B: Backend> Engine<B> {
             ),
             NodeKind::Security { fix, check } => (
                 Work::Security {
+                    by: Author::before(wf, node),
                     fix: fix.clone(),
                     prompt: prompt::secure(wf, n),
                     check: check.clone().map(|run| {
@@ -1598,7 +1600,7 @@ fn tell(
             None
         }
         Report::Progress { step, model, tokens, cost_usd, .. } => {
-            if step.as_str() == node.spec.id.as_str() {
+            if step.as_str() == node.spec.id.as_str() || node.spec.kind.is_security() {
                 node.model = model.or(node.model.take());
             }
             if (tokens, cost_usd) != (None, None) {

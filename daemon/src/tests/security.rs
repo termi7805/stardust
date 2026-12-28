@@ -118,6 +118,45 @@ fn what_blocks_is_fixed_checked_and_reviewed_again() {
 }
 
 #[test]
+fn each_review_says_who_made_what_it_has_not_seen_yet() {
+    local(async {
+        let blocked = || found(&[("Clave", true)]);
+        let d = Daemon::new(fake([blocked(), blocked(), found(&[])])).await;
+        d.fake.commands_fail.set(1);
+        let mut c = d.client().await;
+        let mut spec = d.spec();
+        spec.workflow.nodes.remove(2);
+        spec.workflow.edges.truncate(2);
+        spec.workflow.edges[1].to = step_id("gate");
+        let mut own = Job::new(WF, spec.clone(), 0).unwrap();
+        own.secure(Some(3)).unwrap();
+        let (name, edges) = ("x".into(), own.spec.edges.clone());
+        let mut nodes: Vec<_> = own.nodes.into_iter().map(|node| node.spec).collect();
+        let phase = nodes.iter_mut().find(|node| node.kind.is_security()).unwrap();
+        let engine = Engine::new(Tool::Codex, Some("m"));
+        let fix = FixLoop { max_attempts: 3, engine };
+        phase.kind = NodeKind::Security { fix, check: Some("cargo test".into()) };
+        c.create(JobSpec { workflow: Workflow { name, nodes, edges }, ..spec }).await;
+        let wf = c.until("para", |wf| wf.attention().is_some()).await;
+        assert_eq!(wf.attention().unwrap().node, step_id("gate"));
+        let (writer, fixer) = ("--agent=claude --model=uno-real", "--agent=codex --model=m-real");
+        let told: Vec<_> = d.fake.authors.borrow().iter().flatten().cloned().collect();
+        assert_eq!(told, [writer, fixer, fixer], "cada corrección es de quien la hizo");
+        assert_eq!(node(&wf, "security").model.as_deref(), Some("m-real"));
+    });
+}
+
+#[test]
+fn what_an_order_changed_has_no_known_author() {
+    local(async {
+        let d = Daemon::new(fake([found(&[])])).await;
+        let (_, wf) = secured(&d, 1).await;
+        assert!(node(&wf, "verify").diff.files > 0);
+        assert_eq!(*d.fake.authors.borrow(), [None]);
+    });
+}
+
+#[test]
 fn when_the_attempts_run_out_the_person_decides() {
     local(async {
         let blocked = || found(&[("Clave", true)]);

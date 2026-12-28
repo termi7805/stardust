@@ -37,7 +37,7 @@ pub use session::{
 };
 pub use spec::{
     Backend, EdgeSpec, Engine, FixLoop, JobSpec, MAX_FIXES, NodeId, NodeKind, NodeSpec, Role,
-    SpecError, Traits, valid_effort,
+    SpecError, Traits, split_model, valid_effort,
 };
 pub use spent::Spent;
 pub use task::{ProjectTask, TaskKind, TaskStatus};

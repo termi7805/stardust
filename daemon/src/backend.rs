@@ -16,7 +16,7 @@ use stardust_core::{
     DeliveryState, DiffStat, GithubRepo, Problem, Snapshot, Usage,
     protocol::{BackendInfo, Branch, CloneStage, ModelInfo},
 };
-use stardust_review::{Review, Trouble, judge};
+use stardust_review::{Author, Review, Trouble, judge};
 use stardust_runtime::{
     Tools, backends, clone,
     git::{Checkout, Committed, Repo, Worktree},
@@ -83,6 +83,7 @@ pub trait Backend: 'static {
         repo: &Path,
         folder: &Path,
         base: &str,
+        by: Option<Author>,
         cancel: &CancellationToken,
     ) -> Result<Review, Trouble>;
     async fn commit(&self, target: &Target, wt: &Worktree, message: &str) -> Result<Committed>;
@@ -239,12 +240,13 @@ impl Backend for RealBackend {
         repo: &Path,
         folder: &Path,
         base: &str,
+        by: Option<Author>,
         cancel: &CancellationToken,
     ) -> Result<Review, Trouble> {
         let stop = Arc::new(AtomicBool::new(false));
         let (repo, folder, base) = (repo.to_owned(), folder.to_owned(), base.to_owned());
         let asked = stop.clone();
-        let mut work = spawn_blocking(move || judge(&repo, &folder, &base, &asked));
+        let mut work = spawn_blocking(move || judge(&repo, &folder, &base, by.as_ref(), &asked));
         let done = tokio::select! {
             done = &mut work => done,
             () = cancel.cancelled() => {

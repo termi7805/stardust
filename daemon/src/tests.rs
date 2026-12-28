@@ -27,7 +27,7 @@ use stardust_core::{
         Transcript,
     },
 };
-use stardust_review::{Review, Trouble};
+use stardust_review::{Author, Review, Trouble};
 use stardust_runtime::{
     git::{Checkout as Folder, Committed, Worktree},
     github::{Issue, PullRequest},
@@ -134,6 +134,7 @@ struct Fake {
     performing: Cell<u32>,
     reviews: RefCell<VecDeque<Result<Review, Trouble>>>,
     reviewed: RefCell<Vec<String>>,
+    authors: RefCell<Vec<Option<String>>>,
     slow_review: Cell<bool>,
 }
 
@@ -445,8 +446,10 @@ impl Backend for Fake {
         _: &Path,
         _: &Path,
         base: &str,
+        by: Option<Author>,
         cancel: &CancellationToken,
     ) -> Result<Review, Trouble> {
+        self.authors.borrow_mut().push(by.map(|by| by.words().join(" ")));
         self.reviewed.borrow_mut().push(base.into());
         if self.slow_review.get() {
             cancel.cancelled().await;

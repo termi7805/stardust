@@ -6,7 +6,10 @@ use stardust_core::{
     },
 };
 
-use crate::text::{LINE_CHARS, NAME_CHARS, clean, reveal};
+use crate::{
+    review::Author,
+    text::{LINE_CHARS, NAME_CHARS, clean, reveal},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionStatus {
@@ -50,6 +53,10 @@ pub struct Subagent {
 }
 
 impl Session {
+    pub fn author(&self) -> Author {
+        Author::of_engine(&self.engine, self.model.as_deref())
+    }
+
     pub fn read(run: &Run) -> Option<Self> {
         let RunId::Session(id) = run.id() else { return None };
         let chat = run.step(&Id::chat())?;

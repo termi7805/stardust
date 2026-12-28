@@ -16,9 +16,11 @@ use stardust_core::{Problem, text::short as clean};
 use stardust_system::process::{Group, is_program, own_group, restrain};
 use stardust_texts::{Lang, lang, t};
 
+pub use author::{Author, HISTORY_FORMAT, Offers, history_format, offers, word};
 pub use judge::{decided, judge};
 pub use request::{MOST, level_label, listed, path_of, request};
 
+mod author;
 pub mod git;
 mod judge;
 mod request;
