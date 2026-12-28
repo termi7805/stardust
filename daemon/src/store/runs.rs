@@ -405,7 +405,7 @@ fn unread_entry(position: u64) -> Entry {
 }
 
 fn unread_tool(position: u64) -> ToolStep {
-    let ended = Some(ToolEnd { at: None, failed: true });
+    let ended = Some(ToolEnd::new(None, true));
     let call = ToolCall { tool: "?".into(), ended, ..ToolCall::default() };
     ToolStep { id: position.to_string(), call, spent: None }
 }

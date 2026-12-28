@@ -1,6 +1,6 @@
 mod finding;
 
-use std::{path::Path, rc::Rc, sync::Arc};
+use std::{collections::HashSet, path::Path, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FollowMode, HighlightStyle,
@@ -11,6 +11,7 @@ use stardust_core::{
     Failure, Node, NodeKind, NodeStatus, Notice, SessionId, ToolCall, ToolEnd, ToolKind,
     run::{Content, Entry, Id, Outcome, Transcript, Turn, TurnEnd},
 };
+use stardust_review::pending_lines;
 use stardust_texts::t;
 
 use self::finding::{Finding, named};
@@ -19,7 +20,6 @@ use super::{
     finder::Finder,
     input::Copy,
     markdown::{self, Block, draw},
-    phases::pending_lines,
     select::{self, Join, Piece, Pieces, Selection, aim, copied, found_color, surface},
     tray, watch,
     widgets::*,
@@ -50,12 +50,14 @@ pub struct Conversation {
     seen: (u64, usize),
     left: Vec<Option<(u64, Pixels)>>,
     step: Rc<Transcript>,
+    asked: HashSet<Id>,
     finding: Finding,
 }
 
 struct Marks {
     finder: Option<Arc<Finder>>,
     sought: Option<select::Place>,
+    asked: Option<(Entity<Conversation>, bool)>,
 }
 
 impl Conversation {
@@ -66,9 +68,19 @@ impl Conversation {
         list.set_follow_mode(FollowMode::Tail);
         let selection = cx.new(|cx| Selection::new(list.clone(), cx));
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();
-        let step = Rc::default();
+        let (step, asked) = (Rc::default(), HashSet::new());
         let finding = Finding::new(cx);
-        Self { model, list, selection, place: None, seen: (0, 0), left: vec![], step, finding }
+        Self {
+            model,
+            list,
+            selection,
+            place: None,
+            seen: (0, 0),
+            left: vec![],
+            step,
+            asked,
+            finding,
+        }
     }
 
     pub fn sync(&mut self, cx: &mut Context<Self>) -> bool {
@@ -130,7 +142,10 @@ impl Conversation {
     fn sync_step(&mut self, model: &Model) -> bool {
         let Some((job, node)) = model.selection() else { return false };
         let place = Place::Step((job.id, node.spec.id.clone()), node.attempt);
-        let now = Rc::new(step_talk(node, model.tools()));
+        if self.place.as_ref() != Some(&place) {
+            self.asked.clear();
+        }
+        let now = Rc::new(step_talk(node, model.tools(), &self.asked));
         let old = std::mem::replace(&mut self.step, now.clone());
         if self.place.as_ref() != Some(&place) {
             self.place = Some(place);
@@ -173,6 +188,15 @@ impl Conversation {
         let left = self.left.get(deeper.len()).copied().flatten();
         self.left.truncate(deeper.len());
         left
+    }
+
+    fn toggle_asked(&mut self, step: Id, cx: &mut Context<Self>) {
+        if !self.asked.remove(&step) {
+            self.asked.insert(step);
+        }
+        self.list.set_follow_mode(FollowMode::Normal);
+        self.sync(cx);
+        self.list.set_follow_mode(FollowMode::Tail);
     }
 
     pub fn follow_end(&self) {
@@ -275,7 +299,14 @@ impl Conversation {
         let model = matches!(self.place, Some(Place::Session(..))).then_some(&self.model);
         let selection = self.selection.read(cx);
         let sought = selection.sought().filter(|place| place.entry == said.first + ix as u64);
-        let marks = Marks { finder: selection.finder().cloned(), sought };
+        let asked = match &shown.content {
+            Content::Tool(call) if !call.asked.is_empty() => {
+                Some((this.clone(), self.asked.contains(&shown.id)))
+            }
+            _ => None,
+        };
+        let asked = asked.filter(|_| matches!(self.place, Some(Place::Step(..))));
+        let marks = Marks { finder: selection.finder().cloned(), sought, asked };
         let whole = sought.is_some_and(|place| match shown.content {
             Content::Person { .. } => place.is_after(0),
             Content::Agent { .. } => false,
@@ -362,7 +393,7 @@ impl Render for Conversation {
     }
 }
 
-pub fn step_talk(node: &Node, calls: Option<&Transcript>) -> Transcript {
+pub fn step_talk(node: &Node, calls: Option<&Transcript>, asked: &HashSet<Id>) -> Transcript {
     let id = |name: &str, ix: usize| Id::try_from(format!("{name}-{ix}")).expect("es corto");
     let mut entries = vec![];
     for (ix, text) in node.directives.iter().enumerate() {
@@ -378,11 +409,21 @@ pub fn step_talk(node: &Node, calls: Option<&Transcript>) -> Transcript {
             tool: String::new(),
             detail: text::first_line(run),
             started_at: Some(from),
-            ended: node.ended_at.map(|at| ToolEnd { at: Some(at), failed }),
+            ended: node.ended_at.map(|at| ToolEnd::new(Some(at), failed)),
+            ..ToolCall::default()
         };
         entries.push(Entry { id: id("command", 0), content: Content::Tool(call) });
     }
-    entries.extend(calls.into_iter().flat_map(|calls| calls.entries.iter().cloned()));
+    for entry in calls.into_iter().flat_map(|calls| &calls.entries) {
+        entries.push(entry.clone());
+        if let Content::Tool(call) = &entry.content
+            && asked.contains(&entry.id)
+            && let Ok(id) = Id::try_from(format!("asked-{}", entry.id))
+        {
+            let content = Content::Person { text: text::reveal(&call.asked), files: vec![] };
+            entries.push(Entry { id, content });
+        }
+    }
     let mut say = |name, text: String| {
         let content = Content::Agent { text };
         entries.push(Entry { id: id(name, 0), content });
@@ -517,6 +558,7 @@ fn entry(
             let failed = call.failed();
             let subagent = *kind == ToolKind::Subagent;
             let (name, color) = match failed {
+                _ if call.stopped() => ("stop", COLOR_SYNTAX_COMMENT),
                 ended if subagent => subagent_look(ended),
                 None => (tool_icon(*kind), COLOR_ACCENT_CERENKOV),
                 Some(false) => (tool_icon(*kind), COLOR_SYNTAX_COMMENT),
@@ -540,6 +582,18 @@ fn entry(
                             .focus_visible(|s| s.bg(COLOR_SURFACE_ELEVATED))
                             .on_click(move |_, _, cx| act(&model, cx, |m| m.go_inside(id.clone())))
                     })
+                    .when_some(marks.asked.clone(), |d, (this, _)| {
+                        let id = entry.id.clone();
+                        d.tab_index(0)
+                            .aria_label(t!(security.asked))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(COLOR_SURFACE_ELEVATED))
+                            .focus_visible(|s| s.bg(COLOR_SURFACE_ELEVATED))
+                            .tooltip(|_, cx| tip_view(t!(security.asked).into(), cx))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.toggle_asked(id.clone(), cx))
+                            })
+                    })
                     .px_3p5()
                     .py_1()
                     .when(!follows_step, |d| d.pt_2p5().rounded_t(round))
@@ -561,6 +615,10 @@ fn entry(
                             .child(marks.show(1, detail)),
                     )
                     .when(failed.is_none() && subagent, |d| d.child(working()))
+                    .when_some(marks.asked.as_ref(), |d, (_, open)| {
+                        let icon = if *open { "chevron" } else { "chevron-right" };
+                        d.child(glyph(icon, 13., COLOR_SYNTAX_COMMENT))
+                    })
                     .when(inside.is_some(), |d| {
                         d.child(glyph("chevron-right", 13., COLOR_SYNTAX_COMMENT))
                     }),
@@ -666,16 +724,16 @@ mod tests {
         };
         let mut job = Job::new(JobId(1), spec, 0).unwrap();
         let first = job.nodes[0].spec.id.clone();
-        assert!(step_talk(&job.nodes[0], None).entries.is_empty());
+        assert!(step_talk(&job.nodes[0], None, &HashSet::new()).entries.is_empty());
         let attempt = job.start(&first, 5).unwrap();
         let node = job.running_mut(&first, attempt).unwrap();
         node.directives.push("con cuidado".into());
         node.begin("a".into(), ToolCall { tool: "Read".into(), ..ToolCall::default() });
         node.summary = "Medio hecho".into();
         let tools = node.transcript();
-        assert!(step_talk(&job.nodes[0], Some(&tools)).is_working());
+        assert!(step_talk(&job.nodes[0], Some(&tools), &HashSet::new()).is_working());
         let kinds = |job: &Job| {
-            let talk = step_talk(&job.nodes[0], Some(&tools));
+            let talk = step_talk(&job.nodes[0], Some(&tools), &HashSet::new());
             let kind = |entry: &Entry| match &entry.content {
                 Content::Person { .. } => "persona",
                 Content::Tool(_) => "herramienta",
@@ -686,6 +744,14 @@ mod tests {
             let ended = talk.turns[0].ended.map(|end| end.outcome);
             (talk.entries.iter().map(kind).collect::<Vec<_>>(), ended)
         };
+        let mut told = tools.clone();
+        if let Content::Tool(call) = &mut told.entries[0].content {
+            call.asked = "arregla esto".into();
+        }
+        let opened = HashSet::from([told.entries[0].id.clone()]);
+        let talk = step_talk(&job.nodes[0], Some(&told), &opened);
+        let asked = Content::Person { text: "arregla esto".into(), files: vec![] };
+        assert_eq!(talk.entries[2].content, asked, "justo debajo de la corrección");
         let mut stopped = job.clone();
         stopped.fail(&first, attempt, Problem::Stopped.into(), 9).unwrap();
         let said = vec!["persona", "herramienta", "agente"];

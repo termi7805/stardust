@@ -8,10 +8,11 @@ use anyhow::{Context, Error, Result, bail, ensure};
 use stardust_core::{
     AttentionKind, Backend, DeliveryKind, DiffStat, Engine, Engines, Event, EventKind, Failure,
     GithubRepo, Job, JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Project,
-    Subject, Workflow, Worktree,
+    Subject, Verdict, Workflow, Worktree,
     protocol::{self, CloneStage, Command, Reply, Request, ServerMessage},
     run::{Id, Order, Outline},
 };
+use stardust_review::pending_lines;
 use stardust_runtime::{Tools, accounts, problem::explain};
 use stardust_system::link::{
     Refusal,
@@ -575,10 +576,8 @@ fn describe(n: &Node) -> String {
         if verdict.count() > 0 {
             line += &format!(" · {}", t!(security.pending, n = verdict.count()));
         }
-        for one in &verdict.findings {
-            let at = one.line.map(|line| format!(":{line}")).unwrap_or_default();
-            line +=
-                &format!("\n      · {}", visible_line(&format!("{}{at} {}", one.path, one.text)));
+        for one in pending_lines(verdict) {
+            line += &format!("\n      · {}", visible_line(&one));
         }
     }
     line.trim_end().to_owned() + "\n"
@@ -650,7 +649,8 @@ async fn approve(id: JobId, node: NodeId, yes: bool) -> Result<()> {
     let (compared, text, truncated) = client.diff(id, node.clone()).await?;
     ensure!(compared == commit, t!(cli_approve.changed));
 
-    let DiffStat { files: count, added, removed } = gate.diff;
+    let whole = truncated && gate.spec.kind == NodeKind::Gate;
+    let DiffStat { files: count, added, removed } = if whole { gate.diff } else { stat(&text) };
     let mut out = format!(
         "{id} {}\ncommit {}\n{}\n",
         visible_line(&wf.spec.name),
@@ -668,6 +668,9 @@ async fn approve(id: JobId, node: NodeId, yes: bool) -> Result<()> {
     }
     let command = format!("stardust diff {id} {node}");
     out += &(t!(cli_approve.full_diff, command = command) + "\n");
+    if let Some(verdict) = wf.security().and_then(|phase| phase.verdict.as_ref()) {
+        out += &pending(verdict);
+    }
     if wf.delivers_on_approve(&node) {
         let branch = visible_line(&wf.spec.base_branch);
         out += &match wf.spec.delivery {
@@ -731,6 +734,36 @@ fn discard_summary(wf: &Job, delivered: Option<&str>) -> String {
     out
 }
 
+fn pending(verdict: &Verdict) -> String {
+    let mut out = String::new();
+    if let Some(trouble) = &verdict.trouble {
+        out += &format!("⚠ {}\n", failure_line(trouble));
+    }
+    if verdict.count() > 0 {
+        out += &format!("{}\n", t!(security.pending, n = verdict.count()));
+    }
+    for one in pending_lines(verdict) {
+        out += &format!("  · {}\n", visible_line(&one));
+    }
+    out
+}
+
+fn stat(diff: &str) -> DiffStat {
+    let (mut stat, mut in_header) = (DiffStat::default(), true);
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            stat.files += 1;
+            in_header = true;
+        } else if line.starts_with("@@") {
+            in_header = false;
+        } else if !in_header {
+            stat.added += u32::from(line.starts_with('+'));
+            stat.removed += u32::from(line.starts_with('-'));
+        }
+    }
+    stat
+}
+
 fn files(diff: &str) -> Vec<(&str, Vec<&'static str>)> {
     let mut files: Vec<(&str, Vec<&'static str>)> = vec![];
     let mut in_header = false;
@@ -768,7 +801,7 @@ mod tests {
     use stardust_texts::{Lang, set_lang};
 
     use super::*;
-    use stardust_core::Notice;
+    use stardust_core::{Level, Notice, Problem, Warning};
 
     #[test]
     fn arguments() {
@@ -854,6 +887,7 @@ mod tests {
             assert!(text.contains(expected) && !text.contains('|'), "{expected}: {text}");
         }
         assert_eq!((found.len(), found[5].as_str()), (6, ""));
+        assert_eq!(stat(diff), DiffStat { files: 6, added: 3, removed: 0 });
     }
 
     fn spec(name: &str, repo: PathBuf, task: String) -> JobSpec {
@@ -865,6 +899,27 @@ mod tests {
             delivery: DeliveryKind::Merge,
             workflow: Workflow::standard("", "true", &Engines::recommended()),
         }
+    }
+
+    #[test]
+    fn approval_says_what_stardome_left_pending_and_why() {
+        set_lang(Lang::Es);
+        let one = |level, blocks| Warning {
+            level,
+            blocks,
+            name: Some("Clave".into()),
+            path: PathBuf::from("src/a.rs").into(),
+            line: Some(3),
+            text: "a la vista\x1b".into(),
+        };
+        let findings = vec![one(Level::High, true), one(Level::Low, false)];
+        let trouble = Some(Problem::NoStardome.into());
+        let text = pending(&Verdict { trouble, findings, more: 4 });
+        for part in ["⚠ ", "src/a.rs:3 · Alta, bloquea · Clave", "src/a.rs:3 · Baja · ", "4 más"]
+        {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains('\x1b') && pending(&Verdict::default()).is_empty());
     }
 
     #[test]

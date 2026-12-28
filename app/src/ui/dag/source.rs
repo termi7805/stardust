@@ -97,6 +97,7 @@ fn state(node: &Node) -> State {
         NodeStatus::Queued => State::Pending,
         NodeStatus::Running => State::Working,
         NodeStatus::Checkpoint => State::Waiting,
+        NodeStatus::Verified if node.is_unresolved() => State::Unresolved,
         NodeStatus::Verified => State::Done,
         NodeStatus::Failed if !node.questions.is_empty() => State::Waiting,
         NodeStatus::Failed if stopped(node) => State::Stopped,
@@ -148,6 +149,7 @@ fn branch(node: &Node) -> impl Iterator<Item = Step> {
         let (label, state) = match now.state {
             State::Working => (t!(phase.running), State::Working),
             State::Failed => (t!(phase.failed), State::Failed),
+            State::Stopped => (t!(phase.stopped), State::Stopped),
             state => (t!(phase.verified), state),
         };
         let name = match &step.call.detail[..] {
@@ -218,6 +220,7 @@ fn round_of(node: &Node, id: &str, detail: &str) -> Option<Round> {
 
 fn timed(node: &Node, step: &ToolStep, name: String) -> Option<Try> {
     let state = match step.call.failed() {
+        _ if step.call.stopped() => State::Stopped,
         None => State::Working,
         Some(false) => State::Done,
         Some(true) => State::Failed,
@@ -266,7 +269,8 @@ fn rounds(node: &Node) -> Vec<Try> {
 #[cfg(test)]
 mod tests {
     use stardust_core::{
-        Backend, DeliveryKind, Engines, FixLoop, JobId, JobSpec, ToolCall, ToolEnd, Workflow,
+        Backend, DeliveryKind, Engines, FixLoop, JobId, JobSpec, Problem, ToolCall, ToolEnd,
+        Verdict, Workflow,
     };
 
     use super::*;
@@ -306,7 +310,7 @@ mod tests {
             call: ToolCall {
                 detail: detail.into(),
                 started_at: Some(from),
-                ended: Some(ToolEnd { at: Some(from + 10), failed: false }),
+                ended: Some(ToolEnd::new(Some(from + 10), false)),
                 ..Default::default()
             },
             spent: Some(Spent { tokens: None, cost_usd }),
@@ -324,6 +328,17 @@ mod tests {
     }
 
     #[test]
+    fn a_phase_with_something_pending_is_not_a_clean_one() {
+        let mut job = job();
+        let node = &mut job.nodes[0];
+        node.status = NodeStatus::Verified;
+        node.verdict = Some(Verdict::default());
+        assert_eq!((state(node), node_label(node)), (State::Done, t!(phase.verified)));
+        node.verdict = Some(Verdict::failed(Problem::NoStardome.into()));
+        assert_eq!((state(node), node_label(node)), (State::Unresolved, t!(phase.unresolved)));
+    }
+
+    #[test]
     fn each_round_of_a_command_and_each_fix_keeps_its_time() {
         let mut job = job();
         let node = job.nodes.iter_mut().find(|n| n.spec.id.as_str() == "gate").unwrap();
@@ -335,7 +350,7 @@ mod tests {
             id: id.into(),
             call: ToolCall {
                 started_at: Some(from),
-                ended: end.map(|(at, failed)| ToolEnd { at: Some(at), failed }),
+                ended: end.map(|(at, failed)| ToolEnd::new(Some(at), failed)),
                 ..Default::default()
             },
             spent: None,
@@ -346,6 +361,9 @@ mod tests {
             step("gate/1/1:0", 160, Some((170, false))),
             step("gate:1", 300, None),
         ];
+        let mut cut = node.clone();
+        cut.kept[3].call.stop(310, Outcome::Stopped);
+        assert_eq!(tries(&cut, State::Stopped)[2].state, State::Stopped, "no ha fallado");
         let tries = tries(node, State::Working);
         let times: Vec<_> = tries.iter().map(|t| (t.from, t.to, t.state)).collect();
         let expected = [
@@ -374,6 +392,7 @@ mod tests {
             detail: "Mirar las rutas".into(),
             started_at: Some(205),
             ended: None,
+            ..ToolCall::default()
         };
         node.begin(format!("{first}:0"), call);
         let job = stardust_core::run::Outline::from(&job).job().unwrap();

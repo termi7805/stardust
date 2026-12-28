@@ -12,6 +12,7 @@ use crate::{
 };
 
 const MAX_TOOLS: usize = 200;
+const MAX_ASKED_BYTES: usize = 32 * 1024;
 const MAX_INSIDE: usize = 50;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,7 +91,7 @@ impl From<&Job> for Outline {
             directives: node.directives.clone(),
             summary: node.summary.clone(),
             tools: node.tools(),
-            last: node.steps.last().cloned(),
+            last: node.steps.last().map(ToolStep::brief),
             past_cost_usd: node.past_cost_usd,
             needs_findings: node.spec.needs_findings.clone(),
             skipped: node.skipped,
@@ -182,6 +183,17 @@ impl Node {
         None
     }
 
+    pub fn ask(&mut self, id: &str, text: &str) -> Option<Write> {
+        let at = self.steps.iter().rposition(|step| step.id == id)?;
+        let call = &mut self.steps[at].call;
+        let room = MAX_ASKED_BYTES.saturating_sub(call.asked.len());
+        let text = &text[..text.floor_char_boundary(room)];
+        let offset = call.asked.len() as u64;
+        call.asked.push_str(text);
+        let change = Change::Text { offset, text: text.into() };
+        (!text.is_empty()).then(|| entry(self.dropped + at as u64, change))
+    }
+
     pub fn spend(&mut self, id: &str, spent: Spent) {
         let all = self.kept.iter_mut().chain(&mut self.steps);
         all.filter(|step| step.id == id).for_each(|step| step.spent = Some(spent));
@@ -270,12 +282,16 @@ fn child(node: &Node, tool: &ToolStep, kind: StepKind, id: Id, parent: Parent) -
     let started_at = call.started_at.or(node.started_at).unwrap_or_default();
     let ended = match (call.ended, node.status) {
         (None, NodeStatus::Running) => None,
-        (None, _) => Some(ToolEnd { at: None, failed: false }),
+        (None, _) => Some(ToolEnd::new(None, false)),
         (ended, _) => ended,
     };
     let ended = ended.map(|end| End {
         at: end.at.or(node.ended_at).unwrap_or(started_at).max(started_at),
-        outcome: if end.failed { Outcome::Failed } else { Outcome::Done },
+        outcome: match (end.stopped, end.failed) {
+            (true, _) => Outcome::Stopped,
+            (false, true) => Outcome::Failed,
+            (false, false) => Outcome::Done,
+        },
         error: None,
     });
     let name = if call.detail.trim().is_empty() { &call.tool } else { &call.detail };
@@ -316,13 +332,14 @@ fn attempt(node: &Node) -> Attempt {
 
 fn tool(step: &Step) -> Option<ToolStep> {
     let now = step.current()?;
-    let end = |end: &End| ToolEnd { at: Some(end.at), failed: end.outcome != Outcome::Done };
+    let end = |end: &End| ToolEnd::after(Some(end.at), end.outcome);
     let call = ToolCall {
         kind: if step.info.kind == StepKind::Agent { ToolKind::Subagent } else { ToolKind::Run },
         tool: String::new(),
         detail: step.info.name.clone(),
         started_at: now.started_at,
         ended: now.ended.as_ref().map(end),
+        ..ToolCall::default()
     };
     let spent = Spent { tokens: now.tokens, cost_usd: now.cost_usd };
     let spent = Some(spent).filter(|spent| *spent != Spent::default());
@@ -484,7 +501,7 @@ mod tests {
         ] {
             node.begin(name.into(), call(kind, 11));
         }
-        let failed = ToolEnd { at: Some(12), failed: true };
+        let failed = ToolEnd::new(Some(12), true);
         assert!(node.end("plan:0", failed).is_some());
         let spent = Spent { tokens: Some(9), cost_usd: Some(0.25) };
         node.spend("plan/1/1", spent);

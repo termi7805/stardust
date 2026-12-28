@@ -43,6 +43,15 @@ pub struct Record {
     pub discarding: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resumed: BTreeMap<NodeId, Resumed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resumed {
+    pub base: String,
+    pub commit: String,
+    pub summary: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -730,7 +739,8 @@ mod tests {
                     tool: "run_command".into(),
                     detail: "ls".into(),
                     started_at: None,
-                    ended: Some(ToolEnd { at: None, failed: false }),
+                    ended: Some(ToolEnd::new(None, false)),
+                    ..ToolCall::default()
                 }),
             ];
             let read = ToolCall {
@@ -738,7 +748,8 @@ mod tests {
                 tool: "Read".into(),
                 detail: "a.rs".into(),
                 started_at: Some(1),
-                ended: Some(ToolEnd { at: Some(2), failed: false }),
+                ended: Some(ToolEnd::new(Some(2), false)),
+                ..ToolCall::default()
             };
             assert_eq!(saved.records[0].job.nodes[0].steps[0].call, read);
             assert_eq!(saved.records[0].job.nodes[0].spent, Spent::default());
@@ -854,7 +865,7 @@ mod tests {
                     Content::Tool(call) => call.ended,
                     other => panic!("{other:?}"),
                 });
-                let end = |failed| Some(ToolEnd { at: None, failed });
+                let end = |failed| Some(ToolEnd::new(None, failed));
                 assert_eq!(ends.collect::<Vec<_>>(), [end(false), end(true), None]);
             }
             let nodes = &saved.records[0].job.nodes;
@@ -862,7 +873,7 @@ mod tests {
             assert_eq!((nodes[0].spent, nodes[1].spent), (Spent::default(), spent));
             assert_eq!((nodes[1].past_cost_usd, &nodes[1].model), (None, &None));
             let ends: Vec<_> = nodes[0].steps.iter().map(|step| step.call.ended).collect();
-            let end = |at, failed| Some(ToolEnd { at: Some(at), failed });
+            let end = |at, failed| Some(ToolEnd::new(Some(at), failed));
             assert_eq!(ends, [end(6, false), end(7, true), None]);
             assert_eq!(nodes[0].steps[0].call.started_at, Some(5));
         }

@@ -28,7 +28,7 @@ use crate::{
     prompt::FixPrompt,
     scribe::Scribe,
     security::{Judged, verdict},
-    store::Segment,
+    store::{Resumed, Segment},
     text::{clip, clip_start},
 };
 
@@ -48,6 +48,7 @@ pub struct Task {
     pub stale: Option<PathBuf>,
     pub parents: Vec<String>,
     pub base: String,
+    pub resumed: Option<Resumed>,
     pub name: String,
     pub message: String,
     pub work: Work,
@@ -142,8 +143,8 @@ pub async fn execute<B: Backend>(
             (runner.command(&mut scribe, run, fix.as_ref()).await?, false)
         }
         Work::Security { fix, prompt, check, by } => {
-            let (summary, verdict) =
-                runner.security(&mut scribe, (fix, prompt), check.as_ref(), by.clone()).await?;
+            let plan = Plan { fix, prompt, check: check.as_ref() };
+            let (summary, verdict) = runner.security(&mut scribe, plan, by.clone()).await?;
             told = Some(verdict);
             (summary, false)
         }
@@ -158,13 +159,14 @@ pub async fn execute<B: Backend>(
     }
     let done =
         git(Action::SaveChanges).run(backend.commit(target, &worktree, &task.message)).await?;
-    Ok(Finish::Done {
-        base: worktree.base,
-        commit: done.commit,
-        diff: done.diff,
-        summary,
-        verdict: told,
-    })
+    let (base, diff) = match &task.resumed {
+        Some(Resumed { base, .. }) => {
+            let stat = backend.diff_stat(target, base, &done.commit);
+            (base.clone(), git(Action::CompareCommits).run(stat).await?)
+        }
+        None => (worktree.base, done.diff),
+    };
+    Ok(Finish::Done { base, commit: done.commit, diff, summary, verdict: told })
 }
 
 struct Git<'a> {
@@ -194,6 +196,29 @@ pub async fn limited<T>(
 ) -> Result<T> {
     let late = |_| Err(anyhow!(Problem::NoAnswer { action, secs: limit.as_secs() }));
     timeout(limit, work).await.unwrap_or_else(late)
+}
+
+struct Plan<'a> {
+    fix: &'a FixLoop,
+    prompt: &'a FixPrompt,
+    check: Option<&'a (String, FixPrompt)>,
+}
+
+#[derive(Default)]
+struct Progress {
+    fixes: Vec<String>,
+    fixers: Vec<Author>,
+    by: Option<Author>,
+    reviews: u32,
+    checks: u32,
+    changed: bool,
+    found: Verdict,
+}
+
+struct Fixed {
+    said: Result<String>,
+    touched: bool,
+    author: Author,
 }
 
 struct Runner<'a, B> {
@@ -275,7 +300,8 @@ impl<B: Backend> Runner<'_, B> {
             let output = self.output(&log, &tail).await;
             let ask = prompt.with_output(&output, &fixes);
             let round = round as u32;
-            let (reason, touched, _) = self.fix(scribe, &spec.engine, round, ask).await?;
+            let Fixed { said, touched, .. } = self.fix(scribe, &spec.engine, round, ask).await;
+            let reason = said?;
             if !touched {
                 bail!(Problem::FixChangedNothing { round, reason, tail });
             }
@@ -289,7 +315,7 @@ impl<B: Backend> Runner<'_, B> {
         engine: &stardust_core::Engine,
         round: u32,
         prompt: String,
-    ) -> Result<(String, bool, Author)> {
+    ) -> Fixed {
         let title = t!(attempt.fix, round = round);
         let (mut fixer, started) = scribe.child(&title, engine);
         self.reporter.tell(started).await;
@@ -309,82 +335,135 @@ impl<B: Backend> Runner<'_, B> {
         let result = fixed.as_ref().cloned().unwrap_or_default();
         let author = Author::of_engine(engine, fixer.model.as_deref());
         self.reporter.tell(vec![fixer.ended(outcome, error, result)]).await;
-        Ok((fixed?, self.backend.touched(&self.task.path, since).await, author))
+        Fixed { said: fixed, touched: self.backend.touched(&self.task.path, since).await, author }
     }
 
     async fn security(
         &self,
         scribe: &mut Scribe,
-        (spec, prompt): (&FixLoop, &FixPrompt),
-        check: Option<&(String, FixPrompt)>,
-        mut by: Option<Author>,
+        plan: Plan<'_>,
+        by: Option<Author>,
     ) -> Result<(String, Verdict)> {
-        let mut fixes: Vec<String> = vec![];
-        let (mut reviews, mut checks) = (0, 0);
+        let resumed = self.task.resumed.as_ref();
+        let mut progress = Progress { by, changed: resumed.is_some(), ..Progress::default() };
+        let ended = self.rounds(scribe, plan, &mut progress).await;
+        if self.cancel.is_cancelled() {
+            bail!(Problem::Cancelled);
+        }
+        if let Err(error) = ended {
+            if progress.changed {
+                match self.review(scribe, &mut progress).await? {
+                    Judged::Done(review) | Judged::Blocks(review, _) => {
+                        progress.found = verdict(&review);
+                    }
+                    Judged::Trouble(_) => {}
+                }
+            }
+            progress.found.trouble = Some(describe(&error));
+        }
+        let before = resumed.map(|kept| kept.summary.clone()).filter(|text| !text.is_empty());
+        let now = Some(fixed_summary(&progress.fixes)).filter(|text| !text.is_empty());
+        let summary: Vec<_> = before.into_iter().chain(now).collect();
+        Ok((summary.join("\n"), progress.found))
+    }
+
+    async fn rounds(
+        &self,
+        scribe: &mut Scribe,
+        Plan { fix: spec, prompt, check }: Plan<'_>,
+        progress: &mut Progress,
+    ) -> Result<()> {
+        let max = usize::from(spec.max_attempts);
         loop {
-            reviews += 1;
-            let judged = self.review(scribe, reviews, by).await?;
-            let used = fixes.len() as u32;
-            let left = used < spec.max_attempts.into();
-            let blocked;
-            let (mut found, blocking) = match judged {
+            if let Some((run, prompt)) = check.filter(|_| progress.changed) {
+                self.check(scribe, (spec, prompt), run, progress).await?;
+            }
+            let (review, blocking) = match self.review(scribe, progress).await? {
                 Judged::Trouble(trouble) => {
-                    return Ok((fixed_summary(&fixes), Verdict::failed(trouble)));
+                    progress.found = Verdict::failed(trouble);
+                    return Ok(());
                 }
-                Judged::Done(review) => return Ok((fixed_summary(&fixes), verdict(&review))),
-                Judged::Blocks(review, list) => {
-                    blocked = review.findings.iter().filter(|one| one.blocks).count() as u32;
-                    (verdict(&review), list)
+                Judged::Done(review) => {
+                    progress.found = verdict(&review);
+                    return Ok(());
                 }
+                Judged::Blocks(review, list) => (review, list),
             };
-            if !left {
-                found.trouble = Some(Problem::StillBlocked { count: blocked, fixes: used }.into());
-                return Ok((fixed_summary(&fixes), found));
+            progress.found = verdict(&review);
+            let used = progress.fixes.len();
+            if used >= max {
+                let count = review.findings.iter().filter(|one| one.blocks).count() as u32;
+                bail!(Problem::StillBlocked { count, fixes: used as u32 });
             }
-            let round = used + 1;
-            let ask = prompt.with_findings(&blocking, &fixes);
-            let (reason, touched, author) = self.fix(scribe, &spec.engine, round, ask).await?;
+            let ask = prompt.with_findings(&blocking, &progress.fixes);
+            let (reason, touched) = self.improve(scribe, spec, ask, progress).await?;
             if !touched {
-                found.trouble = Some(Problem::FixSettled { round, reason }.into());
-                return Ok((fixed_summary(&fixes), found));
-            }
-            fixes.push(reason);
-            let mut fixers = vec![author];
-            by = Author::common(&fixers);
-            let Some((run, prompt)) = check else { continue };
-            loop {
-                checks += 1;
-                let title = t!(attempt.check, round = checks);
-                let suffix = format!("-c{checks}");
-                let (outcome, log) =
-                    self.attempt(scribe, format!("check-{checks}"), &suffix, title, run).await?;
-                let (code, tail) = match outcome {
-                    Outcome::Done(_) => break,
-                    Outcome::Failed { code, tail } => (code, tail),
-                    Outcome::Asks(_) => bail!(Problem::UnexpectedQuestions),
-                };
-                if fixes.len() >= usize::from(spec.max_attempts) {
-                    let fixes = fixes.len() as u32;
-                    bail!(Problem::CommandEnded { code: Some(code), fixes, tail });
-                }
-                let round = fixes.len() as u32 + 1;
-                let output = self.output(&log, &tail).await;
-                let ask = prompt.with_output(&output, &fixes);
-                let (reason, touched, author) = self.fix(scribe, &spec.engine, round, ask).await?;
-                if !touched {
-                    bail!(Problem::FixChangedNothing { round, reason, tail });
-                }
-                fixes.push(reason);
-                fixers.push(author);
-                by = Author::common(&fixers);
+                bail!(Problem::FixSettled { round: used as u32 + 1, reason });
             }
         }
     }
 
-    async fn review(&self, scribe: &mut Scribe, round: u32, by: Option<Author>) -> Result<Judged> {
+    async fn check(
+        &self,
+        scribe: &mut Scribe,
+        (spec, prompt): (&FixLoop, &FixPrompt),
+        run: &str,
+        progress: &mut Progress,
+    ) -> Result<()> {
+        loop {
+            progress.checks += 1;
+            let checks = progress.checks;
+            let title = t!(attempt.check, round = checks);
+            let suffix = format!("-c{checks}");
+            let (outcome, log) =
+                self.attempt(scribe, format!("check-{checks}"), &suffix, title, run).await?;
+            let (code, tail) = match outcome {
+                Outcome::Done(_) => return Ok(()),
+                Outcome::Failed { code, tail } => (code, tail),
+                Outcome::Asks(_) => bail!(Problem::UnexpectedQuestions),
+            };
+            let fixes = progress.fixes.len();
+            if fixes >= usize::from(spec.max_attempts) {
+                bail!(Problem::CommandEnded { code: Some(code), fixes: fixes as u32, tail });
+            }
+            let output = self.output(&log, &tail).await;
+            let ask = prompt.with_output(&output, &progress.fixes);
+            let (reason, touched) = self.improve(scribe, spec, ask, progress).await?;
+            if !touched {
+                bail!(Problem::FixChangedNothing { round: fixes as u32 + 1, reason, tail });
+            }
+        }
+    }
+
+    async fn improve(
+        &self,
+        scribe: &mut Scribe,
+        spec: &FixLoop,
+        ask: String,
+        progress: &mut Progress,
+    ) -> Result<(String, bool)> {
+        let round = progress.fixes.len() as u32 + 1;
+        let Fixed { said, touched, author } = self.fix(scribe, &spec.engine, round, ask).await;
+        if touched {
+            progress.changed = true;
+            progress.fixers.push(author);
+            progress.by = Author::common(&progress.fixers);
+        }
+        let reason = said?;
+        if touched {
+            progress.fixes.push(reason.clone());
+        }
+        Ok((reason, touched))
+    }
+
+    async fn review(&self, scribe: &mut Scribe, progress: &mut Progress) -> Result<Judged> {
         if self.cancel.is_cancelled() {
             bail!(Problem::Cancelled);
         }
+        progress.reviews += 1;
+        progress.changed = false;
+        progress.fixers.clear();
+        let (round, by) = (progress.reviews, progress.by.clone());
         let title = t!(attempt.review, round = round);
         let id = format!("review-{round}");
         let (tool, detail) = (title.clone(), REVIEWER.to_owned());

@@ -127,6 +127,7 @@ struct Fake {
     commit_fails: Cell<bool>,
     unchanged: Cell<bool>,
     idle_fix: Cell<bool>,
+    broken_fix: RefCell<Option<(String, Problem)>>,
     review: RefCell<Option<String>>,
     read_only: RefCell<Vec<String>>,
     exposed: Cell<bool>,
@@ -217,6 +218,9 @@ impl Fake {
         {
             self.asks.set(self.asks.get() - 1);
             return Ok(Outcome::Asks(vec!["¿A o B?".into(), "¿Y C?".into()]));
+        }
+        if let Some((_, problem)) = self.broken_fix.borrow_mut().take_if(|(name, _)| name == last) {
+            bail!(problem);
         }
         if fixing && self.empty_fix.get() {
             return Ok(Outcome::Failed { code: 1, tail: String::new() });
@@ -1690,6 +1694,7 @@ async fn reported(fake: Fake, spec: JobSpec, name: &str) -> (outline::Run, Resul
         logs: dir.path().into(),
         limits: run::Limits { memory_mb: 1, max_tasks: 1, timeout_secs: 1, max_log_bytes: 1 },
         git_limit: GIT_LIMIT,
+        resumed: None,
     };
     let (tx, mut rx) = mpsc::channel(256);
     let key = (WF, node.spec.id.clone());
@@ -2878,7 +2883,7 @@ fn worked(id: u32, spec: JobSpec) -> Record {
             };
             let step = format!("{name}:{n}");
             node.begin(step.clone(), tool);
-            node.end(&step, ToolEnd { at: Some(n + 1), failed: false });
+            node.end(&step, ToolEnd::new(Some(n + 1), false));
         }
         let summary = "resumen ".repeat(250);
         job.finish(&name, attempt, "c".repeat(40), DiffStat::default(), summary, 400).unwrap();
@@ -2891,6 +2896,7 @@ fn worked(id: u32, spec: JobSpec) -> Record {
         asked: Default::default(),
         discarding: false,
         delivered: None,
+        resumed: Default::default(),
     }
 }
 

@@ -18,7 +18,7 @@ use stardust_texts::{Lang, lang, t};
 
 pub use author::{Author, HISTORY_FORMAT, Offers, history_format, offers, word};
 pub use judge::{decided, judge};
-pub use request::{MOST, level_label, listed, path_of, request};
+pub use request::{MOST, level_label, listed, path_of, pending_lines, request};
 
 mod author;
 pub mod git;

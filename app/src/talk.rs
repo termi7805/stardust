@@ -215,6 +215,10 @@ impl Talk {
             }
             (Change::Add { .. }, Some(entry)) if entry.id == id => {}
             (Change::Text { offset, text }, Some(entry)) if entry.id == id => {
+                if let Content::Tool(call) = &mut entry.content {
+                    call.ask(offset, &text);
+                    return Ok(());
+                }
                 let Content::Agent { text: said } = &mut entry.content else { return Err(Lost) };
                 if position + 1 < next {
                     return Ok(());
@@ -289,7 +293,7 @@ mod tests {
         all.extend(written(&mut raw, writes));
         let writes = raw.saying("fin");
         all.extend(written(&mut raw, writes));
-        let end = ToolEnd { at: Some(2), failed: false };
+        let end = ToolEnd::new(Some(2), false);
         let writes = vec![raw.ending(&"t".try_into().unwrap(), end).unwrap()];
         all.extend(written(&mut raw, writes));
         for write in all.iter().chain(&all) {

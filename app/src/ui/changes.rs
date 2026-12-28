@@ -8,6 +8,7 @@ use stardust_core::{
     DeliveryKind, DeliveryState, Job, Node, NodeKind, NodeStatus, Problem, SessionId, Worktree,
     WorktreeError,
 };
+use stardust_review::pending_lines;
 use stardust_texts::t;
 
 use super::{

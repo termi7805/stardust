@@ -45,7 +45,7 @@ use crate::{
     external::ExternalMsg,
     prompt,
     server::{Outbox, Responder, encode},
-    store::{Record, Saved, Segment, Store},
+    store::{Record, Resumed, Saved, Segment, Store},
     text::{clip, map_text, visible_line},
 };
 
@@ -602,6 +602,7 @@ impl<B: Backend> Engine<B> {
             asked: BTreeMap::new(),
             discarding: false,
             delivered: None,
+            resumed: BTreeMap::new(),
         };
         self.records.insert(id, record);
         self.event(id, EventKind::Spawn, Notice::JobCreated { name });
@@ -740,6 +741,7 @@ impl<B: Backend> Engine<B> {
                 _ => None,
             })
             .collect();
+        let resumed = resumed(record, node);
         let affected = record.job.retry(node)?;
         let target = record.job.node_mut(node)?;
         if matches!(target.spec.kind, NodeKind::Agent { .. }) {
@@ -751,7 +753,9 @@ impl<B: Backend> Engine<B> {
         for n in &affected {
             record.node_bases.remove(n);
             record.logs.remove(n);
+            record.resumed.remove(n);
         }
+        record.resumed.extend(resumed.map(|kept| (node.clone(), kept)));
         let untouched = |n: &stardust_core::Node| {
             matches!(n.status, NodeStatus::Queued | NodeStatus::Failed) && n.commit.is_none()
         };
@@ -1095,6 +1099,10 @@ impl<B: Backend> Engine<B> {
         if parents.is_empty() {
             parents.push(base.clone());
         }
+        let resumed = record.resumed.get(node).cloned();
+        if let Some(kept) = &resumed {
+            parents = vec![kept.commit.clone()];
+        }
         let task = Task {
             target: target(wf),
             branch: branch(*id, node),
@@ -1102,6 +1110,7 @@ impl<B: Backend> Engine<B> {
             stale: (own_path != path && own_path.exists()).then_some(own_path),
             parents,
             base,
+            resumed,
             name: n.spec.name.clone(),
             message: format!("{id} {node}: {}", visible_line(&n.spec.name)),
             work,
@@ -1191,7 +1200,8 @@ impl<B: Backend> Engine<B> {
                 }
             }
             Ok(Finish::Done { base, commit, diff, summary, verdict }) => {
-                if let Some(verdict) = verdict {
+                if let Some(mut verdict) = verdict {
+                    verdict.trouble = verdict.trouble.as_ref().map(clipped);
                     let _ = wf.review(&node, attempt, verdict);
                 }
                 let summary = clip(&summary, MAX_SUMMARY_BYTES);
@@ -1579,6 +1589,12 @@ fn tell(
     writes: &mut Vec<Write>,
     report: Report,
 ) -> Option<ToolCall> {
+    if let Report::Write { step, write: Write::Entry { change, .. }, .. } = &report
+        && let Change::Add { content: Content::Person { text, .. } } = change
+    {
+        writes.extend(node.ask(step.as_str(), text));
+        return None;
+    }
     let mut begin = |id: String, call: ToolCall| {
         writes.push(node.begin(id, call.clone()));
         Some(call)
@@ -1595,7 +1611,7 @@ fn tell(
             begin(step.id.into(), call)
         }
         Report::Ended { step, at, outcome, .. } => {
-            let end = ToolEnd { at: Some(at), failed: outcome != run::Outcome::Done };
+            let end = ToolEnd::after(Some(at), outcome);
             writes.extend(node.end(step.as_str(), end));
             None
         }
@@ -1625,6 +1641,19 @@ fn tell(
         }
         _ => None,
     }
+}
+
+fn resumed(record: &Record, node: &NodeId) -> Option<Resumed> {
+    let now = record.job.node(node).ok()?;
+    let rejected = |error: &Failure| error.has(|p| matches!(p, Problem::Rejected { .. }));
+    if now.error.as_ref().is_some_and(rejected) {
+        return None;
+    }
+    let Some(verdict) = &now.verdict else { return record.resumed.get(node).cloned() };
+    verdict.trouble.as_ref()?;
+    let (base, commit) = record.node_bases.get(node).cloned().zip(now.commit.clone())?;
+    let summary = now.summary.clone();
+    (base != commit).then_some(Resumed { base, commit, summary })
 }
 
 fn branch(id: JobId, node: &NodeId) -> String {

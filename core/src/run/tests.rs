@@ -86,6 +86,7 @@ fn tool(step: &str, attempt: u32, position: u64) -> Report {
         detail,
         started_at: Some(5),
         ended: None,
+        ..ToolCall::default()
     });
     entry(step, attempt, position, &format!("e{position}"), Change::Add { content })
 }
@@ -137,7 +138,7 @@ fn whole_life() -> Vec<Report> {
         write("work", 1, Write::TurnEnded { turn, at, outcome, cost_usd })
     };
     let (commit, diff) = ("abc123".to_owned(), DiffStat::default());
-    let end = ToolEnd { at: Some(9), failed: false };
+    let end = ToolEnd::new(Some(9), false);
     vec![
         step("work"),
         step("gate"),
@@ -341,7 +342,7 @@ fn a_session_is_one_step_that_keeps_its_turns() {
     assert!(
         matches!(&chat_now.entries[0].content, Content::Person { files: f, .. } if *f == files)
     );
-    let stopped = Some(ToolEnd { at: Some(9), failed: true });
+    let stopped = Some(ToolEnd::new(Some(9), true));
     assert!(matches!(&chat_now.entries[1].content, Content::Tool(call) if call.ended == stopped));
 
     let other = Some(Engine::new(Backend::Codex, None));

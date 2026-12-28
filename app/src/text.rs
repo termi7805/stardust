@@ -82,7 +82,8 @@ pub fn sentence(failure: &Failure) -> String {
     let text = explain(failure);
     let mut letters = text.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
-    first.chain(letters).chain(['.']).collect()
+    let stop = (!text.ends_with(['.', '…', '!', '?'])).then_some('.');
+    first.chain(letters).chain(stop).collect()
 }
 
 pub fn told(notice: &Notice) -> String {
@@ -265,6 +266,8 @@ mod tests {
         set_lang(Lang::Es);
         let said = |error: WorktreeError| sentence(&Problem::from(error).into());
         assert_eq!(said(WorktreeError::Busy), "Espera a que terminen los agentes que lo usan.");
+        let told = Failure::other("tarda demasiado.");
+        assert_eq!(sentence(&told), "Tarda demasiado.", "sin repetir el punto");
         for error in [WorktreeError::Unsaved, WorktreeError::NoFolder] {
             let (raw, said) = (error.to_string(), said(error));
             assert!(said.contains(' ') && !said.contains(&raw), "{said}");

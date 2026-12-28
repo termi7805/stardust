@@ -120,7 +120,7 @@ fn state_color(state: State) -> Rgba {
     match state {
         State::Pending => COLOR_SEMANTIC_QUEUED,
         State::Working => COLOR_SEMANTIC_RUNNING,
-        State::Waiting => COLOR_SEMANTIC_CHECKPOINT,
+        State::Waiting | State::Unresolved => COLOR_SEMANTIC_CHECKPOINT,
         State::Done => COLOR_SEMANTIC_VERIFIED,
         State::Stopped => COLOR_TEXT_MUTED,
         State::Failed => COLOR_SEMANTIC_FAULT,

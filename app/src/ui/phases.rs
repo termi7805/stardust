@@ -1,13 +1,10 @@
 use gpui::{Div, FontWeight, Rgba, Stateful, div, prelude::*};
-use stardust_core::{
-    DeliveryKind, Engine, FixLoop, Job, Node, NodeKind, NodeStatus, Verdict, Warning,
-};
+use stardust_core::{DeliveryKind, Engine, FixLoop, Job, Node, NodeKind, NodeStatus, Verdict};
 use stardust_texts::t;
 
 use super::widgets::*;
 use crate::{
     model::stopped,
-    review::level_label,
     text::{self, effort_label, explain, first_line, model_label, split_model},
     theme::*,
 };
@@ -48,6 +45,7 @@ pub fn mark(node: &Node) -> impl IntoElement + use<> {
         NodeStatus::Queued => "queued",
         NodeStatus::Running => "running",
         NodeStatus::Checkpoint => "question",
+        NodeStatus::Verified if node.is_unresolved() => "alert",
         NodeStatus::Verified => "check",
         NodeStatus::Failed if !node.questions.is_empty() => "question",
         NodeStatus::Failed if stopped(node) => "stop",
@@ -119,21 +117,6 @@ fn verdict_line(verdict: &Verdict) -> String {
         (None, 0) => t!(security.clean).into(),
         (None, n) => t!(security.pending, n = n).trim_end_matches(':').into(),
     }
-}
-
-pub fn pending_lines(verdict: &Verdict) -> Vec<String> {
-    let one = |one: &Warning| {
-        let line = one.line.map(|line| format!(":{line}")).unwrap_or_default();
-        let level = level_label(one.level);
-        let level = match one.blocks {
-            true => format!("{level}, {}", t!(security.blocks)),
-            false => level.to_owned(),
-        };
-        let name = one.name.as_ref().map(|name| format!("{name}: ")).unwrap_or_default();
-        format!("{}{line} · {level} · {name}{}", one.path, one.text)
-    };
-    let more = (verdict.more > 0).then(|| t!(security.more, n = verdict.more));
-    verdict.findings.iter().map(one).chain(more).collect()
 }
 
 pub fn money(usd: f64) -> String {

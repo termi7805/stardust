@@ -671,7 +671,7 @@ impl<B: Backend> Engine<B> {
             SessionEvent::StepEnded { id: step, failed } => {
                 let Some(step) = chat.names.find(&step) else { return };
                 self.subagent_ended(id, &step, failed);
-                let end = ToolEnd { at: Some(now_ms()), failed };
+                let end = ToolEnd::new(Some(now_ms()), failed);
                 self.tell(id, |talk| talk.ending(&step, end).into_iter().collect());
             }
             SessionEvent::TurnEnded { spent, error } => {

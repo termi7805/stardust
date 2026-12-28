@@ -45,7 +45,13 @@ impl Subagents {
 }
 
 pub fn call(tool: String, detail: String) -> ToolCall {
-    ToolCall { kind: tool_kind(&tool), tool, detail, started_at: Some(now_ms()), ended: None }
+    ToolCall {
+        kind: tool_kind(&tool),
+        tool,
+        detail,
+        started_at: Some(now_ms()),
+        ..ToolCall::default()
+    }
 }
 
 impl<B: Backend> Engine<B> {
@@ -81,7 +87,7 @@ impl<B: Backend> Engine<B> {
             SessionEvent::StepEnded { id: step, failed } => {
                 let open = self.open_subagent(id, subagent);
                 let Some(step) = open.and_then(|open| open.names.find(&step)) else { return };
-                let end = ToolEnd { at: Some(now_ms()), failed };
+                let end = ToolEnd::new(Some(now_ms()), failed);
                 let ended = |talk: &Transcript| talk.ending(&step, end).into_iter().collect();
                 self.told_inside(id, subagent, ended);
                 self.subagent_ended(id, &step, failed);

@@ -13,7 +13,13 @@ use crate::chat::SessionRecord;
 const COST: f64 = 0.375;
 
 fn call(kind: ToolKind, detail: &str, at: u64) -> ToolCall {
-    ToolCall { kind, tool: "Bash".into(), detail: detail.into(), started_at: Some(at), ended: None }
+    ToolCall {
+        kind,
+        tool: "Bash".into(),
+        detail: detail.into(),
+        started_at: Some(at),
+        ..ToolCall::default()
+    }
 }
 
 fn spec() -> JobSpec {
@@ -61,7 +67,7 @@ fn worked(job: &mut Job, node: &NodeId, tools: u64, now: u64) {
         let id = format!("{}:{n}", node.spec.id);
         node.begin(id.clone(), call(kind, "ls «ñ» \u{1f980}\n\u{1}", now + n));
         if !n.is_multiple_of(9) {
-            node.end(&id, ToolEnd { at: Some(now + n + 1), failed: n.is_multiple_of(5) });
+            node.end(&id, ToolEnd::new(Some(now + n + 1), n.is_multiple_of(5)));
         }
     }
 }
@@ -109,6 +115,7 @@ pub fn workflow(id: u32) -> Record {
         lines: 7,
     };
     Record {
+        resumed: BTreeMap::new(),
         job,
         base: (id % 7 != 1).then(|| "b".repeat(40)),
         node_bases: BTreeMap::from([(first.clone(), "a".repeat(40))]),
