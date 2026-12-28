@@ -195,7 +195,13 @@ impl Run {
 
     fn spenders(&self) -> impl Iterator<Item = &Step> {
         let whole = matches!(self.id, RunId::Workflow(_));
-        self.steps.iter().filter(move |step| !whole || step.info.parent.is_none())
+        let spends = |step: &Step| step.tokens().is_some() || step.cost_usd().is_some();
+        let told: Vec<&Id> =
+            self.steps.iter().filter(|step| spends(step)).map(|step| &step.info.id).collect();
+        let counted = move |step: &Step| {
+            step.info.parent.as_ref().is_some_and(|parent| told.contains(&&parent.step))
+        };
+        self.steps.iter().filter(move |step| !whole || !counted(step))
     }
 
     pub fn tokens(&self) -> Option<u64> {
