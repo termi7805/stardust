@@ -145,6 +145,10 @@ pub fn event_style(kind: EventKind) -> (&'static str, Rgba) {
     }
 }
 
+pub fn node_icon(node: &Node) -> &'static str {
+    if node.spec.kind.is_security() { "dome" } else { role_icon(node.spec.role) }
+}
+
 pub fn role_icon(role: Role) -> &'static str {
     match role {
         Role::Planner => "planner",

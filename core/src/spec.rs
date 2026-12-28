@@ -71,6 +71,11 @@ pub enum NodeKind {
         #[serde(default)]
         fix: Option<FixLoop>,
     },
+    Security {
+        fix: FixLoop,
+        #[serde(default)]
+        check: Option<String>,
+    },
     Gate,
 }
 
@@ -261,7 +266,8 @@ impl fmt::Display for SpecError {
 
 impl std::error::Error for SpecError {}
 
-const MAX_FIXES: u8 = 5;
+pub const MAX_FIXES: u8 = 5;
+pub(crate) const MAX_NODES: usize = 64;
 
 fn valid_name(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control)
@@ -304,7 +310,7 @@ impl Workflow {
         if !valid_name(&self.name) || self.nodes.iter().any(|n| !valid_name(&n.name)) {
             return Err(SpecError::BadName);
         }
-        if !(1..=64).contains(&self.nodes.len()) {
+        if !(1..=MAX_NODES).contains(&self.nodes.len()) {
             return Err(SpecError::NodeCount(self.nodes.len()));
         }
         let mut ids = HashSet::new();
@@ -314,8 +320,7 @@ impl Workflow {
             }
             let engine = match &node.kind {
                 NodeKind::Agent { engine, .. } => Some(engine),
-                NodeKind::Command { fix, .. } => fix.as_ref().map(|f| &f.engine),
-                NodeKind::Gate => None,
+                kind => kind.fix().map(|fix| &fix.engine),
             };
             if let Some(engine) = engine {
                 engine.check()?;
@@ -325,13 +330,14 @@ impl Workflow {
             {
                 return Err(SpecError::UnknownNode(review.clone()));
             }
+            if node.kind.fix().is_some_and(|fix| fix.max_attempts > MAX_FIXES) {
+                return Err(SpecError::TooManyFixes(node.id.clone(), MAX_FIXES));
+            }
             let work = match &node.kind {
                 NodeKind::Agent { prompt, .. } => prompt,
-                NodeKind::Command { fix: Some(fix), .. } if fix.max_attempts > MAX_FIXES => {
-                    return Err(SpecError::TooManyFixes(node.id.clone(), MAX_FIXES));
-                }
                 NodeKind::Command { run, .. } => run,
-                NodeKind::Gate => continue,
+                NodeKind::Security { check: Some(check), .. } => check,
+                NodeKind::Security { check: None, .. } | NodeKind::Gate => continue,
             };
             if work.trim().is_empty() {
                 return Err(SpecError::EmptyWork(node.id.clone()));

@@ -5,7 +5,8 @@ use gpui::{
     div, prelude::*,
 };
 use stardust_core::{
-    DeliveryKind, DeliveryState, Job, Node, NodeKind, Problem, SessionId, Worktree, WorktreeError,
+    DeliveryKind, DeliveryState, Job, Node, NodeKind, NodeStatus, Problem, SessionId, Worktree,
+    WorktreeError,
 };
 use stardust_texts::t;
 
@@ -432,6 +433,7 @@ impl ChangesPanel {
                                         .child(commit.to_owned()),
                                 ),
                         )
+                        .children(pending(wf))
                         .child(effect)
                         .children(hint.map(|h| div().text_color(COLOR_TEXT_MUTED).child(h)))
                         .children(self.barrier(cx).map(|barrier| barrier.pt_1())),
@@ -633,9 +635,13 @@ impl ChangesPanel {
         let title = match node.spec.kind {
             NodeKind::Gate if model.delivery_of(wf.id).is_some() => t!(changes.delivered),
             NodeKind::Gate => t!(changes.to_deliver),
+            _ if node.status == NodeStatus::Checkpoint => t!(changes.to_deliver),
             _ => t!(changes.of_phase),
         };
-        let stat = files(node.diff).map(|n| div().flex().gap_2().child(n).child(diff_stat(node)));
+        let own = node.spec.kind == NodeKind::Gate || node.status != NodeStatus::Checkpoint;
+        let stat = files(node.diff)
+            .filter(|_| own)
+            .map(|n| div().flex().gap_2().child(n).child(diff_stat(node)));
         let extra = node.commit.clone().map(|commit| self.commit(commit));
         let mut warnings = vec![];
         let body = match model.diff.as_ref().map(|d| &d.state) {
@@ -680,6 +686,24 @@ impl ChangesPanel {
     }
 }
 
+fn pending(wf: &Job) -> Option<Div> {
+    let verdict = wf.security()?.verdict.as_ref().filter(|verdict| !verdict.is_clean())?;
+    let trouble = verdict.trouble.as_ref().map(sentence);
+    let title = (verdict.count() > 0).then(|| t!(security.pending, n = verdict.count()));
+    let lines = pending_lines(verdict).into_iter().zip(0..).map(|(line, ix)| {
+        let blocks = verdict.findings.get(ix).is_some_and(|one| one.blocks);
+        div()
+            .text_size(SMALL)
+            .text_color(if blocks { COLOR_SEMANTIC_FAULT } else { COLOR_TEXT_MUTED })
+            .child(line)
+    });
+    let icon = glyph("dome", 16., COLOR_SEMANTIC_CHECKPOINT);
+    let told = div().flex_1().min_w_0().flex().flex_col().gap_1();
+    let told = told.children(trouble).children(title).children(lines);
+    let icon = div().flex_none().pt(px(2.)).child(icon);
+    Some(div().py_1().flex().items_start().gap_2().child(icon).child(told))
+}
+
 fn warnings(text: &RefCell<DiffText>) -> Vec<(String, &'static str)> {
     text.borrow().warnings.iter().map(|(file, why)| (file.clone(), why())).collect()
 }
@@ -707,8 +731,11 @@ pub fn approve_button(
     let approval = model.read(cx).approval(&key);
     let delivery = wf.delivers_on_approve(&node.spec.id).then_some(wf.spec.delivery);
     let branch = &wf.spec.base_branch;
+    let security = node.spec.kind.is_security();
     let label = match (&approval, delivery) {
         (Approval::Sent, _) => t!(review.approving).to_owned(),
+        _ if security && short.is_some() => t!(security.go_on_short).to_owned(),
+        _ if security => t!(security.go_on).to_owned(),
         _ if short.is_some() => short.unwrap_or_default().to_owned(),
         (_, Some(DeliveryKind::Merge)) => {
             t!(review.approve_merge, branch = ellipsis(branch, 28))

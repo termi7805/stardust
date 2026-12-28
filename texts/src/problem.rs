@@ -102,6 +102,17 @@ fn problem(problem: &Problem) -> String {
         Problem::FixChangedNothing { round, reason, tail } => {
             t!(problem.fix_changed_nothing, round = round, reason = reason, tail = tail)
         }
+        Problem::FixSettled { round, reason } => {
+            t!(problem.fix_settled, round = round, reason = reason)
+        }
+        Problem::NoStardome => t!(findings.missing).into(),
+        Problem::StardomeFormat => t!(findings.other_format).into(),
+        Problem::ReviewFailed { reason } => t!(findings.failed, reason = reason),
+        Problem::ReviewIncomplete { note } => t!(problem.review_incomplete, note = note),
+        Problem::StillBlocked { count, fixes: 0 } => t!(problem.only_blocked, count = count),
+        Problem::StillBlocked { count, .. } => t!(problem.still_blocked, count = count),
+        Problem::NoFinalApproval => t!(problem.no_final_approval).into(),
+        Problem::PhaseStarted { node } => t!(problem.phase_started, node = node),
         Problem::AlreadyCloning => t!(problem.already_cloning).into(),
         Problem::TooManyClones => t!(problem.too_many_clones).into(),
         Problem::NoClone => t!(problem.no_clone).into(),
@@ -482,6 +493,9 @@ pub fn notice(notice: &Notice) -> String {
         Notice::Rejected { reason } => t!(notice.rejected, reason = reason),
         Notice::Answered { text } => t!(notice.answered, text = text),
         Notice::Directive { text } => text.clone(),
+        Notice::Secured { attempts: 0 } => t!(notice.secured_alone).into(),
+        Notice::Secured { attempts } => t!(notice.secured, n = attempts),
+        Notice::Unsecured => t!(notice.unsecured).into(),
         Notice::Requeued => t!(notice.requeued).into(),
         Notice::Tool { tool, detail } => t!(notice.tool, tool = tool, detail = detail),
         Notice::ToolsSkipped => t!(notice.tools_skipped).into(),

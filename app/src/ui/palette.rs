@@ -8,10 +8,10 @@ use stardust_core::{JobId, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
-    Confirm, FindFile, FindInTalk, FindText, FixFindings, LargerText, NewProject, NewSession,
-    OpenWindow, ReopenFile, ReplaceText, ReviewSession, SelectDown, SelectUp, ShowFiles, ShowGraph,
-    ShowHome, ShowSettings, ShowWork, SmallerText, StartProject, StopProject, ToggleChanges,
-    ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, UsualText, act,
+    ChooseSecurity, Confirm, FindFile, FindInTalk, FindText, FixFindings, LargerText, NewProject,
+    NewSession, OpenWindow, ReopenFile, ReplaceText, ReviewSession, SelectDown, SelectUp,
+    ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, SmallerText, StartProject, StopProject,
+    ToggleChanges, ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, UsualText, act,
     explorer::OpenFolder,
     file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
     input::{Changed, TextInput},
@@ -69,6 +69,7 @@ pub struct Offer {
     pub closed: bool,
     pub talk: bool,
     pub fixes: bool,
+    pub security: bool,
 }
 
 impl EventEmitter<Picked> for Palette {}
@@ -207,6 +208,9 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
         if model.dock_tabs().contains(&DockTab::Project) {
             items.push(action("terminal", t!(palette.project_output), Box::new(ToggleProject)));
         }
+    }
+    if offer.security {
+        items.push(action("dome", t!(security.menu), Box::new(ChooseSecurity)));
     }
     if model.owner_here().is_some() {
         items.push(action("terminal", t!(palette.terminal), Box::new(ToggleTerminal)));

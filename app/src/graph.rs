@@ -37,6 +37,7 @@ pub struct Try {
     pub from: u64,
     pub to: Option<u64>,
     pub state: State,
+    pub cost: Option<SharedString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

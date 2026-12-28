@@ -54,6 +54,27 @@ impl<B: Backend> Engine<B> {
         respond.send(done.map(|()| Reply::Done).map_err(failure));
     }
 
+    pub(super) fn secure(&mut self, run: RunId, attempts: Option<u8>) -> Result<()> {
+        let id = job(run)?;
+        self.ensure_free(id)?;
+        let record = self.record(id)?;
+        for node in record.job.secure(attempts)? {
+            record.node_bases.remove(&node);
+            record.logs.remove(&node);
+        }
+        let node = record.job.security().map(|node| node.spec.id.clone());
+        let notice = match attempts {
+            Some(attempts) => Notice::Secured { attempts },
+            None => Notice::Unsecured,
+        };
+        match &node {
+            Some(node) => self.event((id, node), EventKind::Directive, notice),
+            None => self.event(id, EventKind::Directive, notice),
+        }
+        self.touch(id);
+        Ok(())
+    }
+
     pub(super) fn rename(&mut self, run: RunId, title: &str) -> Result<()> {
         self.rename_session(session(run)?, title)
     }

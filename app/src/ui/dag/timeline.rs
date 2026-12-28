@@ -26,6 +26,7 @@ struct Span {
     step: usize,
     name: SharedString,
     state: State,
+    cost: Option<SharedString>,
     lane: usize,
     from: f32,
     wide: f32,
@@ -68,7 +69,8 @@ fn spans(graph: &Graph, now: u64) -> Vec<Span> {
         let left = place(from).min(1. - LEAST);
         let wide = (place(to) - left).max(LEAST);
         let (name, state, took) = (one.name.clone(), one.state, to - from);
-        Span { step, name, state, lane, from: left, wide, room: 1. - left, took }
+        let cost = one.cost.clone();
+        Span { step, name, state, cost, lane, from: left, wide, room: 1. - left, took }
     });
     let mut spans: Vec<Span> = spans.collect();
     let mut next = vec![1.; ends.len()];
@@ -125,9 +127,12 @@ impl Timeline {
             true => String::new(),
             false => format!("{} · ", step.name),
         };
+        let took = [Some(took), span.cost.as_ref().map(ToString::to_string)];
+        let took = took.into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let tip = SharedString::from(format!("{whose}{} · {took}", span.name));
         let (wide, room) = (span.wide * self.width, span.room * self.width);
         let name = span.name.chars().count() as f32 * LETTER + 4.;
+        let time = TIME.max(took.chars().count() as f32 * LETTER);
         div()
             .id(("span", ix))
             .absolute()
@@ -159,7 +164,7 @@ impl Timeline {
                         .line_height(px(16.))
                         .text_color(if quiet { COLOR_TEXT_MUTED } else { COLOR_TEXT_PRIMARY })
                         .child(div().min_w_0().truncate().child(span.name.clone()))
-                        .when(room >= name + TIME, |d| {
+                        .when(room >= name + time, |d| {
                             d.child(div().flex_none().text_color(COLOR_SYNTAX_COMMENT).child(took))
                         }),
                 )
@@ -194,7 +199,7 @@ mod tests {
             times.iter().zip(&names).map(|(t, name)| (name.as_str(), t.0, None)).collect();
         let mut graph = sample(&steps, &[]);
         for (step, &(state, from, to, waits)) in graph.steps.iter_mut().zip(times) {
-            step.tries = vec![Try { name: step.name.clone(), from, to, state }];
+            step.tries = vec![Try { name: step.name.clone(), from, to, state, cost: None }];
             step.waits = waits;
         }
         graph

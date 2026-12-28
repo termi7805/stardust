@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+pub use stardust_core::text::short as clean;
 use stardust_core::{Backend, Failure, Notice, text};
 use stardust_texts::t;
 
@@ -138,16 +139,6 @@ pub fn model_label(name: &str) -> String {
 
 pub fn first_line(s: &str) -> String {
     s.lines().next().unwrap_or_default().to_owned()
-}
-
-pub fn clean(s: &str, max: usize) -> String {
-    let mut out = text::clean(s.trim_end_matches(['\r', '\n'])).replace('\t', "    ");
-    if let Some((cut, _)) = out.char_indices().nth(max) {
-        let rest = out[cut..].chars().count();
-        out.truncate(cut);
-        write!(out, "… [+{rest}]").unwrap();
-    }
-    out
 }
 
 pub fn clean_block(s: &str, max: usize) -> String {

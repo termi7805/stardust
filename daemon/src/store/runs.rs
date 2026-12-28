@@ -407,7 +407,7 @@ fn unread_entry(position: u64) -> Entry {
 fn unread_tool(position: u64) -> ToolStep {
     let ended = Some(ToolEnd { at: None, failed: true });
     let call = ToolCall { tool: "?".into(), ended, ..ToolCall::default() };
-    ToolStep { id: position.to_string(), call }
+    ToolStep { id: position.to_string(), call, spent: None }
 }
 
 fn head(db: &Connection, run: Key) -> Result<Vec<u8>> {

@@ -2,17 +2,9 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
-use crate::text::raw_path;
-
-const CONFIG: [&str; 4] = [
-    "core.hooksPath=/dev/null",
-    "core.fsmonitor=false",
-    "core.attributesFile=/dev/null",
-    "core.useReplaceRefs=false",
-];
+use crate::{review::git::git, text::raw_path};
 
 const MAX_DIFF: usize = 1024 * 1024;
 
@@ -153,10 +145,6 @@ pub fn commit(repo: &Path, name: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&commit).trim().to_owned())
 }
 
-pub fn has(repo: &Path, commit: &str, file: &str) -> bool {
-    git(repo, None, &["cat-file", "-e", &format!("{commit}:{file}")]).is_ok()
-}
-
 pub fn text_at(repo: &Path, commit: &str, file: &str) -> Option<String> {
     let text = git(repo, None, &["cat-file", "blob", &format!("{commit}:{file}")]).ok()?;
     String::from_utf8(text).ok()
@@ -214,30 +202,6 @@ fn change(codes: &[u8]) -> Change {
         [b'A', ..] => Change::New,
         _ => Change::Edited,
     }
-}
-
-fn git(
-    repo: &Path,
-    attributes: Option<&str>,
-    args: &[impl AsRef<OsStr>],
-) -> Result<Vec<u8>, String> {
-    let mut command = Command::new("git");
-    for (key, _) in
-        std::env::vars_os().filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_"))
-    {
-        command.env_remove(key);
-    }
-    command.env("GIT_LITERAL_PATHSPECS", "1");
-    command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
-    command.envs(attributes.map(|tree| ("GIT_ATTR_SOURCE", tree)));
-    command.arg("--no-pager").args(CONFIG.iter().flat_map(|entry| ["-c", entry]));
-    let output = command.arg("-C").arg(repo).args(args).stdin(Stdio::null()).output();
-    let output = output.map_err(|e| e.to_string())?;
-    if output.status.success() {
-        return Ok(output.stdout);
-    }
-    let reason = String::from_utf8_lossy(&output.stderr);
-    Err(reason.lines().next().unwrap_or_default().trim_start_matches("fatal: ").to_owned())
 }
 
 #[cfg(test)]

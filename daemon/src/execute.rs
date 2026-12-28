@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use stardust_core::{
-    Action, DiffStat, FixLoop, Problem,
+    Action, DiffStat, FixLoop, Problem, Verdict,
     run::{Outcome as Ending, Report},
 };
 use stardust_runtime::{
@@ -26,6 +26,7 @@ use crate::{
     engine::{Key, Msg},
     prompt::FixPrompt,
     scribe::Scribe,
+    security::{Judged, verdict},
     store::Segment,
     text::{clip, clip_start},
 };
@@ -36,6 +37,7 @@ const MAX_STEPS_PER_BATCH: usize = 20;
 const MAX_SAID_PER_BATCH: usize = 256 * 1024;
 const MAX_FIX_SUMMARY_BYTES: usize = 2 * 1024;
 const TAIL_LINES: u32 = 200;
+pub const REVIEWER: &str = "stardome";
 
 pub struct Task {
     pub target: Target,
@@ -58,10 +60,11 @@ pub enum Work {
     Gate,
     Agent { prompt: String, engine: stardust_core::Engine, may_ask: bool, read_only: bool },
     Command { run: String, fix: Option<(FixLoop, FixPrompt)> },
+    Security { fix: FixLoop, prompt: FixPrompt, check: Option<(String, FixPrompt)> },
 }
 
 pub enum Finish {
-    Done { base: String, commit: String, diff: DiffStat, summary: String },
+    Done { base: String, commit: String, diff: DiffStat, summary: String, verdict: Option<Verdict> },
     Asks(Vec<String>),
 }
 
@@ -100,12 +103,14 @@ pub async fn execute<B: Backend>(
     let mut scribe = Scribe::new(step, attempt);
     let reporter = Reporter { key, attempt, tx };
     let runner = Runner { backend: &*backend, task: &task, cancel: &cancel, reporter };
+    let mut told = None;
     let (summary, read_only) = match &task.work {
         Work::Gate => {
             let commit = worktree.base;
             let stat = backend.diff_stat(target, base, &commit);
             let diff = git(Action::CompareCommits).run(stat).await?;
-            return Ok(Finish::Done { base: base.clone(), commit, diff, summary: String::new() });
+            let (base, summary) = (base.clone(), String::new());
+            return Ok(Finish::Done { base, commit, diff, summary, verdict: None });
         }
         Work::Agent { prompt, engine, may_ask, read_only } => {
             let job =
@@ -122,17 +127,30 @@ pub async fn execute<B: Backend>(
         Work::Command { run, fix } => {
             (runner.command(&mut scribe, run, fix.as_ref()).await?, false)
         }
+        Work::Security { fix, prompt, check } => {
+            let (summary, verdict) =
+                runner.security(&mut scribe, (fix, prompt), check.as_ref()).await?;
+            told = Some(verdict);
+            (summary, false)
+        }
     };
     if cancel.is_cancelled() {
         bail!(Problem::Cancelled);
     }
     if read_only {
         let base = worktree.base;
-        return Ok(Finish::Done { commit: base.clone(), base, diff: DiffStat::default(), summary });
+        let (commit, diff) = (base.clone(), DiffStat::default());
+        return Ok(Finish::Done { commit, base, diff, summary, verdict: None });
     }
     let done =
         git(Action::SaveChanges).run(backend.commit(target, &worktree, &task.message)).await?;
-    Ok(Finish::Done { base: worktree.base, commit: done.commit, diff: done.diff, summary })
+    Ok(Finish::Done {
+        base: worktree.base,
+        commit: done.commit,
+        diff: done.diff,
+        summary,
+        verdict: told,
+    })
 }
 
 struct Git<'a> {
@@ -240,36 +258,148 @@ impl<B: Backend> Runner<'_, B> {
                 bail!(Problem::CommandEnded { code: Some(code), fixes: max.into(), tail });
             };
 
-            let title = t!(attempt.fix, round = round);
-            let (mut fixer, started) = scribe.child(&title, &spec.engine);
-            self.reporter.tell(started).await;
             let output = self.output(&log, &tail).await;
-            let job = Job::Agent {
-                prompt: prompt.with_output(&output, &fixes),
-                engine: spec.engine.clone(),
-                may_ask: false,
-            };
+            let ask = prompt.with_output(&output, &fixes);
             let round = round as u32;
-            let since = SystemTime::now();
-            let fixed = self.run(&mut fixer, &format!("-f{round}"), Some(title), job).await;
-            let fixed = match fixed.because(Problem::FixFailed { round }) {
-                Ok((Outcome::Done(summary), _)) => Ok(clip(&summary, MAX_FIX_SUMMARY_BYTES)),
-                Ok(_) => Err(anyhow!(Problem::FixEmpty { round })),
-                Err(error) => Err(error),
-            };
-            let (outcome, error) = match &fixed {
-                Ok(_) => (Ending::Done, None),
-                Err(_) if self.cancel.is_cancelled() => (Ending::Stopped, None),
-                Err(error) => (Ending::after(&describe(error)), Some(describe(error))),
-            };
-            let result = fixed.as_ref().cloned().unwrap_or_default();
-            self.reporter.tell(vec![fixer.ended(outcome, error, result)]).await;
-            let reason = fixed?;
-            if !self.backend.touched(&self.task.path, since).await {
+            let (reason, touched) = self.fix(scribe, &spec.engine, round, ask).await?;
+            if !touched {
                 bail!(Problem::FixChangedNothing { round, reason, tail });
             }
             fixes.push(reason);
         }
+    }
+
+    async fn fix(
+        &self,
+        scribe: &mut Scribe,
+        engine: &stardust_core::Engine,
+        round: u32,
+        prompt: String,
+    ) -> Result<(String, bool)> {
+        let title = t!(attempt.fix, round = round);
+        let (mut fixer, started) = scribe.child(&title, engine);
+        self.reporter.tell(started).await;
+        let job = Job::Agent { prompt, engine: engine.clone(), may_ask: false };
+        let since = SystemTime::now();
+        let fixed = self.run(&mut fixer, &format!("-f{round}"), Some(title), job).await;
+        let fixed = match fixed.because(Problem::FixFailed { round }) {
+            Ok((Outcome::Done(summary), _)) => Ok(clip(&summary, MAX_FIX_SUMMARY_BYTES)),
+            Ok(_) => Err(anyhow!(Problem::FixEmpty { round })),
+            Err(error) => Err(error),
+        };
+        let (outcome, error) = match &fixed {
+            Ok(_) => (Ending::Done, None),
+            Err(_) if self.cancel.is_cancelled() => (Ending::Stopped, None),
+            Err(error) => (Ending::after(&describe(error)), Some(describe(error))),
+        };
+        let result = fixed.as_ref().cloned().unwrap_or_default();
+        self.reporter.tell(vec![fixer.ended(outcome, error, result)]).await;
+        Ok((fixed?, self.backend.touched(&self.task.path, since).await))
+    }
+
+    async fn security(
+        &self,
+        scribe: &mut Scribe,
+        (spec, prompt): (&FixLoop, &FixPrompt),
+        check: Option<&(String, FixPrompt)>,
+    ) -> Result<(String, Verdict)> {
+        let mut fixes: Vec<String> = vec![];
+        let (mut reviews, mut checks) = (0, 0);
+        loop {
+            reviews += 1;
+            let judged = self.review(scribe, reviews).await?;
+            let used = fixes.len() as u32;
+            let left = used < spec.max_attempts.into();
+            let blocked;
+            let (mut found, blocking) = match judged {
+                Judged::Trouble(trouble) => {
+                    return Ok((fixed_summary(&fixes), Verdict::failed(trouble)));
+                }
+                Judged::Done(review) => return Ok((fixed_summary(&fixes), verdict(&review))),
+                Judged::Blocks(review, list) => {
+                    blocked = review.findings.iter().filter(|one| one.blocks).count() as u32;
+                    (verdict(&review), list)
+                }
+            };
+            if !left {
+                found.trouble = Some(Problem::StillBlocked { count: blocked, fixes: used }.into());
+                return Ok((fixed_summary(&fixes), found));
+            }
+            let round = used + 1;
+            let ask = prompt.with_findings(&blocking, &fixes);
+            let (reason, touched) = self.fix(scribe, &spec.engine, round, ask).await?;
+            if !touched {
+                found.trouble = Some(Problem::FixSettled { round, reason }.into());
+                return Ok((fixed_summary(&fixes), found));
+            }
+            fixes.push(reason);
+            let Some((run, prompt)) = check else { continue };
+            loop {
+                checks += 1;
+                let title = t!(attempt.check, round = checks);
+                let suffix = format!("-c{checks}");
+                let (outcome, log) =
+                    self.attempt(scribe, format!("check-{checks}"), &suffix, title, run).await?;
+                let (code, tail) = match outcome {
+                    Outcome::Done(_) => break,
+                    Outcome::Failed { code, tail } => (code, tail),
+                    Outcome::Asks(_) => bail!(Problem::UnexpectedQuestions),
+                };
+                if fixes.len() >= usize::from(spec.max_attempts) {
+                    let fixes = fixes.len() as u32;
+                    bail!(Problem::CommandEnded { code: Some(code), fixes, tail });
+                }
+                let round = fixes.len() as u32 + 1;
+                let output = self.output(&log, &tail).await;
+                let ask = prompt.with_output(&output, &fixes);
+                let (reason, touched) = self.fix(scribe, &spec.engine, round, ask).await?;
+                if !touched {
+                    bail!(Problem::FixChangedNothing { round, reason, tail });
+                }
+                fixes.push(reason);
+            }
+        }
+    }
+
+    async fn review(&self, scribe: &mut Scribe, round: u32) -> Result<Judged> {
+        if self.cancel.is_cancelled() {
+            bail!(Problem::Cancelled);
+        }
+        let title = t!(attempt.review, round = round);
+        let id = format!("review-{round}");
+        let (tool, detail) = (title.clone(), REVIEWER.to_owned());
+        let mut reports = scribe.hear(RunEvent::StepStarted { id: id.clone(), tool, detail });
+        let path = self.task.logs.join(format!("{}-s{round}.log", self.task.run_name));
+        let segment = Some(Segment { title: Some(title), path, lines: 0 });
+        self.reporter.send(Batch { segment, reports, ..Batch::default() }).await;
+        let Task { target, path, base, .. } = self.task;
+        let answer = self.backend.review(&target.repo, path, base, self.cancel).await;
+        if self.cancel.is_cancelled() {
+            bail!(Problem::Cancelled);
+        }
+        let judged = Judged::from(answer);
+        let failed = !matches!(judged, Judged::Done(_));
+        reports = scribe.hear(RunEvent::StepEnded { id, failed });
+        self.reporter.tell(reports).await;
+        Ok(judged)
+    }
+
+    async fn attempt(
+        &self,
+        scribe: &mut Scribe,
+        id: String,
+        suffix: &str,
+        title: String,
+        run: &str,
+    ) -> Result<(Outcome, Segment)> {
+        let started =
+            RunEvent::StepStarted { id: id.clone(), tool: title.clone(), detail: run.to_owned() };
+        self.reporter.tell(scribe.hear(started)).await;
+        let job = Job::Command { run: run.to_owned() };
+        let (outcome, log) = self.run(scribe, suffix, Some(title), job).await?;
+        let failed = !matches!(outcome, Outcome::Done(_));
+        self.reporter.tell(scribe.hear(RunEvent::StepEnded { id, failed })).await;
+        Ok((outcome, log))
     }
 
     async fn output(&self, log: &Segment, tail: &str) -> String {
@@ -280,12 +410,22 @@ impl<B: Backend> Runner<'_, B> {
     }
 }
 
+fn listed(fixes: &[String]) -> String {
+    fixes.iter().enumerate().map(|(i, f)| format!("\n{}. {f}\n", i + 1)).collect()
+}
+
+fn fixed_summary(fixes: &[String]) -> String {
+    match fixes {
+        [] => String::new(),
+        _ => format!("Security fixes by an agent:\n{}", listed(fixes)),
+    }
+}
+
 fn command_summary(fixes: &[String], tail: &str) -> String {
     if fixes.is_empty() {
         return tail.to_owned();
     }
-    let list: String =
-        fixes.iter().enumerate().map(|(i, f)| format!("\n{}. {f}\n", i + 1)).collect();
+    let list = listed(fixes);
     format!(
         "Passed on attempt {}, after these fixes by an agent:\n{list}\nEnd of the output:\n{}",
         fixes.len() + 1,

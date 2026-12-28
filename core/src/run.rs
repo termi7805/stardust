@@ -193,12 +193,17 @@ impl Run {
         ended.into_iter().find(|s| all.contains(s)).unwrap_or(Status::Ended(Skipped))
     }
 
+    fn spenders(&self) -> impl Iterator<Item = &Step> {
+        let whole = matches!(self.id, RunId::Workflow(_));
+        self.steps.iter().filter(move |step| !whole || step.info.parent.is_none())
+    }
+
     pub fn tokens(&self) -> Option<u64> {
-        self.steps.iter().filter_map(Step::tokens).reduce(u64::saturating_add)
+        self.spenders().filter_map(Step::tokens).reduce(u64::saturating_add)
     }
 
     pub fn cost_usd(&self) -> Option<f64> {
-        self.steps.iter().filter_map(Step::cost_usd).reduce(|a, b| a + b)
+        self.spenders().filter_map(Step::cost_usd).reduce(|a, b| a + b)
     }
 
     pub fn outline(&self) -> Self {

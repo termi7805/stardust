@@ -7,7 +7,13 @@ use stardust_core::{
 };
 use stardust_texts::t;
 
-use super::{log_view::LogView, pane::edge, phases::engine_label, watch, widgets::*};
+use super::{
+    log_view::LogView,
+    pane::edge,
+    phases::{engine_label, money, security_label},
+    watch,
+    widgets::*,
+};
 use crate::{
     model::{Changes, Model, View},
     scale, text,
@@ -123,8 +129,10 @@ impl Activity {
             NodeKind::Command { fix: Some(fix), .. } => {
                 Some(t!(job_view.fixes, agent = engine_label(&fix.engine), n = fix.max_attempts))
             }
+            NodeKind::Security { fix, .. } => Some(security_label(fix)),
             _ => None,
         };
+        let cost = node.spent.cost_usd.map(money);
         let tokens = node.spent.tokens.map(|n| format!("{} {}", text::count(n), t!(run.tokens)));
         let choose = node.tools() > 0 && node.log_lines > 0;
         let view = |id, label, log| {
@@ -135,7 +143,7 @@ impl Activity {
                 },
             ))
         };
-        let shown = choose || fixes.is_some() || tokens.is_some();
+        let shown = choose || fixes.is_some() || tokens.is_some() || cost.is_some();
         let line = div()
             .flex_none()
             .px(edge(self.width))
@@ -152,7 +160,7 @@ impl Activity {
                 ))
             })
             .child(muted().flex_1().min_w_0().children(fixes))
-            .children(tokens.map(|n| muted().flex_none().child(n)));
+            .children(tokens.into_iter().chain(cost).map(|n| muted().flex_none().child(n)));
         shown.then_some(line)
     }
 }

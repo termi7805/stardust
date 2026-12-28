@@ -61,6 +61,7 @@ pub fn body(wf: &Job, gate: &NodeId) -> String {
             let _ = write!(checks, "\n- {name}: {how}\n\n      {run}\n");
         }
     }
+    let security = wf.security().map(security).unwrap_or_default();
     let mut out = String::new();
     let mut section = |title: &str, text: String| {
         if !text.is_empty() {
@@ -72,7 +73,37 @@ pub fn body(wf: &Job, gate: &NodeId) -> String {
     section("Criteria and plan", agents(|n| n.spec.is_read_only() && n.spec.role == Role::Planner));
     section("Review", agents(|n| n.spec.is_read_only() && n.spec.role == Role::Verifier));
     section("Checks", checks);
+    section("Security", security);
     out.push_str("---\nPrepared by agents with Stardust and approved by a person.\n");
+    out
+}
+
+fn security(node: &Node) -> String {
+    let Some(verdict) = &node.verdict else { return String::new() };
+    let mut out = String::from(match (&verdict.trouble, verdict.count()) {
+        (Some(_), _) => {
+            "\nThe Stardome review did not end well and a person decided to go on. Last state:\n"
+        }
+        (None, 0) => "\nReviewed with Stardome: nothing pending.\n",
+        (None, _) => "\nReviewed with Stardome: nothing blocks. Pending warnings:\n",
+    });
+    if let Some(trouble) = &verdict.trouble {
+        let trouble = inert(&visible_line(&clip(&stardust_texts::failure(trouble), 1000)));
+        let _ = write!(out, "\n- {trouble}\n");
+    }
+    for one in &verdict.findings {
+        let line = one.line.map(|line| format!(":{line}")).unwrap_or_default();
+        let level = if one.blocks { "blocks" } else { one.level.word() };
+        let name = one.name.as_deref().map(|name| format!("{name}: ")).unwrap_or_default();
+        let told = format!("{}{line} ({level}): {name}{}", one.path, one.text);
+        let _ = write!(out, "\n- {}", inert(&visible_line(&told)));
+    }
+    if verdict.more > 0 {
+        let _ = write!(out, "\n- and {} more", verdict.more);
+    }
+    if verdict.count() > 0 {
+        out.push('\n');
+    }
     out
 }
 

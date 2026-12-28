@@ -2073,7 +2073,7 @@ impl Model {
         let Some(node) = self.node(key).filter(|_| self.can(key.0).approve) else {
             return Approval::None;
         };
-        if node.spec.kind != NodeKind::Gate || node.status != NodeStatus::Checkpoint {
+        if node.status != NodeStatus::Checkpoint {
             return Approval::None;
         }
         if self.approving.iter().any(|(sent, _)| sent == key) {
@@ -2122,6 +2122,14 @@ impl Model {
     pub fn retry(&mut self, (job, node): NodeKey) {
         let order = Order::Retry { step: (&node).into() };
         self.action(Command::Order { run: job.into(), order }, live!(toast.requeued));
+    }
+
+    pub fn secure(&mut self, job: JobId, attempts: Option<u8>) {
+        let done = match attempts {
+            Some(_) => live!(security.added),
+            None => live!(security.removed),
+        };
+        self.action(Command::Secure { run: job.into(), attempts }, done);
     }
 
     pub fn cancel(&mut self, job: JobId) {
@@ -2212,7 +2220,8 @@ impl Model {
 
 pub fn step_tabs(node: &Node) -> Vec<Tab> {
     let gate = node.spec.kind == NodeKind::Gate;
-    let changed = node.commit.is_some() && (gate || node.diff.files > 0);
+    let asks = node.status == NodeStatus::Checkpoint;
+    let changed = node.commit.is_some() && (gate || asks || node.diff.files > 0);
     let active = !gate || node.log_lines > 0;
     let all = [(true, Tab::Talk), (active, Tab::Activity), (changed, Tab::Changes)];
     all.into_iter().filter(|(has, _)| *has).map(|(_, tab)| tab).collect()
@@ -2233,7 +2242,8 @@ pub fn current(job: &Job) -> &Node {
 }
 
 pub fn rejected(node: &Node) -> bool {
-    node.spec.kind == NodeKind::Gate && node.status == NodeStatus::Failed && node.commit.is_some()
+    let decided = node.spec.kind == NodeKind::Gate || node.spec.kind.is_security();
+    decided && node.status == NodeStatus::Failed && node.commit.is_some()
 }
 
 pub fn stopped(node: &Node) -> bool {
@@ -2298,7 +2308,16 @@ fn sanitized(mut job: Job) -> Job {
                     line(model, NAME_CHARS);
                 }
             }
+            NodeKind::Security { fix, check } => {
+                check.iter_mut().for_each(block);
+                fix.engine.model.iter_mut().for_each(|m| line(m, NAME_CHARS));
+            }
             NodeKind::Gate => {}
+        }
+        for one in node.verdict.iter_mut().flat_map(|verdict| &mut verdict.findings) {
+            one.name.iter_mut().for_each(|name| line(name, NAME_CHARS));
+            one.path = clean(&one.path.to_string(), LINE_CHARS).into();
+            one.text = clean(&one.text.replace('\n', " "), LINE_CHARS);
         }
         for step in node.steps.iter_mut().chain(&mut node.kept) {
             clean_call(&mut step.call);
@@ -2424,6 +2443,42 @@ pub mod tests {
         merged.approve(&gate().1, 3).unwrap();
         update(&mut model, merged);
         assert_eq!(model.approval(&gate()), Approval::None);
+    }
+
+    #[test]
+    fn a_security_phase_that_stops_is_decided_like_an_approval() {
+        let mut wf = at_gate("aaa1");
+        wf.secure(Some(1)).unwrap();
+        let key: NodeKey = (wf.id, wf.security().unwrap().spec.id.clone());
+        let attempt = wf.start(&key.1, 3).unwrap();
+        let trouble = Some(Problem::NoStardome.into());
+        let finding = stardust_core::Warning {
+            level: stardust_core::Level::High,
+            blocks: true,
+            name: Some("A\u{202e}".into()),
+            path: "src/a.rs".into(),
+            line: Some(3),
+            text: "x\ny".into(),
+        };
+        let verdict = stardust_core::Verdict { trouble, findings: vec![finding], more: 0 };
+        wf.review(&key.1, attempt, verdict).unwrap();
+        wf.finish(&key.1, attempt, "bbb2".into(), DiffStat::default(), String::new(), 4).unwrap();
+        let (mut model, rx) = model(wf);
+        assert_eq!(model.selected, Some(key.clone()), "se abre por lo que espera a la persona");
+        let told = &model.node(&key).unwrap().verdict.as_ref().unwrap().findings[0];
+        assert_eq!((told.name.as_deref(), told.text.as_str()), (Some("A‹U+202E›"), "x y"));
+        assert_eq!(model.approval(&key), Approval::NeedsDiff);
+        model.open_step(key.clone(), Tab::Changes);
+        let asked = sent(&rx).pop().expect("se piden los cambios").id;
+        let commit = "bbb2".to_owned();
+        reply(&mut model, asked, Ok(Reply::Diff { commit, text: "+x".into(), truncated: false }));
+        model.approve(&key);
+        model.secure(key.0, Some(3));
+        let [approved, limit] = &sent(&rx)[..] else { panic!("dos órdenes") };
+        assert!(matches!(&approved.command, Command::Order {
+            order: Order::Approve { commit: Some(commit), .. }, ..
+        } if commit == "bbb2"));
+        assert!(matches!(limit.command, Command::Secure { attempts: Some(3), .. }));
     }
 
     #[test]

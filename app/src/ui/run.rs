@@ -334,6 +334,10 @@ impl RunView {
         });
         let find = find.keys(shortcut(&FindInTalk, cx)).enabled(self.talks(window, cx));
         groups.insert(0, vec![find]);
+        self.open_menu(groups, window, cx);
+    }
+
+    fn open_menu(&mut self, groups: Vec<Vec<Choice>>, window: &mut Window, cx: &mut Context<Self>) {
         let menu = ContextMenu::open(self.spot.get(), groups, window, cx);
         let closed = cx.subscribe(&menu, |this, _, _: &Closed, cx| {
             this.menu = None;
@@ -341,6 +345,44 @@ impl RunView {
         });
         self.menu = Some((menu, closed));
         cx.notify();
+    }
+
+    pub fn offers_security(&self, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        let job = model.active_job().filter(|_| model.view == View::Workflow && model.online());
+        let known = |job: &Job| self.reviews.read(cx).installed() || job.security().is_some();
+        job.is_some_and(|job| {
+            known(job) && job.can_be_secured() && model.delivery_of(job.id).is_none()
+        })
+    }
+
+    pub fn show_security(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.offers_security(cx) {
+            return;
+        }
+        let Some(job) = self.model.read(cx).active_job() else { return };
+        let node = job.security();
+        let now = node.and_then(|node| node.spec.kind.fix()).map(|fix| fix.max_attempts);
+        let free = node.is_none_or(|node| node.status != NodeStatus::Running);
+        let fresh = node.is_some_and(|n| n.status == NodeStatus::Queued && n.attempt == 0);
+        let id = job.id;
+        let choice = |icon, label, attempts: Option<u8>| {
+            let model = self.model.clone();
+            Choice::new(icon, label, move |_, cx| act(&model, cx, |m| m.secure(id, attempts)))
+        };
+        let limits = [
+            (0, t!(security.only_review)),
+            (1, t!(security.one_fix)),
+            (2, t!(security.two_fixes)),
+            (3, t!(security.three_fixes)),
+            (5, t!(security.five_fixes)),
+        ];
+        let limits = limits.map(|(n, label)| {
+            let icon = if now == Some(n) { "check" } else { "dome" };
+            choice(icon, label, Some(n)).enabled(free)
+        });
+        let remove = node.map(|_| choice("close", t!(security.remove), None).enabled(fresh));
+        self.open_menu(vec![limits.into(), remove.into_iter().collect()], window, cx);
     }
 
     fn tabs(
@@ -537,22 +579,26 @@ impl RunView {
     fn session_actions(&self, session: &Session, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let id = session.id;
         let more = icon_button("more", "more", t!(session.more), Look::Ghost, true)
-            .when(self.menu.is_some(), |b| b.bg(veil(0.11)))
             .on_click(cx.listener(move |this, _, window, cx| this.show_menu(id, window, cx)));
+        let files = icon_button("files", "files", t!(nav.files), Look::Ghost, true)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowFiles), cx));
+        vec![files.into_any_element(), self.with_menu(more)]
+    }
+
+    fn with_menu(&self, more: Stateful<Div>) -> AnyElement {
+        let more = more.when(self.menu.is_some(), |b| b.bg(veil(0.11)));
         let spot = self.spot.clone();
         let mark = canvas(
             move |bounds, _, _| spot.set(bounds.bottom_left() + point(px(0.), px(4.))),
             |_, _, _, _| {},
         );
-        let files = icon_button("files", "files", t!(nav.files), Look::Ghost, true)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowFiles), cx));
-        let more = div()
+        div()
             .relative()
             .flex_none()
             .child(mark.absolute().inset_0())
             .child(more)
-            .children(self.menu.as_ref().map(|(menu, _)| menu.clone()));
-        vec![files.into_any_element(), more.into_any_element()]
+            .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
+            .into_any_element()
     }
 
     fn job_actions(&self, wf: &Job, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -580,6 +626,11 @@ impl RunView {
                 }
             });
             found.push(stop.into_any_element());
+        }
+        if self.offers_security(cx) {
+            let more = icon_button("more", "more", t!(session.more), Look::Ghost, true)
+                .on_click(cx.listener(|this, _, window, cx| this.show_security(window, cx)));
+            found.push(self.with_menu(more));
         }
         found
     }
@@ -679,6 +730,7 @@ impl RunView {
         let kind = match &node.spec.kind {
             NodeKind::Agent { engine, .. } => engine_label(engine),
             NodeKind::Command { .. } => t!(job_view.command).into(),
+            NodeKind::Security { .. } => STARDOME.into(),
             NodeKind::Gate => t!(job_view.your_decision).into(),
         };
         let took = match (&node.spec.kind, node.started_at, node.attempt) {
@@ -705,7 +757,7 @@ impl RunView {
             .flex()
             .items_center()
             .gap_3()
-            .child(sign(role_icon(node.spec.role), color))
+            .child(sign(node_icon(node), color))
             .child(
                 div()
                     .flex_1()
@@ -748,7 +800,8 @@ impl RunView {
             _ if agent => Some(t!(job_view.directive_note).to_owned()),
             _ => None,
         };
-        let main = wf.attentions().iter().any(|a| a.node == node.spec.id);
+        let stuck = node.spec.kind.is_security() && node.status == NodeStatus::Checkpoint;
+        let main = !stuck && wf.attentions().iter().any(|a| a.node == node.spec.id);
         let again = wf.clone().retry(&node.spec.id).ok().filter(|_| !main && can.retry);
         let again = again.map(|requeued| {
             let label = match requeued.len() - 1 {

@@ -1,10 +1,13 @@
 use gpui::{Div, FontWeight, Rgba, Stateful, div, prelude::*};
-use stardust_core::{DeliveryKind, Engine, Job, Node, NodeKind, NodeStatus};
+use stardust_core::{
+    DeliveryKind, Engine, FixLoop, Job, Node, NodeKind, NodeStatus, Verdict, Warning,
+};
 use stardust_texts::t;
 
 use super::widgets::*;
 use crate::{
     model::stopped,
+    review::level_label,
     text::{self, effort_label, explain, first_line, model_label, split_model},
     theme::*,
 };
@@ -15,6 +18,7 @@ pub fn strip(wf: &Job) -> Div {
     )
 }
 
+pub const STARDOME: &str = "Stardome";
 const MAX_DOTS: usize = 16;
 
 pub fn dots(wf: &Job) -> Div {
@@ -88,14 +92,52 @@ pub fn activity(node: &Node) -> String {
     if let (NodeStatus::Failed, Some(error)) = (node.status, &node.error) {
         return first_line(&explain(error));
     }
+    if let Some(verdict) = &node.verdict {
+        return verdict_line(verdict);
+    }
     if let Some(step) = node.steps.last() {
         return format!("{} · {}", step.call.tool, step.call.detail);
     }
     match &node.spec.kind {
         NodeKind::Command { run, .. } => format!("$ {}", first_line(run)),
         NodeKind::Agent { engine, .. } => engine_label(engine),
+        NodeKind::Security { fix, .. } => security_label(fix),
         NodeKind::Gate => t!(job_view.your_decision).into(),
     }
+}
+
+pub fn security_label(fix: &FixLoop) -> String {
+    match fix.max_attempts {
+        0 => t!(security.reviews).into(),
+        n => t!(security.fixes, agent = engine_label(&fix.engine), n = n),
+    }
+}
+
+fn verdict_line(verdict: &Verdict) -> String {
+    match (&verdict.trouble, verdict.count()) {
+        (Some(trouble), _) => first_line(&explain(trouble)),
+        (None, 0) => t!(security.clean).into(),
+        (None, n) => t!(security.pending, n = n).trim_end_matches(':').into(),
+    }
+}
+
+pub fn pending_lines(verdict: &Verdict) -> Vec<String> {
+    let one = |one: &Warning| {
+        let line = one.line.map(|line| format!(":{line}")).unwrap_or_default();
+        let level = level_label(one.level);
+        let level = match one.blocks {
+            true => format!("{level}, {}", t!(security.blocks)),
+            false => level.to_owned(),
+        };
+        let name = one.name.as_ref().map(|name| format!("{name}: ")).unwrap_or_default();
+        format!("{}{line} · {level} · {name}{}", one.path, one.text)
+    };
+    let more = (verdict.more > 0).then(|| t!(security.more, n = verdict.more));
+    verdict.findings.iter().map(one).chain(more).collect()
+}
+
+pub fn money(usd: f64) -> String {
+    if usd > 0. && usd < 0.01 { t!(security.cheap).into() } else { t!(security.cost, usd = usd) }
 }
 
 pub fn skipped_before(wf: &Job) -> Option<String> {
@@ -111,6 +153,7 @@ pub fn phase_name(node: &Node) -> String {
         ("gate", "Gate") => t!(step.gate),
         ("review", "Review") | ("revision", "Revisión") => t!(step.review),
         ("fixes", "Fixes") | ("ajustes", "Ajustes") => t!(step.fixes),
+        ("security", "Security") => t!(step.security),
         ("final-gate", "Final gate") | ("gate-final", "Gate final") => t!(step.final_gate),
         ("approval", "Approval") | ("aprobacion", "Aprobación") => t!(step.approval),
         (_, name) => name,
@@ -131,8 +174,10 @@ pub fn engines(wf: &Job) -> String {
     for node in &wf.nodes {
         let engine = match &node.spec.kind {
             NodeKind::Agent { engine, .. } => engine,
-            NodeKind::Command { fix: Some(fix), .. } => &fix.engine,
-            _ => continue,
+            kind => match kind.fix().filter(|fix| fix.max_attempts > 0) {
+                Some(fix) => &fix.engine,
+                None => continue,
+            },
         };
         let backend = engine.backend;
         let label = backend.label();
@@ -177,11 +222,15 @@ pub fn elapsed(wf: &Job) -> String {
     text::duration(end.saturating_sub(start))
 }
 
+fn last_work(node: &Node) -> Option<u64> {
+    node.kept.iter().chain(&node.steps).filter_map(|step| step.call.ended?.at).max()
+}
+
 pub fn node_elapsed(node: &Node) -> String {
     let Some(start) = node.started_at else { return "—".into() };
     let end = match node.status {
         NodeStatus::Running => text::now_ms(),
-        _ => node.ended_at.unwrap_or(start),
+        _ => node.ended_at.or_else(|| last_work(node)).unwrap_or(start),
     };
     text::duration(end.saturating_sub(start))
 }

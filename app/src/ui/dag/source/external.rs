@@ -41,7 +41,7 @@ fn step(step: &run::Step) -> Step {
     let tries = step.attempts.iter().filter_map(|attempt| {
         let to = attempt.ended.as_ref().map(|end| end.at);
         let (name, state) = (name.clone().into(), state(attempt.status()));
-        Some(Try { name, from: attempt.started_at?, to, state })
+        Some(Try { name, from: attempt.started_at?, to, state, cost: None })
     });
     Step {
         id: text(step.info.id.as_str()),

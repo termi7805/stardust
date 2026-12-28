@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DeliveryKind, Failure, Notice, Problem, SessionId, Spent, ToolStep, WorktreeId,
+    DeliveryKind, Failure, Notice, Problem, SessionId, Spent, ToolStep, Verdict, WorktreeId,
     run::{Ask, Id, Need, Outcome, RunId},
     spec::{JobSpec, NodeId, NodeKind, NodeSpec, SpecError},
     workflow::finds_nothing,
@@ -96,6 +96,8 @@ pub struct Node {
     pub skipped: bool,
     #[serde(default)]
     pub wanted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +221,33 @@ impl std::error::Error for TransitionError {}
 type Result<T = (), E = TransitionError> = std::result::Result<T, E>;
 
 impl Node {
+    pub(crate) fn new(spec: NodeSpec) -> Self {
+        Self {
+            spec,
+            status: NodeStatus::Queued,
+            attempt: 0,
+            started_at: None,
+            ended_at: None,
+            past: vec![],
+            steps: vec![],
+            dropped: 0,
+            kept: vec![],
+            model: None,
+            spent: Spent::default(),
+            past_cost_usd: None,
+            diff: DiffStat::default(),
+            commit: None,
+            summary: String::new(),
+            error: None,
+            questions: vec![],
+            log_lines: 0,
+            directives: vec![],
+            skipped: false,
+            wanted: false,
+            verdict: None,
+        }
+    }
+
     pub fn need_id(&self) -> Id {
         u64::from(self.attempt).into()
     }
@@ -240,33 +269,7 @@ impl Job {
     pub fn new(id: JobId, spec: JobSpec, now: u64) -> Result<Self, SpecError> {
         spec.validate()?;
         let workflow = spec.workflow.for_task(&spec.task);
-        let nodes = workflow
-            .nodes
-            .into_iter()
-            .map(|spec| Node {
-                spec,
-                status: NodeStatus::Queued,
-                attempt: 0,
-                started_at: None,
-                ended_at: None,
-                past: vec![],
-                steps: vec![],
-                dropped: 0,
-                kept: vec![],
-                model: None,
-                spent: Spent::default(),
-                past_cost_usd: None,
-                diff: DiffStat::default(),
-                commit: None,
-                summary: String::new(),
-                error: None,
-                questions: vec![],
-                log_lines: 0,
-                directives: vec![],
-                skipped: false,
-                wanted: false,
-            })
-            .collect();
+        let nodes = workflow.nodes.into_iter().map(Node::new).collect();
         let spec = JobHeader {
             name: spec.name,
             task: spec.task,
@@ -429,7 +432,8 @@ impl Job {
         node.commit = Some(commit);
         node.diff = diff;
         node.summary = summary;
-        if node.spec.kind == NodeKind::Gate {
+        let stuck = node.verdict.as_ref().is_some_and(|verdict| verdict.trouble.is_some());
+        if node.spec.kind == NodeKind::Gate || stuck {
             node.status = NodeStatus::Checkpoint;
         } else {
             node.status = NodeStatus::Verified;
@@ -496,7 +500,12 @@ impl Job {
 
     pub fn retry(&mut self, id: &NodeId) -> Result<Vec<NodeId>> {
         let node = self.node(id)?;
-        if !matches!(node.status, NodeStatus::Failed | NodeStatus::Verified) {
+        let again = match node.status {
+            NodeStatus::Failed | NodeStatus::Verified => true,
+            NodeStatus::Checkpoint => node.spec.kind.is_security(),
+            NodeStatus::Queued | NodeStatus::Running => false,
+        };
+        if !again {
             return Err(TransitionError::Invalid {
                 node: id.clone(),
                 status: node.status,
@@ -508,6 +517,12 @@ impl Job {
         if self.nodes.iter().any(delivered) {
             return Err(TransitionError::AlreadyDelivered);
         }
+        let affected = self.requeue(id)?;
+        self.node_mut(id)?.wanted = true;
+        Ok(affected)
+    }
+
+    pub(crate) fn requeue(&mut self, id: &NodeId) -> Result<Vec<NodeId>> {
         let affected = self.with_descendants(id);
         let running = |id: &&NodeId| self.node(id).is_ok_and(|n| n.status == NodeStatus::Running);
         if let Some(id) = affected.iter().find(running) {
@@ -516,7 +531,7 @@ impl Job {
         for again in &affected {
             let node = self.node_mut(again)?;
             node.reset();
-            node.wanted = again == id;
+            node.wanted = false;
             node.status = NodeStatus::Queued;
         }
         Ok(affected)
@@ -578,6 +593,7 @@ impl Node {
         self.questions.clear();
         self.log_lines = 0;
         self.skipped = false;
+        self.verdict = None;
     }
 
     fn set_failed(&mut self, error: Failure, now: u64) {

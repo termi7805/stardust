@@ -627,6 +627,7 @@ The agents work with it: if you do not want them to have access to your account,
         whole_file = "In the whole file";
         ask = "Ask the agent to fix it";
         next = "Go to the next finding";
+        unlisted = "Stardome says that something blocks, but did not say what.";
         missing = "Stardome was not found. Install it in your PATH to see the findings.";
         other_format = "This version of Stardome does not work with Stardust. Update both.";
         failed(reason) = "The changes could not be reviewed: {reason}";
@@ -641,6 +642,28 @@ The agents work with it: if you do not want them to have access to your account,
         elsewhere(path, line) = "{path}:{line}, outside these changes";
         one_top = "See 1 more finding without a line";
         more_top(n) = "See {n} more findings without a line";
+    }
+    security {
+        menu = "Security phase…";
+        only_review = "Security: only review";
+        one_fix = "Security: up to 1 fix";
+        two_fixes = "Security: up to 2 fixes";
+        three_fixes = "Security: up to 3 fixes";
+        five_fixes = "Security: up to 5 fixes";
+        remove = "Remove the security phase";
+        added = "Security phase saved";
+        removed = "Security phase removed";
+        reviews = "Stardome reviews the changes before the approval.";
+        fixes(agent, n) = match n { 1 => "Stardome reviews the changes. If something blocks, {agent} fixes it and it is reviewed again, only once.", _ => "Stardome reviews the changes. If something blocks, {agent} fixes it and it is reviewed again, up to {n} times." };
+        clean = "Stardome found nothing pending.";
+        pending(n) = match n { 1 => "1 Stardome finding is still pending:", _ => "{n} Stardome findings are still pending:" };
+        more(n) = "…and {n} more";
+        blocks = "blocks";
+        go_on = "Go on with what is pending";
+        go_on_short = "Go on";
+        no_ai = "no AI cost";
+        cost(usd) = "{usd:.2} $";
+        cheap = "less than 0.01 $";
     }
     fixes {
         ask = "Ask for a fix";
@@ -1429,6 +1452,7 @@ The agents work with it: if you do not want them to have access to your account,
         gate = "Gate";
         review = "Review";
         fixes = "Fixes";
+        security = "Security";
         final_gate = "Final gate";
         approval = "Approval";
     }
@@ -1524,6 +1548,12 @@ The agents work with it: if you do not want them to have access to your account,
         cannot_reuse = "the worktree could not be reused; retry from the first phase";
         fix_failed(round) = "fix {round} did not finish";
         fix_changed_nothing(round, reason, tail) = "fix {round} did not change any file, so the check is not repeated. The agent says:\n{reason}\n\nEnd of the output:\n{tail}";
+        fix_settled(round, reason) = "fix {round} did not change any file, so the review is not repeated. The agent says:\n{reason}";
+        review_incomplete(note) = "Stardome could not review everything. {note}";
+        only_blocked(count) = match count { 1 => "1 Stardome finding blocks and this phase only reviews", _ => "{count} Stardome findings block and this phase only reviews" };
+        still_blocked(count) = match count { 1 => "1 Stardome finding still blocks and there are no fixes left", _ => "{count} Stardome findings still block and there are no fixes left" };
+        no_final_approval = "this job does not end in a single approval, so there is nowhere to put the security phase";
+        phase_started(node) = "{node} has already started and cannot be removed: repeat it or go on with what is pending";
         fix_empty(round) = "fix {round} ended without a result";
         already_cloning = "that folder is already being cloned into";
         too_many_clones = "too many clones are running: wait for one to finish";
@@ -1813,6 +1843,9 @@ The agents work with it: if you do not want them to have access to your account,
         approved = "approved";
         rejected(reason) = "rejected: {reason}";
         answered(text) = "answer: {text}";
+        secured_alone = "security phase: only reviews";
+        secured(n) = match n { 1 => "security phase: up to 1 fix", _ => "security phase: up to {n} fixes" };
+        unsecured = "security phase removed";
         requeued = "queued again";
         tool(tool, detail) = "{tool}: {detail}";
         tools_skipped = "too many calls in a row: some are not shown";
@@ -1851,6 +1884,8 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     attempt {
+        review(round) = "Review {round}";
+        check(round) = "Check {round}";
         title(name, round) = "{name}, attempt {round}";
         fix(round) = "Fix {round}";
     }

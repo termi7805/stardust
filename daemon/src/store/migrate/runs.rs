@@ -176,7 +176,7 @@ impl Entry {
                 }
                 return;
             }
-            Self::Step(ToolStep { id, call }) => new.calling(&id, call),
+            Self::Step(ToolStep { id, call, .. }) => new.calling(&id, call),
             Self::Person { text, files } => {
                 let text = split_text(&text, MAX_ENTRY_BYTES / 2).0.into();
                 new.adding(Content::Person { text, files })

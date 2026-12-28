@@ -5057,6 +5057,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stardust-core",
+ "stardust-review",
  "stardust-system",
  "stardust-texts",
  "tempfile",
@@ -5070,6 +5071,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "stardust-review"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "stardust-core",
+ "stardust-system",
+ "stardust-texts",
+ "tempfile",
 ]
 
 [[package]]
@@ -5130,6 +5143,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stardust-core",
+ "stardust-review",
  "stardust-runtime",
  "stardust-system",
  "stardust-texts",

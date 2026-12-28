@@ -91,6 +91,7 @@ const MAX_SUMMARY_BYTES: usize = 16 * 1024;
 const MAX_TOOL_EVENTS: u32 = 500;
 const MAX_QUESTIONS: usize = 10;
 const MAX_QUESTION_BYTES: usize = 1000;
+const MAX_SHORT_WARNINGS: usize = 5;
 const MAX_ISSUE_BYTES: usize = 24 * 1024;
 pub const RECENT_EVENTS: usize = 200;
 const MAX_RAW_BYTES: usize = MAX_LINE_BYTES / 7;
@@ -451,6 +452,7 @@ impl<B: Backend> Engine<B> {
                 return self.retire_worktree(respond, worktree, true);
             }
             Command::Archive { run, archived } => self.archive(run, archived),
+            Command::Secure { run, attempts } => self.secure(run, attempts),
             Command::Rename { run, title } => self.rename(run, &title),
             Command::SetEngine { run, step, engine } => self.choose_engine(run, &step, engine),
             Command::Instruct { run, step, text } => self.instruct(run, &step, text),
@@ -726,7 +728,7 @@ impl<B: Backend> Engine<B> {
             .job
             .nodes
             .iter()
-            .filter(|n| n.spec.kind == NodeKind::Gate && n.status == NodeStatus::Failed)
+            .filter(|n| n.status == NodeStatus::Failed)
             .filter_map(|n| match &n.error.as_ref()?.0[..] {
                 [Problem::Rejected { reason }, ..] => Some((n.spec.id.clone(), reason.clone())),
                 _ => None,
@@ -893,7 +895,8 @@ impl<B: Backend> Engine<B> {
     fn read_diff(&mut self, respond: Responder, (id, node): Key) {
         let range = self.record(id).and_then(|r| {
             let n = r.job.node(&node)?;
-            let base = if n.spec.kind == NodeKind::Gate {
+            let asks = n.status == NodeStatus::Checkpoint;
+            let base = if n.spec.kind == NodeKind::Gate || asks {
                 r.base.clone()
             } else {
                 r.node_bases.get(&node).cloned()
@@ -1066,6 +1069,17 @@ impl<B: Backend> Engine<B> {
                 },
                 Notice::Started { engine: None, attempt },
             ),
+            NodeKind::Security { fix, check } => (
+                Work::Security {
+                    fix: fix.clone(),
+                    prompt: prompt::secure(wf, n),
+                    check: check.clone().map(|run| {
+                        let prompt = prompt::fix(wf, n, &run);
+                        (run, prompt)
+                    }),
+                },
+                Notice::Started { engine: None, attempt },
+            ),
             NodeKind::Gate => (Work::Gate, Notice::PreparingReview { attempt }),
         };
         let is_gate = matches!(work, Work::Gate);
@@ -1169,7 +1183,10 @@ impl<B: Backend> Engine<B> {
                     Ok((EventKind::Gate, notice))
                 }
             }
-            Ok(Finish::Done { base, commit, diff, summary }) => {
+            Ok(Finish::Done { base, commit, diff, summary, verdict }) => {
+                if let Some(verdict) = verdict {
+                    let _ = wf.review(&node, attempt, verdict);
+                }
                 let summary = clip(&summary, MAX_SUMMARY_BYTES);
                 let _ = wf.finish(&node, attempt, commit, diff, summary, now);
                 let review = wf.node(&node).is_ok_and(|n| n.status == NodeStatus::Checkpoint);
@@ -1579,7 +1596,9 @@ fn tell(
                 node.model = model.or(node.model.take());
             }
             if (tokens, cost_usd) != (None, None) {
-                spent.insert(step, Spent { tokens, cost_usd });
+                let now = Spent { tokens, cost_usd };
+                node.spend(step.as_str(), now);
+                spent.insert(step, now);
                 node.spent = Spent::default();
                 spent.values().for_each(|more| node.spent += *more);
             }
@@ -1624,13 +1643,13 @@ fn check_limits(spec: &JobSpec) -> Result<()> {
     for node in &spec.workflow.nodes {
         let text = match &node.kind {
             NodeKind::Agent { prompt, .. } => prompt,
-            NodeKind::Command { run, .. } => {
+            NodeKind::Command { run, .. } | NodeKind::Security { check: Some(run), .. } => {
                 if run.chars().any(is_deceptive) {
                     bail!(Problem::HiddenCharacters { node: node.id.clone() });
                 }
                 run
             }
-            NodeKind::Gate => continue,
+            NodeKind::Security { check: None, .. } | NodeKind::Gate => continue,
         };
         if text.len() > MAX_PROMPT_BYTES {
             bail!(Problem::LongText { node: node.id.clone(), max: MAX_PROMPT_BYTES as u32 });
@@ -1656,6 +1675,11 @@ fn fit(wf: &Job) -> (Outline, usize) {
     for n in &mut copy.nodes {
         n.summary = clip(&n.summary, 500);
         n.questions.iter_mut().for_each(|q| *q = clip(q, 200));
+        if let Some(verdict) = &mut n.verdict {
+            let left = verdict.findings.len().saturating_sub(MAX_SHORT_WARNINGS);
+            verdict.findings.truncate(MAX_SHORT_WARNINGS);
+            verdict.more = verdict.more.saturating_add(left as u32);
+        }
         n.error = n.error.as_ref().map(|e| map_text(e, &|s| clip(s, 500)));
     }
     let mut sent = Outline::from(&copy);

@@ -2,7 +2,7 @@ use std::iter;
 
 use gpui::SharedString;
 use stardust_core::{
-    DiffStat, Job, Node, NodeId, NodeKind, NodeStatus, ToolKind, ToolStep,
+    DiffStat, Job, Node, NodeId, NodeKind, NodeStatus, Spent, ToolKind, ToolStep,
     run::{Id, Outcome},
 };
 use stardust_texts::t;
@@ -10,13 +10,14 @@ use stardust_texts::t;
 use crate::{
     graph::{Asks, Graph, Link, State, Step, Try},
     model::{Model, Tab, View, stopped},
-    text::first_line,
-    theme::{node_label, role_icon},
-    ui::phases::{activity, delivery, engine_label, phase_name},
+    text::{count, first_line},
+    theme::{node_icon, node_label},
+    ui::phases::{STARDOME, activity, delivery, engine_label, money, phase_name},
 };
 
 mod external;
 
+const REVIEWER: &str = "stardome";
 const UNNAMED: &str = "Agent";
 
 pub fn shown(model: &Model) -> bool {
@@ -32,6 +33,11 @@ pub fn graph(model: &Model) -> Option<Graph> {
     for step in &mut graph.steps {
         if step.asks == Some(Asks::Approve) {
             let delivers = NodeId::try_from(&*step.id).is_ok_and(|id| job.delivers_on_approve(&id));
+            let stuck = NodeId::try_from(&*step.id)
+                .is_ok_and(|id| job.node(&id).is_ok_and(|node| node.verdict.is_some()));
+            if stuck {
+                continue;
+            }
             step.note = match delivers {
                 true => delivery(job).into(),
                 false => t!(review.goes_on).into(),
@@ -102,19 +108,20 @@ fn step(node: &Node) -> Step {
     let state = state(node);
     let note = match (state, node.questions.first()) {
         (State::Waiting, Some(question)) => first_line(question),
-        (State::Waiting, None) => t!(job_view.decide_delivery).into(),
+        (State::Waiting, None) if node.verdict.is_none() => t!(job_view.decide_delivery).into(),
         _ => activity(node),
     };
     let engine = match &node.spec.kind {
         NodeKind::Agent { engine, .. } => engine_label(engine),
         NodeKind::Command { .. } => t!(job_view.command).into(),
+        NodeKind::Security { .. } => STARDOME.into(),
         NodeKind::Gate => String::new(),
     };
     Step {
         id: text(node.spec.id.as_str()),
         parent: None,
         name: phase_name(node).into(),
-        icon: role_icon(node.spec.role),
+        icon: node_icon(node),
         state,
         label: node_label(node).into(),
         engine: engine.into(),
@@ -132,10 +139,10 @@ fn step(node: &Node) -> Step {
 }
 
 fn branch(node: &Node) -> impl Iterator<Item = Step> {
-    let agents = node
-        .kept
-        .iter()
-        .filter(|step| step.call.kind == ToolKind::Subagent && round_of(node, &step.id).is_none());
+    let agents = node.kept.iter().filter(|step| {
+        step.call.kind == ToolKind::Subagent
+            && round_of(node, &step.id, &step.call.detail).is_none()
+    });
     agents.filter_map(|step| {
         let now = timed(node, step, String::new())?;
         let (label, state) = match now.state {
@@ -179,13 +186,15 @@ fn tries(node: &Node, state: State) -> Vec<Try> {
             Outcome::Stopped | Outcome::Skipped => State::Stopped,
             Outcome::Failed | Outcome::Limit => State::Failed,
         },
+        cost: None,
     });
     let mut tries: Vec<_> = past.collect();
     let Some(from) = node.started_at.filter(|_| state != State::Pending) else { return tries };
     let to = node.ended_at.filter(|_| state != State::Working);
     let rounds = rounds(node);
     if rounds.is_empty() {
-        tries.push(Try { name: name(node.attempt).into(), from, to, state });
+        let cost = cost_of(Some(node.spent));
+        tries.push(Try { name: name(node.attempt).into(), from, to, state, cost });
     }
     tries.extend(rounds);
     tries
@@ -193,15 +202,15 @@ fn tries(node: &Node, state: State) -> Vec<Try> {
 
 enum Round {
     Run,
+    Check,
     Fix,
 }
 
-fn round_of(node: &Node, id: &str) -> Option<Round> {
-    if !matches!(node.spec.kind, NodeKind::Command { fix: Some(_), .. }) {
-        return None;
-    }
+fn round_of(node: &Node, id: &str, detail: &str) -> Option<Round> {
+    node.spec.kind.fix()?;
     let rest = id.strip_prefix(node.spec.id.as_str())?;
     match rest.starts_with(':') {
+        true if node.spec.kind.is_security() && detail != REVIEWER => Some(Round::Check),
         true => Some(Round::Run),
         false => (rest.starts_with('/') && !rest.contains(':')).then_some(Round::Fix),
     }
@@ -215,26 +224,43 @@ fn timed(node: &Node, step: &ToolStep, name: String) -> Option<Try> {
     };
     let to = step.call.ended.map(|end| end.at.or(node.ended_at));
     let to = to.or_else(|| (node.status != NodeStatus::Running).then_some(node.ended_at));
-    Some(Try { name: name.into(), from: step.call.started_at?, to: to.flatten(), state })
+    let (from, cost) = (step.call.started_at?, cost_of(step.spent));
+    Some(Try { name: name.into(), from, to: to.flatten(), state, cost })
+}
+
+fn cost_of(spent: Option<Spent>) -> Option<SharedString> {
+    let Spent { tokens, cost_usd } = spent?;
+    let tokens = || Some(format!("{} {}", count(tokens?), t!(run.tokens)));
+    cost_usd.map(money).or_else(tokens).map(Into::into)
 }
 
 fn rounds(node: &Node) -> Vec<Try> {
-    let (mut runs, mut fixes) = (0, 0);
+    let (mut runs, mut checks, mut fixes) = (0, 0, 0);
     let round = |step: &ToolStep| {
-        let name = match round_of(node, &step.id)? {
+        let mut cost = cost_of(step.spent);
+        let name = match round_of(node, &step.id, &step.call.detail)? {
+            Round::Check => {
+                checks += 1;
+                t!(attempt.check, round = checks)
+            }
             Round::Run => {
                 runs += 1;
-                format!("{} · {runs}", phase_name(node))
+                if node.spec.kind.is_security() {
+                    cost = Some(t!(security.no_ai).into());
+                    t!(attempt.review, round = runs)
+                } else {
+                    format!("{} · {runs}", phase_name(node))
+                }
             }
             Round::Fix => {
                 fixes += 1;
                 t!(graph.fix, n = fixes)
             }
         };
-        timed(node, step, name)
+        Some(Try { cost, ..timed(node, step, name)? })
     };
     let found: Vec<Try> = node.kept.iter().filter_map(round).collect();
-    if found.len() > 1 { found } else { vec![] }
+    if found.len() > 1 || node.spec.kind.is_security() { found } else { vec![] }
 }
 
 #[cfg(test)]
@@ -270,6 +296,34 @@ mod tests {
     }
 
     #[test]
+    fn each_review_and_each_fix_of_the_security_phase_has_its_cost() {
+        let mut job = job();
+        job.secure(Some(2)).unwrap();
+        let id = job.security().unwrap().spec.id.clone();
+        let node = job.nodes.iter_mut().find(|n| n.spec.id == id).unwrap();
+        let step = |id: &str, detail: &str, from: u64, cost_usd| ToolStep {
+            id: format!("security{id}"),
+            call: ToolCall {
+                detail: detail.into(),
+                started_at: Some(from),
+                ended: Some(ToolEnd { at: Some(from + 10), failed: false }),
+                ..Default::default()
+            },
+            spent: Some(Spent { tokens: None, cost_usd }),
+        };
+        node.kept = vec![step(":0", REVIEWER, 0, None)];
+        assert_eq!(rounds(node).len(), 1, "la única revisión también se ve");
+        node.kept.push(step("/1/1", "", 10, Some(0.25)));
+        node.kept.push(step(":1", "cargo test", 20, None));
+        node.kept.push(step(":2", REVIEWER, 30, None));
+        let rounds = rounds(node);
+        let costs: Vec<_> = rounds.iter().map(|one| one.cost.as_deref()).collect();
+        let free = Some(t!(security.no_ai));
+        assert_eq!(costs, [free, Some("0.25 $"), None, free]);
+        assert!(rounds[3].name.ends_with(" 2") && rounds[2].name.ends_with(" 1"));
+    }
+
+    #[test]
     fn each_round_of_a_command_and_each_fix_keeps_its_time() {
         let mut job = job();
         let node = job.nodes.iter_mut().find(|n| n.spec.id.as_str() == "gate").unwrap();
@@ -284,6 +338,7 @@ mod tests {
                 ended: end.map(|(at, failed)| ToolEnd { at: Some(at), failed }),
                 ..Default::default()
             },
+            spent: None,
         };
         node.kept = vec![
             step("gate:0", 100, Some((150, true))),

@@ -123,6 +123,7 @@ actions!(
         StopProject,
         ReviewSession,
         FixFindings,
+        ChooseSecurity,
         ToggleChanges,
         FocusNext,
         FocusPrevious,

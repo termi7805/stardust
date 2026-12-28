@@ -16,12 +16,11 @@ use stardust_system::process::{Group, own_group};
 use stardust_texts::t;
 
 use crate::{
-    review::{self, MAX_NAME, MAX_TEXT},
+    review::{self, MAX_NAME, MAX_TEXT, MOST_KINDS, is_kind, kinds},
     rules::{FORMAT, LIMIT, Snag, ask, command, told},
     text::clean,
 };
 
-const MOST_KINDS: usize = 50;
 const LONGEST_LINE: u64 = 64 * 1024;
 const PAUSE: Duration = Duration::from_millis(50);
 const FAREWELL: Duration = Duration::from_secs(5);
@@ -87,18 +86,6 @@ enum Event {
     },
     #[serde(other)]
     Other,
-}
-
-pub fn is_kind(name: &str) -> bool {
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
-    let starts = name.starts_with(|first: char| first.is_ascii_alphanumeric());
-    starts && name.len() <= MAX_NAME && name.bytes().all(plain)
-}
-
-pub fn kinds(mut names: Vec<String>) -> Vec<String> {
-    names.retain(|name| is_kind(name));
-    names.truncate(MOST_KINDS);
-    names
 }
 
 pub fn megabytes(bytes: u64) -> String {

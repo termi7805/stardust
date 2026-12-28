@@ -9,6 +9,7 @@ mod external;
 mod prompt;
 pub mod report;
 mod scribe;
+mod security;
 mod server;
 mod store;
 #[cfg(test)]

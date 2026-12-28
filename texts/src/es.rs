@@ -627,6 +627,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         whole_file = "En todo el archivo";
         ask = "Pedir al agente que lo arregle";
         next = "Ir al siguiente aviso";
+        unlisted = "Stardome dice que algo bloquea, pero no ha dicho qué.";
         missing = "No se encuentra Stardome. Instálalo en tu PATH para ver los avisos.";
         other_format = "Esta versión de Stardome no se entiende con Stardust. Actualiza los dos.";
         failed(reason) = "No se han podido revisar los cambios: {reason}";
@@ -641,6 +642,28 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         elsewhere(path, line) = "{path}:{line}, fuera de estos cambios";
         one_top = "Ver 1 aviso más sin línea";
         more_top(n) = "Ver {n} avisos más sin línea";
+    }
+    security {
+        menu = "Fase de seguridad…";
+        only_review = "Seguridad: solo revisar";
+        one_fix = "Seguridad: hasta 1 corrección";
+        two_fixes = "Seguridad: hasta 2 correcciones";
+        three_fixes = "Seguridad: hasta 3 correcciones";
+        five_fixes = "Seguridad: hasta 5 correcciones";
+        remove = "Quitar la fase de seguridad";
+        added = "Fase de seguridad guardada";
+        removed = "Fase de seguridad quitada";
+        reviews = "Stardome revisa los cambios antes de la aprobación.";
+        fixes(agent, n) = match n { 1 => "Stardome revisa los cambios. Si algo bloquea, {agent} lo corrige y se revisa otra vez, una sola vez.", _ => "Stardome revisa los cambios. Si algo bloquea, {agent} lo corrige y se revisa otra vez, hasta {n} veces." };
+        clean = "Stardome no ha encontrado nada pendiente.";
+        pending(n) = match n { 1 => "Queda 1 aviso de Stardome pendiente:", _ => "Quedan {n} avisos de Stardome pendientes:" };
+        more(n) = "…y {n} más";
+        blocks = "bloquea";
+        go_on = "Seguir con lo pendiente";
+        go_on_short = "Seguir";
+        no_ai = "sin coste de IA";
+        cost(usd) = "{usd:.2} $";
+        cheap = "menos de 0.01 $";
     }
     fixes {
         ask = "Pedir arreglo";
@@ -1429,6 +1452,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         gate = "Gate";
         review = "Revisión";
         fixes = "Ajustes";
+        security = "Seguridad";
         final_gate = "Gate final";
         approval = "Aprobación";
     }
@@ -1524,6 +1548,12 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         cannot_reuse = "no se pudo reutilizar el worktree; reintenta desde la primera fase";
         fix_failed(round) = "la corrección {round} no terminó";
         fix_changed_nothing(round, reason, tail) = "la corrección {round} no cambió ningún archivo, así que no se repite la comprobación. El agente dice:\n{reason}\n\nFinal de la salida:\n{tail}";
+        fix_settled(round, reason) = "la corrección {round} no cambió ningún archivo, así que no se repite la revisión. El agente dice:\n{reason}";
+        review_incomplete(note) = "Stardome no ha podido revisarlo todo. {note}";
+        only_blocked(count) = match count { 1 => "1 aviso de Stardome bloquea y esta fase solo revisa", _ => "{count} avisos de Stardome bloquean y esta fase solo revisa" };
+        still_blocked(count) = match count { 1 => "1 aviso de Stardome sigue bloqueando y no quedan correcciones", _ => "{count} avisos de Stardome siguen bloqueando y no quedan correcciones" };
+        no_final_approval = "este job no acaba en una sola aprobación, así que no hay dónde poner la fase de seguridad";
+        phase_started(node) = "{node} ya ha empezado y no se puede quitar: repítela o sigue con lo pendiente";
         fix_empty(round) = "la corrección {round} terminó sin resultado";
         already_cloning = "ya se está clonando en esa carpeta";
         too_many_clones = "hay demasiadas clonaciones en marcha: espera a que acabe alguna";
@@ -1813,6 +1843,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         approved = "aprobado";
         rejected(reason) = "rechazado: {reason}";
         answered(text) = "respuesta: {text}";
+        secured_alone = "fase de seguridad: solo revisa";
+        secured(n) = match n { 1 => "fase de seguridad: hasta 1 corrección", _ => "fase de seguridad: hasta {n} correcciones" };
+        unsecured = "fase de seguridad quitada";
         requeued = "de nuevo en cola";
         tool(tool, detail) = "{tool}: {detail}";
         tools_skipped = "demasiadas llamadas seguidas: algunas no se muestran";
@@ -1851,6 +1884,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     attempt {
+        review(round) = "Revisión {round}";
+        check(round) = "Comprobación {round}";
         title(name, round) = "{name}, intento {round}";
         fix(round) = "Corrección {round}";
     }

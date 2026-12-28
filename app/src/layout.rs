@@ -155,6 +155,15 @@ impl Places {
         let links = graph.links.iter();
         let links: Vec<_> =
             links.filter_map(|l| Some((*row.get(&*l.from)?, *row.get(&*l.to)?))).collect();
+        let (_, back) = levels(sizes.len(), &links);
+        let placed = |row: usize| self.at.contains_key(&graph.steps[main[row]].id);
+        let between =
+            |(link, back): (&(usize, usize), &bool)| !back && !placed(link.0) && placed(link.1);
+        if links.iter().zip(&back).any(between) {
+            let looked = looked.or(main.first().copied()).map(|ix| &graph.steps[ix].id);
+            self.at.retain(|id, _| looked == Some(id));
+            again = true;
+        }
         let fresh = layout(&sizes, &links, columns);
         let ids = main.iter().map(|&ix| &graph.steps[ix].id);
         let known = ids.clone().zip(&fresh).find_map(|(id, new)| Some((self.at.get(id)?, new)));
@@ -321,6 +330,25 @@ mod tests {
         apart(&["a", "b", "c"].map(|id| places.spot(&id.into()).unwrap()));
         places.arrange(&grown, |_| SLOT_H, 1, 700., None, &[]);
         assert_eq!(places.spot(&"a".into()), before[0], "lo colocado a mano se respeta");
+    }
+
+    #[test]
+    fn a_step_added_between_others_takes_its_place_and_a_loop_moves_nothing() {
+        let steps = [("a", Done, None), ("b", Working, None), ("c", Pending, None)];
+        let mut places = Places::default();
+        places.arrange(&sample(&steps[..2], &[("a", "b")]), |_| SLOT_H, 4, 700., None, &[]);
+        let mut looped = Places::default();
+        looped.arrange(&sample(&steps[..2], &[("a", "b")]), |_| SLOT_H, 4, 700., None, &[]);
+        let before = ["a", "b"].map(|id| places.spot(&id.into()).unwrap());
+
+        places.arrange(&sample(&steps, &[("a", "c"), ("c", "b")]), |_| SLOT_H, 4, 700., None, &[]);
+        let [a, b, c] = ["a", "b", "c"].map(|id| places.spot(&id.into()).unwrap());
+        assert_eq!((a, c), (before[0], before[1]), "ocupa el sitio del que ahora va detrás");
+        assert!(b.0 > c.0 && b.1 == c.1);
+
+        let links = [("a", "b"), ("b", "c"), ("c", "a")];
+        looped.arrange(&sample(&steps, &links), |_| SLOT_H, 4, 700., None, &[]);
+        assert_eq!(["a", "b"].map(|id| looped.spot(&id.into()).unwrap()), before);
     }
 
     #[test]

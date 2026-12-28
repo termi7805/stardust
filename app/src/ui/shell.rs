@@ -8,10 +8,10 @@ use stardust_core::SessionId;
 use stardust_texts::t;
 
 use super::{
-    CloseWindow, Dismiss, FindFile, FindInTalk, FindText, FixFindings, FocusNext, FocusPrevious,
-    NewProject, NewSession, OpenPalette, OpenSignIn, OpenWindow, ReopenFile, ReplaceText,
-    ReviewSession, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowStardome, ShowWork,
-    StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject,
+    ChooseSecurity, CloseWindow, Dismiss, FindFile, FindInTalk, FindText, FixFindings, FocusNext,
+    FocusPrevious, NewProject, NewSession, OpenPalette, OpenSignIn, OpenWindow, ReopenFile,
+    ReplaceText, ReviewSession, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowStardome,
+    ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject,
     ToggleTerminal, act,
     answer::Answers,
     desk::{self, Desk, Post},
@@ -194,7 +194,8 @@ impl Root {
         let open = open.map(|session| session.id);
         let all = reviews(&self.model, cx);
         let fixes = open.is_some_and(|id| all.read(cx).to_fix(id).is_some());
-        let offer = Offer { text, closed, talk, fixes };
+        let security = self.run.read(cx).offers_security(cx);
+        let offer = Offer { text, closed, talk, fixes, security };
         let palette = cx.new(|cx| Palette::new(self.model.clone(), root, offer, window, cx));
         let picked = cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
             this.close_palette(window, cx);
@@ -432,6 +433,11 @@ impl Root {
         {
             self.propose(Some(id), text, window, cx);
         }
+    }
+
+    fn choose_security(&mut self, _: &ChooseSecurity, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        self.run.update(cx, |run, cx| run.show_security(window, cx));
     }
 
     pub fn bring_files(&mut self, ask: &BringFiles, window: &mut Window, cx: &mut Context<Self>) {
@@ -682,6 +688,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::review))
             .on_action(cx.listener(Self::find_in_talk))
             .on_action(cx.listener(Self::fix_findings))
+            .on_action(cx.listener(Self::choose_security))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))
