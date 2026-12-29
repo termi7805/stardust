@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, App, Context, Div, Entity, StyleRefinement, Window, div, prelude::*, relative,
+    AnyElement, App, Context, Div, Entity, Rgba, StyleRefinement, Window, div, prelude::*, relative,
 };
 use stardust_core::{
     Node, NodeKind, ToolCall,
@@ -33,7 +33,8 @@ pub struct Activity {
 struct Line {
     tool: String,
     detail: String,
-    failed: Option<bool>,
+    failed: bool,
+    color: Rgba,
     took: u64,
     bar: (f32, f32),
 }
@@ -71,8 +72,7 @@ impl Activity {
         let roomy = self.width >= ROOMY;
         let (name, track) = if roomy { (120., 220.) } else { (64., 56.) };
         let rows = lines.into_iter().map(|line| {
-            let color = step_color(line.failed);
-            let failed = line.failed == Some(true);
+            let Line { color, failed, .. } = line;
             let track = div().relative().w(px(track)).h(px(5.)).flex_none().rounded_full();
             let filled = div()
                 .absolute()
@@ -187,7 +187,8 @@ fn line(call: &ToolCall, (start, end): (u64, u64)) -> Line {
     let took = stopped.unwrap_or(end).saturating_sub(began);
     let bar = bar(began.saturating_sub(start), took, end.saturating_sub(start));
     let (tool, detail) = (call.tool.clone(), call.detail.clone());
-    Line { tool, detail, failed: call.failed(), took, bar }
+    let failed = call.failed() == Some(true) && !call.stopped();
+    Line { tool, detail, failed, color: step_color(call), took, bar }
 }
 
 fn bar(from: u64, took: u64, span: u64) -> (f32, f32) {
@@ -254,7 +255,7 @@ mod tests {
         put(&|t| vec![t.starting(100)]);
         put(&|t| vec![t.calling("a", call(150))]);
         put(&|t| {
-            let end = ToolEnd { at: Some(200), failed: false };
+            let end = ToolEnd::new(Some(200), false);
             t.ending(&"a".try_into().unwrap(), end).into_iter().collect()
         });
         put(&|t| t.finishing(Outcome::Done, None, 200).into_iter().collect());

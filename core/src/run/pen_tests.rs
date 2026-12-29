@@ -22,12 +22,15 @@ fn say(c: &mut Transcript, text: &str) {
 
 fn call(c: &mut Transcript, id: &str, kind: ToolKind, detail: &str) {
     let (tool, detail) = ("Bash".into(), detail.into());
-    put(c, c.calling(id, ToolCall { kind, tool, detail, started_at: Some(3), ended: None }));
+    put(
+        c,
+        c.calling(id, ToolCall { kind, tool, detail, started_at: Some(3), ..ToolCall::default() }),
+    );
 }
 
 fn end(c: &mut Transcript, id: &str) {
     let id = id.try_into().unwrap();
-    put(c, c.ending(&id, ToolEnd { at: Some(5), failed: false }).unwrap());
+    put(c, c.ending(&id, ToolEnd::new(Some(5), false)).unwrap());
 }
 
 fn finish(c: &mut Transcript, cost_usd: Option<f64>, at: u64) {
@@ -45,7 +48,7 @@ fn text_continues_until_something_else_happens() {
     say(&mut c, "ya");
     call(&mut c, "b", ToolKind::Run, "ls");
     end(&mut c, "a");
-    assert_eq!(c.ending(&"a".try_into().unwrap(), ToolEnd { at: None, failed: true }), None);
+    assert_eq!(c.ending(&"a".try_into().unwrap(), ToolEnd::new(None, true)), None);
     let stopped = c.stopping(9);
     put_all(&mut c, stopped);
     let agent = |text: &str| Content::Agent { text: text.into() };
@@ -54,8 +57,8 @@ fn text_continues_until_something_else_happens() {
         Content::Tool(call) => call.ended.unwrap(),
         _ => panic!(),
     };
-    assert_eq!(ended(1), ToolEnd { at: Some(5), failed: false });
-    assert_eq!(ended(3), ToolEnd { at: Some(9), failed: true });
+    assert_eq!(ended(1), ToolEnd::new(Some(5), false));
+    assert_eq!(ended(3), ToolEnd::new(Some(9), true));
 }
 
 #[test]

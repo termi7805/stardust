@@ -206,11 +206,14 @@ fn tell(run: &mut Run, say: impl FnOnce(&Transcript) -> Vec<Told>) -> Vec<Told> 
 
 fn working_step(talk: &Transcript, id: &str, kind: ToolKind, tool: &str, detail: &str) -> Told {
     let (tool, detail) = (tool.into(), detail.into());
-    talk.calling(id, ToolCall { kind, tool, detail, started_at: Some(now()), ended: None })
+    talk.calling(
+        id,
+        ToolCall { kind, tool, detail, started_at: Some(now()), ..ToolCall::default() },
+    )
 }
 
 fn tool_end(failed: bool) -> ToolEnd {
-    ToolEnd { at: Some(now()), failed }
+    ToolEnd::new(Some(now()), failed)
 }
 
 fn inside(subagent: &str) -> Transcript {
@@ -1086,6 +1089,9 @@ impl State {
 
         state.jobs.push(busy_job());
         state.jobs.extend([(20, true), (21, false)].map(|(n, stuck)| secured_job(n, stuck)));
+        let signed_out =
+            Problem::SignedOut { tool: Backend::Claude, command: "claude auth login".into() };
+        state.jobs.extend([broken_job(22, signed_out), cancelled_job(23)]);
         if env::args().any(|a| a == "--pasos") {
             state.jobs.push(long_job());
         }
@@ -1198,6 +1204,36 @@ fn busy_job() -> Job {
     job
 }
 
+const ASKED: &str = "Stardome, a security review, found problems that block. Fix them.\n\n\
+    - src/facturas/buscar.ts:88 · Consulta insegura: la consulta se monta con texto que llega de \
+    fuera.\n\nDo not silence the rules or remove tests.";
+
+fn broken_job(number: u32, problem: Problem) -> Job {
+    let mut job = secured_job(number, true);
+    let node = job.security().unwrap().spec.id.clone();
+    job.spec.name = "Cobrar facturas".into();
+    let node = job.node_mut(&node).unwrap();
+    node.steps.truncate(5);
+    node.steps[4].call.ended.as_mut().unwrap().failed = true;
+    let trouble = Failure(vec![Problem::FixFailed { round: 2 }, problem]);
+    node.verdict.as_mut().unwrap().trouble = Some(trouble);
+    job
+}
+
+fn cancelled_job(number: u32) -> Job {
+    let mut job = secured_job(number, true);
+    let node = job.security().unwrap().spec.id.clone();
+    job.spec.name = "Anular facturas".into();
+    let attempt = job.node(&node).unwrap().attempt + 1;
+    job.retry(&node).unwrap();
+    job.start(&node, now() - 9_000).unwrap();
+    let mut review = step("Revisión 1", "stardome", now() - 9_000, None);
+    review.id = format!("{node}:0");
+    job.node_mut(&node).unwrap().steps.push(review);
+    job.fail(&node, attempt, Problem::Cancelled.into(), now() - 4_000).unwrap();
+    job
+}
+
 fn secured_job(number: u32, stuck: bool) -> Job {
     let name = if stuck { "Importar facturas" } else { "Exportar facturas" };
     let mut job = job(number, name, "payments-api", DeliveryKind::PullRequest);
@@ -1227,7 +1263,7 @@ fn secured_job(number: u32, stuck: bool) -> Job {
         one.id = format!("{node}{id}");
         one.call.ended.as_mut().unwrap().failed = failed;
         if tool.starts_with("Corrección") {
-            one.call.kind = ToolKind::Subagent;
+            one.call.asked = ASKED.into();
             one.spent = Some(Spent { tokens: Some(18_300), cost_usd: Some(0.07) });
         }
         job.node_mut(&node).unwrap().steps.push(one);
@@ -1336,7 +1372,8 @@ fn step(tool: &str, detail: &str, started_at: u64, ms: Option<u64>) -> ToolStep 
             tool: tool.into(),
             detail: detail.into(),
             started_at: Some(started_at),
-            ended: ms.map(|ms| ToolEnd { at: Some(started_at + ms), failed: false }),
+            ended: ms.map(|ms| ToolEnd::new(Some(started_at + ms), false)),
+            ..ToolCall::default()
         },
         spent: None,
     }

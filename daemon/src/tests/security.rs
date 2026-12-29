@@ -217,6 +217,101 @@ fn a_fix_that_changes_nothing_is_told_with_its_reason() {
 }
 
 #[test]
+fn a_fix_that_fails_keeps_what_was_found_and_the_fixes_before_it() {
+    local(async {
+        let first = found(&[("Clave", true), ("Permiso", true)]);
+        let left = || found(&[("Permiso", true)]);
+        let d = Daemon::new(fake([first, left(), left(), found(&[])])).await;
+        let limit = Problem::UsageLimit { tool: Tool::Codex };
+        *d.fake.broken_fix.borrow_mut() = Some(("f2".into(), limit.clone()));
+        let (mut c, wf) = secured(&d, 3).await;
+        let security = node(&wf, "security");
+        let expected = [Problem::FixFailed { round: 2 }, limit];
+        assert_eq!(verdict(&wf).trouble.as_ref().unwrap().0, expected);
+        assert_eq!(names(verdict(&wf)), [("Permiso", true)], "se vuelve a mirar lo que cambió");
+        assert_eq!((security.status, &security.error), (NodeStatus::Checkpoint, &None));
+        let commit = security.commit.clone().expect("lo arreglado se guarda");
+        assert!(security.summary.contains("resumen de f1"));
+
+        c.call(retry("security")).await.unwrap();
+        let wf = c.until_node("gate", NodeStatus::Checkpoint).await;
+        let runs = after_check(&d);
+        assert_eq!(
+            runs.last().unwrap(),
+            "wf1-security-2-c1",
+            "se comprueba y no se empieza de cero"
+        );
+        assert_eq!(
+            d.fake.worktrees.borrow().iter().rfind(|one| one.2.ends_with("/security")).unwrap().3,
+            commit
+        );
+        let security = node(&wf, "security");
+        assert_eq!((verdict(&wf), security.is_unresolved()), (&Verdict::default(), false));
+        assert!(security.summary.contains("resumen de f1"), "{}", security.summary);
+    });
+}
+
+#[test]
+fn after_a_failed_fix_the_person_can_go_on_or_reject() {
+    for goes_on in [true, false] {
+        local(async {
+            let fake = Fake { idle_fix: Cell::new(true), ..fake([found(&[("Clave", true)])]) };
+            *fake.broken_fix.borrow_mut() = Some(("f1".into(), Problem::AgentClosed));
+            let d = Daemon::new(fake).await;
+            let (mut c, wf) = secured(&d, 3).await;
+            assert_eq!(names(verdict(&wf)), [("Clave", true)]);
+            assert_eq!(d.fake.reviewed.borrow().len(), 1, "nada ha cambiado");
+            if goes_on {
+                c.call(go_on(&wf, "security")).await.unwrap();
+                let wf = c.until_node("gate", NodeStatus::Checkpoint).await;
+                assert!(node(&wf, "security").is_unresolved(), "no parece limpia");
+                assert_eq!(names(verdict(&wf)), [("Clave", true)]);
+                return;
+            }
+            let (step, need) = (step("security"), node(&wf, "security").need_id());
+            c.call(order(Order::Reject { step, need, reason: "no".into() })).await.unwrap();
+            let wf = c.until_node("security", NodeStatus::Failed).await;
+            assert!(!node(&wf, "security").is_unresolved());
+        });
+    }
+}
+
+#[test]
+fn what_each_fix_was_asked_can_be_read() {
+    local(async {
+        let mut d = Daemon::new(fake([found(&[("Clave", true)]), found(&[])])).await;
+        let (mut c, wf) = secured(&d, 3).await;
+        let asked = |calls: Vec<ToolCall>| {
+            let mut asked =
+                calls.into_iter().map(|call| call.asked).filter(|text| !text.is_empty());
+            (asked.next(), asked.next())
+        };
+        let expected = (Some(d.fake.prompt("wf1-security-1-f1")), None);
+        assert_eq!(asked(c.tools("security").await), expected);
+        let sent = serde_json::to_string(&stardust_core::run::Outline::from(&wf)).unwrap();
+        assert!(!sent.contains("Do not silence"), "solo viaja cuando se abre la fase");
+        d.restart().await;
+        assert_eq!(asked(d.client().await.tools("security").await), expected);
+    });
+}
+
+#[test]
+fn a_cancelled_review_is_stopped_and_not_failed() {
+    local(async {
+        let fake = Fake { slow_review: Cell::new(true), ..Fake::default() };
+        let d = Daemon::new(fake).await;
+        let mut c = d.client().await;
+        c.create(d.fixing(1)).await;
+        c.call(secure(Some(1))).await.unwrap();
+        c.until_node("security", NodeStatus::Running).await;
+        c.call(order(Order::Cancel)).await.unwrap();
+        c.until_node("security", NodeStatus::Failed).await;
+        let calls = c.tools("security").await;
+        assert!(calls[0].stopped() && calls.len() == 1, "{calls:?}");
+    });
+}
+
+#[test]
 fn only_reviewing_asks_for_no_fix() {
     local(async {
         let d = Daemon::new(fake([found(&[("Clave", true)])])).await;
@@ -238,9 +333,10 @@ fn a_waiting_approval_goes_back_and_a_broken_check_is_not_delivered() {
         d.fake.commands_fail.set(9);
         c.call(secure(Some(1))).await.unwrap();
         assert!(c.call(approve(&old)).await.is_err(), "ya no espera aprobación");
-        let wf = c.until_node("security", NodeStatus::Failed).await;
-        let error = &node(&wf, "security").error.as_ref().unwrap().0[0];
-        assert!(matches!(error, Problem::CommandEnded { fixes: 1, .. }), "{error:?}");
+        let wf = c.until_node("security", NodeStatus::Checkpoint).await;
+        assert!(matches!(trouble(&wf), Problem::CommandEnded { fixes: 1, .. }), "{wf:?}");
+        assert_eq!(names(verdict(&wf)), [("Clave", true)]);
+        assert_eq!(node(&wf, "gate").status, NodeStatus::Queued, "no sigue por su cuenta");
         assert!(c.call(secure(None)).await.unwrap_err().contains("ya ha empezado"));
 
         d.fake.commands_fail.set(1);
@@ -248,7 +344,7 @@ fn a_waiting_approval_goes_back_and_a_broken_check_is_not_delivered() {
         c.call(retry("security")).await.unwrap();
         c.until_node("gate", NodeStatus::Checkpoint).await;
         let runs = after_check(&d);
-        let expected = ["f1", "c1", "f2", "c2"].map(|run| format!("wf1-security-2-{run}"));
+        let expected = ["c1", "f1", "c2"].map(|run| format!("wf1-security-2-{run}"));
         assert_eq!(runs[2..], expected, "la comprobación rota también se corrige");
     });
 }

@@ -248,6 +248,11 @@ impl Node {
         }
     }
 
+    pub fn is_unresolved(&self) -> bool {
+        let pending = self.verdict.as_ref().is_some_and(|verdict| !verdict.is_clean());
+        pending && !self.skipped && self.status == NodeStatus::Verified
+    }
+
     pub fn need_id(&self) -> Id {
         u64::from(self.attempt).into()
     }
@@ -597,11 +602,12 @@ impl Node {
     }
 
     fn set_failed(&mut self, error: Failure, now: u64) {
+        let outcome = if error.is_stop() { Outcome::Stopped } else { Outcome::Failed };
         self.status = NodeStatus::Failed;
         self.error = Some(error);
         self.ended_at = Some(now);
         for step in self.steps.iter_mut().chain(&mut self.kept) {
-            step.call.stop(now);
+            step.call.stop(now, outcome);
         }
     }
 }

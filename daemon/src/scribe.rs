@@ -58,7 +58,7 @@ impl Scribe {
                 let line = |text: &str, max| clip(&visible_line(&clip(text, max)), max);
                 let (kind, started_at) = (tool_kind(&tool), Some(now_ms()));
                 let (tool, detail) = (line(&tool, 80), line(&detail, 200));
-                let call = ToolCall { kind, tool, detail, started_at, ended: None };
+                let call = ToolCall { kind, tool, detail, started_at, ..ToolCall::default() };
                 let (report, place) = self.add(Content::Tool(call));
                 if self.tools.len() >= MAX_OPEN {
                     self.tools.clear();
@@ -68,7 +68,7 @@ impl Scribe {
             }
             RunEvent::StepEnded { id, failed } => {
                 let ended = self.tools.remove(&clip(&id, 100)).map(|(position, id)| {
-                    let end = ToolEnd { at: Some(now_ms()), failed };
+                    let end = ToolEnd::new(Some(now_ms()), failed);
                     self.entry(position, id, Change::ToolEnded { end })
                 });
                 ended.into_iter().collect()

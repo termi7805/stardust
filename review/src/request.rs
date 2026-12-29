@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use stardust_core::text::short;
+use stardust_core::{Verdict, Warning, text::short};
 use stardust_texts::t;
 
 use crate::{Finding, Level};
@@ -14,6 +14,21 @@ pub fn level_label(level: Level) -> &'static str {
         Level::Medium => t!(findings.medium),
         Level::Low => t!(findings.low),
     }
+}
+
+pub fn pending_lines(verdict: &Verdict) -> Vec<String> {
+    let one = |one: &Warning| {
+        let line = one.line.map(|line| format!(":{line}")).unwrap_or_default();
+        let level = level_label(one.level);
+        let level = match one.blocks {
+            true => format!("{level}, {}", t!(security.blocks)),
+            false => level.to_owned(),
+        };
+        let name = one.name.as_ref().map(|name| format!("{name}: ")).unwrap_or_default();
+        format!("{}{line} · {level} · {name}{}", one.path, one.text)
+    };
+    let more = (verdict.more > 0).then(|| t!(security.more, n = verdict.more));
+    verdict.findings.iter().map(one).chain(more).collect()
 }
 
 fn in_a_line(text: &str) -> String {

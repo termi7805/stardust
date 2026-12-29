@@ -103,7 +103,7 @@ impl Content {
                 text.len() + files.iter().map(|f| ENTRY_OVERHEAD + file(f)).sum::<usize>()
             }
             Self::Agent { text } => text.len(),
-            Self::Tool(call) => call.tool.len() + call.detail.len(),
+            Self::Tool(call) => call.tool.len() + call.detail.len() + call.asked.len(),
             Self::Problem { failure } => failure.to_string().len(),
             Self::Note { notice } => format!("{notice:?}").len(),
         }
@@ -283,11 +283,11 @@ impl Transcript {
                 self.turns.push_back(Turn { number: turn, first, started_at: at, ended: None });
             }
             Write::TurnEnded { at, outcome, cost_usd, .. } => {
-                self.stop_tools(at);
+                self.stop_tools(at, outcome);
                 self.end_turn(at, outcome, cost_usd);
             }
             Write::Finished { at, outcome, result } => {
-                self.stop_tools(at);
+                self.stop_tools(at, outcome);
                 self.end_turn(at, outcome, None);
                 self.result = Some(result);
             }
@@ -309,10 +309,10 @@ impl Transcript {
         }
     }
 
-    fn stop_tools(&mut self, now: u64) {
+    fn stop_tools(&mut self, now: u64, outcome: Outcome) {
         for entry in &mut self.entries {
             if let Content::Tool(call) = &mut entry.content {
-                call.stop(now);
+                call.stop(now, outcome);
             }
         }
     }

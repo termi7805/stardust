@@ -53,13 +53,14 @@ pub enum State {
     Working,
     Waiting,
     Done,
+    Unresolved,
     Stopped,
     Failed,
 }
 
 impl State {
     pub fn open(self) -> bool {
-        matches!(self, Self::Working | Self::Waiting | Self::Failed)
+        matches!(self, Self::Working | Self::Waiting | Self::Unresolved | Self::Failed)
     }
 }
 

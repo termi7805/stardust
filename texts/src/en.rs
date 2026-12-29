@@ -17,6 +17,7 @@ crate::catalog::catalog! {
         running = "Running";
         checkpoint = "To review";
         verified = "Done";
+        unresolved = "Unresolved";
         asks = "Question";
         rejected = "Rejected";
         failed = "Failed";
@@ -673,6 +674,7 @@ The agents work with it: if you do not want them to have access to your account,
         blocks = "blocks";
         go_on = "Go on with what is pending";
         go_on_short = "Go on";
+        asked = "See what the agent was asked";
         no_ai = "no AI cost";
         cost(usd) = "{usd:.2} $";
         cheap = "less than 0.01 $";

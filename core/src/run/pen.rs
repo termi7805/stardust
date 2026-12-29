@@ -52,7 +52,7 @@ impl Transcript {
     }
 
     pub fn stopping(&self, at: u64) -> Vec<Write> {
-        let end = ToolEnd { at: Some(at), failed: true };
+        let end = ToolEnd::new(Some(at), true);
         self.open_tools().map(|(entry, _)| self.end_at(entry, end)).collect()
     }
 

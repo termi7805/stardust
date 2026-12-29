@@ -17,6 +17,7 @@ crate::catalog::catalog! {
         running = "En marcha";
         checkpoint = "Por revisar";
         verified = "Hecha";
+        unresolved = "Con pendientes";
         asks = "Pregunta";
         rejected = "Rechazada";
         failed = "Fallida";
@@ -673,6 +674,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         blocks = "bloquea";
         go_on = "Seguir con lo pendiente";
         go_on_short = "Seguir";
+        asked = "Ver lo que se le ha pedido al agente";
         no_ai = "sin coste de IA";
         cost(usd) = "{usd:.2} $";
         cheap = "menos de 0.01 $";

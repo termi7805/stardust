@@ -1,7 +1,9 @@
 use std::sync::OnceLock;
 
 use gpui::{App, Pixels, Rems, Rgba, SharedString};
-use stardust_core::{Attention, AttentionKind, EventKind, Job, JobStatus, Node, NodeStatus, Role};
+use stardust_core::{
+    Attention, AttentionKind, EventKind, Job, JobStatus, Node, NodeStatus, Role, ToolCall,
+};
 use stardust_texts::t;
 
 use crate::model::{rejected, stopped};
@@ -78,6 +80,7 @@ pub fn node_color(node: &Node) -> Rgba {
         NodeStatus::Running => COLOR_SEMANTIC_RUNNING,
         NodeStatus::Checkpoint => COLOR_SEMANTIC_CHECKPOINT,
         NodeStatus::Verified if node.skipped => COLOR_TEXT_MUTED,
+        NodeStatus::Verified if node.is_unresolved() => COLOR_SEMANTIC_CHECKPOINT,
         NodeStatus::Verified => COLOR_SEMANTIC_VERIFIED,
         NodeStatus::Failed if !node.questions.is_empty() => COLOR_SEMANTIC_CHECKPOINT,
         NodeStatus::Failed if stopped(node) => COLOR_TEXT_MUTED,
@@ -91,6 +94,7 @@ pub fn node_label(node: &Node) -> &'static str {
         NodeStatus::Running => t!(phase.running),
         NodeStatus::Checkpoint => t!(phase.checkpoint),
         NodeStatus::Verified if node.skipped => t!(phase.skipped),
+        NodeStatus::Verified if node.is_unresolved() => t!(phase.unresolved),
         NodeStatus::Verified => t!(phase.verified),
         NodeStatus::Failed if !node.questions.is_empty() => t!(phase.asks),
         NodeStatus::Failed if rejected(node) => t!(phase.rejected),
@@ -121,8 +125,9 @@ pub fn attention_look(wf: &Job, attention: &Attention) -> (&'static str, Rgba) {
     }
 }
 
-pub fn step_color(failed: Option<bool>) -> Rgba {
-    match failed {
+pub fn step_color(call: &ToolCall) -> Rgba {
+    match call.failed() {
+        _ if call.stopped() => COLOR_TEXT_MUTED,
         None => COLOR_SEMANTIC_RUNNING,
         Some(false) => COLOR_SEMANTIC_VERIFIED,
         Some(true) => COLOR_SEMANTIC_FAULT,
