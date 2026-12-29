@@ -222,7 +222,7 @@ pub fn told<T: DeserializeOwned>(answer: &[u8]) -> Result<T, Snag> {
     serde_json::from_slice(answer).map_err(|_| Snag::Failed(t!(findings.other_format).into()))
 }
 
-fn is_module(name: &str) -> bool {
+pub fn is_module(name: &str) -> bool {
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || b":_-./".contains(&byte);
     !name.is_empty() && !name.starts_with('-') && name.bytes().all(plain)
 }
@@ -345,9 +345,19 @@ pub fn command(folder: &Path) -> Result<Command, Snag> {
 }
 
 pub fn ask(
+    command: Command,
+    folder: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> Result<Vec<u8>, Snag> {
+    ask_with(command, folder, args, None, limit)
+}
+
+pub fn ask_with(
     mut command: Command,
     folder: &Path,
     args: &[&str],
+    input: Option<&[u8]>,
     limit: Duration,
 ) -> Result<Vec<u8>, Snag> {
     command.args(args).current_dir(folder).env("LC_ALL", review::locale());
@@ -359,8 +369,11 @@ pub fn ask(
         io::ErrorKind::TimedOut => t!(stardome.late).to_owned(),
         _ => e.to_string(),
     };
-    let (status, answer, errors) =
-        review::run(command, limit).map_err(|e| Snag::Failed(failed(e)))?;
+    let ran = match input {
+        Some(input) => review::run_given(command, input, limit),
+        None => review::run(command, limit),
+    };
+    let (status, answer, errors) = ran.map_err(|e| Snag::Failed(failed(e)))?;
     if status.success() {
         return Ok(answer);
     }

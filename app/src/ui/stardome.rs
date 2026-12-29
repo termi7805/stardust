@@ -11,6 +11,7 @@ use super::{
     ShowSettings, ShowStardome, act,
     history::HistoryView,
     levels::{Levels, blocks_of},
+    own::{OwnView, Saved},
     reviews::reviews,
     settings::{WIDTH, line, lines, section},
     supplies::{Downloads, Step, downloads},
@@ -58,6 +59,7 @@ pub struct StardomeView {
     counting: Option<Task<()>>,
     dropping: bool,
     history: Entity<HistoryView>,
+    own: Entity<OwnView>,
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +163,8 @@ impl StardomeView {
         watch(&model, Changes::SESSIONS | Changes::STATUS | Changes::PROJECTS, cx);
         let history = cx.new(|_| HistoryView::new());
         cx.observe(&history, |_, _, cx| cx.notify()).detach();
+        let own = cx.new(|_| OwnView::new());
+        cx.subscribe(&own, |this, _, _: &Saved, cx| this.read(cx)).detach();
         let downloads = downloads(cx);
         cx.observe(&downloads, |this, downloads, cx| {
             let finished = downloads.read(cx).finished;
@@ -191,7 +195,16 @@ impl StardomeView {
             counting: None,
             dropping: false,
             history,
+            own,
         }
+    }
+
+    fn enter_own(&self, cx: &mut Context<Self>) {
+        let projects = &self.model.read(cx).projects;
+        let same = projects.iter().find(|project| Some(project.id) == self.project);
+        let project = same.filter(|_| self.findings.on);
+        let project = project.map(|project| (project.repo.clone(), clean(&project.name, MAX_NAME)));
+        self.own.update(cx, |own, cx| own.enter(project, cx));
     }
 
     fn remember(&self, cx: &mut Context<Self>) {
@@ -208,6 +221,7 @@ impl StardomeView {
         self.read(cx);
         self.count(cx);
         self.remember(cx);
+        self.enter_own(cx);
         cx.notify();
     }
 
@@ -295,6 +309,7 @@ impl StardomeView {
             self.read(cx);
             self.count(cx);
             self.remember(cx);
+            self.enter_own(cx);
             cx.notify();
         }
     }
@@ -357,6 +372,7 @@ impl StardomeView {
             let (written, rules) = done.await;
             let _ = this.update(cx, |this, cx| {
                 (this.refused, this.rules, this.changing) = (written.err(), Some(rules), None);
+                this.own.update(cx, |own, cx| own.read(cx));
                 cx.notify();
             });
         }));
@@ -849,6 +865,7 @@ impl StardomeView {
         let moment = section(t!(stardome.moment), t!(stardome.moment_note), self.moment(cx));
         let mut all = vec![moment, shown, rules, self.phase(false, cx)];
         if self.project.is_some() {
+            all.push(div().child(self.own.clone()));
             all.push(section(t!(supplies.title), t!(supplies.note), self.supplies(cx)));
         }
         all.extend(dismissals);

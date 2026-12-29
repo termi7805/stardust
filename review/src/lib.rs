@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     env, fmt,
     fs::{self, File, Metadata},
-    io::{self, Read, Seek},
+    io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -450,7 +450,23 @@ pub fn run(command: Command, limit: Duration) -> io::Result<Ran> {
     run_until(command, limit, &AtomicBool::new(false))
 }
 
-fn run_until(mut command: Command, limit: Duration, stop: &AtomicBool) -> io::Result<Ran> {
+pub fn run_given(command: Command, input: &[u8], limit: Duration) -> io::Result<Ran> {
+    let mut given = tempfile::tempfile()?;
+    given.write_all(input)?;
+    given.rewind()?;
+    run_fed(command, given.into(), limit, &AtomicBool::new(false))
+}
+
+fn run_until(command: Command, limit: Duration, stop: &AtomicBool) -> io::Result<Ran> {
+    run_fed(command, Stdio::null(), limit, stop)
+}
+
+fn run_fed(
+    mut command: Command,
+    input: Stdio,
+    limit: Duration,
+    stop: &AtomicBool,
+) -> io::Result<Ran> {
     let _busy = Busy::new();
     let stopped = || stop.load(Ordering::Relaxed) || LEAVING.load(Ordering::SeqCst);
     if stopped() {
@@ -458,11 +474,8 @@ fn run_until(mut command: Command, limit: Duration, stop: &AtomicBool) -> io::Re
     }
     let (answer, errors) = (tempfile::tempfile()?, tempfile::tempfile()?);
     own_group(&mut command);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(answer.try_clone()?)
-        .stderr(errors.try_clone()?)
-        .spawn()?;
+    let mut child =
+        command.stdin(input).stdout(answer.try_clone()?).stderr(errors.try_clone()?).spawn()?;
     let group = Group::of(Some(child.id()));
     restrain(child.id(), MEMORY, MOST_CPU);
     let start = Instant::now();

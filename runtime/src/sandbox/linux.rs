@@ -255,6 +255,7 @@ impl Sandbox {
             ("SHELL", "/bin/sh"),
             ("GIT_OPTIONAL_LOCKS", "0"),
             ("GIT_TERMINAL_PROMPT", "0"),
+            ("STARDOME_AGENT", "1"),
         ] {
             new.env(key, value);
         }

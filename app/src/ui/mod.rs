@@ -39,6 +39,7 @@ mod menus;
 mod monitor;
 mod notify;
 mod output_view;
+mod own;
 mod palette;
 mod pane;
 mod phases;
