@@ -622,6 +622,7 @@ async fn inherits_nothing_from_the_daemon() {
 for fd in /proc/[0-9]*/fd/*; do readlink "$fd" | grep CANARIO; done 2>/dev/null
 echo "fds de 1: $(ls /proc/1/fd 2>/dev/null | tr '\n' ' ')"
 grep ^Seccomp: /proc/1/status | tr '\t' ' '
+echo "marca: $STARDOME_AGENT"
 echo "entorno de 1: $(tr '\0' '\n' < /proc/1/environ | cut -d= -f1 | sort | tr '\n' ' ')"
 tr '\0' ' ' < /proc/1/cmdline"#,
     )
@@ -630,6 +631,7 @@ tr '\0' ' ' < /proc/1/cmdline"#,
     assert!(!out.contains("CANARIO") && !out.contains("CARGO") && !out.contains("->"), "{out}");
     assert!(!out.contains(f.request.repo.to_str().unwrap()), "{out}");
     println!("{out}");
+    assert!(out.contains("marca: 1\n"), "{out}");
     assert!(out.contains("Seccomp: 2\n"), "el primer proceso también lleva el filtro: {out}");
     let env = out.lines().find_map(|l| l.strip_prefix("entorno de 1: ")).unwrap();
     let known = ["INVOCATION_ID", "PWD", "XDG_RUNTIME_DIR"];
