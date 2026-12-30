@@ -16,6 +16,7 @@ use stardust_system::{lineage::Ancestor, link};
 
 use crate::{engine::now_ms, text::clip};
 
+mod antigravity;
 mod claude;
 mod codex;
 mod origin;
@@ -66,6 +67,10 @@ fn tell(backend: Backend) -> Option<()> {
     let (told, run) = match backend {
         Backend::Claude => (claude::told(&input, texts())?, claude::run()?),
         Backend::Codex => (codex::told(&input, texts())?, codex::run(&input)?),
+        Backend::Antigravity => {
+            let run = antigravity::run()?;
+            (antigravity::told(&input, texts(), run.headless)?, run)
+        }
         _ => return None,
     };
     drop(input);

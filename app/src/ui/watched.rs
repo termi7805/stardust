@@ -1,8 +1,11 @@
 use gpui::Rgba;
-use stardust_core::{Backend, watch::State};
+use stardust_core::{
+    Backend,
+    watch::{State, Subagent},
+};
 use stardust_texts::t;
 
-use crate::theme::*;
+use crate::{text::clean, theme::*};
 
 pub fn state_label(state: State) -> &'static str {
     match state {
@@ -24,6 +27,13 @@ pub fn state_color(state: State) -> Rgba {
     }
 }
 
+pub fn subagent_name(subagent: &Subagent, chars: usize) -> String {
+    match subagent.kind.trim().is_empty() {
+        true => t!(watched.subagent).to_owned(),
+        false => clean(&subagent.kind, chars),
+    }
+}
+
 pub fn reason(agent: Backend, error: &str) -> String {
     let agent = agent.label();
     let known = match error {
@@ -31,6 +41,7 @@ pub fn reason(agent: Backend, error: &str) -> String {
         "authentication_failed" | "oauth_org_not_allowed" => {
             return t!(watched.not_signed_in, agent = agent);
         }
+        "max_invocations" | "max_forced_invocations" => t!(watched.too_many_calls),
         "billing_error" => t!(watched.billing),
         "server_error" | "overloaded" => t!(watched.server),
         "request_failed" => t!(watched.request_failed),

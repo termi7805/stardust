@@ -201,13 +201,22 @@ impl Group {
             self.runs.push(Execution::new(id, &heard));
             self.runs.len() - 1
         });
+        let (backend, session) = (heard.backend, heard.session.clone());
+        let (process, at_ms) = (heard.process.clone(), heard.at);
+        let asked = matches!(heard.moment, Moment::Asked { .. });
         self.runs[at].hear(heard);
+        if asked && backend == Backend::Antigravity {
+            let left = |run: &&mut Execution| {
+                run.process == process && run.session != session && run.state == State::Waiting
+            };
+            self.runs.iter_mut().filter(left).for_each(|run| run.end(at_ms, false));
+        }
     }
 
     pub fn lose(&mut self, process: &Process, now: u64) {
         for run in self.runs.iter_mut().filter(|run| run.process == *process) {
             if !run.state.over() {
-                run.end(now, false);
+                run.end(run.last_seen(now), false);
                 self.touched_at = now;
             }
         }
@@ -293,6 +302,11 @@ impl Execution {
                 self.model = model.or(self.model.take());
             }
         }
+        let unannounced = self.backend == Backend::Antigravity;
+        if unannounced && fresh && matches!(moment, Moment::Asked { .. }) {
+            self.ended_at = None;
+            self.state = State::Working;
+        }
         let over = self.state.over();
         match moment {
             Moment::Started if fresh && over => {
@@ -324,10 +338,13 @@ impl Execution {
             Moment::Waits => {}
             Moment::Answered { text, busy } => {
                 self.answer = text.or(self.answer.take());
+                if unannounced && fresh && !busy {
+                    self.close_subagents(at);
+                }
                 if self.cut() {
                     self.state = State::Done;
                 } else if fresh && !over {
-                    self.turn = Some(State::Done);
+                    self.turn = (!unannounced || !busy).then_some(State::Done);
                     let waits = !self.headless && !busy;
                     self.turn_to(if waits { State::Waiting } else { State::Working }, at);
                 }
@@ -359,6 +376,11 @@ impl Execution {
         self.headless && self.state == State::Cut
     }
 
+    fn last_seen(&self, now: u64) -> u64 {
+        let settled = self.backend == Backend::Antigravity && self.headless && self.turn.is_some();
+        if settled { self.changed_at } else { now }
+    }
+
     fn turn_to(&mut self, state: State, at: u64) {
         (self.state, self.changed_at) = (state, at);
     }
@@ -377,6 +399,10 @@ impl Execution {
         };
         self.turn_to(turn, at);
         self.ended_at = Some(at);
+        self.close_subagents(at);
+    }
+
+    fn close_subagents(&mut self, at: u64) {
         let open = self.subagents.iter_mut().filter(|subagent| subagent.ended_at.is_none());
         open.for_each(|subagent| subagent.ended_at = Some(at.max(subagent.started_at)));
     }
@@ -392,6 +418,9 @@ impl Execution {
 
     fn subagent(&mut self, id: String, kind: String, at: u64, ends: bool) {
         if let Some(known) = self.subagents.iter_mut().find(|known| known.id == id) {
+            if known.kind.is_empty() {
+                known.kind = kind;
+            }
             match ends {
                 true if at >= known.started_at => known.ended_at = Some(at),
                 false if known.ended_at.is_some_and(|end| end < at) => known.ended_at = None,
@@ -400,7 +429,8 @@ impl Execution {
             }
             return;
         }
-        let own = kind.is_empty() || self.agent.as_ref() == Some(&kind);
+        let own = kind.is_empty() && self.backend != Backend::Antigravity
+            || self.agent.as_ref() == Some(&kind);
         if ends && own {
             return;
         }
@@ -591,6 +621,78 @@ mod tests {
         assert_eq!(told(many, true).subagents.len(), MAX_SUBAGENTS);
         let tool = |at: u64| (at, Moment::Tool { name: at.to_string() });
         assert_eq!(told((1..200).map(tool).collect(), true).tools.len(), MAX_TOOLS);
+    }
+
+    fn antigravity(session: &str, at: u64, moment: Moment) -> Heard {
+        let (backend, process) = (Backend::Antigravity, process(7));
+        Heard { backend, process, headless: false, ..heard(session, at, moment) }
+    }
+
+    #[test]
+    fn a_conversation_of_antigravity_ends_when_its_process_starts_another() {
+        let mut group = group();
+        for (at, session, moment) in
+            [(1, "a", asked()), (2, "a", answered()), (3, "b", asked()), (4, "c", asked())]
+        {
+            group.hear(antigravity(session, at, moment), at);
+        }
+        let states = |group: &Group| group.runs.iter().map(|r| r.state).collect::<Vec<_>>();
+        assert_eq!(states(&group), [State::Done, State::Working, State::Working]);
+        assert_eq!(group.runs[0].ended_at, Some(3));
+        group.hear(antigravity("a", 5, asked()), 5);
+        assert_eq!((group.runs[0].state, group.runs[0].ended_at), (State::Working, None));
+        group.hear(antigravity("b", 6, answered()), 6);
+        group.lose(&process(7), 9);
+        assert_eq!(states(&group), [State::Cut, State::Done, State::Cut]);
+        group.hear(antigravity("a", 8, asked()), 10);
+        assert_eq!(group.runs[0].state, State::Cut, "llega tarde");
+    }
+
+    #[test]
+    fn a_headless_run_of_antigravity_ended_with_its_last_turn() {
+        let ends = |last: Moment| {
+            let mut group = group();
+            for (at, moment) in [(1, asked()), (5, last)] {
+                group.hear(Heard { headless: true, ..antigravity("a", at, moment) }, at);
+            }
+            group.lose(&process(7), 9);
+            (group.runs[0].state, group.runs[0].ended_at)
+        };
+        assert_eq!(ends(answered()), (State::Done, Some(5)));
+        assert_eq!(ends(failed()), (State::Failed, Some(5)));
+        assert_eq!(ends(Moment::Answered { text: None, busy: true }), (State::Cut, Some(9)));
+        assert_eq!(ends(Moment::Tool { name: "read_file".into() }), (State::Cut, Some(9)));
+    }
+
+    #[test]
+    fn the_subagents_of_antigravity_get_their_kind_and_end_with_the_turn() {
+        let start =
+            |id: &str, kind: &str| Moment::SubagentStarted { id: id.into(), kind: kind.into() };
+        let end = |id: &str| Moment::SubagentEnded { id: id.into(), kind: String::new() };
+        let mut group = group();
+        let idle = |busy| Moment::Answered { text: None, busy };
+        for (at, moment) in [
+            (1, asked()),
+            (3, start("x", "")),
+            (2, start("x", "reviewer")),
+            (4, start("killed", "tester")),
+            (5, idle(true)),
+            (7, end("early")),
+            (6, start("early", "")),
+            (8, end("x")),
+        ] {
+            group.hear(antigravity("a", at, moment), at);
+        }
+        let seen = |group: &Group| {
+            let all = group.runs[0].subagents.iter();
+            all.map(|s| (s.kind.clone(), s.started_at, s.ended_at)).collect::<Vec<_>>()
+        };
+        let all = [("reviewer", 2, Some(8)), ("tester", 4, None), ("", 6, Some(7))];
+        let mut all = all.map(|(kind, from, to)| (kind.to_owned(), from, to));
+        assert_eq!((seen(&group), group.runs[0].state), (all.to_vec(), State::Working));
+        group.hear(antigravity("a", 9, idle(false)), 9);
+        all[1].2 = Some(9);
+        assert_eq!((seen(&group), group.runs[0].state), (all.to_vec(), State::Waiting));
     }
 
     #[test]

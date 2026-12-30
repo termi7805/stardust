@@ -20,7 +20,7 @@ target/release/stardust backends                # available agents
 target/release/stardust clone owner/repo        # clones from GitHub and creates the project
 ```
 
-Other programs can show their work here and receive your decisions with `stardust report`, even from a shell script: [`docs/external.md`](./docs/external.md). It can also show the Claude Code and Codex runs that other programs start, such as `claude -p` or `codex exec`, if you turn it on in the settings: [`docs/agent-runs.md`](./docs/agent-runs.md).
+Other programs can show their work here and receive your decisions with `stardust report`, even from a shell script: [`docs/external.md`](./docs/external.md). It can also show the Claude Code, Codex and Antigravity runs that other programs start, such as `claude -p`, `codex exec` or `agy -p`, if you turn it on in the settings: [`docs/agent-runs.md`](./docs/agent-runs.md).
 
 A new project comes from a folder on your computer or from GitHub. Cloning uses the authentication `git` already has (SSH, its credential manager or `gh auth login`); Stardust never asks for a token. Git LFS files are left as pointers until you run `git lfs pull`.
 

@@ -11,6 +11,7 @@ use crate::{
     text::{LINE_CHARS, Live, clean, live, short_path},
 };
 
+mod antigravity;
 mod claude;
 mod codex;
 mod hooks;
@@ -36,7 +37,7 @@ pub trait Place: Sync {
     fn turned(&self, text: Option<&str>, program: &Path, on: bool) -> Result<String, Live>;
 }
 
-pub const PLACES: [&dyn Place; 2] = [&claude::HOOKS, &codex::HOOKS];
+pub const PLACES: [&dyn Place; 3] = [&claude::HOOKS, &codex::HOOKS, &antigravity::Antigravity];
 
 #[derive(Clone)]
 pub struct Found {
@@ -129,6 +130,10 @@ fn read(path: &Path) -> io::Result<Option<String>> {
         true => Err(io::ErrorKind::FileTooLarge.into()),
         false => Ok(Some(text)),
     }
+}
+
+fn or_empty(text: Option<&str>) -> &str {
+    text.filter(|text| !text.trim().is_empty()).unwrap_or("{}\n")
 }
 
 fn folder(variable: &str, usual: &str) -> Result<PathBuf, Problem> {

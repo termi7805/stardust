@@ -48,6 +48,18 @@ for moment in SessionStart UserPromptSubmit PreToolUse; do tell $moment "$2"; do
 tell SessionEnd "$2"
 "#;
 
+const ANTIGRAVITY: &str = r#"
+tell() {
+    printf '{"conversationId":"%s","rootConversationId":"c1","cwd":"/","hookEventName":"%s","modelName":"gemini","lastUserInput":"SECRET","toolCall":{"name":"run_command","args":{"CommandLine":"SECRET"}},%s}' "$2" "$1" "$3" |
+        "$STARDUST" hook agy $$ || echo failed
+}
+tell PreInvocation c1 '"invocationNum":0'
+tell PreToolUse c1 '"stepIdx":2'
+tell PreInvocation c2 '"invocationNum":0'
+read -r _
+tell Stop c1 '"terminationReason":"ERROR","error":"SECRET, Status: RESOURCE_EXHAUSTED, SECRET","fullyIdle":true'
+"#;
+
 struct Service {
     dir: tempfile::TempDir,
     daemon: Option<Child>,
@@ -90,6 +102,15 @@ impl Service {
         let mut factory = self.command("setsid");
         factory.args(["--fork", "/bin/sh"]).arg(self.dir.path().join(script));
         factory.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    }
+
+    fn antigravity(&self) -> Child {
+        let dir = self.dir.path();
+        std::os::unix::fs::symlink("/bin/sh", dir.join("agy")).unwrap();
+        fs::write(dir.join("agent.sh"), ANTIGRAVITY).unwrap();
+        fs::write(dir.join("factory.sh"), "\"$0.d/agy\" \"$0.d/agent.sh\" -p SECRET\n:\n").unwrap();
+        std::os::unix::fs::symlink(dir, dir.join("factory.sh.d")).unwrap();
+        self.factory("factory.sh")
     }
 
     fn ask(&self, command: protocol::Command) -> Reply {
@@ -214,6 +235,31 @@ fn the_codex_runs_of_a_program_are_together_and_say_how_they_ended() {
     });
     assert_eq!(service.groups().len(), 1, "solo se olvida el agente que se apaga");
     finish(factory);
+}
+
+#[test]
+fn a_run_of_antigravity_is_followed_until_its_process_ends() {
+    let mut service = Service::closed();
+    service.open();
+    let mut factory = service.antigravity();
+    let group = service.until("aparece", |g| !g.runs[0].subagents.is_empty());
+    assert_eq!(group.origin.program.as_deref(), Some("factory.sh"));
+    let [run] = &group.runs[..] else { panic!("una sola ejecución") };
+    assert_eq!(
+        (run.backend, run.state, run.headless),
+        (Backend::Antigravity, State::Working, true)
+    );
+    assert_eq!((run.session.as_str(), run.model.as_deref()), ("c1", Some("gemini")));
+    assert_eq!(run.tools, [("run_command".to_owned(), 1)]);
+    factory.stdin.take().unwrap().write_all(b"\n").unwrap();
+    let output = factory.wait_with_output().unwrap();
+    assert!(output.status.success() && output.stdout.is_empty(), "{output:?}");
+    let group = service.until("termina", |g| !g.open());
+    let run = &group.runs[0];
+    assert_eq!((run.state, run.error.as_deref()), (State::Failed, Some("rate_limit")));
+    assert!(run.subagents[0].ended_at.is_some());
+    until("se guarda", || holds(&service.dir.path().join("data"), "factory.sh"));
+    assert!(!holds(&service.dir.path().join("data"), "SECRET"));
 }
 
 #[test]

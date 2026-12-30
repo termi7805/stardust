@@ -1049,6 +1049,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         lasts(time, took) = "{time} · lleva {took}";
         took(time, took) = "{time} · duró {took}";
         subagents = "Subagentes";
+        subagent = "Subagente";
         prompt = "Último prompt";
         answer = "Última respuesta";
         hidden = "Prompts y respuestas ocultos. No se guardan.";
@@ -1057,6 +1058,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         answer_there = "Contesta en su terminal.";
         rate_limit = "Límite de uso alcanzado";
         not_signed_in(agent) = "La sesión de {agent} no es válida";
+        too_many_calls = "Llegó al límite de llamadas al modelo";
         billing = "Problema con el pago de la cuenta";
         server = "Fallo del servidor";
         request_failed = "Ha fallado una petición al modelo";

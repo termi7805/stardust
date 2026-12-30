@@ -9,7 +9,7 @@ use crate::{
     graph::{Batch, Graph, State, Step, Try},
     model::{Model, hour, short_branch, watched_name, watched_title},
     text::{NAME_CHARS, clean, model_label},
-    ui::watched::state_label,
+    ui::watched::{state_label, subagent_name},
 };
 
 const MANY: usize = 12;
@@ -123,7 +123,7 @@ fn step(run: &Execution, compact: bool) -> Step {
 
 fn subagent(run: &Execution, subagent: &Subagent) -> Step {
     let state = if subagent.ended_at.is_some() { State::Done } else { State::Working };
-    let name = clean(&subagent.kind, NAME_CHARS);
+    let name = subagent_name(subagent, NAME_CHARS);
     let (from, to) = (subagent.started_at, subagent.ended_at);
     Step {
         parent: Some(run.id.to_string().into()),
