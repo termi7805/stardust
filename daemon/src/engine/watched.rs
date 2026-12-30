@@ -1,6 +1,6 @@
 use stardust_core::{
     Backend as Agent,
-    watch::{Group, KEEP_MS, MAX_GROUPS, MAX_RUNS, Process},
+    watch::{Group, KEEP_MS, MAX_GROUPS, MAX_RUNS, Moment, Process},
 };
 use stardust_system::lineage;
 
@@ -54,6 +54,9 @@ impl Watched {
 
     fn hear(&mut self, heard: Heard, now: u64) -> Vec<u32> {
         let known = self.all.values().find(|group| group.knows(&heard));
+        if known.is_none() && heard.moment == Moment::Ended {
+            return vec![];
+        }
         let same = |group: &&Group| group.origin == heard.origin;
         let id = known.or_else(|| self.all.values().find(same)).map(|group| group.id);
         let id = id.unwrap_or_else(|| {
@@ -220,7 +223,7 @@ impl<B: Backend> Engine<B> {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::watch::{Moment, Origin, State};
+    use stardust_core::watch::{Origin, State};
 
     use super::*;
 
@@ -254,6 +257,8 @@ mod tests {
         assert_eq!(runs, [2, 1], "otro lanzamiento del mismo programa va aparte");
         watched.hear(heard(9, 10, Moment::Ended), 2);
         assert_eq!(watched.all.len(), 2, "sin su lanzador sigue donde estaba");
+        watched.hear(heard(3, 13, Moment::Ended), 2);
+        assert_eq!(watched.all.len(), 2, "de quien solo se despide no hay nada que enseñar");
     }
 
     #[test]
@@ -307,6 +312,7 @@ mod tests {
         assert_eq!(runs, MAX_RUNS);
         let late = KEEP_MS + 1000;
         let mut old = Watched::new(vec![]);
+        old.hear(heard(1, 1, Moment::Started), 1);
         old.hear(heard(1, 1, Moment::Ended), 1);
         assert_eq!(old.hear(heard(2, 2, Moment::Started), late), [1]);
     }

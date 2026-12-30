@@ -1079,6 +1079,7 @@ The agents work with it: if you do not want them to have access to your account,
         stale = "What Stardust added is incomplete or points to another copy of the program.";
         again = "Add it again";
         muted(path) = "Nothing will arrive while {path} has disableAllHooks.";
+        to_approve(agent) = "Added. Now approve it in {agent}.";
         will_ask = "Codex does not run new hooks until you approve them. The next time you open it in a terminal it asks you to review them.";
         unapproved = "Codex does not run these hooks until you approve them, so nothing arrives. Open codex in a terminal and choose to review them, or type /hooks. Stardust never approves them for you.";
         hooks_off(path) = "Nothing will arrive while {path} has hooks turned off.";

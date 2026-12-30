@@ -66,4 +66,4 @@ With Codex:
 - After you approve a permission, it stays as waiting for you until Codex goes on with the model.
 - The sessions in a terminal share a background service of Codex. When you close the terminal the session stays there and Codex says it has ended after half an hour, so until then it appears as waiting for you. With `codex --no-daemon` it ends at once.
 - Web searches and other tools that run on the servers of OpenAI.
-- In its text mode, `codex exec` writes in its error output a line for each hook it waits for. Its answer and `--json` do not change.
+- In its text mode, `codex exec` writes a couple of lines in its error output for each hook it waits for. Its answer and `--json` do not change.

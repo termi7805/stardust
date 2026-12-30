@@ -45,7 +45,7 @@ fn note(text: impl Into<SharedString>, color: gpui::Rgba) -> Div {
 }
 
 fn warned(text: Div) -> Div {
-    div().px_4().py_3().flex().items_center().gap_3().child(text)
+    div().px_4().py_3().flex().items_center().gap_3().child(text.flex_1().min_w_0())
 }
 
 fn preview(added: Vec<String>) -> Div {
@@ -77,7 +77,11 @@ impl SettingsView {
         let agent = found.agent();
         match found.turn(on) {
             Ok(()) if on => {
-                let told = found.note().unwrap_or_else(|| live!(watching.turned_on));
+                let agent = agent.label();
+                let told = match found.note() {
+                    Some(_) => live!(watching.to_approve, agent = agent),
+                    None => live!(watching.turned_on),
+                };
                 act(&self.model, cx, |m| m.inform(told));
             }
             Ok(()) => act(&self.model, cx, |m| m.forget_watched(false, Some(agent))),
@@ -174,7 +178,7 @@ impl SettingsView {
         }))];
         let asking = self.watching.asking.filter(|(of, _)| *of == backend);
         if found.watching == Watching::Stale && asking.is_none() {
-            let text = note(t!(watching.stale), COLOR_SEMANTIC_CHECKPOINT).flex_1().min_w_0();
+            let text = note(t!(watching.stale), COLOR_SEMANTIC_CHECKPOINT);
             let id = ("again-watching", backend as usize);
             let again = button(id, t!(watching.again), Look::Soft, true);
             all.push(warned(text).child(again.on_click(cx.listener(move |this, _, _, cx| {
