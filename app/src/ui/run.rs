@@ -47,6 +47,7 @@ use crate::{
 };
 
 mod external;
+mod watched;
 
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 const ONE_LINE: f32 = 900.;
@@ -411,6 +412,7 @@ impl RunView {
         let tabs = self.tabs("tab", &model.tabs(), model.tab(), tab_name, Model::show_tab);
         let (title, under, state, actions): Title = match model.view {
             View::External(_) => self.external_header(cx)?,
+            View::Watched(_) => self.watched_header(center_width(window) >= ONE_LINE, cx)?,
             View::Session(_) => {
                 let session = model.open_one()?.0.clone();
                 let (label, color) = look(model, &session);
@@ -917,6 +919,10 @@ impl Render for RunView {
                 let step = self.step((tab, true, room), width, cx)?;
                 Some((side(width).child(step), !room))
             }),
+            (View::Watched(_), _) => {
+                let width = if room { width } else { whole };
+                self.watched_side(cx).map(|panel| (side(width).child(panel), !room))
+            }
             _ => None,
         };
         let (beside, alone) = beside.map_or((None, false), |(side, alone)| (Some(side), alone));
@@ -926,6 +932,11 @@ impl Render for RunView {
             (View::External(_), tab) => {
                 self.dag.update(cx, |dag, cx| dag.fit(left, window, cx));
                 self.external_page(tab, cx)
+                    .unwrap_or_else(|| placeholder(t!(session.reading)).into_any_element())
+            }
+            (View::Watched(_), _) => {
+                self.dag.update(cx, |dag, cx| dag.fit(left, window, cx));
+                self.watched_page(cx)
                     .unwrap_or_else(|| placeholder(t!(session.reading)).into_any_element())
             }
             (View::Workflow, Tab::Graph) => {

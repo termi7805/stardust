@@ -8,6 +8,7 @@ use gpui::{
 use stardust_core::{Backend, DiffStat, Worktree, WorktreeStatus};
 use stardust_texts::t;
 
+pub use crate::text::short_path;
 use crate::{
     agent::{Agent, agent},
     assets::Assets,
@@ -359,14 +360,6 @@ impl Render for Tip {
 
 pub fn tip_view(text: SharedString, cx: &mut App) -> AnyView {
     cx.new(|_| Tip(text)).into()
-}
-
-pub fn short_path(path: &Path) -> String {
-    match std::env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
 }
 
 pub fn even() -> FontFeatures {

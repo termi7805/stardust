@@ -17,6 +17,7 @@ mod task;
 pub mod text;
 mod tool;
 mod usage;
+pub mod watch;
 mod workflow;
 mod worktree;
 

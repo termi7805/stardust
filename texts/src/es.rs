@@ -1019,6 +1019,77 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         attempt(n) = "intento {n}";
     }
 
+    watched {
+        terminal = "Terminal";
+        session = "Sesión en una terminal";
+        since(folder, time) = "{folder} · empezó a las {time}";
+        only_seen = "Solo se mira";
+        batch(time, n) = "{time} · {n} a la vez";
+        guessed = "El orden se deduce por la hora. Lo que viene después no se puede saber.";
+        finished_more(n) = match n { 1 => "1 terminado más", _ => "{n} terminados más" };
+        fold = "Plegar los terminados";
+        fold_runs = "Ocultar las ejecuciones en marcha";
+        unfold_runs = "Ver las ejecuciones en marcha";
+        working = "En marcha";
+        waiting = "Te espera";
+        done = "Terminado";
+        failed = "Fallido";
+        cut = "Cortado";
+        n_working(n) = "{n} en marcha";
+        n_waiting(n) = match n { 1 => "Te espera 1", _ => "Te esperan {n}" };
+        n_done(n) = match n { 1 => "1 terminado", _ => "{n} terminados" };
+        n_failed(n) = match n { 1 => "1 fallido", _ => "{n} fallidos" };
+        n_cut(n) = match n { 1 => "1 cortado", _ => "{n} cortados" };
+        folder = "Carpeta";
+        branch = "Rama";
+        model = "Modelo";
+        started = "Empezó";
+        error = "Error";
+        lasts(time, took) = "{time} · lleva {took}";
+        took(time, took) = "{time} · duró {took}";
+        subagents = "Subagentes";
+        prompt = "Último prompt";
+        answer = "Última respuesta";
+        hidden = "Prompts y respuestas ocultos. No se guardan.";
+        change = "Cambiar";
+        waits_since(time) = "Te espera · {time}";
+        answer_there = "Contesta en su terminal.";
+        rate_limit = "Límite de uso alcanzado";
+        not_signed_in = "La sesión de Claude Code no es válida";
+        billing = "Problema con el pago de la cuenta";
+        server = "Fallo del servidor";
+        unknown = "Claude Code no ha dicho por qué";
+    }
+
+    watching {
+        title = "Claude Code en otros programas";
+        note = "Nada sale de este equipo. Se ven los que empiecen después de activarlo. No se ven los de contenedores, otros equipos u otra carpeta de configuración.";
+        name = "Ver los que lanzan otros programas";
+        detail = "También las sesiones que abras en una terminal.";
+        on = "Activado";
+        off = "Desactivado";
+        adds(path) = "Para activarlo, se añade esto a {path}:";
+        removes(path) = "Se quita de {path} solo lo que añadió Stardust.";
+        removable = "Al desactivarlo se quita solo esto.";
+        forgets = "También se borra de Stardust lo que se ha visto.";
+        add = "Añadir y activar";
+        remove = "Quitar y desactivar";
+        turned_on = "Activado. Verás los que empiecen a partir de ahora.";
+        stale = "Lo que añadió Stardust está incompleto o apunta a otra copia del programa.";
+        again = "Volver a añadirlo";
+        muted(path) = "No llegará nada mientras {path} tenga disableAllHooks.";
+        texts = "Prompts y respuestas";
+        texts_hidden = "Ocultos: ni se muestran ni se guardan.";
+        texts_shown = "Visibles: Stardust guarda el último de cada ejecución.";
+        hidden = "Ocultos";
+        visible = "Visibles";
+        unread(error) = "No se puede leer la configuración de Claude Code: {error}";
+        unwritten(error) = "No se ha cambiado la configuración de Claude Code: {error}";
+        not_understood(error) = "El settings.json de Claude Code no se entiende, así que Stardust no lo toca: {error}";
+        odd = "Los hooks del settings.json de Claude Code no tienen la forma esperada, así que Stardust no lo toca.";
+        changed = "La configuración de Claude Code ha cambiado mientras tanto y no se ha tocado. Vuelve a intentarlo.";
+    }
+
     run {
         talk = "Conversación";
         graph = "Grafo";
@@ -1565,8 +1636,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         attempt(n) = "intento {n}";
         rounds(n) = "{n} intentos";
         fix(n) = "Corrección {n}";
-        subagents(n) = "{n} subagentes";
-        subagents_working(n, working) = "{n} subagentes, {working} en marcha";
+        subagents(n) = match n { 1 => "1 subagente", _ => "{n} subagentes" };
+        subagents_working(n, working) = match n { 1 => "1 subagente en marcha", _ => "{n} subagentes, {working} en marcha" };
         more(n) = "{n} más";
         less = "Ver menos";
         you = "tú";

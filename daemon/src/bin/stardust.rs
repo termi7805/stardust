@@ -29,6 +29,10 @@ const SIGN_IN: &str = "STARDUST_SIGN_IN";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["hook"] {
+        stardustd::hook::hook();
+        std::process::exit(0);
+    }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

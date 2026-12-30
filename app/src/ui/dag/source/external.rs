@@ -21,6 +21,8 @@ pub fn graph(run: &Run) -> Graph {
         id: RunId::to_string(&run.id()).into(),
         steps: run.steps().iter().map(step).collect(),
         links: run.links().iter().map(link).collect(),
+        batches: vec![],
+        compact: false,
     }
 }
 
@@ -57,6 +59,7 @@ fn step(step: &run::Step) -> Step {
         diff: DiffStat::default(),
         attempt: step.current().map_or(0, |now| now.number),
         tries: tries.collect(),
+        folds: false,
     }
 }
 

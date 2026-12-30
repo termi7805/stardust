@@ -24,6 +24,8 @@ use crate::{
     },
 };
 
+const ROOMY: usize = 18;
+
 pub struct Asking {
     pub model: Entity<Model>,
     pub answers: Answers,
@@ -64,6 +66,18 @@ impl Board {
 
     fn time(&self, step: &Step) -> SharedString {
         match step.took(self.scene.now) {
+            _ if step.folds => "".into(),
+            _ if self.scene.graph.compact
+                && step.state == State::Done
+                && step.name.chars().count() > ROOMY =>
+            {
+                "".into()
+            }
+            _ if self.scene.graph.compact
+                && matches!(step.state, State::Failed | State::Stopped | State::Waiting) =>
+            {
+                step.label.clone()
+            }
             _ if step.state == State::Pending && step.waits => t!(graph.you).into(),
             _ if step.state == State::Pending => "".into(),
             Some(took) => text::so_far(took, step.is_going()).into(),
@@ -182,7 +196,16 @@ impl Board {
                 d.child(glyph("refresh", 11. * z, COLOR_TEXT_MUTED))
                     .child(small(z).child(step.attempt.to_string()))
             })
-            .child(small(z).font_features(even()).child(self.time(step)));
+            .child(
+                small(z)
+                    .font_features(even())
+                    .when(self.scene.graph.compact && step.state == State::Failed, |d| {
+                        d.text_color(color)
+                    })
+                    .child(self.time(step)),
+            )
+            .when(step.folds, |d| d.child(glyph("chevron", 12. * z, COLOR_TEXT_MUTED)));
+        let both = !self.scene.graph.batches.is_empty();
         let tried = step.tries.len().div_ceil(2).max(step.attempt as usize);
         let foot = || {
             div()
@@ -193,9 +216,11 @@ impl Board {
                 .child(small(z).flex_1().min_w_0().truncate().map(|d| {
                     match (step.state, step.engine.is_empty()) {
                         (State::Working, false) => d.child(step.engine.clone()),
+                        _ if both => d.child(step.engine.clone()),
                         _ => d.text_color(color).child(step.label.clone()),
                     }
                 }))
+                .when(both, |d| d.child(small(z).text_color(color).child(step.label.clone())))
                 .when(tried > 1, |d| {
                     let text = match step.tries.len() {
                         0 | 1 => t!(graph.attempt, n = tried),
@@ -247,10 +272,16 @@ impl Board {
                                 .rounded(s(RADIUS_BADGE))
                                 .bg(COLOR_SURFACE_VOID)
                                 .truncate()
-                                .when(step.state == State::Working, |d| d.font_family(mono()))
+                                .when(both || step.state == State::Working, |d| {
+                                    d.font_family(mono())
+                                })
                                 .text_size(SMALL * z)
                                 .text_color(fade(COLOR_TEXT_PRIMARY, 0.8))
-                                .child(step.note.clone()),
+                                .when(both, |d| {
+                                    let branch = glyph("branch", 11. * z, COLOR_TEXT_MUTED);
+                                    d.flex().items_center().gap(s(6.)).child(branch)
+                                })
+                                .child(div().min_w_0().truncate().child(step.note.clone())),
                         )
                         .child(foot())
                     })
@@ -421,6 +452,14 @@ impl Render for Board {
             }
             chips.extend(group.toggle.map(|rect| self.toggle(group, rect)));
         }
+        let titles = scene.titles.iter().map(|(rect, title)| {
+            let title = small(z).font_features(even()).child(title.clone());
+            self.placed(*rect).flex().justify_center().child(title)
+        });
+        let joints = scene.joints.iter().map(|(rect, color)| {
+            let dot = self.placed(*rect).rounded_full().border_1();
+            dot.border_color(*color).bg(COLOR_SURFACE_CHROME)
+        });
         let cables = scene.clone();
         div()
             .relative()
@@ -437,6 +476,8 @@ impl Render for Board {
                 .size_full(),
             )
             .children(scene.cables.iter().filter_map(|c| self.label(c)))
+            .children(titles)
+            .children(joints)
             .children(cards)
             .children(chips)
     }

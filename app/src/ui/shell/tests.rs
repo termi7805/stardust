@@ -637,6 +637,7 @@ mod attaching {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                watched: vec![],
             };
             self.on(cx, |main, _, cx| {
                 act(&main.model, cx, |m| {
@@ -970,6 +971,7 @@ mod terminals {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                watched: vec![],
             };
             self.on(cx, |main, _, cx| {
                 main.terminals.update(cx, |all, _| {

@@ -24,10 +24,11 @@ use super::{
 use crate::{
     graph::{Asks, Graph, State, Step},
     layout::{
-        CARD_H, CHIPS, Chips, MARGIN, NODE_W, Places, SLOT_H, Side, TRUNK, chips, columns, levels,
+        CARD_H, CHIPS, Chips, GAP_X, MARGIN, NODE_W, Places, SLOT_H, Side, TRUNK, chips, columns,
+        levels,
     },
     model::{Changes, Model},
-    route::{Ends, Rect, Routes, Spot, along, elbow, length},
+    route::{Ends, Rect, Routes, Spot, along, bend, elbow, length},
     scale::{Part, keep},
     text::now_ms,
     theme::*,
@@ -55,6 +56,9 @@ const FIELD: f32 = 82.;
 const SEND: f32 = 30.;
 const CHOICE: f32 = 36.;
 const TALLEST: f32 = 440.;
+const TITLE_Y: f32 = 16.;
+const TITLE_H: f32 = 20.;
+const JOINT: f32 = 8.;
 
 struct Scene {
     graph: Rc<Graph>,
@@ -66,6 +70,8 @@ struct Scene {
     groups: Vec<Group>,
     cables: Vec<Cable>,
     spins: Vec<Rect>,
+    titles: Vec<(Rect, SharedString)>,
+    joints: Vec<(Rect, Rgba)>,
 }
 
 struct Group {
@@ -155,7 +161,7 @@ impl Scene {
         let (mut cards, mut slots) = (vec![], vec![]);
         for ix in graph.main() {
             let Some(place) = places.slot(&steps[ix].id) else { continue };
-            let lift = lift(steps[ix].state);
+            let lift = lift(&graph, steps[ix].state);
             let card = Rect { y: place.y + lift, h: place.h - 2. * lift, ..place };
             node.insert(ix, rects.len());
             rects.push(card);
@@ -173,11 +179,15 @@ impl Scene {
         let near = |row: usize| -> Vec<Rect> {
             slots.iter().enumerate().filter(|(ix, _)| *ix != row).map(|(_, r)| *r).collect()
         };
+        let limit = |row: usize| match graph.batches.is_empty() {
+            true => width,
+            false => slots[row].right() + GAP_X,
+        };
         let mut folded: Vec<Chips> = vec![];
         for (row, _, rows) in &agents {
             let taken = folded.iter().filter(|c| c.branches()).map(|c| c.rect);
             let near: Vec<Rect> = near(*row).into_iter().chain(taken).collect();
-            folded.push(chips(slots[*row], rows.len(), &near, width, false));
+            folded.push(chips(slots[*row], rows.len(), &near, limit(*row), false));
         }
         for (at, (row, agent, rows)) in agents.into_iter().enumerate() {
             let mut group = folded[at];
@@ -185,7 +195,7 @@ impl Scene {
                 let others = folded.iter().enumerate().filter(|(ix, _)| *ix != at);
                 let near: Vec<Rect> =
                     near(row).into_iter().chain(others.map(|(_, c)| c.rect)).collect();
-                group = chips(slots[row], rows.len(), &near, width, true);
+                group = chips(slots[row], rows.len(), &near, limit(row), true);
             }
             let chips = group;
             let skip = usize::from(chips.side == Side::Over);
@@ -253,6 +263,19 @@ impl Scene {
             let live = to.state == State::Working;
             Cable { path, label: "".into(), look: look(from, to, false), back: false, live }
         }));
+        let place = |ix: &usize| node.get(ix).map(|at| rects[*at]);
+        let columns: Vec<Vec<(usize, Rect)>> = graph
+            .batches
+            .iter()
+            .map(|batch| batch.steps.iter().filter_map(|ix| Some((*ix, place(ix)?))).collect())
+            .collect();
+        let (fans, joints) = fans(steps, &columns);
+        cables.extend(fans);
+        let titles = graph.batches.iter().zip(&columns).filter_map(|(batch, column)| {
+            let x = column.first()?.1.x;
+            Some((Rect { x, y: TITLE_Y, w: NODE_W, h: TITLE_H }, batch.title.clone()))
+        });
+        let titles = titles.collect();
         let lists = groups.iter().map(|g| g.chips.rect);
         let spots = rects.iter().chain(&slots).copied().chain(lists);
         let corners = spots.map(|r| (r.right(), r.bottom()));
@@ -260,7 +283,19 @@ impl Scene {
         let size =
             corners.chain(bends).fold((0f32, 0f32), |far, p| (far.0.max(p.0), far.1.max(p.1)));
         let size = (size.0 + MARGIN, size.1 + MARGIN);
-        Self { graph, selected, now: now_ms(), zoom, size, cards, groups, cables, spins }
+        Self {
+            graph,
+            selected,
+            now: now_ms(),
+            zoom,
+            size,
+            cards,
+            groups,
+            cables,
+            spins,
+            titles,
+            joints,
+        }
     }
 
     fn tag(&self, cable: &Cable, w: f32) -> Option<Rect> {
@@ -296,6 +331,54 @@ impl Cable {
     }
 }
 
+fn fans(steps: &[Step], columns: &[Vec<(usize, Rect)>]) -> (Vec<Cable>, Vec<(Rect, Rgba)>) {
+    let (mut cables, mut joints) = (vec![], vec![]);
+    for pair in columns.windows(2) {
+        let (before, after) = (&pair[0], &pair[1]);
+        if before.is_empty() || after.is_empty() {
+            continue;
+        }
+        let works = |all: &[(usize, Rect)]| {
+            all.iter().any(|(ix, _)| matches!(steps[*ix].state, State::Working | State::Waiting))
+        };
+        let look = |live| Look {
+            color: if live {
+                fade(state_color(State::Working), 0.6)
+            } else {
+                fade(COLOR_TEXT_MUTED, 0.5)
+            },
+            width: 1.4,
+            dashed: true,
+        };
+        let mut join = |from: Spot, to: Spot, live: bool| {
+            let (path, look) = (bend(from, to), look(live));
+            cables.push(Cable { path, label: "".into(), look, back: false, live: false });
+        };
+        let left = |r: &Rect| (r.x, r.middle().1);
+        let right = |r: &Rect| (r.right(), r.middle().1);
+        let live = works(after);
+        if let ([(_, a)], [(_, b)]) = (&before[..], &after[..]) {
+            join(right(a), left(b), live);
+            continue;
+        }
+        let far = before.iter().map(|(_, r)| r.right()).fold(0., f32::max);
+        let near = after.iter().map(|(_, r)| r.x).fold(f32::MAX, f32::min);
+        let one = if before.len() == 1 { before } else { after };
+        let (top, bottom) = one
+            .iter()
+            .map(|(_, r)| r.middle().1)
+            .fold((f32::MAX, 0f32), |(top, bottom), y| (top.min(y), bottom.max(y)));
+        let joint = (f32::midpoint(far, near), f32::midpoint(top, bottom));
+        before.iter().for_each(|(_, r)| join(right(r), joint, live));
+        after.iter().for_each(|(ix, r)| {
+            join(joint, left(r), matches!(steps[*ix].state, State::Working | State::Waiting));
+        });
+        let dot = Rect { x: joint.0 - JOINT / 2., y: joint.1 - JOINT / 2., w: JOINT, h: JOINT };
+        joints.push((dot, look(live).color));
+    }
+    (cables, joints)
+}
+
 fn spin(chip: Rect) -> Rect {
     let y = chip.middle().1 - STATE / 2.;
     Rect { x: chip.x + CHIP_PAD, y, w: STATE, h: STATE }
@@ -324,8 +407,8 @@ fn tall(step: &Step, zoom: f32, window: &Window) -> f32 {
     }
 }
 
-fn lift(state: State) -> f32 {
-    if state.open() { 0. } else { (SLOT_H - CARD_H) / 2. }
+fn lift(graph: &Graph, state: State) -> f32 {
+    if state.open() || !graph.batches.is_empty() { 0. } else { (SLOT_H - CARD_H) / 2. }
 }
 
 impl Dag {
@@ -354,7 +437,13 @@ impl Dag {
                 this.refresh(window, cx);
             }
         });
-        let graph = Rc::new(Graph { id: "".into(), steps: vec![], links: vec![] });
+        let graph = Rc::new(Graph {
+            id: "".into(),
+            steps: vec![],
+            links: vec![],
+            batches: vec![],
+            compact: false,
+        });
         let scene = Scene::build(
             graph.clone(),
             None,
@@ -399,7 +488,10 @@ impl Dag {
         let tall = |ix: usize| tall(&graph.steps[ix], self.zoom, window);
         let groups = self.scene.groups.iter().filter(|g| !fresh && g.chips.branches());
         let branches: Vec<Rect> = groups.map(|g| g.chips.rect).collect();
-        places.arrange(&graph, tall, columns(width), height, selected, &branches);
+        match graph.batches.is_empty() {
+            true => places.arrange(&graph, tall, columns(width), height, selected, &branches),
+            false => places.stack(&graph, height / self.zoom),
+        }
         self.rebuild(Rc::new(graph), selected, width, cx);
         if fresh {
             self.look_at_work(height);
@@ -437,7 +529,11 @@ impl Dag {
         let steps = &self.scene.graph.steps;
         let open = self.scene.cards.iter().find(|(ix, _)| steps[*ix].state.open());
         let y = open.map_or(0., |(_, card)| (card.bottom() * self.zoom - height * 0.7).max(0.));
-        self.scroll.set_offset(point(px(0.), px(-y)));
+        let x = match self.scene.graph.batches.is_empty() {
+            true => 0.,
+            false => (self.scene.size.0 * self.zoom - self.width).max(0.),
+        };
+        self.scroll.set_offset(point(px(-x), px(-y)));
     }
 
     pub fn answers(&self) -> bool {
@@ -449,7 +545,9 @@ impl Dag {
             self.width = width;
             self.again(window, cx);
         }
-        let open = self.model.read(cx).aside().and(self.scene.selected);
+        let model = self.model.read(cx);
+        let open = model.aside().is_some() || model.watched_run().is_some();
+        let open = self.scene.selected.filter(|_| open);
         let open = open.map(|ix| (self.scene.graph.steps[ix].id.clone(), width));
         if self.shown != open {
             self.shown = open;
@@ -495,7 +593,7 @@ impl Dag {
     fn grab(&mut self, step: &SharedString, at: Point<Pixels>, card: Rect) {
         let state = self.scene.graph.index(step).map(|ix| self.scene.graph.steps[ix].state);
         let origin = point(px(card.x), px(card.y)) * self.zoom;
-        let lift = state.map_or(0., lift);
+        let lift = state.map_or(0., |state| lift(&self.scene.graph, state));
         self.drag =
             Some(Drag { step: step.clone(), grab: at - origin, from: at, lift, moving: false });
     }
@@ -583,6 +681,8 @@ impl Render for Dag {
             true => div().h(line).child(self.timeline.clone().cached(fill())),
             false => muted().text_size(SMALL).child(t!(graph.help)),
         };
+        let guessed = (!self.scene.graph.batches.is_empty())
+            .then(|| muted().flex_none().px_5().pb_2().text_size(SMALL).child(t!(watched.guessed)));
         div()
             .size_full()
             .flex()
@@ -602,6 +702,7 @@ impl Render for Dag {
                             .child(stage),
                     ),
             )
+            .children(guessed)
             .child(
                 div()
                     .flex_none()

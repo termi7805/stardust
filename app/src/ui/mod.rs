@@ -60,6 +60,7 @@ mod supplies;
 mod terminals;
 mod titlebar;
 mod tray;
+mod watched;
 mod welcome;
 mod widgets;
 mod work;

@@ -32,6 +32,9 @@
 | 22 | A command that the person did not write is run to prepare or start a project | Only the commands in the preferences of the project, which are kept in Stardust's data and only change through the app's socket: neither of them exists inside the sandbox. Nothing is read from the repository. To start or repeat, the app sends the text it is showing, and the daemon refuses if it is not exactly the saved one |
 | 23 | What is started keeps running or stays open to the network | It runs in the sandbox, with its own PID namespace: stopping it, archiving or deleting the session, removing its worktree or closing the service ends every process. Its port is only open on `127.0.0.1`, and only its own; the output kept has a limit |
 | 24 | An agent reads the person's terminal or writes in it, or what is shown there acts by itself | The terminal lives in the app and the daemon knows nothing about it: there is no order that opens, reads or writes one, and its devices do not exist inside the sandbox. What a program prints cannot touch the clipboard, open links or change titles, and its automatic replies are limited. A paste loses its control characters, and one of several lines asks first if the program would run them one by one |
+| 25 | Prompts, answers or command lines of the person's Claude Code reach Stardust | `stardust hook` drops them before sending anything, unless the person chose to see the last prompt and answer. From a command line only the name of the script is used. The service drops them again when they are hidden |
+| 26 | Turning on the view of Claude Code runs damages the person's `settings.json` | It is only written after confirming, by replacing the file at once. Everything else stays byte by byte. If the file is not understood or changed in the meantime, it is not touched |
+| 27 | A program exhausts the service or pretends through `watch.sock` | One short line per connection and no answer, with limits of size, amount and time. What arrives is only shown: it starts, stops and approves nothing |
 
 When cloning, `git` uses the authentication the user already has: their SSH key, their credential manager or the `gh` session. Stardust does not ask for, read, keep or log tokens, and it rejects addresses that carry one. Nothing can be left waiting for an answer: no terminal or windows, and SSH with `BatchMode`.
 
@@ -98,7 +101,7 @@ A program on the computer can show its work and receive what the person asks for
 **Stardust's agents cannot reach this entrance:**
 
 - On Linux, `bwrap` does not mount `$XDG_RUNTIME_DIR`, so the socket does not exist inside, and the sandbox refuses to start if any folder it has to mount contains it. `an_agent_cannot_use_this_entrance` (`daemon/tests/externals.rs`) checks it, with the same program that does get in from outside.
-- On macOS and Windows there is no sandbox yet, and without it Stardust does not start any agent. There are therefore no agents that could use it. This does not protect the socket: **whoever adds a sandbox on those systems has to hide `external.sock` too** and repeat the test there.
+- On macOS and Windows there is no sandbox yet, and without it Stardust does not start any agent. There are therefore no agents that could use it. This does not protect the socket: **whoever adds a sandbox on those systems has to hide `external.sock` and `watch.sock` too** and repeat the test there.
 
 **Out of scope:** a malicious program that already runs as the same person. It can open runs with any name, and also use the app's socket or read their files. The key separates connectors from each other, not from the person. On Linux and macOS the client's UID is also checked; on Windows only the permissions of the profile folder protect it.
 

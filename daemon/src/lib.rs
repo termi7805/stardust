@@ -6,6 +6,7 @@ mod delivery;
 mod engine;
 mod execute;
 mod external;
+pub mod hook;
 mod prompt;
 pub mod report;
 mod scribe;
@@ -15,11 +16,12 @@ mod store;
 #[cfg(test)]
 mod tests;
 pub mod text;
+mod watch;
 
 use std::rc::Rc;
 
 use anyhow::Result;
-use stardust_core::{external as outside, protocol};
+use stardust_core::{external as outside, protocol, watch as watched};
 use stardust_runtime::problem::explain;
 use stardust_system::link::waiting::Listener;
 use stardust_texts::t;
@@ -41,6 +43,7 @@ async fn serve<B: backend::Backend>(
     let _lock = config::lock_service(&config.runtime_dir)?;
     let door = Listener::bind(&protocol::socket_path(&config.runtime_dir))?;
     let outer = Listener::bind(&outside::socket_path(&config.runtime_dir))?;
+    let watcher = Listener::bind(&watched::socket_path(&config.runtime_dir))?;
     let (store, saved) = store::Store::open(&config.data_dir, engine::RECENT_EVENTS)?;
     attachments::forget_new(&config.data_dir.join("adjuntos"));
     if let Err(e) = backend.cleanup_stale() {
@@ -56,6 +59,15 @@ async fn serve<B: backend::Backend>(
         closing.clone(),
         move |stream| server::connection(stream, to.clone(), end.clone()),
     ));
+    let accept_watched = tokio::task::spawn_local(server::accept(
+        watcher,
+        watch::MAX_CONNECTIONS,
+        closing.clone(),
+        {
+            let tx = tx.clone();
+            move |stream| watch::connection(stream, tx.clone())
+        },
+    ));
     let end = closing.clone();
     let accept_outside = tokio::task::spawn_local(server::accept(
         outer,
@@ -67,5 +79,6 @@ async fn serve<B: backend::Backend>(
     closing.cancel();
     accept.await?;
     accept_outside.await?;
+    accept_watched.await?;
     Ok(())
 }

@@ -33,6 +33,8 @@ use crate::{
     theme::*,
 };
 
+mod watched;
+
 const MAX_DONE: usize = 3;
 const MAX_SUBAGENTS: usize = 3;
 const TICK: Duration = Duration::from_millis(125);
@@ -64,6 +66,7 @@ pub struct Sidebar {
     naming: Option<Naming>,
     archived: bool,
     outside: bool,
+    closed: BTreeSet<u32>,
     folded: BTreeSet<ProjectId>,
     quiet: BTreeSet<SessionId>,
     whole: BTreeSet<SessionId>,
@@ -146,6 +149,7 @@ impl Sidebar {
             naming: None,
             archived: false,
             outside: false,
+            closed: BTreeSet::new(),
             folded,
             quiet,
             whole,
@@ -319,7 +323,8 @@ impl Sidebar {
     }
 
     fn spins(&self, model: &Model) -> bool {
-        model.sessions.iter().any(|s| !s.subagents.is_empty() && !self.quiet.contains(&s.id))
+        self.watched_spins(model)
+            || model.sessions.iter().any(|s| !s.subagents.is_empty() && !self.quiet.contains(&s.id))
     }
 
     fn spin(&mut self, cx: &mut Context<Self>) {
@@ -492,7 +497,11 @@ impl Sidebar {
                 .child(program);
             rows.push(row.into_any_element());
         }
-        let more = done.saturating_sub(MAX_DONE);
+        let (groups, old) = self.shown_groups(model);
+        for group in groups {
+            rows.extend(self.watched(group, model, cx));
+        }
+        let more = done.saturating_sub(MAX_DONE) + old.saturating_sub(MAX_DONE);
         if more > 0 {
             let text = match self.outside {
                 true => t!(nav.fewer_subagents).to_owned(),

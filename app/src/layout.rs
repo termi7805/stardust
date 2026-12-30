@@ -23,6 +23,8 @@ const GAP_Y: f32 = 20.;
 const GAP_BAND: f32 = 40.;
 const TALLEST: usize = 5;
 const INDENT: f32 = 12.;
+const TITLES: f32 = 32.;
+const COMPACT_GAP: f32 = 12.;
 
 pub fn columns(width: f32) -> usize {
     (((width - 2. * MARGIN + GAP_X) / (NODE_W + GAP_X)) as usize).max(1)
@@ -191,6 +193,40 @@ impl Places {
         }
     }
 
+    pub fn stack(&mut self, graph: &Graph, height: f32) {
+        let tall = |ix: usize| match graph.compact || graph.steps[ix].folds {
+            true => CARD_H,
+            false => SLOT_H,
+        };
+        let gap = if graph.compact { COMPACT_GAP } else { GAP_Y };
+        let parent = |ix: usize| {
+            let id = Some(&graph.steps[ix].id);
+            graph.steps.iter().any(|step| step.parent.as_ref() == id)
+        };
+        let below = |ix: usize| match (parent(ix), graph.compact) {
+            (false, _) => 0.,
+            (true, true) => CHIP_H,
+            (true, false) => CHIPS as f32 * (CHIP_H + CHIP_GAP) + 3. * CHIP_GAP,
+        };
+        let span = |steps: &[usize]| {
+            let all: f32 = steps.iter().map(|&ix| tall(ix) + below(ix)).sum();
+            all + steps.len().saturating_sub(1) as f32 * gap
+        };
+        let spans: Vec<f32> = graph.batches.iter().map(|batch| span(&batch.steps)).collect();
+        let most = spans.iter().fold(height - TITLES - 2. * MARGIN, |most, span| most.max(*span));
+        (self.at, self.tall) = Default::default();
+        for (column, (batch, span)) in graph.batches.iter().zip(spans).enumerate() {
+            let x = MARGIN + column as f32 * (NODE_W + GAP_X);
+            let mut y = (MARGIN + TITLES + (most - span) / 2.).round();
+            for &ix in &batch.steps {
+                let id = &graph.steps[ix].id;
+                self.at.insert(id.clone(), (x, y));
+                self.tall.insert(id.clone(), tall(ix));
+                y += tall(ix) + below(ix) + gap;
+            }
+        }
+    }
+
     pub fn slot(&self, id: &SharedString) -> Option<Rect> {
         Some(slot(self.spot(id)?, self.tall.get(id).copied().unwrap_or(SLOT_H)))
     }
@@ -263,7 +299,7 @@ impl Chips {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::{State::*, sample};
+    use crate::graph::{Batch, State::*, sample};
 
     fn apart(spots: &[Spot]) {
         for (ix, a) in spots.iter().enumerate() {
@@ -312,6 +348,33 @@ mod tests {
         assert_eq!((level, back), (vec![0, 1, 2], vec![false, false, true, true]));
         let (level, back) = levels(2, &[(0, 1), (1, 0)]);
         assert_eq!((level, back), (vec![0, 1], vec![false, true]));
+    }
+
+    #[test]
+    fn each_batch_is_a_column_and_its_subagents_have_room() {
+        let mut graph = sample(
+            &[
+                ("a", Done, None),
+                ("b", Working, None),
+                ("b1", Working, Some("b")),
+                ("c", Working, None),
+            ],
+            &[],
+        );
+        let batch = |steps: &[usize]| Batch { title: "".into(), steps: steps.into() };
+        graph.batches = vec![batch(&[0]), batch(&[1, 3])];
+        let mut places = Places::default();
+        for compact in [false, true] {
+            graph.compact = compact;
+            places.stack(&graph, 600.);
+            let [a, b, c] = ["a", "b", "c"].map(|id| places.slot(&id.into()).unwrap());
+            assert!(a.x < b.x && b.x == c.x && c.y > b.bottom());
+            let side = chips(b, 1, &[a, c], b.right() + GAP_X, false).side;
+            assert_eq!(side, if compact { Side::Folded } else { Side::Below });
+        }
+        let height = |places: &Places| places.slot(&"c".into()).unwrap().bottom();
+        places.stack(&graph, 100.);
+        assert!(height(&places) > 100., "si no cabe, se desplaza");
     }
 
     #[test]

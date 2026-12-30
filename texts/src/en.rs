@@ -1019,6 +1019,77 @@ The agents work with it: if you do not want them to have access to your account,
         attempt(n) = "attempt {n}";
     }
 
+    watched {
+        terminal = "Terminal";
+        session = "Session in a terminal";
+        since(folder, time) = "{folder} · started at {time}";
+        only_seen = "View only";
+        batch(time, n) = "{time} · {n} at once";
+        guessed = "The order comes from the times. What comes next cannot be known.";
+        finished_more(n) = "{n} more finished";
+        fold = "Fold the finished ones";
+        fold_runs = "Hide the active runs";
+        unfold_runs = "Show the active runs";
+        working = "Running";
+        waiting = "Waiting for you";
+        done = "Finished";
+        failed = "Failed";
+        cut = "Cut off";
+        n_working(n) = "{n} running";
+        n_waiting(n) = "{n} waiting for you";
+        n_done(n) = "{n} finished";
+        n_failed(n) = "{n} failed";
+        n_cut(n) = "{n} cut off";
+        folder = "Folder";
+        branch = "Branch";
+        model = "Model";
+        started = "Started";
+        error = "Error";
+        lasts(time, took) = "{time} · {took} so far";
+        took(time, took) = "{time} · took {took}";
+        subagents = "Subagents";
+        prompt = "Last prompt";
+        answer = "Last answer";
+        hidden = "Prompts and answers are hidden. They are not kept.";
+        change = "Change";
+        waits_since(time) = "Waiting for you · {time}";
+        answer_there = "Answer in its terminal.";
+        rate_limit = "Usage limit reached";
+        not_signed_in = "The Claude Code login is not valid";
+        billing = "Problem with the account's payment";
+        server = "Server failure";
+        unknown = "Claude Code did not say why";
+    }
+
+    watching {
+        title = "Claude Code in other programs";
+        note = "Nothing leaves this computer. You see the ones that start after turning it on. Those in containers, on other computers or with another configuration folder are not seen.";
+        name = "Show the ones other programs start";
+        detail = "Also the sessions you open in a terminal.";
+        on = "On";
+        off = "Off";
+        adds(path) = "To turn it on, this is added to {path}:";
+        removes(path) = "Only what Stardust added is removed from {path}.";
+        removable = "Turning it off removes only this.";
+        forgets = "What has been seen is also deleted from Stardust.";
+        add = "Add and turn on";
+        remove = "Remove and turn off";
+        turned_on = "On. You will see the ones that start from now on.";
+        stale = "What Stardust added is incomplete or points to another copy of the program.";
+        again = "Add it again";
+        muted(path) = "Nothing will arrive while {path} has disableAllHooks.";
+        texts = "Prompts and answers";
+        texts_hidden = "Hidden: neither shown nor kept.";
+        texts_shown = "Visible: Stardust keeps the last one of each run.";
+        hidden = "Hidden";
+        visible = "Visible";
+        unread(error) = "Claude Code's configuration cannot be read: {error}";
+        unwritten(error) = "Claude Code's configuration has not been changed: {error}";
+        not_understood(error) = "Claude Code's settings.json cannot be understood, so Stardust leaves it alone: {error}";
+        odd = "The hooks in Claude Code's settings.json do not look as expected, so Stardust leaves it alone.";
+        changed = "Claude Code's configuration changed in the meantime and has not been touched. Try again.";
+    }
+
     run {
         talk = "Conversation";
         graph = "Graph";
@@ -1565,8 +1636,8 @@ The agents work with it: if you do not want them to have access to your account,
         attempt(n) = "attempt {n}";
         rounds(n) = "{n} attempts";
         fix(n) = "Fix {n}";
-        subagents(n) = "{n} subagents";
-        subagents_working(n, working) = "{n} subagents, {working} running";
+        subagents(n) = match n { 1 => "1 subagent", _ => "{n} subagents" };
+        subagents_working(n, working) = match n { 1 => "1 subagent running", _ => "{n} subagents, {working} running" };
         more(n) = "{n} more";
         less = "Show less";
         you = "you";

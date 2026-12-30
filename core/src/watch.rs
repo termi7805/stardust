@@ -1,0 +1,561 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+pub const MAX_TEXT_BYTES: usize = 2 * 1024;
+pub const MAX_NAME_BYTES: usize = 120;
+pub const MAX_PATH_BYTES: usize = 1024;
+pub const MAX_RUNS: usize = 300;
+pub const MAX_GROUPS: usize = 60;
+pub const MAX_TOOLS: usize = 40;
+pub const MAX_SUBAGENTS: usize = 60;
+pub const KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+const TOGETHER_MS: u64 = 2000;
+
+pub fn socket_path(runtime: &Path) -> PathBuf {
+    runtime.join("stardust").join("watch.sock")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Process {
+    pub pid: u32,
+    pub born: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub program: Option<String>,
+    pub process: Process,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Heard {
+    pub at: u64,
+    pub session: String,
+    pub process: Process,
+    pub origin: Origin,
+    pub headless: bool,
+    pub folder: PathBuf,
+    pub branch: Option<String>,
+    pub model: Option<String>,
+    pub agent: Option<String>,
+    pub moment: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Moment {
+    Started,
+    Asked { text: Option<String> },
+    Tool { name: String },
+    SubagentStarted { id: String, kind: String },
+    SubagentEnded { id: String, kind: String },
+    Waits,
+    Answered { text: Option<String>, busy: bool },
+    Failed { error: String },
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Working,
+    Waiting,
+    Done,
+    Failed,
+    Cut,
+}
+
+impl State {
+    pub fn over(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cut)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: u32,
+    pub origin: Origin,
+    pub folder: PathBuf,
+    pub started_at: u64,
+    pub touched_at: u64,
+    pub runs: Vec<Execution>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Execution {
+    pub id: u32,
+    pub session: String,
+    pub process: Process,
+    pub headless: bool,
+    pub agent: Option<String>,
+    pub folder: PathBuf,
+    pub branch: Option<String>,
+    pub model: Option<String>,
+    pub state: State,
+    pub started_at: u64,
+    pub changed_at: u64,
+    pub ended_at: Option<u64>,
+    pub error: Option<String>,
+    pub tools: Vec<(String, u32)>,
+    pub subagents: Vec<Subagent>,
+    pub prompt: Option<String>,
+    pub answer: Option<String>,
+    turn: Option<State>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagent {
+    pub id: String,
+    pub kind: String,
+    pub started_at: u64,
+    pub ended_at: Option<u64>,
+}
+
+impl Heard {
+    pub fn fitted(mut self, now: u64, clean: impl Fn(&str, usize) -> String) -> Option<Self> {
+        let name = |text: &mut String| *text = clean(text, MAX_NAME_BYTES);
+        let long = |path: &Path| path.as_os_str().len() > MAX_PATH_BYTES;
+        if self.session.is_empty() || self.session.len() > MAX_NAME_BYTES || long(&self.folder) {
+            return None;
+        }
+        if [&self.process, &self.origin.process].iter().any(|p| p.born.len() > MAX_NAME_BYTES) {
+            return None;
+        }
+        self.at = if self.at == 0 { now } else { self.at.min(now) };
+        name(&mut self.session);
+        for text in [&mut self.origin.program, &mut self.branch, &mut self.model, &mut self.agent] {
+            text.iter_mut().for_each(name);
+            text.take_if(|text| text.trim().is_empty());
+        }
+        match &mut self.moment {
+            Moment::Asked { text } | Moment::Answered { text, .. } => {
+                text.iter_mut().for_each(|text| *text = clean(text, MAX_TEXT_BYTES));
+            }
+            Moment::Tool { name: text } | Moment::Failed { error: text } => name(text),
+            Moment::SubagentStarted { id, kind } | Moment::SubagentEnded { id, kind } => {
+                name(id);
+                name(kind);
+            }
+            Moment::Started | Moment::Waits | Moment::Ended => {}
+        }
+        Some(self)
+    }
+}
+
+impl Group {
+    pub fn new(id: u32, heard: &Heard) -> Self {
+        Self {
+            id,
+            origin: heard.origin.clone(),
+            folder: heard.folder.clone(),
+            started_at: heard.at,
+            touched_at: heard.at,
+            runs: vec![],
+        }
+    }
+
+    pub fn open(&self) -> bool {
+        self.runs.iter().any(|run| !run.state.over())
+    }
+
+    pub fn state(&self) -> State {
+        let any = |state| self.runs.iter().any(|run| run.state == state);
+        let all = [State::Waiting, State::Working, State::Failed, State::Cut];
+        all.into_iter().find(|state| any(*state)).unwrap_or(State::Done)
+    }
+
+    pub fn session(&self) -> Option<&Execution> {
+        let alone = self.origin.program.is_none() && self.runs.iter().all(|run| !run.headless);
+        self.runs.iter().max_by_key(|run| run.started_at).filter(|_| alone)
+    }
+
+    pub fn run(&self, id: u32) -> Option<&Execution> {
+        self.runs.iter().find(|run| run.id == id)
+    }
+
+    pub fn knows(&self, heard: &Heard) -> bool {
+        self.runs.iter().any(|run| run.is(heard))
+    }
+
+    pub fn hear(&mut self, heard: Heard, now: u64) {
+        self.touched_at = now;
+        self.started_at = self.started_at.min(heard.at);
+        let known = self.runs.iter().position(|run| run.is(&heard));
+        let at = known.unwrap_or_else(|| {
+            let id = self.runs.iter().map(|run| run.id + 1).max().unwrap_or(0);
+            self.runs.push(Execution::new(id, &heard));
+            self.runs.len() - 1
+        });
+        self.runs[at].hear(heard);
+    }
+
+    pub fn lose(&mut self, process: &Process, now: u64) {
+        for run in self.runs.iter_mut().filter(|run| run.process == *process) {
+            if !run.state.over() {
+                run.end(now);
+                self.touched_at = now;
+            }
+        }
+    }
+
+    pub fn forget_texts(&mut self) -> bool {
+        let texts = self.runs.iter_mut().flat_map(|run| [&mut run.prompt, &mut run.answer]);
+        texts.filter_map(Option::take).count() > 0
+    }
+
+    pub fn batches(&self) -> Vec<Vec<usize>> {
+        let mut order: Vec<usize> = (0..self.runs.len()).collect();
+        order.sort_by_key(|&ix| (self.runs[ix].started_at, self.runs[ix].id));
+        let mut batches: Vec<Vec<usize>> = vec![];
+        let (mut first, mut soonest) = (0, 0);
+        for ix in order {
+            let run = &self.runs[ix];
+            let end = run.ended_at.unwrap_or(u64::MAX);
+            match batches.last_mut() {
+                Some(batch) if run.started_at < soonest.max(first + TOGETHER_MS) => {
+                    batch.push(ix);
+                    soonest = soonest.min(end);
+                }
+                _ => {
+                    batches.push(vec![ix]);
+                    (first, soonest) = (run.started_at, end);
+                }
+            }
+        }
+        batches
+    }
+}
+
+impl Execution {
+    fn new(id: u32, heard: &Heard) -> Self {
+        Self {
+            id,
+            session: heard.session.clone(),
+            process: heard.process.clone(),
+            headless: heard.headless,
+            agent: None,
+            folder: heard.folder.clone(),
+            branch: None,
+            model: None,
+            state: State::Working,
+            started_at: heard.at,
+            changed_at: 0,
+            ended_at: None,
+            error: None,
+            tools: vec![],
+            subagents: vec![],
+            prompt: None,
+            answer: None,
+            turn: None,
+        }
+    }
+
+    fn is(&self, heard: &Heard) -> bool {
+        self.session == heard.session && self.process == heard.process
+    }
+
+    pub fn took(&self, now: u64) -> u64 {
+        self.ended_at.unwrap_or(now).saturating_sub(self.started_at)
+    }
+
+    fn hear(&mut self, heard: Heard) {
+        let Heard { at, branch, model, agent, moment, .. } = heard;
+        self.started_at = self.started_at.min(at);
+        self.agent = agent.or(self.agent.take());
+        let fresh = at >= self.changed_at;
+        let inside =
+            matches!(moment, Moment::SubagentStarted { .. } | Moment::SubagentEnded { .. });
+        if fresh {
+            self.branch = branch.or(self.branch.take());
+            if !inside {
+                self.model = model.or(self.model.take());
+            }
+        }
+        let over = self.state.over();
+        match moment {
+            Moment::Started if fresh && over => {
+                (self.ended_at, self.turn, self.error) = (None, None, None);
+                self.turn_to(if self.headless { State::Working } else { State::Waiting }, at);
+            }
+            Moment::Started if self.changed_at == 0 && !self.headless => {
+                self.turn_to(State::Waiting, at);
+            }
+            Moment::Started => {}
+            Moment::Asked { text } => {
+                self.prompt = text.or(self.prompt.take());
+                if fresh && !over {
+                    (self.turn, self.error) = (None, None);
+                    self.turn_to(State::Working, at);
+                }
+            }
+            Moment::Tool { name } => {
+                self.count(name);
+                if fresh && !over {
+                    self.turn_to(State::Working, at);
+                }
+            }
+            Moment::SubagentStarted { id, kind } => self.subagent(id, kind, at, false),
+            Moment::SubagentEnded { id, kind } => self.subagent(id, kind, at, true),
+            Moment::Waits if fresh && !over => self.turn_to(State::Waiting, at),
+            Moment::Waits => {}
+            Moment::Answered { text, busy } => {
+                self.answer = text.or(self.answer.take());
+                if self.cut() {
+                    self.state = State::Done;
+                } else if fresh && !over {
+                    self.turn = Some(State::Done);
+                    let waits = !self.headless && !busy;
+                    self.turn_to(if waits { State::Waiting } else { State::Working }, at);
+                }
+            }
+            Moment::Failed { error } if self.cut() => {
+                (self.state, self.error) = (State::Failed, Some(error));
+            }
+            Moment::Failed { error } if fresh && !over => {
+                (self.turn, self.error) = (Some(State::Failed), Some(error));
+                self.turn_to(if self.headless { State::Working } else { State::Waiting }, at);
+            }
+            Moment::Failed { .. } => {}
+            Moment::Ended if fresh && !over => self.end(at),
+            Moment::Ended => {}
+        }
+    }
+
+    fn cut(&self) -> bool {
+        self.headless && self.state == State::Cut
+    }
+
+    fn turn_to(&mut self, state: State, at: u64) {
+        (self.state, self.changed_at) = (state, at);
+    }
+
+    fn end(&mut self, at: u64) {
+        let turn = match self.state {
+            State::Waiting if !self.headless => State::Done,
+            _ => self.turn.unwrap_or(State::Cut),
+        };
+        self.turn_to(turn, at);
+        self.ended_at = Some(at);
+        let open = self.subagents.iter_mut().filter(|subagent| subagent.ended_at.is_none());
+        open.for_each(|subagent| subagent.ended_at = Some(at.max(subagent.started_at)));
+    }
+
+    fn count(&mut self, name: String) {
+        match self.tools.iter().position(|(known, _)| *known == name) {
+            Some(ix) => self.tools[ix].1 = self.tools[ix].1.saturating_add(1),
+            None if self.tools.len() < MAX_TOOLS => self.tools.push((name, 1)),
+            None => {}
+        }
+        self.tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    }
+
+    fn subagent(&mut self, id: String, kind: String, at: u64, ends: bool) {
+        if let Some(known) = self.subagents.iter_mut().find(|known| known.id == id) {
+            match ends {
+                true if at >= known.started_at => known.ended_at = Some(at),
+                false if known.ended_at.is_some_and(|end| end < at) => known.ended_at = None,
+                false => known.started_at = known.started_at.min(at),
+                true => {}
+            }
+            return;
+        }
+        let own = kind.is_empty() || self.agent.as_ref() == Some(&kind);
+        if ends && own {
+            return;
+        }
+        if self.subagents.len() >= MAX_SUBAGENTS {
+            let Some(old) = self.subagents.iter().position(|s| s.ended_at.is_some()) else {
+                return;
+            };
+            self.subagents.remove(old);
+        }
+        let ended_at = (ends || self.ended_at.is_some()).then_some(at);
+        self.subagents.push(Subagent { id, kind, started_at: at, ended_at });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn process(pid: u32) -> Process {
+        Process { pid, born: "1".into() }
+    }
+
+    fn heard(session: &str, at: u64, moment: Moment) -> Heard {
+        Heard {
+            at,
+            session: session.into(),
+            process: process(session.len() as u32),
+            origin: Origin { program: Some("factory.sh".into()), process: process(1) },
+            headless: true,
+            folder: "/r".into(),
+            branch: Some("main".into()),
+            model: None,
+            agent: None,
+            moment,
+        }
+    }
+
+    fn group() -> Group {
+        Group::new(1, &heard("a", 0, Moment::Started))
+    }
+
+    fn told(moments: Vec<(u64, Moment)>, headless: bool) -> Execution {
+        let mut group = group();
+        for (at, moment) in moments {
+            group.hear(Heard { headless, ..heard("a", at, moment) }, at);
+        }
+        group.runs.remove(0)
+    }
+
+    fn answered() -> Moment {
+        Moment::Answered { text: None, busy: false }
+    }
+
+    fn asked() -> Moment {
+        Moment::Asked { text: None }
+    }
+
+    fn failed() -> Moment {
+        Moment::Failed { error: "rate_limit".into() }
+    }
+
+    #[test]
+    fn a_headless_run_ends_as_its_last_turn_did() {
+        let run = told(vec![(1, Moment::Started), (2, asked()), (9, answered())], true);
+        assert_eq!(run.state, State::Working, "el programa puede pedir más");
+        let ends = |last: Option<Moment>| {
+            let mut all = vec![(1, Moment::Started), (2, asked())];
+            all.extend(last.map(|last| (5, last)));
+            all.push((9, Moment::Ended));
+            told(all, true)
+        };
+        let done = ends(Some(answered()));
+        assert_eq!((done.state, done.ended_at, done.took(100)), (State::Done, Some(9), 8));
+        let bad = ends(Some(failed()));
+        assert_eq!((bad.state, bad.error.as_deref()), (State::Failed, Some("rate_limit")));
+        assert_eq!(ends(None).state, State::Cut, "acabó sin contestar");
+        let late = told(vec![(2, asked()), (5, failed()), (4, Moment::Started)], true);
+        assert_eq!((late.state, late.started_at), (State::Working, 2));
+        let crossed = told(vec![(2, asked()), (9, Moment::Ended), (8, failed())], true);
+        assert_eq!((crossed.state, crossed.ended_at), (State::Failed, Some(9)));
+    }
+
+    #[test]
+    fn what_arrives_late_does_not_bring_a_run_back() {
+        let run = told(
+            vec![
+                (5, answered()),
+                (6, Moment::Ended),
+                (2, asked()),
+                (3, Moment::Tool { name: "Read".into() }),
+                (7, Moment::Waits),
+            ],
+            true,
+        );
+        assert_eq!((run.state, run.started_at, run.ended_at), (State::Done, 2, Some(6)));
+        assert_eq!(run.tools, [("Read".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn a_session_in_a_terminal_waits_between_turns() {
+        let states = |moments: Vec<Moment>| {
+            let all = moments.into_iter().zip(1..).map(|(moment, at)| (at, moment));
+            told(all.collect(), false).state
+        };
+        assert_eq!(states(vec![Moment::Started]), State::Waiting);
+        assert_eq!(states(vec![Moment::Started, asked()]), State::Working);
+        assert_eq!(states(vec![asked(), Moment::Waits]), State::Waiting);
+        let tool = Moment::Tool { name: "Bash".into() };
+        assert_eq!(states(vec![asked(), Moment::Waits, tool]), State::Working);
+        assert_eq!(states(vec![asked(), answered()]), State::Waiting);
+        let busy = Moment::Answered { text: None, busy: true };
+        assert_eq!(states(vec![asked(), busy]), State::Working, "quedan subagentes");
+        assert_eq!(states(vec![asked(), answered(), Moment::Ended]), State::Done);
+        assert_eq!(states(vec![asked(), Moment::Ended]), State::Cut);
+        assert_eq!(states(vec![asked(), Moment::Ended, Moment::Started]), State::Waiting);
+    }
+
+    #[test]
+    fn a_process_that_is_gone_ends_its_runs_and_subagents() {
+        let start = Moment::SubagentStarted { id: "x".into(), kind: "Explore".into() };
+        let mut group = group();
+        group.hear(heard("a", 1, asked()), 1);
+        group.hear(heard("a", 2, start), 2);
+        group.hear(heard("bb", 2, answered()), 2);
+        group.lose(&process(1), 7);
+        let first = &group.runs[0];
+        assert_eq!((first.state, first.subagents[0].ended_at), (State::Cut, Some(7)));
+        assert!(group.open());
+        group.lose(&process(2), 8);
+        assert_eq!((group.runs[1].state, group.open()), (State::Done, false));
+        assert_eq!(group.state(), State::Cut);
+    }
+
+    #[test]
+    fn subagents_can_arrive_in_any_order() {
+        let start = |id: &str| Moment::SubagentStarted { id: id.into(), kind: "Plan".into() };
+        let end = |id: &str, kind: &str| Moment::SubagentEnded { id: id.into(), kind: kind.into() };
+        let run = told(
+            vec![(5, end("a", "Plan")), (3, start("a")), (6, start("b")), (7, end("own", ""))],
+            true,
+        );
+        let times: Vec<_> = run.subagents.iter().map(|s| (s.started_at, s.ended_at)).collect();
+        assert_eq!(times, [(3, Some(5)), (6, None)]);
+        let again = told(vec![(1, start("a")), (2, end("a", "Plan")), (4, start("a"))], true);
+        assert_eq!(again.subagents[0].ended_at, None, "se retoma");
+        let many = (1..200).map(|at| (at, start(&at.to_string()))).collect();
+        assert_eq!(told(many, true).subagents.len(), MAX_SUBAGENTS);
+        let tool = |at: u64| (at, Moment::Tool { name: at.to_string() });
+        assert_eq!(told((1..200).map(tool).collect(), true).tools.len(), MAX_TOOLS);
+    }
+
+    #[test]
+    fn a_batch_is_what_ran_at_once() {
+        let mut group = group();
+        let times = [
+            (0, Some(190_000)),
+            (200_000, Some(1_000_000)),
+            (200_400, Some(200_900)),
+            (201_500, Some(1_200_000)),
+            (1_100_000, None),
+            (1_100_050, None),
+        ];
+        for (ix, (from, to)) in times.into_iter().enumerate() {
+            let session = "x".repeat(ix + 1);
+            group.hear(heard(&session, from, asked()), from);
+            if let Some(to) = to {
+                group.hear(heard(&session, to, Moment::Ended), to);
+            }
+        }
+        assert_eq!(group.batches(), [vec![0], vec![1, 2, 3], vec![4, 5]]);
+    }
+
+    #[test]
+    fn what_comes_from_outside_is_bounded() {
+        let cut = |text: &str, max: usize| text.chars().take(max).collect::<String>();
+        let long = "x".repeat(5000);
+        let text = Moment::Asked { text: Some(long.clone()) };
+        let fitted = Heard { branch: Some(long.clone()), ..heard("a", u64::MAX, text) };
+        let fitted = fitted.fitted(50, cut).unwrap();
+        assert_eq!((fitted.at, fitted.branch.unwrap().len()), (50, MAX_NAME_BYTES));
+        let Moment::Asked { text: Some(text) } = fitted.moment else { panic!() };
+        assert_eq!(text.len(), MAX_TEXT_BYTES);
+        assert!(heard("", 1, asked()).fitted(50, cut).is_none());
+        assert!(heard(&long, 1, asked()).fitted(50, cut).is_none());
+        let folder = PathBuf::from(&long);
+        assert!(Heard { folder, ..heard("a", 1, asked()) }.fitted(50, cut).is_none());
+    }
+
+    #[test]
+    fn texts_can_be_forgotten() {
+        let mut group = group();
+        group.hear(heard("a", 1, Moment::Asked { text: Some("secreto".into()) }), 1);
+        assert!(serde_json::to_string(&group).unwrap().contains("secreto"));
+        assert!(group.forget_texts() && !group.forget_texts());
+        assert!(!serde_json::to_string(&group).unwrap().contains("secreto"));
+    }
+}
