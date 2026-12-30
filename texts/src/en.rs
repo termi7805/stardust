@@ -1049,6 +1049,7 @@ The agents work with it: if you do not want them to have access to your account,
         lasts(time, took) = "{time} · {took} so far";
         took(time, took) = "{time} · took {took}";
         subagents = "Subagents";
+        subagent = "Subagent";
         prompt = "Last prompt";
         answer = "Last answer";
         hidden = "Prompts and answers are hidden. They are not kept.";
@@ -1057,6 +1058,7 @@ The agents work with it: if you do not want them to have access to your account,
         answer_there = "Answer in its terminal.";
         rate_limit = "Usage limit reached";
         not_signed_in(agent) = "The {agent} login is not valid";
+        too_many_calls = "Reached the limit of calls to the model";
         billing = "Problem with the account's payment";
         server = "Server failure";
         request_failed = "A request to the model failed";

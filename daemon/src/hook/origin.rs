@@ -148,6 +148,10 @@ pub fn service(line: &[Ancestor], session: &str) -> Option<Origin> {
     Some(Origin { program: None, process })
 }
 
+pub fn named(ancestor: &Ancestor, backend: Backend) -> bool {
+    plain(&ancestor.name) == backend.program()
+}
+
 fn agent(name: &str) -> Option<Backend> {
     Backend::ALL.into_iter().find(|backend| backend.program() == name)
 }
@@ -161,7 +165,11 @@ fn launches(ancestor: &Ancestor, backend: Backend) -> bool {
 pub fn prints(ancestor: &Ancestor, backend: Backend) -> bool {
     let mut args = ancestor.args.iter().flatten().skip(1);
     args.any(|arg| match backend {
-        Backend::Claude | Backend::Antigravity => matches!(&arg[..], "-p" | "--print"),
+        Backend::Claude => matches!(&arg[..], "-p" | "--print"),
+        Backend::Antigravity => {
+            let flag = arg.split_once('=').map_or(&arg[..], |(flag, _)| flag);
+            matches!(flag, "-p" | "--p" | "-print" | "--print" | "-prompt" | "--prompt")
+        }
         Backend::Codex => matches!(&arg[..], "exec" | "e" | "review"),
         Backend::Opencode => arg == "run",
     })

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use stardust_core::{Backend, Problem};
 
 use super::{
-    Place, Watching, folder,
+    Place, Watching, folder, or_empty,
     splice::{Node, append, parse, remove},
 };
 use crate::text::{Live, live};
@@ -247,10 +247,6 @@ impl Hooks {
         }
         None
     }
-}
-
-fn or_empty(text: Option<&str>) -> &str {
-    text.filter(|text| !text.trim().is_empty()).unwrap_or("{}\n")
 }
 
 #[cfg(test)]

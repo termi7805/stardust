@@ -12,7 +12,7 @@ use crate::{
     theme::*,
     ui::{
         ShowSettings, act,
-        watched::{reason, state_color, state_label},
+        watched::{reason, state_color, state_label, subagent_name},
         widgets::*,
     },
 };
@@ -115,7 +115,7 @@ fn subagents(run: &Execution) -> Option<Div> {
             .items_center()
             .gap_2p5()
             .child(dot(color))
-            .child(div().flex_1().min_w_0().truncate().child(clean(&subagent.kind, LINE_CHARS)))
+            .child(div().flex_1().min_w_0().truncate().child(subagent_name(subagent, LINE_CHARS)))
             .child(muted().text_size(SMALL).font_features(even()).child(so_far(took, going)))
     };
     let list = div().flex().flex_col().gap_2().child(heading(t!(watched.subagents)));
