@@ -5,16 +5,25 @@ use serde_json::{Value, json};
 use stardust_core::{Backend, Billing, Engine, Problem, Usage, UsageWindow};
 
 use super::{DAY, HOUR, MAX_WINDOWS, percent};
-use crate::{Tools, engines, problem::Because, query::ask, text};
+use crate::{
+    Tools,
+    engines::{self, Launch},
+    problem::Because,
+    query::ask,
+    text,
+};
 
 const START: &str = "stardust-start";
 const LIMITS: &str = "stardust-limits";
+const NO_TRAFFIC: &str = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
+const QUIET: [&str; 2] = ["DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"];
 
 pub async fn read(tools: &Tools) -> Result<Usage> {
     let mut launch = engines::launch(tools, &Engine::new(Backend::Claude, None), "", "")?;
     if launch.long_lived_key {
         return Ok(Usage { billing: Billing::ApiKey, ..Usage::default() });
     }
+    let_it_ask(&mut launch);
     launch.args.push("--input-format=stream-json".into());
     let request =
         |id, request| json!({ "type": "control_request", "request_id": id, "request": request });
@@ -32,6 +41,11 @@ pub async fn read(tools: &Tools) -> Result<Usage> {
     })
     .await?;
     understand(&output)
+}
+
+fn let_it_ask(launch: &mut Launch) {
+    launch.env.retain(|(name, _)| *name != NO_TRAFFIC);
+    launch.env.extend(QUIET.map(|name| (name, "1".into())));
 }
 
 fn understand(output: &str) -> Result<Usage> {
@@ -134,6 +148,15 @@ mod tests {
         ] {
             assert_eq!(report(&limits(100, extra)).billing, billing);
         }
+    }
+
+    #[test]
+    fn claude_can_ask_for_the_limits_and_nothing_else() {
+        let env = [NO_TRAFFIC, "DISABLE_AUTOUPDATER"].map(|name| (name, "1".into())).into();
+        let mut launch = Launch { env, ..Launch::default() };
+        let_it_ask(&mut launch);
+        let names: Vec<_> = launch.env.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["DISABLE_AUTOUPDATER", QUIET[0], QUIET[1]]);
     }
 
     #[test]

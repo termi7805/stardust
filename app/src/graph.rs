@@ -103,6 +103,10 @@ impl Step {
         let took = |t: &Try| t.to.unwrap_or(now).saturating_sub(t.from);
         self.tries.iter().map(took).reduce(|a, b| a + b)
     }
+
+    pub fn is_going(&self) -> bool {
+        self.tries.iter().any(|t| t.to.is_none())
+    }
 }
 
 #[cfg(test)]

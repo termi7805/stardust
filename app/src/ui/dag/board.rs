@@ -66,7 +66,7 @@ impl Board {
         match step.took(self.scene.now) {
             _ if step.state == State::Pending && step.waits => t!(graph.you).into(),
             _ if step.state == State::Pending => "".into(),
-            Some(took) => text::duration(took).into(),
+            Some(took) => text::so_far(took, step.is_going()).into(),
             None => "".into(),
         }
     }
@@ -182,7 +182,7 @@ impl Board {
                 d.child(glyph("refresh", 11. * z, COLOR_TEXT_MUTED))
                     .child(small(z).child(step.attempt.to_string()))
             })
-            .child(small(z).child(self.time(step)));
+            .child(small(z).font_features(even()).child(self.time(step)));
         let tried = step.tries.len().div_ceil(2).max(step.attempt as usize);
         let foot = || {
             div()
@@ -279,7 +279,7 @@ impl Board {
                     .when(!working, |d| d.text_color(COLOR_TEXT_MUTED))
                     .child(step.name.clone()),
             )
-            .child(small(z).child(self.time(step)))
+            .child(small(z).font_features(even()).child(self.time(step)))
             .on_click(move |_, _, cx| {
                 dag.update(cx, |dag, cx| dag.select(&id, cx)).ok();
             })

@@ -2,8 +2,8 @@ use std::{path::Path, sync::Arc};
 
 use gpui::{
     AnyElement, AnyView, App, Asset, AssetSource, Context, DevicePixels, Div, ElementId,
-    FontWeight, ImageCacheError, Img, MouseButton, Render, RenderImage, Rgba, SharedString,
-    Stateful, SvgSize, TextRun, Window, div, font, img, prelude::*, size, svg,
+    FontFeatures, FontWeight, ImageCacheError, Img, MouseButton, Render, RenderImage, Rgba,
+    SharedString, Stateful, SvgSize, TextRun, Window, div, font, img, prelude::*, size, svg,
 };
 use stardust_core::{Backend, DiffStat, Worktree, WorktreeStatus};
 use stardust_texts::t;
@@ -367,6 +367,10 @@ pub fn short_path(path: &Path) -> String {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
+}
+
+pub fn even() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 pub fn muted() -> Div {
