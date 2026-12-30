@@ -31,7 +31,8 @@ pub const HOOKS: Hooks = Hooks {
         event("StopFailure", false),
         event("SessionEnd", false),
     ],
-    warnings: |_, path, settings, _| {
+    note: None,
+    warnings: |_, path, settings| {
         let path = shown(path);
         let off = settings.get("disableAllHooks") == Some(&true.into());
         off.then(|| live!(watching.muted, path = path)).into_iter().collect()

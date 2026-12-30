@@ -14,6 +14,7 @@ pub const MAX_TOOLS: usize = 40;
 pub const MAX_SUBAGENTS: usize = 60;
 pub const KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const TOGETHER_MS: u64 = 2000;
+const CROSSED_MS: u64 = 500;
 
 pub fn socket_path(runtime: &Path) -> PathBuf {
     runtime.join("stardust").join("watch.sock")
@@ -58,6 +59,8 @@ pub enum Moment {
     Waits,
     Answered { text: Option<String>, busy: bool },
     Failed { error: String },
+    Resumed,
+    Interrupted,
     Ended,
 }
 
@@ -144,7 +147,11 @@ impl Heard {
                 name(id);
                 name(kind);
             }
-            Moment::Started | Moment::Waits | Moment::Ended => {}
+            Moment::Started
+            | Moment::Waits
+            | Moment::Resumed
+            | Moment::Interrupted
+            | Moment::Ended => {}
         }
         Some(self)
     }
@@ -200,7 +207,7 @@ impl Group {
     pub fn lose(&mut self, process: &Process, now: u64) {
         for run in self.runs.iter_mut().filter(|run| run.process == *process) {
             if !run.state.over() {
-                run.end(now);
+                run.end(now, false);
                 self.touched_at = now;
             }
         }
@@ -305,7 +312,9 @@ impl Execution {
             }
             Moment::Tool { name } => {
                 self.count(name);
-                if fresh && !over {
+                let asking = self.state == State::Waiting && self.turn != Some(State::Done);
+                let crossed = asking && at < self.changed_at + CROSSED_MS;
+                if fresh && !over && !crossed {
                     self.turn_to(State::Working, at);
                 }
             }
@@ -331,7 +340,17 @@ impl Execution {
                 self.turn_to(if self.headless { State::Working } else { State::Waiting }, at);
             }
             Moment::Failed { .. } => {}
-            Moment::Ended if fresh && !over => self.end(at),
+            Moment::Resumed if fresh && !over && self.turn != Some(State::Done) => {
+                (self.turn, self.error) = (Some(State::Working), None);
+                self.turn_to(State::Working, at);
+            }
+            Moment::Resumed => {}
+            Moment::Interrupted if fresh && !over => {
+                (self.turn, self.error) = (Some(State::Cut), None);
+                self.turn_to(if self.headless { State::Working } else { State::Waiting }, at);
+            }
+            Moment::Interrupted => {}
+            Moment::Ended if fresh && !over => self.end(at, true),
             Moment::Ended => {}
         }
     }
@@ -344,9 +363,16 @@ impl Execution {
         (self.state, self.changed_at) = (state, at);
     }
 
-    fn end(&mut self, at: u64) {
+    fn end(&mut self, at: u64, said: bool) {
         let turn = match self.state {
             State::Waiting if !self.headless => State::Done,
+            _ if self.turn == Some(State::Working) => {
+                if said {
+                    State::Done
+                } else {
+                    State::Cut
+                }
+            }
             _ => self.turn.unwrap_or(State::Cut),
         };
         self.turn_to(turn, at);
@@ -484,13 +510,53 @@ mod tests {
         assert_eq!(states(vec![Moment::Started, asked()]), State::Working);
         assert_eq!(states(vec![asked(), Moment::Waits]), State::Waiting);
         let tool = Moment::Tool { name: "Bash".into() };
-        assert_eq!(states(vec![asked(), Moment::Waits, tool]), State::Working);
+        let later = vec![(1, asked()), (2, Moment::Waits), (2 + CROSSED_MS, tool)];
+        assert_eq!(told(later, false).state, State::Working);
         assert_eq!(states(vec![asked(), answered()]), State::Waiting);
         let busy = Moment::Answered { text: None, busy: true };
         assert_eq!(states(vec![asked(), busy]), State::Working, "quedan subagentes");
         assert_eq!(states(vec![asked(), answered(), Moment::Ended]), State::Done);
         assert_eq!(states(vec![asked(), Moment::Ended]), State::Cut);
         assert_eq!(states(vec![asked(), Moment::Ended, Moment::Started]), State::Waiting);
+    }
+
+    #[test]
+    fn what_each_request_to_the_model_tells_is_enough_to_know_how_it_ended() {
+        let ends = |moments: Vec<Moment>, last: Moment| {
+            let mut all: Vec<_> = (2..).zip(moments).collect();
+            all.push((90, last));
+            let run = told(all, true);
+            (run.state, run.error)
+        };
+        let resumed = || Moment::Resumed;
+        let done = (State::Done, None);
+        assert_eq!(ends(vec![asked(), resumed(), answered()], Moment::Ended), done);
+        assert_eq!(ends(vec![asked(), resumed()], Moment::Ended), done, "una revisión no contesta");
+        assert_eq!(ends(vec![asked(), failed(), resumed(), answered()], Moment::Ended), done);
+        let bad = (State::Failed, Some("rate_limit".into()));
+        assert_eq!(ends(vec![asked(), resumed(), failed()], Moment::Ended), bad);
+        let cut = (State::Cut, None);
+        assert_eq!(ends(vec![asked(), resumed(), Moment::Interrupted], Moment::Ended), cut);
+        assert_eq!(ends(vec![asked(), failed(), Moment::Interrupted], Moment::Ended), cut);
+        let mut killed = group();
+        killed.hear(heard("a", 1, asked()), 1);
+        killed.hear(heard("a", 2, resumed()), 2);
+        killed.lose(&process(1), 7);
+        assert_eq!(killed.runs[0].state, State::Cut);
+    }
+
+    #[test]
+    fn a_permission_is_waited_for_until_the_model_goes_on() {
+        let tool = || Moment::Tool { name: "Bash".into() };
+        let state = |moments| told(moments, false).state;
+        let asks = vec![(1, asked()), (2, Moment::Resumed), (20, Moment::Waits), (21, tool())];
+        assert_eq!(state(asks.clone()), State::Waiting, "la herramienta es la que pide permiso");
+        let then = |at, moment| state([asks.clone(), vec![(at, moment)]].concat());
+        assert_eq!(then(3000, Moment::Resumed), State::Working);
+        assert_eq!(then(3000, tool()), State::Working);
+        assert_eq!(then(3000, Moment::Interrupted), State::Waiting);
+        let late = vec![(1, asked()), (5, answered()), (6, Moment::Resumed)];
+        assert_eq!(state(late), State::Waiting);
     }
 
     #[test]

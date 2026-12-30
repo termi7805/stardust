@@ -1,4 +1,7 @@
-use stardust_core::{Backend, watch::Origin};
+use stardust_core::{
+    Backend,
+    watch::{Origin, Process},
+};
 use stardust_system::lineage::{Ancestor, ancestry};
 
 const SERVICE: &str = "stardustd";
@@ -137,6 +140,14 @@ pub fn origin(line: &[Ancestor], backend: Backend, headless: bool) -> Option<Ori
     })
 }
 
+pub fn service(line: &[Ancestor], session: &str) -> Option<Origin> {
+    if line.iter().any(|a| plain(&a.name) == SERVICE) {
+        return None;
+    }
+    let process = Process { born: session.into(), ..line.first()?.process.clone() };
+    Some(Origin { program: None, process })
+}
+
 fn agent(name: &str) -> Option<Backend> {
     Backend::ALL.into_iter().find(|backend| backend.program() == name)
 }
@@ -237,8 +248,6 @@ fn is(all: &[&str], name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::watch::Process;
-
     use super::*;
 
     fn line(all: &[&[&str]]) -> Vec<Ancestor> {
@@ -322,6 +331,15 @@ mod tests {
         let all = line(&[CLAUDE, &["bwrap"], &["/opt/stardust/stardustd"], &["systemd"]]);
         assert_eq!(origin(&all, Backend::Claude, true), None);
         assert_eq!(found(&[&["claude"], ZSH, &["stardust-app"]], false), (None, 100));
+    }
+
+    #[test]
+    fn sessions_of_a_shared_service_are_apart_from_each_other() {
+        let all = line(&[&["codex", "app-server"], &["codex"], ZSH]);
+        let (one, other) = (service(&all, "a").unwrap(), service(&all, "b").unwrap());
+        assert!(one != other && one.program.is_none());
+        let all = line(&[&["codex", "app-server"], &["codex"], &["stardustd"]]);
+        assert_eq!(service(&all, "a"), None);
     }
 
     #[test]

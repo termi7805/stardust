@@ -33,6 +33,7 @@ pub fn reason(agent: Backend, error: &str) -> String {
         }
         "billing_error" => t!(watched.billing),
         "server_error" | "overloaded" => t!(watched.server),
+        "request_failed" => t!(watched.request_failed),
         "unknown" | "" => return t!(watched.unknown, agent = agent),
         other => other,
     };

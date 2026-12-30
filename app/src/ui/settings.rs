@@ -93,6 +93,13 @@ impl SettingsView {
         let Settings { language, notifications_off, pairs_off, .. } = Settings::load();
         let notifies = !notifications_off;
         let sizes = Part::ALL.map(|part| Self::size_field(part, window, cx));
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.watching.look_again();
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_global::<Sizes>(|this, cx| this.show_sizes(cx)).detach();
         let this = Self {
             model,

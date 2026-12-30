@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod claude;
+mod codex;
 mod hooks;
 mod splice;
 
@@ -29,12 +30,13 @@ pub trait Place: Sync {
     fn starts(&self) -> &'static str;
     fn path(&self) -> Result<PathBuf, Problem>;
     fn read(&self, text: Option<&str>, program: &Path) -> Result<Watching, Live>;
-    fn warnings(&self, path: &Path, text: Option<&str>, program: &Path) -> Vec<Live>;
+    fn note(&self) -> Option<Live>;
+    fn warnings(&self, path: &Path, text: Option<&str>) -> Vec<Live>;
     fn added(&self, text: Option<&str>, program: &Path) -> Vec<String>;
     fn turned(&self, text: Option<&str>, program: &Path, on: bool) -> Result<String, Live>;
 }
 
-pub const PLACES: [&dyn Place; 1] = [&claude::HOOKS];
+pub const PLACES: [&dyn Place; 2] = [&claude::HOOKS, &codex::HOOKS];
 
 #[derive(Clone)]
 pub struct Found {
@@ -57,7 +59,7 @@ impl Found {
         let agent = place.backend().label();
         let before = read(&path).map_err(|e| live!(watching.unread, agent = agent, error = e))?;
         let watching = place.read(before.as_deref(), &program)?;
-        let warnings = place.warnings(&path, before.as_deref(), &program);
+        let warnings = place.warnings(&path, before.as_deref());
         Ok(Self { place, path, program, before, watching, warnings })
     }
 
@@ -67,6 +69,10 @@ impl Found {
 
     pub fn shown_path(&self) -> String {
         shown(&self.path)
+    }
+
+    pub fn note(&self) -> Option<Live> {
+        self.place.note()
     }
 
     pub fn added(&self) -> Vec<String> {

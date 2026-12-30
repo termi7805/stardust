@@ -37,7 +37,7 @@ pub fn run() -> Option<Run> {
     let own = env::var("CLAUDE_PID").ok().and_then(|pid| pid.parse().ok());
     let line = origin::line(own.unwrap_or_else(lineage::parent))?;
     let entry = env::var("CLAUDE_CODE_ENTRYPOINT").unwrap_or_default();
-    Some(Run { line, headless: entry.starts_with("sdk") })
+    Some(Run { line, headless: entry.starts_with("sdk"), service: false })
 }
 
 fn moment(said: Said, texts: bool) -> Option<Moment> {

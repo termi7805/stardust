@@ -1059,6 +1059,7 @@ The agents work with it: if you do not want them to have access to your account,
         not_signed_in(agent) = "The {agent} login is not valid";
         billing = "Problem with the account's payment";
         server = "Server failure";
+        request_failed = "A request to the model failed";
         unknown(agent) = "{agent} did not say why";
     }
 
@@ -1078,6 +1079,9 @@ The agents work with it: if you do not want them to have access to your account,
         stale = "What Stardust added is incomplete or points to another copy of the program.";
         again = "Add it again";
         muted(path) = "Nothing will arrive while {path} has disableAllHooks.";
+        will_ask = "Codex does not run new hooks until you approve them. The next time you open it in a terminal it asks you to review them.";
+        unapproved = "Codex does not run these hooks until you approve them, so nothing arrives. Open codex in a terminal and choose to review them, or type /hooks. Stardust never approves them for you.";
+        hooks_off(path) = "Nothing will arrive while {path} has hooks turned off.";
         texts = "Prompts and answers";
         texts_hidden = "Hidden: neither shown nor kept.";
         texts_shown = "Visible: Stardust keeps the last one of each run.";

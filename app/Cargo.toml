@@ -22,6 +22,7 @@ regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
+toml = "1"
 stardust-core.workspace = true
 stardust-review.workspace = true
 stardust-system.workspace = true

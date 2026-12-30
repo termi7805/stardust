@@ -34,6 +34,10 @@ impl WatchingState {
         let all = PLACES.map(|place| Spot { place, found: find(place) }).into();
         Self { all, asking: None, texts: Settings::load().watch_texts }
     }
+
+    pub fn look_again(&mut self) {
+        *self = Self { asking: self.asking, ..Self::read() };
+    }
 }
 
 fn note(text: impl Into<SharedString>, color: gpui::Rgba) -> Div {
@@ -72,7 +76,10 @@ impl SettingsView {
     fn turn_watching(&mut self, found: &Found, on: bool, cx: &mut Context<Self>) {
         let agent = found.agent();
         match found.turn(on) {
-            Ok(()) if on => act(&self.model, cx, |m| m.inform(live!(watching.turned_on))),
+            Ok(()) if on => {
+                let told = found.note().unwrap_or_else(|| live!(watching.turned_on));
+                act(&self.model, cx, |m| m.inform(told));
+            }
             Ok(()) => act(&self.model, cx, |m| m.forget_watched(false, Some(agent))),
             Err(e) => act(&self.model, cx, |m: &mut Model| m.fail(e)),
         };
@@ -122,7 +129,11 @@ impl SettingsView {
             .flex_col()
             .gap_3()
             .child(div().child(text))
-            .when(on, |d| d.child(preview(found.added())))
+            .when(on, |d| {
+                let note =
+                    found.note().map(|text| note(text.to_string(), COLOR_SEMANTIC_CHECKPOINT));
+                d.child(preview(found.added())).children(note)
+            })
             .child(
                 div()
                     .flex()

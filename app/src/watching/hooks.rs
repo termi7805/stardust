@@ -25,7 +25,8 @@ pub struct Hooks {
     pub arguments: &'static [&'static str],
     pub windows_args: bool,
     pub events: &'static [Event],
-    pub warnings: fn(&Hooks, &Path, &Value, &Path) -> Vec<Live>,
+    pub note: Option<fn() -> Live>,
+    pub warnings: fn(&Hooks, &Path, &Value) -> Vec<Live>,
 }
 
 impl Place for Hooks {
@@ -57,9 +58,13 @@ impl Place for Hooks {
         })
     }
 
-    fn warnings(&self, path: &Path, text: Option<&str>, program: &Path) -> Vec<Live> {
+    fn note(&self) -> Option<Live> {
+        self.note.map(|note| note())
+    }
+
+    fn warnings(&self, path: &Path, text: Option<&str>) -> Vec<Live> {
         let settings = serde_json::from_str(or_empty(text)).unwrap_or_default();
-        (self.warnings)(self, path, &settings, program)
+        (self.warnings)(self, path, &settings)
     }
 
     fn added(&self, text: Option<&str>, program: &Path) -> Vec<String> {
@@ -161,6 +166,20 @@ impl Hooks {
                 .map(move |handler| (event.clone(), matcher.clone(), handler.clone()))
         });
         ours.collect()
+    }
+
+    pub fn places(&self, value: &Value) -> Vec<((String, usize, usize), Value)> {
+        let mut all = vec![];
+        let events = value.get("hooks").and_then(Value::as_object).into_iter().flatten();
+        for (event, groups) in events {
+            for (group, one) in groups.as_array().into_iter().flatten().enumerate() {
+                let handlers = one.get("hooks").and_then(Value::as_array).into_iter().flatten();
+                for (ix, handler) in handlers.enumerate().filter(|(_, h)| self.is_ours(h)) {
+                    all.push(((event.clone(), group, ix), handler.clone()));
+                }
+            }
+        }
+        all
     }
 
     fn group_line(&self, event: &Event, program: &Path) -> String {

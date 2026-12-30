@@ -17,6 +17,7 @@ use stardust_system::{lineage::Ancestor, link};
 use crate::{engine::now_ms, text::clip};
 
 mod claude;
+mod codex;
 mod origin;
 
 const LIMIT: Duration = Duration::from_millis(700);
@@ -35,6 +36,7 @@ struct Told {
 struct Run {
     line: Vec<Ancestor>,
     headless: bool,
+    service: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -63,15 +65,19 @@ fn tell(backend: Backend) -> Option<()> {
     io::stdin().lock().take(MAX_INPUT_BYTES).read_to_end(&mut input).ok()?;
     let (told, run) = match backend {
         Backend::Claude => (claude::told(&input, texts())?, claude::run()?),
+        Backend::Codex => (codex::told(&input, texts())?, codex::run(&input)?),
         _ => return None,
     };
     drop(input);
     let heard = Heard {
         at,
         backend,
+        origin: match run.service {
+            true => origin::service(&run.line, &told.session)?,
+            false => origin::origin(&run.line, backend, run.headless)?,
+        },
         session: told.session,
         process: run.line.first()?.process.clone(),
-        origin: origin::origin(&run.line, backend, run.headless)?,
         headless: run.headless,
         branch: branch(&told.folder),
         folder: told.folder,

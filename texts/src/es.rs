@@ -1059,6 +1059,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         not_signed_in(agent) = "La sesión de {agent} no es válida";
         billing = "Problema con el pago de la cuenta";
         server = "Fallo del servidor";
+        request_failed = "Ha fallado una petición al modelo";
         unknown(agent) = "{agent} no ha dicho por qué";
     }
 
@@ -1078,6 +1079,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         stale = "Lo que añadió Stardust está incompleto o apunta a otra copia del programa.";
         again = "Volver a añadirlo";
         muted(path) = "No llegará nada mientras {path} tenga disableAllHooks.";
+        will_ask = "Codex no ejecuta los hooks nuevos hasta que los apruebes. La próxima vez que lo abras en una terminal te pedirá revisarlos.";
+        unapproved = "Codex no ejecuta estos hooks hasta que los apruebes, así que no llega nada. Abre codex en una terminal y elige revisarlos, o escribe /hooks. Stardust nunca los aprueba por ti.";
+        hooks_off(path) = "No llegará nada mientras {path} tenga los hooks desactivados.";
         texts = "Prompts y respuestas";
         texts_hidden = "Ocultos: ni se muestran ni se guardan.";
         texts_shown = "Visibles: Stardust guarda el último de cada ejecución.";

@@ -11,6 +11,7 @@ use std::{
 };
 
 use stardust_core::{
+    Backend,
     protocol::{self, Reply, Request, ServerMessage},
     watch::{Group, State, socket_path},
 };
@@ -28,6 +29,25 @@ kill -9 $claude
 read -r _
 "#;
 
+const MIXED: &str = r#"
+"$CODEX" "$CODEX.sh" exec one &
+"$CODEX" "$CODEX.sh" exec two &
+wait
+read -r _
+read -r _
+"#;
+
+const CODEX: &str = r#"
+tell() {
+    printf '{"session_id":"%s","cwd":"/","transcript_path":null,"hook_event_name":"%s","model":"gpt-6-sol","prompt":"SECRET","tool_name":"Bash","tool_input":{"command":"SECRET"},"status":"%s","error":"usage limit SECRET"}' "$2" "$1" "$3" |
+        "$STARDUST" hook codex || echo failed
+}
+for moment in SessionStart UserPromptSubmit PreToolUse; do tell $moment "$2"; done
+[ "$2" = two ] && tell PostModelRequest "$2" failed
+[ "$2" = one ] && tell PostModelRequest "$2" completed && tell Stop "$2"
+tell SessionEnd "$2"
+"#;
+
 struct Service {
     dir: tempfile::TempDir,
     daemon: Option<Child>,
@@ -41,6 +61,9 @@ impl Service {
         }
         fs::set_permissions(dir.path().join("run"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(dir.path().join("factory.sh"), FACTORY).unwrap();
+        fs::write(dir.path().join("mixed.sh"), MIXED).unwrap();
+        fs::write(dir.path().join("codex.sh"), CODEX).unwrap();
+        fs::copy(fs::canonicalize("/bin/sh").unwrap(), dir.path().join("codex")).unwrap();
         Self { dir, daemon: None }
     }
 
@@ -51,6 +74,7 @@ impl Service {
             .env("XDG_RUNTIME_DIR", dir.join("run"))
             .env("XDG_DATA_HOME", dir.join("data"))
             .env("XDG_STATE_HOME", dir.join("state"))
+            .env("CODEX", dir.join("codex"))
             .env("STARDUST", env!("CARGO_BIN_EXE_stardust"));
         command
     }
@@ -62,9 +86,9 @@ impl Service {
         until("arranca", || UnixStream::connect(&path).is_ok());
     }
 
-    fn factory(&self) -> Child {
+    fn factory(&self, script: &str) -> Child {
         let mut factory = self.command("setsid");
-        factory.args(["--fork", "/bin/sh"]).arg(self.dir.path().join("factory.sh"));
+        factory.args(["--fork", "/bin/sh"]).arg(self.dir.path().join(script));
         factory.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
     }
 
@@ -147,14 +171,14 @@ fn with_stardust_closed_the_hook_is_quiet_and_quick() {
     assert!(output.status.success() && output.stdout.is_empty());
     assert!(start.elapsed() < Duration::from_secs(5), "no espera a quien no acaba de hablar");
     drop(open);
-    finish(service.factory());
+    finish(service.factory("factory.sh"));
 }
 
 #[test]
 fn a_run_appears_under_its_program_and_does_not_outlive_its_process() {
     let mut service = Service::closed();
     service.open();
-    let mut factory = service.factory();
+    let mut factory = service.factory("factory.sh");
     let group = service.until("aparece", |g| g.runs.iter().any(|run| !run.tools.is_empty()));
     assert_eq!(group.origin.program.as_deref(), Some("factory.sh"));
     let [run] = &group.runs[..] else { panic!("una sola ejecución") };
@@ -171,13 +195,35 @@ fn a_run_appears_under_its_program_and_does_not_outlive_its_process() {
 }
 
 #[test]
+fn the_codex_runs_of_a_program_are_together_and_say_how_they_ended() {
+    let mut service = Service::closed();
+    service.open();
+    let factory = service.factory("mixed.sh");
+    let group = service.until("acaban las dos", |g| g.runs.len() == 2 && !g.open());
+    assert_eq!(group.origin.program.as_deref(), Some("mixed.sh"));
+    let run = |session: &str| group.runs.iter().find(|run| run.session == session).unwrap();
+    let (one, two) = (run("one"), run("two"));
+    assert!([one, two].iter().all(|run| run.backend == Backend::Codex && run.headless));
+    assert_eq!((one.state, two.state), (State::Done, State::Failed));
+    assert_eq!(two.error.as_deref(), Some("rate_limit"));
+    until("se guarda", || holds(&service.dir.path().join("data"), "mixed.sh"));
+    assert!(!holds(&service.dir.path().join("data"), "SECRET"));
+    service.ask(protocol::Command::ForgetWatched {
+        only_texts: false,
+        backend: Some(Backend::Claude),
+    });
+    assert_eq!(service.groups().len(), 1, "solo se olvida el agente que se apaga");
+    finish(factory);
+}
+
+#[test]
 fn texts_are_kept_only_while_the_person_wants_them() {
     let mut service = Service::closed();
     let state = service.dir.path().join("state/stardust");
     fs::create_dir_all(&state).unwrap();
     fs::write(state.join("app.json"), r#"{"watch_texts": true}"#).unwrap();
     service.open();
-    let factory = service.factory();
+    let factory = service.factory("factory.sh");
     service.until("trae el prompt", |g| g.runs[0].prompt.as_deref() == Some("SECRET"));
     service.ask(protocol::Command::ForgetWatched { only_texts: true, backend: None });
     let group = service.groups().remove(0);
