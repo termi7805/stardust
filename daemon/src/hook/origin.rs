@@ -1,8 +1,7 @@
-use stardust_core::watch::Origin;
+use stardust_core::{Backend, watch::Origin};
 use stardust_system::lineage::{Ancestor, ancestry};
 
 const SERVICE: &str = "stardustd";
-const CLAUDE: &str = "claude";
 const SHELLS: [&str; 12] =
     ["sh", "bash", "zsh", "dash", "fish", "ksh", "ash", "nu", "xonsh", "pwsh", "powershell", "cmd"];
 const INTERPRETERS: [&str; 11] =
@@ -83,7 +82,7 @@ enum Role {
     Named(String),
 }
 
-pub fn claude(pid: u32) -> Option<Vec<Ancestor>> {
+pub fn line(pid: u32) -> Option<Vec<Ancestor>> {
     let mut line = ancestry(pid);
     let shell = line.first().is_some_and(|first| is(&SHELLS, &plain(&first.name)));
     if shell && line.len() > 1 {
@@ -92,8 +91,13 @@ pub fn claude(pid: u32) -> Option<Vec<Ancestor>> {
     (!line.is_empty()).then_some(line)
 }
 
-pub fn origin(line: &[Ancestor], headless: bool) -> Option<Origin> {
-    let (claude, above) = line.split_first()?;
+pub fn origin(line: &[Ancestor], backend: Backend, headless: bool) -> Option<Origin> {
+    let (own, mut above) = line.split_first()?;
+    if let [launcher, rest @ ..] = above
+        && launches(launcher, backend)
+    {
+        above = rest;
+    }
     if above.iter().any(|a| plain(&a.name) == SERVICE) {
         return None;
     }
@@ -104,7 +108,7 @@ pub fn origin(line: &[Ancestor], headless: bool) -> Option<Origin> {
             Role::Nameless => nameless = Some(ancestor),
             Role::Runner(name) => runner = Some((name, ancestor)),
             Role::Named(name) => {
-                let person = name == CLAUDE && !prints(ancestor);
+                let person = agent(&name).is_some_and(|agent| !prints(ancestor, agent));
                 if !person || named.is_none() {
                     named = Some((name, ancestor));
                 }
@@ -126,16 +130,30 @@ pub fn origin(line: &[Ancestor], headless: bool) -> Option<Origin> {
     }
     Some(match (edge, nameless) {
         (Some((Role::Prompt, shell)), _) if headless => terminal(shell),
-        (Some((Role::Prompt, _)), _) => terminal(claude),
-        (Some((Role::Edge(true), timer)), of) => program(plain(&timer.name), of.unwrap_or(claude)),
+        (Some((Role::Prompt, _)), _) => terminal(own),
+        (Some((Role::Edge(true), timer)), of) => program(plain(&timer.name), of.unwrap_or(own)),
         (_, Some(of)) if headless => program(plain(&of.name), of),
-        _ => terminal(claude),
+        _ => terminal(own),
     })
 }
 
-fn prints(claude: &Ancestor) -> bool {
-    let mut args = claude.args.iter().flatten();
-    args.any(|arg| matches!(&arg[..], "-p" | "--print"))
+fn agent(name: &str) -> Option<Backend> {
+    Backend::ALL.into_iter().find(|backend| backend.program() == name)
+}
+
+fn launches(ancestor: &Ancestor, backend: Backend) -> bool {
+    let Role::Named(name) = role(ancestor, true) else { return false };
+    let name = name.strip_suffix(".js").unwrap_or(&name);
+    name == backend.program() && !is(&[backend.program()], &plain(&ancestor.name))
+}
+
+pub fn prints(ancestor: &Ancestor, backend: Backend) -> bool {
+    let mut args = ancestor.args.iter().flatten().skip(1);
+    args.any(|arg| match backend {
+        Backend::Claude | Backend::Antigravity => matches!(&arg[..], "-p" | "--print"),
+        Backend::Codex => matches!(&arg[..], "exec" | "e" | "review"),
+        Backend::Opencode => arg == "run",
+    })
 }
 
 fn role(ancestor: &Ancestor, headless: bool) -> Role {
@@ -234,7 +252,7 @@ mod tests {
     }
 
     fn found(all: &[&[&str]], headless: bool) -> (Option<String>, u32) {
-        let origin = origin(&line(all), headless).unwrap();
+        let origin = origin(&line(all), Backend::Claude, headless).unwrap();
         (origin.program, origin.process.pid)
     }
 
@@ -243,7 +261,7 @@ mod tests {
 
     #[test]
     fn the_program_is_the_first_one_the_person_started() {
-        let cases: [(&[&[&str]], &str, u32); 12] = [
+        let cases: [(&[&[&str]], &str, u32); 15] = [
             (&[CLAUDE, &["bash", "-euo", "pipefail", "/x/go.sh"], ZSH], "go.sh", 99),
             (&[CLAUDE, &["/bin/bash", "./factory.sh"], ZSH, &["konsole"]], "factory.sh", 99),
             (
@@ -264,6 +282,9 @@ mod tests {
             (&[CLAUDE, &["sh", "-c", "claude -p SECRETO"], &["cron"]], "cron", 99),
             (&[CLAUDE, &["zsh", "-c", "x"], &["claude"], ZSH], "claude", 98),
             (&[CLAUDE, &["sh", "f.sh"], &["claude"], &["code"]], "f.sh", 99),
+            (&[CLAUDE, &["node", "/n/bin/claude", "-p"], &["sh", "f.sh"], ZSH], "f.sh", 98),
+            (&[CLAUDE, &["codex", "exec", "x"], &["sh", "f.sh"], ZSH], "f.sh", 98),
+            (&[CLAUDE, &["sh", "f.sh"], &["codex"], &["code"]], "f.sh", 99),
             (&[CLAUDE, &["claude", "-p", "x"], &["sh", "f.sh"], ZSH], "f.sh", 98),
         ];
         for (all, name, pid) in cases {
@@ -299,7 +320,7 @@ mod tests {
     #[test]
     fn what_stardust_starts_is_not_told() {
         let all = line(&[CLAUDE, &["bwrap"], &["/opt/stardust/stardustd"], &["systemd"]]);
-        assert_eq!(origin(&all, true), None);
+        assert_eq!(origin(&all, Backend::Claude, true), None);
         assert_eq!(found(&[&["claude"], ZSH, &["stardust-app"]], false), (None, 100));
     }
 
@@ -307,10 +328,13 @@ mod tests {
     fn without_arguments_a_shell_only_counts_for_who_types() {
         let mut all = line(&[CLAUDE, &["pwsh.exe"], &["explorer.exe"]]);
         all.iter_mut().for_each(|a| a.args = None);
-        assert_eq!(origin(&all, false).unwrap().program, None);
-        assert_eq!(origin(&all, true).unwrap().program.as_deref(), Some("pwsh"));
+        assert_eq!(origin(&all, Backend::Claude, false).unwrap().program, None);
+        assert_eq!(origin(&all, Backend::Claude, true).unwrap().program.as_deref(), Some("pwsh"));
         let mut all = line(&[CLAUDE, &["cmd.exe"], &["Factory.exe"], &["explorer.exe"]]);
         all.iter_mut().for_each(|a| a.args = None);
-        assert_eq!(origin(&all, true).unwrap().program.as_deref(), Some("Factory"));
+        assert_eq!(
+            origin(&all, Backend::Claude, true).unwrap().program.as_deref(),
+            Some("Factory")
+        );
     }
 }

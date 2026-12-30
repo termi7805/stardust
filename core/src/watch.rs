@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Backend;
+
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
 pub const MAX_TEXT_BYTES: usize = 2 * 1024;
 pub const MAX_NAME_BYTES: usize = 120;
@@ -32,6 +34,8 @@ pub struct Origin {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Heard {
     pub at: u64,
+    #[serde(default)]
+    pub backend: Backend,
     pub session: String,
     pub process: Process,
     pub origin: Origin,
@@ -86,6 +90,8 @@ pub struct Group {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Execution {
     pub id: u32,
+    #[serde(default)]
+    pub backend: Backend,
     pub session: String,
     pub process: Process,
     pub headless: bool,
@@ -200,6 +206,12 @@ impl Group {
         }
     }
 
+    pub fn forget(&mut self, backend: Backend) -> bool {
+        let before = self.runs.len();
+        self.runs.retain(|run| run.backend != backend);
+        self.runs.len() < before
+    }
+
     pub fn forget_texts(&mut self) -> bool {
         let texts = self.runs.iter_mut().flat_map(|run| [&mut run.prompt, &mut run.answer]);
         texts.filter_map(Option::take).count() > 0
@@ -232,6 +244,7 @@ impl Execution {
     fn new(id: u32, heard: &Heard) -> Self {
         Self {
             id,
+            backend: heard.backend,
             session: heard.session.clone(),
             process: heard.process.clone(),
             headless: heard.headless,
@@ -387,6 +400,7 @@ mod tests {
     fn heard(session: &str, at: u64, moment: Moment) -> Heard {
         Heard {
             at,
+            backend: Backend::Claude,
             session: session.into(),
             process: process(session.len() as u32),
             origin: Origin { program: Some("factory.sh".into()), process: process(1) },
@@ -548,6 +562,20 @@ mod tests {
         assert!(heard(&long, 1, asked()).fitted(50, cut).is_none());
         let folder = PathBuf::from(&long);
         assert!(Heard { folder, ..heard("a", 1, asked()) }.fitted(50, cut).is_none());
+    }
+
+    #[test]
+    fn what_was_kept_before_there_were_more_agents_is_of_claude() {
+        let mut group = group();
+        group.hear(Heard { backend: Backend::Codex, ..heard("a", 1, asked()) }, 1);
+        group.hear(heard("bb", 1, asked()), 1);
+        let kept = serde_json::to_string(&group).unwrap();
+        let old = kept.replace(r#""backend":"codex","#, "").replace(r#""backend":"claude","#, "");
+        assert!(kept != old && !old.contains("backend"));
+        let read: Group = serde_json::from_str(&old).unwrap();
+        assert!(read.runs.iter().all(|run| run.backend == Backend::Claude));
+        assert!(group.forget(Backend::Codex) && !group.forget(Backend::Codex));
+        assert_eq!(group.runs.len(), 1);
     }
 
     #[test]

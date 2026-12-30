@@ -166,7 +166,7 @@ fn a_run_appears_under_its_program_and_does_not_outlive_its_process() {
     until("se guarda", || holds(&service.dir.path().join("data"), "factory.sh"));
     assert!(!holds(&service.dir.path().join("data"), "SECRET"));
     finish(factory);
-    service.ask(protocol::Command::ForgetWatched { only_texts: false });
+    service.ask(protocol::Command::ForgetWatched { only_texts: false, backend: None });
     assert!(service.groups().is_empty());
 }
 
@@ -179,7 +179,7 @@ fn texts_are_kept_only_while_the_person_wants_them() {
     service.open();
     let factory = service.factory();
     service.until("trae el prompt", |g| g.runs[0].prompt.as_deref() == Some("SECRET"));
-    service.ask(protocol::Command::ForgetWatched { only_texts: true });
+    service.ask(protocol::Command::ForgetWatched { only_texts: true, backend: None });
     let group = service.groups().remove(0);
     assert_eq!(group.runs[0].prompt, None);
     finish(factory);

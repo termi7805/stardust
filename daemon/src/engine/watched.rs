@@ -1,4 +1,7 @@
-use stardust_core::watch::{Group, KEEP_MS, MAX_GROUPS, MAX_RUNS, Process};
+use stardust_core::{
+    Backend as Agent,
+    watch::{Group, KEEP_MS, MAX_GROUPS, MAX_RUNS, Process},
+};
 use stardust_system::lineage;
 
 use super::*;
@@ -87,6 +90,21 @@ impl Watched {
         gone
     }
 
+    fn forget(&mut self, of: Option<Agent>) -> Vec<u32> {
+        let mut gone = vec![];
+        for id in self.all.keys().copied().collect::<Vec<_>>() {
+            let group = self.all.get_mut(&id).expect("sigue ahí");
+            let changed = of.is_some_and(|agent| group.forget(agent));
+            if of.is_none() || group.runs.is_empty() {
+                self.remove(id);
+                gone.push(id);
+            } else if changed {
+                self.touch(id);
+            }
+        }
+        gone
+    }
+
     fn running(&self) -> Vec<Process> {
         let runs = self.all.values().flat_map(|group| &group.runs);
         let mut all: Vec<_> =
@@ -156,17 +174,17 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    pub(super) fn forget_watched(&mut self, only_texts: bool) {
-        let ids: Vec<_> = self.watched.all.keys().copied().collect();
+    pub(super) fn forget_watched(&mut self, only_texts: bool, of: Option<Agent>) {
         if only_texts {
+            let ids: Vec<_> = self.watched.all.keys().copied().collect();
             for id in ids {
                 if self.watched.all.get_mut(&id).is_some_and(Group::forget_texts) {
                     self.watched.touch(id);
                 }
             }
         } else {
-            ids.iter().for_each(|id| self.watched.remove(*id));
-            self.tell_gone(ids);
+            let gone = self.watched.forget(of);
+            self.tell_gone(gone);
         }
         self.watched_changed();
         self.urgent = true;
@@ -213,6 +231,7 @@ mod tests {
     fn heard(program: u32, pid: u32, moment: Moment) -> Heard {
         Heard {
             at: 1,
+            backend: Agent::Claude,
             session: format!("s{pid}"),
             process: process(pid),
             origin: Origin { program: Some("factory.sh".into()), process: process(program) },
@@ -235,6 +254,19 @@ mod tests {
         assert_eq!(runs, [2, 1], "otro lanzamiento del mismo programa va aparte");
         watched.hear(heard(9, 10, Moment::Ended), 2);
         assert_eq!(watched.all.len(), 2, "sin su lanzador sigue donde estaba");
+    }
+
+    #[test]
+    fn turning_an_agent_off_forgets_only_its_runs() {
+        let mut watched = Watched::new(vec![]);
+        let codex = |heard| Heard { backend: Agent::Codex, ..heard };
+        watched.hear(heard(1, 10, Moment::Started), 1);
+        watched.hear(codex(heard(1, 11, Moment::Started)), 1);
+        watched.hear(codex(heard(2, 12, Moment::Started)), 1);
+        assert_eq!(watched.forget(Some(Agent::Codex)), [2]);
+        assert_eq!((watched.all.len(), watched.all[&1].runs.len()), (1, 1));
+        assert_eq!(watched.forget(Some(Agent::Codex)), [0; 0]);
+        assert_eq!(watched.forget(None), [1]);
     }
 
     #[test]

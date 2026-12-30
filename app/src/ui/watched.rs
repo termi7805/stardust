@@ -1,5 +1,5 @@
 use gpui::Rgba;
-use stardust_core::watch::State;
+use stardust_core::{Backend, watch::State};
 use stardust_texts::t;
 
 use crate::theme::*;
@@ -24,13 +24,17 @@ pub fn state_color(state: State) -> Rgba {
     }
 }
 
-pub fn reason(error: &str) -> &str {
-    match error {
+pub fn reason(agent: Backend, error: &str) -> String {
+    let agent = agent.label();
+    let known = match error {
         "rate_limit" => t!(watched.rate_limit),
-        "authentication_failed" | "oauth_org_not_allowed" => t!(watched.not_signed_in),
+        "authentication_failed" | "oauth_org_not_allowed" => {
+            return t!(watched.not_signed_in, agent = agent);
+        }
         "billing_error" => t!(watched.billing),
         "server_error" | "overloaded" => t!(watched.server),
-        "unknown" | "" => t!(watched.unknown),
+        "unknown" | "" => return t!(watched.unknown, agent = agent),
         other => other,
-    }
+    };
+    known.to_owned()
 }

@@ -1040,6 +1040,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         n_done(n) = match n { 1 => "1 terminado", _ => "{n} terminados" };
         n_failed(n) = match n { 1 => "1 fallido", _ => "{n} fallidos" };
         n_cut(n) = match n { 1 => "1 cortado", _ => "{n} cortados" };
+        agent = "Agente";
         folder = "Carpeta";
         branch = "Rama";
         model = "Modelo";
@@ -1055,23 +1056,22 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         waits_since(time) = "Te espera · {time}";
         answer_there = "Contesta en su terminal.";
         rate_limit = "Límite de uso alcanzado";
-        not_signed_in = "La sesión de Claude Code no es válida";
+        not_signed_in(agent) = "La sesión de {agent} no es válida";
         billing = "Problema con el pago de la cuenta";
         server = "Fallo del servidor";
-        unknown = "Claude Code no ha dicho por qué";
+        unknown(agent) = "{agent} no ha dicho por qué";
     }
 
     watching {
-        title = "Claude Code en otros programas";
-        note = "Nada sale de este equipo. Se ven los que empiecen después de activarlo. No se ven los de contenedores, otros equipos u otra carpeta de configuración.";
-        name = "Ver los que lanzan otros programas";
-        detail = "También las sesiones que abras en una terminal.";
+        title = "Agentes en otros programas";
+        note = "Mira los agentes que lanzan otros programas. Nada sale de este equipo. Se ven los que empiecen después de activarlo. No se ven los de contenedores, otros equipos u otra carpeta de configuración.";
+        detail(command) = "{command} y sesiones en una terminal";
         on = "Activado";
         off = "Desactivado";
         adds(path) = "Para activarlo, se añade esto a {path}:";
         removes(path) = "Se quita de {path} solo lo que añadió Stardust.";
         removable = "Al desactivarlo se quita solo esto.";
-        forgets = "También se borra de Stardust lo que se ha visto.";
+        forgets(agent) = "También se borra de Stardust lo que se ha visto de {agent}.";
         add = "Añadir y activar";
         remove = "Quitar y desactivar";
         turned_on = "Activado. Verás los que empiecen a partir de ahora.";
@@ -1083,11 +1083,11 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         texts_shown = "Visibles: Stardust guarda el último de cada ejecución.";
         hidden = "Ocultos";
         visible = "Visibles";
-        unread(error) = "No se puede leer la configuración de Claude Code: {error}";
-        unwritten(error) = "No se ha cambiado la configuración de Claude Code: {error}";
-        not_understood(error) = "El settings.json de Claude Code no se entiende, así que Stardust no lo toca: {error}";
-        odd = "Los hooks del settings.json de Claude Code no tienen la forma esperada, así que Stardust no lo toca.";
-        changed = "La configuración de Claude Code ha cambiado mientras tanto y no se ha tocado. Vuelve a intentarlo.";
+        unread(agent, error) = "No se puede leer la configuración de {agent}: {error}";
+        unwritten(agent, error) = "No se ha cambiado la configuración de {agent}: {error}";
+        not_understood(agent, file, error) = "El {file} de {agent} no se entiende, así que Stardust no lo toca: {error}";
+        odd(agent, file) = "Los hooks del {file} de {agent} no tienen la forma esperada, así que Stardust no lo toca.";
+        changed(agent) = "La configuración de {agent} ha cambiado mientras tanto y no se ha tocado. Vuelve a intentarlo.";
     }
 
     run {

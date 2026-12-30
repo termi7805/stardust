@@ -47,7 +47,7 @@ impl Model {
             group.runs.iter().any(|run| run.prompt.is_some() || run.answer.is_some())
         };
         if !self.watch_texts && self.watched.iter().any(texts) {
-            self.forget_watched(true);
+            self.forget_watched(true, None);
         }
         self.leave_watched();
         self.changes |= Changes::SESSIONS;
@@ -79,8 +79,9 @@ impl Model {
         }
     }
 
-    pub fn forget_watched(&mut self, only_texts: bool) {
-        if let Err(e) = self.request(Command::ForgetWatched { only_texts }, Pending::Quiet) {
+    pub fn forget_watched(&mut self, only_texts: bool, backend: Option<Backend>) {
+        if let Err(e) = self.request(Command::ForgetWatched { only_texts, backend }, Pending::Quiet)
+        {
             self.fail(e);
         }
     }
@@ -130,6 +131,7 @@ pub fn watched_sample(batches: &[(usize, usize)]) -> Group {
     let process = |pid| Process { pid, born: "1".into() };
     let heard = |pid: u32, at, moment| Heard {
         at,
+        backend: Backend::Claude,
         session: format!("s{pid}"),
         process: process(pid),
         origin: Origin { program: Some("factory.sh".into()), process: process(1) },
