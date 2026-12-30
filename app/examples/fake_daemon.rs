@@ -463,6 +463,7 @@ impl State {
                     ],
                     tasks: vec![],
                     security: self.security,
+                    watched: vec![],
                 });
             }
             Command::Create { spec } => {
@@ -760,6 +761,7 @@ impl State {
             | Command::Archive { .. } => {
                 return Err("el daemon de mentira no tiene proyectos ni sesiones".into());
             }
+            Command::ForgetWatched { .. } => {}
             Command::Shutdown => std::process::exit(0),
         }
         if let Some(ix) = changed {

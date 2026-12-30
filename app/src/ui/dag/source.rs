@@ -16,17 +16,25 @@ use crate::{
 };
 
 mod external;
+mod watched;
 
 const REVIEWER: &str = "stardome";
 const UNNAMED: &str = "Agent";
 
 pub fn shown(model: &Model) -> bool {
-    matches!(model.view, View::Workflow | View::External(_)) && model.tab() == Tab::Graph
+    match model.view {
+        View::Watched(_) => model.watched_shown().is_some_and(|group| group.session().is_none()),
+        View::Workflow | View::External(_) => model.tab() == Tab::Graph,
+        _ => false,
+    }
 }
 
 pub fn graph(model: &Model) -> Option<Graph> {
     if let Some((_, run)) = model.external_shown() {
         return Some(external::graph(run));
+    }
+    if let Some(group) = model.watched_shown() {
+        return Some(watched::graph(group, |batch| model.watched_unfolded(group.id, batch)));
     }
     let job = model.active_job()?;
     let (mut graph, can) = (from_job(job), model.can(job.id));
@@ -55,6 +63,9 @@ pub fn selected(model: &Model) -> Option<SharedString> {
     if let View::External(_) = model.view {
         return model.external_step().map(|step| text(step.info.id.as_str()));
     }
+    if let View::Watched(_) = model.view {
+        return model.watched_run().map(|run| run.id.to_string().into());
+    }
     let (job, node) = model.selected.as_ref()?;
     (Some(*job) == model.active).then(|| text(node.as_str()))
 }
@@ -62,6 +73,9 @@ pub fn selected(model: &Model) -> Option<SharedString> {
 pub fn select(model: &mut Model, step: &str) {
     if let View::External(_) = model.view {
         return Id::try_from(step).map_or((), |step| model.choose_external_step(step));
+    }
+    if let View::Watched(_) = model.view {
+        return watched::select(model, step);
     }
     let top = step.split(['/', ':']).next().unwrap_or(step);
     let Some((job, node)) = model.active.zip(NodeId::try_from(top).ok()) else { return };
@@ -89,6 +103,8 @@ fn from_job(job: &Job) -> Graph {
             .flat_map(|node| iter::once(step(node)).chain(branch(node)))
             .collect(),
         links: job.spec.edges.iter().map(link).collect(),
+        batches: vec![],
+        compact: false,
     }
 }
 
@@ -136,6 +152,7 @@ fn step(node: &Node) -> Step {
         diff: node.diff,
         attempt: node.attempt,
         tries: tries(node, state),
+        folds: false,
     }
 }
 
@@ -170,6 +187,7 @@ fn branch(node: &Node) -> impl Iterator<Item = Step> {
             diff: DiffStat::default(),
             attempt: 1,
             tries: vec![Try { name: name.into(), ..now }],
+            folds: false,
         })
     })
 }

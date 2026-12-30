@@ -6,6 +6,14 @@ pub struct Graph {
     pub id: SharedString,
     pub steps: Vec<Step>,
     pub links: Vec<Link>,
+    pub batches: Vec<Batch>,
+    pub compact: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Batch {
+    pub title: SharedString,
+    pub steps: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +31,7 @@ pub struct Step {
     pub diff: DiffStat,
     pub attempt: u32,
     pub tries: Vec<Try>,
+    pub folds: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +135,7 @@ pub fn sample(steps: &[(&str, State, Option<&str>)], links: &[(&str, &str)]) -> 
         diff: DiffStat::default(),
         attempt: 1,
         tries: vec![],
+        folds: false,
     };
     let link =
         |&(from, to): &(&str, &str)| Link { from: text(from), to: text(to), label: "".into() };
@@ -133,6 +143,8 @@ pub fn sample(steps: &[(&str, State, Option<&str>)], links: &[(&str, &str)]) -> 
         id: "g".into(),
         steps: steps.iter().map(step).collect(),
         links: links.iter().map(link).collect(),
+        batches: vec![],
+        compact: false,
     }
 }
 

@@ -25,6 +25,10 @@ use crate::{
     theme::*,
 };
 
+mod watching;
+
+use watching::WatchingState;
+
 pub const WIDTH: f32 = 640.;
 
 pub struct SettingsView {
@@ -38,6 +42,7 @@ pub struct SettingsView {
     stardome: Entity<StardomeView>,
     sizes: [Entity<TextInput>; 2],
     wrong: Option<Part>,
+    watching: WatchingState,
 }
 
 pub fn line(icon: AnyElement, name: &str, detail: String) -> Div {
@@ -100,6 +105,7 @@ impl SettingsView {
             stardome,
             sizes,
             wrong: None,
+            watching: WatchingState::read(),
         };
         this.write_sizes(cx);
         this
@@ -163,6 +169,7 @@ impl SettingsView {
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.confirming = false;
+        self.watching = WatchingState::read();
         self.show_sizes(cx);
         self.leaving = self.leaving.filter(|(_, sent)| *sent);
         self.off_path = LINKS && !Settings::load().path_notice_closed && !launch::on_path();
@@ -487,6 +494,7 @@ impl Render for SettingsView {
             sizes_note = format!("{sizes_note} {}", t!(settings.pixels_note));
         }
         let notifications = self.notifications(cx);
+        let watching = self.watching(cx);
         let pairs = self.pairs(cx);
         let stardome = self.stardome.update(cx, |stardome, cx| stardome.card(cx));
         let path = self.off_path.then(|| self.path_notice(cx));
@@ -515,6 +523,7 @@ impl Render for SettingsView {
                     t!(settings.notifications_note),
                     notifications,
                 ))
+                .child(section(t!(watching.title), t!(watching.note), watching))
                 .child(section(t!(settings.pairs), t!(settings.pairs_note), pairs))
                 .child(section(t!(stardome.title), t!(stardome.note), stardome))
                 .child(section(t!(settings.accounts), t!(settings.accounts_note), lines(accounts)))

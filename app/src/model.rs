@@ -7,6 +7,7 @@ use std::{
     rc::Rc,
 };
 
+use stardust_core::watch::Group;
 use stardust_core::{
     Attention, AttentionKind, Backend, Delivery, DeliveryKind, Engine, Event, Failure, FixLoop,
     Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project, ProjectDefaults,
@@ -37,6 +38,7 @@ mod external;
 mod manage;
 mod tasks;
 mod terminals;
+mod watched;
 
 pub use clone::Cloning;
 pub use external::{Decision, Outside, program};
@@ -45,6 +47,9 @@ pub use tasks::DockTab;
 use tasks::Tasks;
 use terminals::Terminals;
 pub use terminals::{Owner, TerminalId};
+#[cfg(test)]
+pub use watched::watched_sample;
+pub use watched::{folder_name, hour, short_branch, watched_name, watched_program, watched_title};
 
 pub const MAX_EVENTS: usize = 1000;
 const USAGE_GLANCE_MS: u64 = 5 * 60 * 1000;
@@ -108,6 +113,7 @@ pub enum View {
     Workflow,
     Session(SessionId),
     External(u32),
+    Watched(u32),
     NewSession,
     Project(ProjectId),
     NewProject,
@@ -345,6 +351,10 @@ pub struct Model {
     pub security: SecurityDefault,
     pub sessions: Vec<Session>,
     pub externals: Vec<Run>,
+    pub watched: Vec<Group>,
+    pub watch_texts: bool,
+    chosen_run: Option<u32>,
+    unfolded: HashSet<(u32, u32)>,
     pub worktrees: Vec<Worktree>,
     pub place: Option<(WorktreeId, Option<Engine>)>,
     pub backends: Option<Vec<BackendInfo>>,
@@ -404,6 +414,10 @@ impl Model {
             security: SecurityDefault::default(),
             sessions: vec![],
             externals: vec![],
+            watched: vec![],
+            watch_texts: false,
+            chosen_run: None,
+            unfolded: HashSet::new(),
             worktrees: vec![],
             place: None,
             open: None,
@@ -907,6 +921,7 @@ impl Model {
                     commands,
                     tasks,
                     security,
+                    watched,
                 }) => {
                     self.security = security;
                     self.commands = commands.into_iter().map(clean_commands).collect();
@@ -933,6 +948,7 @@ impl Model {
                     let outside = runs.iter().map(|outline| &outline.run);
                     let outside = outside.filter(|run| matches!(run.id(), RunId::External(_)));
                     self.externals_read(outside.cloned().collect());
+                    self.watched_read(watched);
                     self.jobs = runs.into_iter().filter_map(Outline::job).map(sanitized).collect();
                     self.tools = None;
                     self.jobs.sort_by_key(|w| w.id);
@@ -952,6 +968,8 @@ impl Model {
                     self.reply(pending, result.map_err(Live::from));
                 }
             }
+            ServerMessage::Watched { group } => self.put_watched(group),
+            ServerMessage::WatchedRemoved { group } => self.watched_gone(group),
             ServerMessage::Run(outline) if matches!(outline.run.id(), RunId::External(_)) => {
                 self.enable(&outline.run);
                 let RunId::External(id) = outline.run.id() else { return };
@@ -1548,6 +1566,7 @@ impl Model {
         self.view = view;
         self.tab = if view == View::Workflow { Tab::Graph } else { Tab::Talk };
         self.aside = None;
+        self.chosen_run = None;
         self.changes |= Changes::VIEW | Changes::DIFF;
         self.follow_tools();
         self.follow_external();
@@ -2038,6 +2057,7 @@ impl Model {
             | View::NewSession
             | View::Project(_)
             | View::Settings => {}
+            View::Watched(_) => self.choose_watched(None),
             View::NewProject => self.show(View::Home),
             View::Stardome => self.show(View::Settings),
             View::Workflow if self.tab() != Tab::Graph => self.show_tab(Tab::Graph),
@@ -2417,6 +2437,7 @@ pub mod tests {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                watched: vec![],
             }),
         );
         model.open_job(JobId(1));
@@ -2959,6 +2980,7 @@ pub mod tests {
             commands: vec![],
             tasks: vec![],
             security: Default::default(),
+            watched: vec![],
         };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));
         assert_eq!((model.view, &model.selected), (View::Work, &None));

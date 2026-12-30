@@ -48,6 +48,7 @@ use crate::{
     store::{Record, Resumed, Saved, Segment, Store},
     text::{clip, map_text, visible_line},
 };
+use stardust_core::watch::Heard;
 
 pub use clones::CloneMsg;
 use externals::Externals;
@@ -56,6 +57,7 @@ use sessions::Sessions;
 use subagents::Watcher;
 pub use tasks::TaskMsg;
 use tasks::Tasks;
+use watched::Watched;
 pub use worktrees::WorktreeMsg;
 use worktrees::Worktrees;
 
@@ -67,6 +69,7 @@ mod queue;
 mod sessions;
 mod subagents;
 mod tasks;
+mod watched;
 mod worktrees;
 
 const MAX_COMMAND_LISTS: usize = 32;
@@ -117,6 +120,8 @@ pub enum Msg {
     Task(TaskMsg),
     Worktree(WorktreeMsg),
     External(ExternalMsg),
+    Heard(Box<Heard>),
+    Lost(Vec<bool>),
     Wiped { job: JobId, left: Vec<Failure> },
 }
 
@@ -151,6 +156,7 @@ pub struct Engine<B> {
     tasks: Tasks,
     worktrees: Worktrees,
     externals: Externals,
+    watched: Watched,
     commands: Vec<AgentCommands>,
     security: SecurityDefault,
     next_job: u32,
@@ -196,6 +202,7 @@ impl<B: Backend> Engine<B> {
             projects,
             events,
             externals,
+            watched,
             commands,
             security,
             next_job,
@@ -228,6 +235,7 @@ impl<B: Backend> Engine<B> {
             tasks: Tasks::default(),
             worktrees: Worktrees::new(worktrees, next_worktree),
             externals: Externals::new(externals, next_external),
+            watched: Watched::new(watched),
             commands,
             security,
             next_job,
@@ -334,7 +342,7 @@ impl<B: Backend> Engine<B> {
             self.urgent = false;
             self.save();
         }
-        let beat = self.waiting_memory || !self.subscribers.is_empty();
+        let beat = self.waiting_memory || self.watched.open() || !self.subscribers.is_empty();
         self.tick_at = beat.then(|| self.tick_at.unwrap_or_else(|| Instant::now() + TICK));
     }
 
@@ -345,6 +353,7 @@ impl<B: Backend> Engine<B> {
             self.tick_at = None;
             self.subscribers.retain(Outbox::is_open);
             self.follow_deliveries();
+            self.look_at_watched();
             self.urgent |= self.waiting_memory;
             self.notify_at.get_or_insert(now);
         }
@@ -400,6 +409,8 @@ impl<B: Backend> Engine<B> {
             Msg::Task(msg) => self.task_msg(msg),
             Msg::Worktree(msg) => self.worktree_msg(msg),
             Msg::External(msg) => self.external_msg(msg),
+            Msg::Heard(heard) => self.hear_watched(*heard),
+            Msg::Lost(alive) => self.watched_read(&alive),
             Msg::Wiped { job, left } => self.discarded(job, left),
         }
     }
@@ -481,6 +492,10 @@ impl<B: Backend> Engine<B> {
             Command::SkipSetup { session } => self.skip_setup(session),
             Command::ReadOutput { session, kind, run, start } => {
                 return respond.send(Ok(self.read_output(session, kind, run, start)));
+            }
+            Command::ForgetWatched { only_texts } => {
+                self.forget_watched(only_texts);
+                Ok(())
             }
             Command::Shutdown => {
                 self.stopping = true;
@@ -1345,6 +1360,7 @@ impl<B: Backend> Engine<B> {
         self.notify_at = None;
         let mut changed: Vec<_> = self.changed.drain().collect();
         self.tell_externals();
+        self.tell_watched();
         if self.subscribers.is_empty() {
             return;
         }
@@ -1361,6 +1377,7 @@ impl<B: Backend> Engine<B> {
         self.save_at = None;
         self.save_sessions();
         self.save_externals();
+        self.save_watched();
         if self.unsaved.is_empty() && self.unsaved_events.is_empty() {
             return;
         }
@@ -1462,9 +1479,27 @@ impl<B: Backend> Engine<B> {
                 runs.push(external);
             }
         }
+        let mut watched = vec![];
+        for group in self.watched.list() {
+            let len = json_len(group);
+            if len <= left {
+                left -= len;
+                watched.push(group.clone());
+            }
+        }
         let system = self.system();
         let security = self.security;
-        Reply::State { events, system, runs, projects, worktrees, commands, tasks, security }
+        Reply::State {
+            events,
+            system,
+            runs,
+            projects,
+            worktrees,
+            commands,
+            tasks,
+            security,
+            watched,
+        }
     }
 }
 

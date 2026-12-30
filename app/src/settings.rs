@@ -67,6 +67,7 @@ pub struct Settings {
     pub findings_off_code: bool,
     pub findings_off_tree: bool,
     pub finish_review_off: bool,
+    pub watch_texts: bool,
     pub supplies_hint_off: bool,
     pub attended: BTreeSet<SessionId>,
     pub folded: BTreeSet<ProjectId>,

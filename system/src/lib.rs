@@ -10,6 +10,7 @@ mod shared;
 
 pub mod family;
 pub mod files;
+pub mod lineage;
 pub mod link;
 pub mod meter;
 pub mod process;

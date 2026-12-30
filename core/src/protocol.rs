@@ -7,9 +7,10 @@ use crate::{
     ProjectDefaults, ProjectId, ProjectTask, Queue, QueueChange, SecurityDefault, SessionId,
     TaskKind, UsageRead, Worktree, WorktreeId,
     run::{Id, Order, Outline, RunId, Transcript, Write},
+    watch::Group,
 };
 
-pub const VERSION: u32 = 29;
+pub const VERSION: u32 = 30;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -159,6 +160,9 @@ pub enum Command {
         run: u32,
         start: u64,
     },
+    ForgetWatched {
+        only_texts: bool,
+    },
     Shutdown,
 }
 
@@ -178,6 +182,7 @@ pub enum Reply {
         commands: Vec<AgentCommands>,
         tasks: Vec<ProjectTask>,
         security: SecurityDefault,
+        watched: Vec<Group>,
     },
     ProjectCreated {
         project: ProjectId,
@@ -303,6 +308,8 @@ pub enum ServerMessage {
     WorktreeRemoved { worktree: WorktreeId },
     Task { task: ProjectTask },
     Commands { offered: AgentCommands },
+    Watched { group: Group },
+    WatchedRemoved { group: u32 },
     Event { event: Event },
     System { system: System },
 }

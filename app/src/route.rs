@@ -11,6 +11,17 @@ const CURVE: usize = 24;
 const ROUND: f32 = 10.;
 const BEND: u32 = 60;
 
+pub fn bend(from: Spot, to: Spot) -> Vec<Spot> {
+    let middle = f32::midpoint(from.0, to.0);
+    let at = |ix: usize| {
+        let t = ix as f32 / CURVE as f32;
+        let (a, b, c, d) =
+            ((1. - t).powi(3), 3. * t * (1. - t).powi(2), 3. * t * t * (1. - t), t.powi(3));
+        (a * from.0 + (b + c) * middle + d * to.0, (a + b) * from.1 + (c + d) * to.1)
+    };
+    (0..=CURVE).map(at).collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f32,

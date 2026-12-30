@@ -11,6 +11,7 @@ use stardust_core::{
     SecurityDefault, SessionId, Worktree, WorktreeId,
     protocol::AgentCommands,
     run::{Id, Report, Run, RunId, Transcript},
+    watch::Group,
 };
 
 use stardust_runtime::problem::{Because, failure};
@@ -85,6 +86,7 @@ pub struct Saved {
     pub worktrees: Vec<Worktree>,
     pub projects: Vec<Project>,
     pub externals: Vec<ExternalRecord>,
+    pub watched: Vec<Group>,
     pub events: Vec<Event>,
     pub commands: Vec<AgentCommands>,
     pub security: SecurityDefault,
@@ -223,6 +225,22 @@ impl Store {
         Ok(tx.commit()?)
     }
 
+    pub fn save_watched<'a>(
+        &mut self,
+        groups: impl Iterator<Item = &'a Group>,
+        removed: &[u32],
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for group in groups {
+            tx.prepare_cached("INSERT OR REPLACE INTO watched VALUES (?, ?)")?
+                .execute(params![group.id, serde_json::to_string(group)?])?;
+        }
+        for id in removed {
+            tx.execute("DELETE FROM watched WHERE id = ?", [id])?;
+        }
+        Ok(tx.commit()?)
+    }
+
     pub fn external_talk(&self, id: u32, step: &Id, attempt: u32) -> Result<Transcript> {
         let tx = self.db.unchecked_transaction()?;
         let found = runs::load_external_talk(&tx, id, step, attempt)?;
@@ -310,6 +328,7 @@ fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) ->
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS watched (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS worktrees (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS projects (
              id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
@@ -399,6 +418,11 @@ fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) ->
             }
         }
     }
+    let watched = rows(&tx, "SELECT id, data FROM watched ORDER BY id")?;
+    let watched = watched.into_iter().filter_map(|(id, data)| {
+        serde_json::from_slice(&data).ok().filter(|group: &Group| i64::from(group.id) == id)
+    });
+    let watched = watched.collect();
     let mut projects = vec![];
     let mut query =
         tx.prepare("SELECT id, name, repo, created_at, defaults FROM projects ORDER BY id")?;
@@ -453,6 +477,7 @@ fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) ->
         worktrees,
         projects,
         externals,
+        watched,
         events,
         commands,
         security,

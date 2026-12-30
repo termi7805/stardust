@@ -113,6 +113,7 @@ fn state(worktrees: Vec<Worktree>, sessions: &[Session]) -> ServerMessage {
         commands: vec![],
         tasks: vec![],
         security: Default::default(),
+        watched: vec![],
     };
     ServerMessage::Reply { id: SUBSCRIBE_ID, result: Ok(reply) }
 }

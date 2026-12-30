@@ -44,6 +44,7 @@ mod theme;
 mod tree;
 mod ui;
 mod usage;
+mod watching;
 
 use std::time::Duration;
 
@@ -79,7 +80,11 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
             })
             .detach();
             ui::init(cx);
-            let model = cx.new(|_| Model::new(link));
+            let model = cx.new(|_| {
+                let mut model = Model::new(link);
+                model.watch_texts = settings.watch_texts;
+                model
+            });
             ui::watch_alerts(&model, cx);
             let (listener, alerted) = (model.clone(), model.clone());
             cx.spawn(async move |cx| listen(listener, incoming, cx).await).detach();
