@@ -32,6 +32,7 @@ struct Span {
     wide: f32,
     room: f32,
     took: u64,
+    going: bool,
 }
 
 fn spans(graph: &Graph, now: u64) -> Vec<Span> {
@@ -70,7 +71,8 @@ fn spans(graph: &Graph, now: u64) -> Vec<Span> {
         let wide = (place(to) - left).max(LEAST);
         let (name, state, took) = (one.name.clone(), one.state, to - from);
         let cost = one.cost.clone();
-        Span { step, name, state, cost, lane, from: left, wide, room: 1. - left, took }
+        let going = one.to.is_none();
+        Span { step, name, state, cost, lane, from: left, wide, room: 1. - left, took, going }
     });
     let mut spans: Vec<Span> = spans.collect();
     let mut next = vec![1.; ends.len()];
@@ -122,7 +124,7 @@ impl Timeline {
         let quiet = span.state == State::Done && self.selected != Some(span.step);
         let step = &self.graph.steps[span.step];
         let (dag, id) = (self.dag.clone(), step.id.clone());
-        let took = text::duration(span.took);
+        let took = text::so_far(span.took, span.going);
         let whose = match span.name.starts_with(&*step.name) {
             true => String::new(),
             false => format!("{} · ", step.name),
@@ -165,7 +167,13 @@ impl Timeline {
                         .text_color(if quiet { COLOR_TEXT_MUTED } else { COLOR_TEXT_PRIMARY })
                         .child(div().min_w_0().truncate().child(span.name.clone()))
                         .when(room >= name + time, |d| {
-                            d.child(div().flex_none().text_color(COLOR_SYNTAX_COMMENT).child(took))
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .font_features(even())
+                                    .text_color(COLOR_SYNTAX_COMMENT)
+                                    .child(took),
+                            )
                         }),
                 )
             })

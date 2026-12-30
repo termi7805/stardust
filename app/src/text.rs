@@ -181,6 +181,13 @@ pub fn duration(ms: u64) -> String {
     }
 }
 
+pub fn so_far(ms: u64, running: bool) -> String {
+    match ms / 1000 {
+        s @ 0..60 if running => format!("{s} s"),
+        _ => duration(ms),
+    }
+}
+
 pub fn ago(at: u64) -> String {
     match now_ms().saturating_sub(at) / 60_000 {
         0 => t!(time.now).into(),
@@ -317,6 +324,10 @@ mod tests {
         assert_eq!(
             [duration(85), duration(21_400), duration(125_000), duration(7_320_000)],
             ["85 ms", "21.4 s", "2m 05s", "2h 02m"]
+        );
+        assert_eq!(
+            [so_far(85, true), so_far(21_400, true), so_far(125_000, true), so_far(21_400, false)],
+            ["0 s", "21 s", "2m 05s", "21.4 s"]
         );
     }
 

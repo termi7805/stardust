@@ -202,7 +202,7 @@ pub fn elapsed(wf: &Job) -> String {
     let running = wf.nodes.iter().any(|n| n.status == NodeStatus::Running);
     let last = wf.nodes.iter().filter_map(|n| n.ended_at).max();
     let end = if running { text::now_ms() } else { last.unwrap_or(start) };
-    text::duration(end.saturating_sub(start))
+    text::so_far(end.saturating_sub(start), running)
 }
 
 fn last_work(node: &Node) -> Option<u64> {
@@ -211,11 +211,12 @@ fn last_work(node: &Node) -> Option<u64> {
 
 pub fn node_elapsed(node: &Node) -> String {
     let Some(start) = node.started_at else { return "—".into() };
-    let end = match node.status {
-        NodeStatus::Running => text::now_ms(),
-        _ => node.ended_at.or_else(|| last_work(node)).unwrap_or(start),
+    let running = node.status == NodeStatus::Running;
+    let end = match running {
+        true => text::now_ms(),
+        false => node.ended_at.or_else(|| last_work(node)).unwrap_or(start),
     };
-    text::duration(end.saturating_sub(start))
+    text::so_far(end.saturating_sub(start), running)
 }
 
 pub fn diff_stat(node: &Node) -> Div {

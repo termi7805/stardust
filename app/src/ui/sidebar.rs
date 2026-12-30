@@ -516,7 +516,7 @@ impl Sidebar {
             .truncate()
             .when(!active, |d| d.text_color(COLOR_TEXT_MUTED))
             .child(wf.spec.name.clone());
-        let time = muted().flex_none().text_size(SMALL).child(elapsed(wf));
+        let time = muted().flex_none().text_size(SMALL).font_features(even()).child(elapsed(wf));
         let line = div().flex().items_center().gap_2p5();
         div().child(
             row(("job", id.0), active)
