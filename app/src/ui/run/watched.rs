@@ -4,6 +4,7 @@ use stardust_texts::t;
 
 use super::{RunView, Title};
 use crate::{
+    agent::agent,
     model::{hour, watched_name, watched_program},
     text::{
         BLOCK_CHARS, LINE_CHARS, ago, clean, clean_block, model_label, now_ms, short_path, so_far,
@@ -56,11 +57,12 @@ fn facts(run: &Execution) -> Div {
         false => t!(watched.lasts, time = hour(run.started_at), took = lasts),
     };
     let text = |text: &String| clean(text, LINE_CHARS);
-    let error = run.error.as_deref().map(|error| clean(reason(error), LINE_CHARS));
+    let error = run.error.as_deref().map(|error| clean(&reason(run.backend, error), LINE_CHARS));
     div()
         .flex()
         .flex_col()
         .gap_2()
+        .child(fact(t!(watched.agent), run.backend.label(), false))
         .child(fact(t!(watched.folder), folder, true))
         .children(run.branch.as_ref().map(|branch| fact(t!(watched.branch), text(branch), true)))
         .children(run.model.as_ref().map(|m| fact(t!(watched.model), model_label(m), false)))
@@ -205,7 +207,7 @@ impl RunView {
             .flex()
             .items_center()
             .gap_3()
-            .child(sign("logo-claude", state_color(run.state)))
+            .child(sign(agent(run.backend).logo, state_color(run.state)))
             .child(div().flex_1().min_w_0().child(name))
             .child(badge(state_label(run.state), state_color(run.state)).text_size(SMALL))
             .child(close);

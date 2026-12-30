@@ -1,5 +1,5 @@
 use std::{
-    env, fs,
+    fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
@@ -7,12 +7,17 @@ use std::{
     time::Duration,
 };
 
-use serde::{Deserialize, de::IgnoredAny};
-use stardust_core::watch::{Heard, MAX_LINE_BYTES, MAX_TEXT_BYTES, Moment, socket_path};
-use stardust_system::{lineage, link};
+use serde::Deserialize;
+use stardust_core::{
+    Backend,
+    watch::{Heard, MAX_LINE_BYTES, MAX_TEXT_BYTES, Moment, socket_path},
+};
+use stardust_system::{lineage::Ancestor, link};
 
 use crate::{engine::now_ms, text::clip};
 
+mod claude;
+mod codex;
 mod origin;
 
 const LIMIT: Duration = Duration::from_millis(700);
@@ -20,19 +25,18 @@ const WRITE_LIMIT: Duration = Duration::from_millis(200);
 const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_HEAD_BYTES: u64 = 4096;
 
-#[derive(Deserialize)]
-struct Said {
-    session_id: String,
-    hook_event_name: String,
-    cwd: PathBuf,
+struct Told {
+    session: String,
+    folder: PathBuf,
     model: Option<String>,
-    agent_id: Option<String>,
-    agent_type: Option<String>,
-    tool_name: Option<String>,
-    error: Option<String>,
-    background_tasks: Option<Vec<IgnoredAny>>,
-    prompt: Option<String>,
-    last_assistant_message: Option<String>,
+    name: Option<String>,
+    moment: Moment,
+}
+
+struct Run {
+    line: Vec<Ancestor>,
+    headless: bool,
+    service: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -41,11 +45,13 @@ struct Chosen {
     watch_texts: bool,
 }
 
-pub fn hook() {
+pub fn hook(agent: Option<&str>) {
     std::panic::set_hook(Box::new(|_| {}));
+    let named = |name| Backend::ALL.into_iter().find(|backend| backend.program() == name);
+    let Some(backend) = agent.map_or(Some(Backend::Claude), named) else { return };
     let (done, over) = mpsc::channel::<()>();
     let work = move || {
-        let _ = tell();
+        let _ = tell(backend);
         drop(done);
     };
     if thread::Builder::new().spawn(work).is_ok() {
@@ -53,28 +59,31 @@ pub fn hook() {
     }
 }
 
-fn tell() -> Option<()> {
+fn tell(backend: Backend) -> Option<()> {
     let at = now_ms();
     let mut input = vec![];
     io::stdin().lock().take(MAX_INPUT_BYTES).read_to_end(&mut input).ok()?;
-    let said: Said = serde_json::from_slice(&input).ok()?;
+    let (told, run) = match backend {
+        Backend::Claude => (claude::told(&input, texts())?, claude::run()?),
+        Backend::Codex => (codex::told(&input, texts())?, codex::run(&input)?),
+        _ => return None,
+    };
     drop(input);
-    let own = env::var("CLAUDE_PID").ok().and_then(|pid| pid.parse().ok());
-    let line = origin::claude(own.unwrap_or_else(lineage::parent))?;
-    let entry = env::var("CLAUDE_CODE_ENTRYPOINT").unwrap_or_default();
-    let headless = entry.starts_with("sdk");
-    let origin = origin::origin(&line, headless)?;
     let heard = Heard {
         at,
-        session: said.session_id.clone(),
-        process: line[0].process.clone(),
-        origin,
-        headless,
-        branch: branch(&said.cwd),
-        folder: said.cwd.clone(),
-        model: said.model.clone().filter(|_| said.agent_id.is_none()),
-        agent: said.agent_type.clone().filter(|_| said.agent_id.is_none()),
-        moment: moment(said, texts())?,
+        backend,
+        origin: match run.service {
+            true => origin::service(&run.line, &told.session)?,
+            false => origin::origin(&run.line, backend, run.headless)?,
+        },
+        session: told.session,
+        process: run.line.first()?.process.clone(),
+        headless: run.headless,
+        branch: branch(&told.folder),
+        folder: told.folder,
+        model: told.model,
+        agent: told.name,
+        moment: told.moment,
     };
     let mut told = serde_json::to_vec(&heard).ok()?;
     told.push(b'\n');
@@ -104,24 +113,8 @@ fn texts() -> bool {
     read().unwrap_or_default().watch_texts
 }
 
-fn moment(said: Said, texts: bool) -> Option<Moment> {
-    let text = |text: Option<String>| text.filter(|_| texts).map(|t| clip(&t, MAX_TEXT_BYTES));
-    let (id, kind) = (said.agent_id, said.agent_type.unwrap_or_default());
-    Some(match said.hook_event_name.as_str() {
-        "SessionStart" => Moment::Started,
-        "UserPromptSubmit" => Moment::Asked { text: text(said.prompt) },
-        "PreToolUse" => Moment::Tool { name: said.tool_name? },
-        "SubagentStart" => Moment::SubagentStarted { id: id?, kind },
-        "SubagentStop" => Moment::SubagentEnded { id: id?, kind },
-        "Notification" => Moment::Waits,
-        "Stop" => Moment::Answered {
-            text: text(said.last_assistant_message),
-            busy: said.background_tasks.is_some_and(|tasks| !tasks.is_empty()),
-        },
-        "StopFailure" => Moment::Failed { error: said.error.unwrap_or_default() },
-        "SessionEnd" => Moment::Ended,
-        _ => return None,
-    })
+fn text(text: Option<String>, wanted: bool) -> Option<String> {
+    text.filter(|_| wanted).map(|text| clip(&text, MAX_TEXT_BYTES))
 }
 
 fn branch(folder: &Path) -> Option<String> {
@@ -140,51 +133,7 @@ fn branch(folder: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
-
     use super::*;
-
-    fn said(event: &str, more: Value) -> Said {
-        let mut said = json!({
-            "session_id": "s", "hook_event_name": event, "cwd": "/r", "transcript_path": "/t",
-            "prompt": "SECRETO", "last_assistant_message": "SECRETO",
-            "tool_input": { "command": "SECRETO" }, "message": "SECRETO",
-        });
-        said.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        serde_json::from_value(said).unwrap()
-    }
-
-    #[test]
-    fn texts_are_left_out_unless_the_person_wants_them() {
-        for event in ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"] {
-            let told = moment(said(event, json!({})), false).unwrap();
-            assert!(!serde_json::to_string(&told).unwrap().contains("SECRETO"), "{event}");
-        }
-        let tool = json!({ "tool_name": "Bash" });
-        for texts in [false, true] {
-            let told = moment(said("PreToolUse", tool.clone()), texts).unwrap();
-            assert_eq!(told, Moment::Tool { name: "Bash".into() });
-            let error = json!({ "error": "rate_limit", "error_details": "SECRETO" });
-            let told = moment(said("StopFailure", error), texts).unwrap();
-            assert_eq!(told, Moment::Failed { error: "rate_limit".into() });
-        }
-        let told = moment(said("UserPromptSubmit", json!({})), true).unwrap();
-        assert_eq!(told, Moment::Asked { text: Some("SECRETO".into()) });
-        assert_eq!(moment(said("Otro", json!({})), true), None);
-    }
-
-    #[test]
-    fn an_answer_with_work_behind_is_not_the_end() {
-        let busy = |tasks: Value| match moment(
-            said("Stop", json!({ "background_tasks": tasks })),
-            false,
-        ) {
-            Some(Moment::Answered { busy, .. }) => busy,
-            other => panic!("{other:?}"),
-        };
-        assert!(busy(json!([{ "id": "a", "type": "subagent" }])));
-        assert!(!busy(json!([])) && !busy(Value::Null));
-    }
 
     #[test]
     fn the_branch_is_read_without_running_git() {

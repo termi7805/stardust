@@ -1,4 +1,7 @@
-use stardust_core::watch::{Group, KEEP_MS, MAX_GROUPS, MAX_RUNS, Process};
+use stardust_core::{
+    Backend as Agent,
+    watch::{Group, KEEP_MS, MAX_GROUPS, MAX_RUNS, Moment, Process},
+};
 use stardust_system::lineage;
 
 use super::*;
@@ -51,6 +54,9 @@ impl Watched {
 
     fn hear(&mut self, heard: Heard, now: u64) -> Vec<u32> {
         let known = self.all.values().find(|group| group.knows(&heard));
+        if known.is_none() && heard.moment == Moment::Ended {
+            return vec![];
+        }
         let same = |group: &&Group| group.origin == heard.origin;
         let id = known.or_else(|| self.all.values().find(same)).map(|group| group.id);
         let id = id.unwrap_or_else(|| {
@@ -82,6 +88,21 @@ impl Watched {
             while group.runs.len() > MAX_RUNS {
                 let over = group.runs.iter().position(|run| run.state.over());
                 group.runs.remove(over.unwrap_or(0));
+            }
+        }
+        gone
+    }
+
+    fn forget(&mut self, of: Option<Agent>) -> Vec<u32> {
+        let mut gone = vec![];
+        for id in self.all.keys().copied().collect::<Vec<_>>() {
+            let group = self.all.get_mut(&id).expect("sigue ahí");
+            let changed = of.is_some_and(|agent| group.forget(agent));
+            if of.is_none() || group.runs.is_empty() {
+                self.remove(id);
+                gone.push(id);
+            } else if changed {
+                self.touch(id);
             }
         }
         gone
@@ -156,17 +177,17 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    pub(super) fn forget_watched(&mut self, only_texts: bool) {
-        let ids: Vec<_> = self.watched.all.keys().copied().collect();
+    pub(super) fn forget_watched(&mut self, only_texts: bool, of: Option<Agent>) {
         if only_texts {
+            let ids: Vec<_> = self.watched.all.keys().copied().collect();
             for id in ids {
                 if self.watched.all.get_mut(&id).is_some_and(Group::forget_texts) {
                     self.watched.touch(id);
                 }
             }
         } else {
-            ids.iter().for_each(|id| self.watched.remove(*id));
-            self.tell_gone(ids);
+            let gone = self.watched.forget(of);
+            self.tell_gone(gone);
         }
         self.watched_changed();
         self.urgent = true;
@@ -202,7 +223,7 @@ impl<B: Backend> Engine<B> {
 
 #[cfg(test)]
 mod tests {
-    use stardust_core::watch::{Moment, Origin, State};
+    use stardust_core::watch::{Origin, State};
 
     use super::*;
 
@@ -213,6 +234,7 @@ mod tests {
     fn heard(program: u32, pid: u32, moment: Moment) -> Heard {
         Heard {
             at: 1,
+            backend: Agent::Claude,
             session: format!("s{pid}"),
             process: process(pid),
             origin: Origin { program: Some("factory.sh".into()), process: process(program) },
@@ -235,6 +257,21 @@ mod tests {
         assert_eq!(runs, [2, 1], "otro lanzamiento del mismo programa va aparte");
         watched.hear(heard(9, 10, Moment::Ended), 2);
         assert_eq!(watched.all.len(), 2, "sin su lanzador sigue donde estaba");
+        watched.hear(heard(3, 13, Moment::Ended), 2);
+        assert_eq!(watched.all.len(), 2, "de quien solo se despide no hay nada que enseñar");
+    }
+
+    #[test]
+    fn turning_an_agent_off_forgets_only_its_runs() {
+        let mut watched = Watched::new(vec![]);
+        let codex = |heard| Heard { backend: Agent::Codex, ..heard };
+        watched.hear(heard(1, 10, Moment::Started), 1);
+        watched.hear(codex(heard(1, 11, Moment::Started)), 1);
+        watched.hear(codex(heard(2, 12, Moment::Started)), 1);
+        assert_eq!(watched.forget(Some(Agent::Codex)), [2]);
+        assert_eq!((watched.all.len(), watched.all[&1].runs.len()), (1, 1));
+        assert_eq!(watched.forget(Some(Agent::Codex)), [0; 0]);
+        assert_eq!(watched.forget(None), [1]);
     }
 
     #[test]
@@ -275,6 +312,7 @@ mod tests {
         assert_eq!(runs, MAX_RUNS);
         let late = KEEP_MS + 1000;
         let mut old = Watched::new(vec![]);
+        old.hear(heard(1, 1, Moment::Started), 1);
         old.hear(heard(1, 1, Moment::Ended), 1);
         assert_eq!(old.hear(heard(2, 2, Moment::Started), late), [1]);
     }

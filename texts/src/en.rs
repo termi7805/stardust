@@ -1040,6 +1040,7 @@ The agents work with it: if you do not want them to have access to your account,
         n_done(n) = "{n} finished";
         n_failed(n) = "{n} failed";
         n_cut(n) = "{n} cut off";
+        agent = "Agent";
         folder = "Folder";
         branch = "Branch";
         model = "Model";
@@ -1055,39 +1056,43 @@ The agents work with it: if you do not want them to have access to your account,
         waits_since(time) = "Waiting for you · {time}";
         answer_there = "Answer in its terminal.";
         rate_limit = "Usage limit reached";
-        not_signed_in = "The Claude Code login is not valid";
+        not_signed_in(agent) = "The {agent} login is not valid";
         billing = "Problem with the account's payment";
         server = "Server failure";
-        unknown = "Claude Code did not say why";
+        request_failed = "A request to the model failed";
+        unknown(agent) = "{agent} did not say why";
     }
 
     watching {
-        title = "Claude Code in other programs";
-        note = "Nothing leaves this computer. You see the ones that start after turning it on. Those in containers, on other computers or with another configuration folder are not seen.";
-        name = "Show the ones other programs start";
-        detail = "Also the sessions you open in a terminal.";
+        title = "Agents in other programs";
+        note = "See the agents other programs start. Nothing leaves this computer. You see the ones that start after turning it on. Those in containers, on other computers or with another configuration folder are not seen.";
+        detail(command) = "{command} and sessions in a terminal";
         on = "On";
         off = "Off";
         adds(path) = "To turn it on, this is added to {path}:";
         removes(path) = "Only what Stardust added is removed from {path}.";
         removable = "Turning it off removes only this.";
-        forgets = "What has been seen is also deleted from Stardust.";
+        forgets(agent) = "What has been seen of {agent} is also deleted from Stardust.";
         add = "Add and turn on";
         remove = "Remove and turn off";
         turned_on = "On. You will see the ones that start from now on.";
         stale = "What Stardust added is incomplete or points to another copy of the program.";
         again = "Add it again";
         muted(path) = "Nothing will arrive while {path} has disableAllHooks.";
+        to_approve(agent) = "Added. Now approve it in {agent}.";
+        will_ask = "Codex does not run new hooks until you approve them. The next time you open it in a terminal it asks you to review them.";
+        unapproved = "Codex does not run these hooks until you approve them, so nothing arrives. Open codex in a terminal and choose to review them, or type /hooks. Stardust never approves them for you.";
+        hooks_off(path) = "Nothing will arrive while {path} has hooks turned off.";
         texts = "Prompts and answers";
         texts_hidden = "Hidden: neither shown nor kept.";
         texts_shown = "Visible: Stardust keeps the last one of each run.";
         hidden = "Hidden";
         visible = "Visible";
-        unread(error) = "Claude Code's configuration cannot be read: {error}";
-        unwritten(error) = "Claude Code's configuration has not been changed: {error}";
-        not_understood(error) = "Claude Code's settings.json cannot be understood, so Stardust leaves it alone: {error}";
-        odd = "The hooks in Claude Code's settings.json do not look as expected, so Stardust leaves it alone.";
-        changed = "Claude Code's configuration changed in the meantime and has not been touched. Try again.";
+        unread(agent, error) = "The configuration of {agent} cannot be read: {error}";
+        unwritten(agent, error) = "The configuration of {agent} has not been changed: {error}";
+        not_understood(agent, file, error) = "The {file} of {agent} cannot be understood, so Stardust leaves it alone: {error}";
+        odd(agent, file) = "The hooks in the {file} of {agent} do not look as expected, so Stardust leaves it alone.";
+        changed(agent) = "The configuration of {agent} changed in the meantime and has not been touched. Try again.";
     }
 
     run {

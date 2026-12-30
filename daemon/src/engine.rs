@@ -493,8 +493,8 @@ impl<B: Backend> Engine<B> {
             Command::ReadOutput { session, kind, run, start } => {
                 return respond.send(Ok(self.read_output(session, kind, run, start)));
             }
-            Command::ForgetWatched { only_texts } => {
-                self.forget_watched(only_texts);
+            Command::ForgetWatched { only_texts, backend } => {
+                self.forget_watched(only_texts, backend);
                 Ok(())
             }
             Command::Shutdown => {

@@ -9,7 +9,7 @@ use crate::{
     text::{Live, live},
     theme::*,
     ui::{act, widgets::*},
-    watching::{Found, Watching, find},
+    watching::{Found, PLACES, Place, Watching, find},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,20 +18,34 @@ enum Asking {
     Off,
 }
 
-pub struct WatchingState {
+struct Spot {
+    place: &'static dyn Place,
     found: Result<Found, Live>,
-    asking: Option<Asking>,
+}
+
+pub struct WatchingState {
+    all: Vec<Spot>,
+    asking: Option<(Backend, Asking)>,
     texts: bool,
 }
 
 impl WatchingState {
     pub fn read() -> Self {
-        Self { found: find(), asking: None, texts: Settings::load().watch_texts }
+        let all = PLACES.map(|place| Spot { place, found: find(place) }).into();
+        Self { all, asking: None, texts: Settings::load().watch_texts }
+    }
+
+    pub fn look_again(&mut self) {
+        *self = Self { asking: self.asking, ..Self::read() };
     }
 }
 
 fn note(text: impl Into<SharedString>, color: gpui::Rgba) -> Div {
     div().text_size(SMALL).text_color(color).child(text.into())
+}
+
+fn warned(text: Div) -> Div {
+    div().px_4().py_3().flex().items_center().gap_3().child(text.flex_1().min_w_0())
 }
 
 fn preview(added: Vec<String>) -> Div {
@@ -59,11 +73,18 @@ fn preview(added: Vec<String>) -> Div {
 }
 
 impl SettingsView {
-    fn turn_watching(&mut self, on: bool, cx: &mut Context<Self>) {
-        let Ok(found) = &self.watching.found else { return };
+    fn turn_watching(&mut self, found: &Found, on: bool, cx: &mut Context<Self>) {
+        let agent = found.agent();
         match found.turn(on) {
-            Ok(()) if on => act(&self.model, cx, |m| m.inform(live!(watching.turned_on))),
-            Ok(()) => act(&self.model, cx, |m| m.forget_watched(false)),
+            Ok(()) if on => {
+                let agent = agent.label();
+                let told = match found.note() {
+                    Some(_) => live!(watching.to_approve, agent = agent),
+                    None => live!(watching.turned_on),
+                };
+                act(&self.model, cx, |m| m.inform(told));
+            }
+            Ok(()) => act(&self.model, cx, |m| m.forget_watched(false, Some(agent))),
             Err(e) => act(&self.model, cx, |m: &mut Model| m.fail(e)),
         };
         self.watching = WatchingState::read();
@@ -76,7 +97,7 @@ impl SettingsView {
         act(&self.model, cx, |m| {
             m.watch_texts = shown;
             if !shown {
-                m.forget_watched(true);
+                m.forget_watched(true, None);
             }
         });
         cx.notify();
@@ -86,8 +107,11 @@ impl SettingsView {
         let path = found.shown_path();
         let on = asking == Asking::On;
         let (text, foot) = match on {
-            true => (t!(watching.adds, path = path), t!(watching.removable)),
-            false => (t!(watching.removes, path = path), t!(watching.forgets)),
+            true => (t!(watching.adds, path = path), t!(watching.removable).to_owned()),
+            false => (
+                t!(watching.removes, path = path),
+                t!(watching.forgets, agent = found.agent().label()),
+            ),
         };
         let cancel = button("keep-watching", t!(common.cancel), Look::Ghost, true).on_click(
             cx.listener(|this, _, _, cx| {
@@ -96,8 +120,12 @@ impl SettingsView {
             }),
         );
         let label = if on { t!(watching.add) } else { t!(watching.remove) };
-        let go = button("turn-watching", label, Look::Solid(COLOR_ACCENT_CERENKOV), true)
-            .on_click(cx.listener(move |this, _, _, cx| this.turn_watching(on, cx)));
+        let go = button("turn-watching", label, Look::Solid(COLOR_ACCENT_CERENKOV), true).on_click(
+            cx.listener({
+                let found = found.clone();
+                move |this, _, _, cx| this.turn_watching(&found, on, cx)
+            }),
+        );
         div()
             .px_4()
             .py_3()
@@ -105,7 +133,11 @@ impl SettingsView {
             .flex_col()
             .gap_3()
             .child(div().child(text))
-            .when(on, |d| d.child(preview(found.added())))
+            .when(on, |d| {
+                let note =
+                    found.note().map(|text| note(text.to_string(), COLOR_SEMANTIC_CHECKPOINT));
+                d.child(preview(found.added())).children(note)
+            })
             .child(
                 div()
                     .flex()
@@ -117,56 +149,53 @@ impl SettingsView {
             )
     }
 
-    pub(super) fn watching(&self, cx: &mut Context<Self>) -> Div {
-        let state = &self.watching;
-        let on = state.found.as_ref().is_ok_and(|found| found.watching != Watching::Off);
+    fn watched_agent(&self, spot: &Spot, cx: &mut Context<Self>) -> Vec<Div> {
+        let Spot { place, found } = spot;
+        let backend = place.backend();
+        let on = found.as_ref().is_ok_and(|found| found.watching != Watching::Off);
         let icon: AnyElement = match on {
-            true => logo(Backend::Claude, 18.),
-            false => faded_logo(Backend::Claude, 18.).into_any_element(),
+            true => logo(backend, 18.),
+            false => faded_logo(backend, 18.).into_any_element(),
         };
-        let first = line(icon, t!(watching.name), t!(watching.detail).to_owned());
-        let first = match &state.found {
-            Ok(_) => {
-                let options = [(true, t!(watching.on)), (false, t!(watching.off))];
-                first.children(options.map(|(want, label)| {
-                    tab(("watching", want as usize), label, on == want).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let ask = if want { Asking::On } else { Asking::Off };
-                            this.watching.asking = (want != on).then_some(ask);
-                            cx.notify();
-                        },
-                    ))
-                }))
-            }
-            Err(_) => first,
-        };
-        let mut all = vec![first];
-        let warned =
-            |text: AnyElement| div().px_4().py_3().flex().items_center().gap_3().child(text);
-        match &state.found {
-            Ok(found) => {
-                if found.watching == Watching::Stale && state.asking.is_none() {
-                    let text =
-                        note(t!(watching.stale), COLOR_SEMANTIC_CHECKPOINT).flex_1().min_w_0();
-                    let again = button("again-watching", t!(watching.again), Look::Soft, true);
-                    all.push(warned(text.into_any_element()).child(again.on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.watching.asking = Some(Asking::On);
-                            cx.notify();
-                        },
-                    ))));
-                }
-                if found.muted {
-                    let text = t!(watching.muted, path = found.shown_path());
-                    all.push(warned(note(text, COLOR_SEMANTIC_CHECKPOINT).into_any_element()));
-                }
-                all.extend(state.asking.map(|asking| self.asked(found, asking, cx)));
-            }
+        let detail = t!(watching.detail, command = place.starts());
+        let first = line(icon, backend.label(), detail);
+        let found = match found {
+            Ok(found) => found,
             Err(e) => {
                 let text = note(e.to_string(), COLOR_SEMANTIC_FAULT);
-                all.push(warned(text.into_any_element()));
+                return vec![first, warned(text)];
             }
+        };
+        let options = [(true, t!(watching.on)), (false, t!(watching.off))];
+        let mut all = vec![first.children(options.map(|(want, label)| {
+            tab((backend.program(), want as usize), label, on == want).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let ask = if want { Asking::On } else { Asking::Off };
+                    this.watching.asking = (want != on).then_some((backend, ask));
+                    cx.notify();
+                },
+            ))
+        }))];
+        let asking = self.watching.asking.filter(|(of, _)| *of == backend);
+        if found.watching == Watching::Stale && asking.is_none() {
+            let text = note(t!(watching.stale), COLOR_SEMANTIC_CHECKPOINT);
+            let id = ("again-watching", backend as usize);
+            let again = button(id, t!(watching.again), Look::Soft, true);
+            all.push(warned(text).child(again.on_click(cx.listener(move |this, _, _, cx| {
+                this.watching.asking = Some((backend, Asking::On));
+                cx.notify();
+            }))));
         }
+        let warnings = found.warnings.iter();
+        all.extend(warnings.map(|w| warned(note(w.to_string(), COLOR_SEMANTIC_CHECKPOINT))));
+        all.extend(asking.map(|(_, asking)| self.asked(found, asking, cx)));
+        all
+    }
+
+    pub(super) fn watching(&self, cx: &mut Context<Self>) -> Div {
+        let state = &self.watching;
+        let mut all: Vec<_> =
+            state.all.iter().flat_map(|spot| self.watched_agent(spot, cx)).collect();
         let detail = match state.texts {
             true => t!(watching.texts_shown),
             false => t!(watching.texts_hidden),

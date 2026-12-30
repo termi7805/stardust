@@ -10,7 +10,7 @@ use crate::{
     watch::Group,
 };
 
-pub const VERSION: u32 = 30;
+pub const VERSION: u32 = 31;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -162,6 +162,8 @@ pub enum Command {
     },
     ForgetWatched {
         only_texts: bool,
+        #[serde(default)]
+        backend: Option<Backend>,
     },
     Shutdown,
 }
