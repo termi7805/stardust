@@ -2,6 +2,7 @@ mod delivery;
 pub mod external;
 mod github;
 mod job;
+mod mode;
 mod notice;
 mod problem;
 mod project;
@@ -27,6 +28,7 @@ pub use job::{
     Attention, AttentionKind, DiffStat, Event, EventKind, Job, JobId, JobStatus, Node, NodeStatus,
     Past, Subject, TransitionError, Verb,
 };
+pub use mode::{ModeSupport, PERMISSION_WAIT, PermissionDecision, PermissionMode};
 pub use notice::Notice;
 pub use problem::{Action, Failure, PathText, Problem};
 pub use project::{Place, Project, ProjectDefaults, ProjectId, SecurityDefault};
@@ -69,6 +71,7 @@ fn test_spec() -> JobSpec {
         base_branch: "main".into(),
         delivery: DeliveryKind::Merge,
         task: "la tarea".into(),
+        permission_mode: None,
         workflow: Workflow {
             name: "Prueba".into(),
             nodes: vec![

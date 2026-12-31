@@ -248,6 +248,7 @@ fn phases_are_shown_the_same_in_old_and_new_jobs() {
         base_branch: "main".into(),
         task: "x".into(),
         delivery: DeliveryKind::Merge,
+        permission_mode: None,
         workflow: Workflow::standard("a", "b", &Engines::recommended()),
     };
     let mut job = Job::new(JobId(1), spec, 0).unwrap();

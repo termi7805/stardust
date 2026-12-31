@@ -1,9 +1,9 @@
 use anyhow::ensure;
 use stardust_core::{
-    Engine as Tool, Pause, Place, SessionId, Spent, TaskKind, Worktree as Tree, WorktreeEntry,
-    WorktreeId,
+    Engine as Tool, PERMISSION_WAIT, Pause, PermissionDecision, PermissionMode, Place, SessionId,
+    Spent, TaskKind, Worktree as Tree, WorktreeEntry, WorktreeId,
     protocol::AgentCommand,
-    run::{Outcome, Run as Outline, Transcript},
+    run::{Ask, Need, Outcome, Refused, Run as Outline, Transcript},
 };
 use stardust_runtime::{
     git::{Checkout as Folder, OWN, Worktree as Checkout},
@@ -35,19 +35,42 @@ pub enum Opening {
 }
 
 pub enum SessionMsg {
-    Opened { respond: Responder, engine: Tool, text: String, result: Result<(Opening, Attached)> },
-    Attached { respond: Responder, session: SessionId, text: String, result: Result<Attached> },
-    Events { session: SessionId, run: u32, events: Vec<SessionEvent> },
-    Ended { session: SessionId, run: u32, result: Result<()> },
-    Deleted { session: SessionId },
+    Opened {
+        respond: Responder,
+        engine: Tool,
+        mode: Option<PermissionMode>,
+        text: String,
+        result: Result<(Opening, Attached)>,
+    },
+    Attached {
+        respond: Responder,
+        session: SessionId,
+        text: String,
+        result: Result<Attached>,
+    },
+    Events {
+        session: SessionId,
+        run: u32,
+        events: Vec<SessionEvent>,
+    },
+    Ended {
+        session: SessionId,
+        run: u32,
+        result: Result<()>,
+    },
+    Deleted {
+        session: SessionId,
+    },
 }
 
 struct Live {
     run: u32,
     started_at: u64,
+    mode: PermissionMode,
     input: mpsc::Sender<Input>,
     cancel: CancellationToken,
     setup: Option<mpsc::Sender<Decision>>,
+    setup_perm: Option<mpsc::Sender<PermissionDecision>>,
 }
 
 enum Decision {
@@ -59,6 +82,7 @@ struct Setup {
     run: u32,
     request: TaskRequest,
     decisions: mpsc::Receiver<Decision>,
+    perm: Option<mpsc::Receiver<PermissionDecision>>,
 }
 
 pub(super) struct Chat {
@@ -68,6 +92,8 @@ pub(super) struct Chat {
     changed: bool,
     subagents: Subagents,
     live: Option<Live>,
+    pending_perms: Vec<(Id, String)>,
+    perm_seq: u64,
     stopping: bool,
     ending: Option<Outcome>,
     using: Tool,
@@ -159,6 +185,8 @@ impl Chat {
             subagents: Subagents::default(),
             using,
             live: None,
+            pending_perms: vec![],
+            perm_seq: 0,
             stopping: false,
             ending: None,
             turn: Spent::default(),
@@ -236,17 +264,26 @@ impl<B: Backend> Engine<B> {
         respond: Responder,
         (place, base, new_worktree): (Place, Option<String>, bool),
         engine: Tool,
+        mode: Option<PermissionMode>,
         (text, files): (String, Vec<PathBuf>),
     ) {
         let checked = attachments::check(&files);
-        let checked = checked.and_then(|()| self.can_open(&engine, &text, files.len()));
-        let allowed = checked.and_then(|()| match place {
-            Place::Worktree { worktree } => {
-                self.find_folder(worktree);
-                self.worktree(worktree)?.can_enter()?;
-                Ok((None, Some(worktree)))
-            }
-            place => Ok((Some(self.repo_of(place)?), None)),
+        let allowed = checked.and_then(|()| {
+            let (repo_opt, worktree_opt, repo_for_mode) = match place {
+                Place::Worktree { worktree } => {
+                    self.find_folder(worktree);
+                    let wt = self.worktree(worktree)?;
+                    wt.can_enter()?;
+                    (None, Some(worktree), wt.repo.clone())
+                }
+                place => {
+                    let repo = self.repo_of(place)?;
+                    (Some(repo.clone()), None, repo)
+                }
+            };
+            let resolved = self.permission_mode_of(mode, &repo_for_mode);
+            self.can_open(&engine, resolved, &text, files.len())?;
+            Ok((repo_opt, worktree_opt))
         });
         let store = self.attachments();
         let (tx, attached) = (self.tx.clone(), Attached::default());
@@ -255,14 +292,14 @@ impl<B: Backend> Engine<B> {
             Ok((None, worktree)) => {
                 let worktree = worktree.expect("sin repositorio hay worktree");
                 if files.is_empty() {
-                    let session = self.add_session(worktree, engine, text, attached);
+                    let session = self.add_session(worktree, engine, mode, text, attached);
                     return respond.send(Ok(Reply::Created { run: session.into() }));
                 }
                 let project = self.worktrees.get(worktree).map(|w| w.path.clone());
                 spawn_local(async move {
                     let result = guard(attach(files, project, store)).await;
                     let result = result.map(|attached| (Opening::Inside(worktree), attached));
-                    let msg = SessionMsg::Opened { respond, engine, text, result };
+                    let msg = SessionMsg::Opened { respond, engine, mode, text, result };
                     let _ = tx.send(Msg::Session(msg)).await;
                 });
                 return;
@@ -293,15 +330,22 @@ impl<B: Backend> Engine<B> {
                 }
                 Err(e) => Err(e),
             };
-            let msg = SessionMsg::Opened { respond, engine, text, result };
+            let msg = SessionMsg::Opened { respond, engine, mode, text, result };
             let _ = tx.send(Msg::Session(msg)).await;
         });
     }
 
-    fn can_open(&self, engine: &Tool, text: &str, files: usize) -> Result<()> {
+    fn can_open(
+        &self,
+        engine: &Tool,
+        mode: PermissionMode,
+        text: &str,
+        files: usize,
+    ) -> Result<()> {
         check_message(text, files)?;
-        self.room_for_agent()?;
-        self.room_for_session()?;
+        self.check_mode(engine.backend, mode)?;
+        self.room_for_agent(mode.uses_sandbox())?;
+        self.room_for_session(mode.uses_sandbox())?;
         engine.check().map_err(Problem::Spec)?;
         if !stardust_runtime::session::supports(engine.backend) {
             bail!(Problem::NoSessions { tool: engine.backend });
@@ -309,8 +353,10 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    fn room_for_session(&self) -> Result<()> {
-        ensure!(self.backend.isolates(), Problem::NoIsolation);
+    fn room_for_session(&self, uses_sandbox: bool) -> Result<()> {
+        if uses_sandbox {
+            ensure!(self.backend.isolates(), Problem::NoIsolation);
+        }
         let active = self.sessions.chats.values().filter(|c| !c.record.run.archived());
         if active.count() >= MAX_SESSIONS {
             bail!(Problem::TooManySessions);
@@ -318,8 +364,10 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    pub(super) fn room_for_agent(&self) -> Result<()> {
-        ensure!(self.backend.isolates(), Problem::NoIsolation);
+    pub(super) fn room_for_agent(&self, uses_sandbox: bool) -> Result<()> {
+        if uses_sandbox {
+            ensure!(self.backend.isolates(), Problem::NoIsolation);
+        }
         let needed = self.config.reserve_mb + self.config.per_node_mb;
         let free = self.free_mb();
         if free < needed {
@@ -338,9 +386,14 @@ impl<B: Backend> Engine<B> {
 
     pub(super) fn session_msg(&mut self, msg: SessionMsg) {
         match msg {
-            SessionMsg::Opened { respond, engine, text, result } => {
+            SessionMsg::Opened { respond, engine, mode, text, result } => {
                 let opened = result.and_then(|(from, attached)| {
-                    self.can_open(&engine, &text, attached.files().len())?;
+                    let repo = match &from {
+                        Opening::Apart((repo, ..)) | Opening::InPlace(repo, _) => repo.clone(),
+                        Opening::Inside(worktree) => self.worktree(*worktree)?.repo.clone(),
+                    };
+                    let resolved = self.permission_mode_of(mode, &repo);
+                    self.can_open(&engine, resolved, &text, attached.files().len())?;
                     let worktree = match from {
                         Opening::Apart(from) => self.add_worktree(from),
                         Opening::InPlace(repo, folder) => self.use_checkout(repo, folder),
@@ -349,7 +402,7 @@ impl<B: Backend> Engine<B> {
                             worktree
                         }
                     };
-                    Ok(self.add_session(worktree, engine, text, attached))
+                    Ok(self.add_session(worktree, engine, mode, text, attached))
                 });
                 let reply = opened.map(|session| Reply::Created { run: session.into() });
                 respond.send(reply.map_err(failure));
@@ -399,6 +452,7 @@ impl<B: Backend> Engine<B> {
         &mut self,
         worktree: WorktreeId,
         engine: Tool,
+        mode: Option<PermissionMode>,
         text: String,
         attached: Attached,
     ) -> SessionId {
@@ -411,7 +465,11 @@ impl<B: Backend> Engine<B> {
             [first, ..] if text.trim().is_empty() => title(&first.name),
             _ => title(&text),
         };
-        let record = SessionRecord::new(id, title.clone(), worktree, engine, now_ms());
+        let repo = self.worktrees.get(worktree).map(|w| w.repo.clone()).unwrap_or_default();
+        let resolved = self.permission_mode_of(mode, &repo);
+        let mut record = SessionRecord::new(id, title.clone(), worktree, engine, now_ms());
+        record.mode_override = mode;
+        record.set_mode(resolved);
         let chat = Chat::new(record);
         self.sessions.chats.insert(id, chat);
         self.event(id, EventKind::Spawn, Notice::SessionOpened { title });
@@ -433,33 +491,49 @@ impl<B: Backend> Engine<B> {
         check_message(&text, attached.files().len())?;
         let record = &self.chat(id)?.record;
         record.idle()?;
-        let (worktree, archived) = (record.worktree(), record.run.archived());
-        if archived {
-            self.room_for_session()?;
-        }
+        let (worktree, archived, mode_override, backend_tool) = (
+            record.worktree(),
+            record.run.archived(),
+            record.mode_override,
+            record.engine().backend,
+        );
         self.find_folder(worktree);
         let place = self.worktree(worktree)?;
         place.can_enter()?;
+        let repo = place.repo.clone();
         let ready = place.ready;
+        let mode = self.permission_mode_of(mode_override, &repo);
+        self.check_mode(backend_tool, mode)?;
+        if archived {
+            self.room_for_session(mode.uses_sandbox())?;
+        }
         attached.move_into(&self.attachments_of(id))?;
         let files = attached.files().to_vec();
         let message = Message { text: text.clone(), files: files.clone() };
         let chat = self.chat(id)?;
+        chat.record.set_mode(mode);
         let running = chat.live.is_some();
+        let same_mode = chat.live.as_ref().is_some_and(|l| l.mode == mode);
         let messages =
             [Input::Engine(chat.record.engine().clone()), Input::Message(message.clone())];
         let send = |live: &Live| messages.into_iter().all(|m| live.input.try_send(m).is_ok());
-        let sent = ready && chat.live.as_ref().is_some_and(send);
-        if running && !sent {
+        let sent = ready && same_mode && chat.live.as_ref().is_some_and(send);
+        if running && same_mode && !sent {
             bail!(Problem::AgentClosing);
         }
+        if running
+            && !same_mode
+            && let Some(old) = chat.live.take()
+        {
+            old.cancel.cancel();
+        }
         if !sent {
-            self.room_for_agent()?;
+            self.room_for_agent(mode.uses_sandbox())?;
         }
         let entry = self.worktree(worktree)?.enter(id)?;
         self.worktree_changed(worktree);
         if !sent {
-            self.start_agent(id, message, entry);
+            self.start_agent(id, message, entry, mode);
         }
         let chat = self.chat(id)?;
         chat.record.start(now_ms());
@@ -473,7 +547,13 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
-    fn start_agent(&mut self, id: SessionId, message: Message, entry: WorktreeEntry) {
+    fn start_agent(
+        &mut self,
+        id: SessionId,
+        message: Message,
+        entry: WorktreeEntry,
+        mode: PermissionMode,
+    ) {
         self.sessions.next_run += 1;
         let run = self.sessions.next_run;
         let limits = self.config.limits;
@@ -481,7 +561,10 @@ impl<B: Backend> Engine<B> {
         let worktree = self.sessions.chats[&id].record.worktree();
         let worktree = self.worktrees.get(worktree).expect("acaba de entrar en él").clone();
         let cancel = CancellationToken::new();
-        let (decide, setup) = self.setup(id, &worktree, &entry, &cancel).unzip();
+        let (decide, setup_perm, setup) = match self.setup(id, &worktree, &entry, mode, &cancel) {
+            Some((d, p, s)) => (Some(d), p, Some(s)),
+            None => (None, None, None),
+        };
         let trees = self.trees_of(&worktree);
         let backend = self.sessions.chats[&id].record.engine().backend;
         let known = self.commands.iter().find(|c| c.backend == backend && c.repo == worktree.repo);
@@ -493,10 +576,19 @@ impl<B: Backend> Engine<B> {
         let _ = input.try_send(Input::Engine(engine.clone()));
         let _ = input.try_send(Input::Message(message));
         let started_at = now_ms();
-        chat.live = Some(Live { run, started_at, input, cancel: cancel.clone(), setup: decide });
+        chat.live = Some(Live {
+            run,
+            started_at,
+            mode,
+            input,
+            cancel: cancel.clone(),
+            setup: decide,
+            setup_perm,
+        });
         let request = SessionRequest {
             name: format!("sesion{}-{run}-{}", id.0, now_ms()),
             engine: chat.record.accepted.clone().unwrap_or(engine),
+            mode,
             repo: worktree.repo.clone(),
             worktree: worktree.path.clone(),
             trees,
@@ -535,8 +627,9 @@ impl<B: Backend> Engine<B> {
         id: SessionId,
         worktree: &Tree,
         entry: &WorktreeEntry,
+        mode: PermissionMode,
         cancel: &CancellationToken,
-    ) -> Option<(mpsc::Sender<Decision>, Setup)> {
+    ) -> Option<(mpsc::Sender<Decision>, Option<mpsc::Sender<PermissionDecision>>, Setup)> {
         let needed = *entry == WorktreeEntry::Create || worktree.unprepared;
         let command = self.command_of(&worktree.repo, TaskKind::Setup).filter(|_| needed);
         if let Ok(found) = self.worktree(worktree.id)
@@ -548,7 +641,13 @@ impl<B: Backend> Engine<B> {
         let place = (None, cancel.clone());
         let (run, request) = self.new_task((id, TaskKind::Setup), command?, worktree, place);
         let (decide, decisions) = mpsc::channel(1);
-        Some((decide, Setup { run, request, decisions }))
+        let (perm_tx, perm_rx) = if mode == PermissionMode::Ask {
+            let (tx, rx) = mpsc::channel(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        Some((decide, perm_tx, Setup { run, request, decisions, perm: perm_rx }))
     }
 
     pub(super) fn prepare_again(
@@ -674,6 +773,50 @@ impl<B: Backend> Engine<B> {
                 let end = ToolEnd::new(Some(now_ms()), failed);
                 self.tell(id, |talk| talk.ending(&step, end).into_iter().collect());
             }
+            SessionEvent::PermissionRequest { id: perm_id, tool, detail, allow_session } => {
+                self.subscribers.retain(Outbox::is_open);
+                if self.subscribers.is_empty() {
+                    if perm_id == SETUP_PERM_ID {
+                        if let Some(tx) = chat.live.as_mut().and_then(|l| l.setup_perm.take()) {
+                            let _ = tx.try_send(PermissionDecision::Deny);
+                        }
+                    } else if let Some(live) = &chat.live {
+                        let _ = live.input.try_send(Input::Decide {
+                            id: perm_id,
+                            decision: PermissionDecision::Deny,
+                        });
+                    }
+                    return;
+                }
+                chat.perm_seq += 1;
+                let need_id: Id = format!("perm-{}", chat.perm_seq)
+                    .try_into()
+                    .expect("permission need id is ascii");
+                let need = Need {
+                    id: need_id.clone(),
+                    at: now_ms(),
+                    ask: Ask::Permission {
+                        tool: clip(&visible_line(&tool), 100),
+                        detail: clip(&reveal(&detail), 2000),
+                        allow_session,
+                    },
+                    settled: false,
+                };
+                chat.record.apply(Report::Need { step: Id::chat(), attempt: 1, need });
+                chat.pending_perms.push((need_id, perm_id));
+                self.session_changed(id);
+            }
+            SessionEvent::PermissionSettled { id: perm_id } => {
+                if let Some(pos) = chat.pending_perms.iter().position(|(_, p)| p == &perm_id) {
+                    let (need_id, _) = chat.pending_perms.remove(pos);
+                    chat.record.apply(Report::Settled {
+                        step: Id::chat(),
+                        attempt: 1,
+                        need: need_id,
+                    });
+                    self.session_changed(id);
+                }
+            }
             SessionEvent::TurnEnded { spent, error } => {
                 chat.turn += spent;
                 chat.record.spend(spent);
@@ -703,8 +846,113 @@ impl<B: Backend> Engine<B> {
         self.broadcast(|| ServerMessage::Commands { offered });
     }
 
+    pub(super) fn decide_session(
+        &mut self,
+        id: SessionId,
+        need: &Id,
+        decision: PermissionDecision,
+    ) -> Result<()> {
+        let chat = self.chat(id)?;
+        let pos = chat
+            .pending_perms
+            .iter()
+            .position(|(n, _)| n == need)
+            .because(Problem::Refused(Refused::NotWaiting))?;
+        let (need_id, perm_id) = chat.pending_perms.remove(pos);
+        chat.record.apply(Report::Settled { step: Id::chat(), attempt: 1, need: need_id });
+        if perm_id == SETUP_PERM_ID {
+            if let Some(tx) = chat.live.as_mut().and_then(|l| l.setup_perm.take()) {
+                let _ = tx.try_send(decision);
+            }
+        } else if let Some(live) = &chat.live {
+            let _ = live.input.try_send(Input::Decide { id: perm_id, decision });
+        }
+        self.session_changed(id);
+        Ok(())
+    }
+
+    pub(super) fn deny_all_session_permissions(&mut self) {
+        let ids: Vec<SessionId> = self
+            .sessions
+            .chats
+            .iter()
+            .filter(|(_, c)| !c.pending_perms.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            let Some(chat) = self.sessions.chats.get_mut(&id) else { continue };
+            let drained = std::mem::take(&mut chat.pending_perms);
+            for (need_id, perm_id) in drained {
+                chat.record.apply(Report::Settled { step: Id::chat(), attempt: 1, need: need_id });
+                if perm_id == SETUP_PERM_ID {
+                    if let Some(tx) = chat.live.as_mut().and_then(|l| l.setup_perm.take()) {
+                        let _ = tx.try_send(PermissionDecision::Deny);
+                    }
+                } else if let Some(live) = &chat.live {
+                    let _ = live.input.try_send(Input::Decide {
+                        id: perm_id,
+                        decision: PermissionDecision::Deny,
+                    });
+                }
+            }
+            self.session_changed(id);
+        }
+    }
+
+    pub(super) fn refresh_session_modes(&mut self, repo_filter: Option<&Path>) {
+        let targets: Vec<(SessionId, PermissionMode)> = self
+            .sessions
+            .chats
+            .iter()
+            .filter(|(_, c)| c.record.mode_override.is_none() && c.record.idle().is_ok())
+            .filter_map(|(&id, c)| {
+                let repo = &self.worktrees.get(c.record.worktree())?.repo;
+                if repo_filter.is_some_and(|r| r != repo) {
+                    return None;
+                }
+                let mode = self.permission_mode_of(None, repo);
+                (c.record.run.mode() != mode).then_some((id, mode))
+            })
+            .collect();
+        for (id, mode) in targets {
+            if let Some(chat) = self.sessions.chats.get_mut(&id)
+                && chat.record.set_mode(mode)
+            {
+                self.session_changed(id);
+            }
+        }
+    }
+
+    pub(super) fn set_session_mode(
+        &mut self,
+        id: SessionId,
+        mode: Option<PermissionMode>,
+    ) -> Result<()> {
+        let record = &self.chat(id)?.record;
+        record.idle()?;
+        let (worktree, backend) = (record.worktree(), record.engine().backend);
+        let repo = self.worktree(worktree)?.repo.clone();
+        let resolved = self.permission_mode_of(mode, &repo);
+        self.check_mode(backend, resolved)?;
+        let chat = self.chat(id)?;
+        chat.record.mode_override = mode;
+        chat.record.set_mode(resolved);
+        if chat.live.as_ref().is_some_and(|l| l.mode != resolved)
+            && let Some(live) = chat.live.take()
+        {
+            live.cancel.cancel();
+        }
+        self.session_changed(id);
+        Ok(())
+    }
+
     fn end_turn(&mut self, id: SessionId, error: Option<Failure>) {
         let Some(chat) = self.sessions.chats.get_mut(&id) else { return };
+        if !chat.pending_perms.is_empty() {
+            for (need_id, _) in chat.pending_perms.drain(..) {
+                chat.record.apply(Report::Settled { step: Id::chat(), attempt: 1, need: need_id });
+            }
+        }
         if chat.record.idle().is_ok() || chat.ending.is_some() {
             return;
         }
@@ -862,7 +1110,13 @@ impl<B: Backend> Engine<B> {
             bail!(Problem::TooManyArchived);
         }
         if !archived {
-            self.room_for_session()?;
+            let (wt, mode_override) = {
+                let record = &self.chat(id)?.record;
+                (record.worktree(), record.mode_override)
+            };
+            let repo = self.worktree(wt)?.repo.clone();
+            let mode = self.permission_mode_of(mode_override, &repo);
+            self.room_for_session(mode.uses_sandbox())?;
         }
         let chat = self.chat(id)?;
         chat.record.idle()?;
@@ -947,14 +1201,41 @@ struct Agent {
     setup: Option<Setup>,
 }
 
+const SETUP_PERM_ID: &str = "setup-perm";
+
 impl Agent {
     async fn prepare<B: Backend>(
         &self,
         backend: &B,
-        Setup { mut run, mut request, mut decisions }: Setup,
+        Setup { mut run, mut request, mut decisions, mut perm }: Setup,
         cancel: &CancellationToken,
     ) -> Result<()> {
         let (session, kind) = (self.session, TaskKind::Setup);
+        if let Some(mut perm_rx) = perm.take() {
+            let req = SessionEvent::PermissionRequest {
+                id: SETUP_PERM_ID.into(),
+                tool: "Setup".into(),
+                detail: clip(&request.command, 2000),
+                allow_session: false,
+            };
+            self.tell(SessionMsg::Events { session, run: self.run, events: vec![req] }).await;
+            let choice = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                () = tokio::time::sleep(PERMISSION_WAIT) => None,
+                got = perm_rx.recv() => got,
+            };
+            let settled = SessionEvent::PermissionSettled { id: SETUP_PERM_ID.into() };
+            self.tell(SessionMsg::Events { session, run: self.run, events: vec![settled] }).await;
+            if cancel.is_cancelled() {
+                bail!(Problem::Cancelled);
+            }
+            match choice {
+                Some(PermissionDecision::AllowOnce | PermissionDecision::AllowSession) => {}
+                Some(PermissionDecision::Deny) => bail!(Problem::PermissionDenied),
+                None => bail!(Problem::PermissionTimedOut),
+            }
+        }
         loop {
             let who = (session, kind, run);
             let result = perform(backend, request, who, self.tx.clone(), cancel.clone()).await;

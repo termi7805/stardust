@@ -95,6 +95,7 @@ pub fn admitted(mut report: Report, now: u64) -> Result<Report, Rejected> {
     match &mut report {
         Report::Project { .. }
         | Report::Archived { .. }
+        | Report::Mode { .. }
         | Report::Connected { .. }
         | Report::Disconnected
         | Report::Changes { .. } => return Err(Rejected::NotAllowed),

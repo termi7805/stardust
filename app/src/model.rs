@@ -10,9 +10,9 @@ use std::{
 use stardust_core::watch::Group;
 use stardust_core::{
     Attention, AttentionKind, Backend, Delivery, DeliveryKind, Engine, Event, Failure, FixLoop,
-    Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, Place, Project, ProjectDefaults,
-    ProjectId, Queue, QueueChange, SecurityDefault, SessionId, Subject, UsageRead, Worktree,
-    WorktreeId,
+    Job, JobId, JobStatus, Node, NodeId, NodeKind, NodeStatus, PermissionMode, Place, Problem,
+    Project, ProjectDefaults, ProjectId, Queue, QueueChange, SecurityDefault, SessionId, Subject,
+    UsageRead, Worktree, WorktreeId,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo, Reply,
         ServerMessage, System,
@@ -36,6 +36,7 @@ use crate::{
 mod clone;
 mod external;
 mod manage;
+mod permits;
 mod tasks;
 mod terminals;
 mod watched;
@@ -43,6 +44,8 @@ mod watched;
 pub use clone::Cloning;
 pub use external::{Decision, Outside, program};
 pub use manage::Deed;
+use permits::Permits;
+pub use permits::{Grant, Held, Permit, Wish};
 pub use tasks::DockTab;
 use tasks::Tasks;
 use terminals::Terminals;
@@ -164,6 +167,7 @@ pub enum Reason {
     Decide,
     Review,
     Finished,
+    Permission,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -309,6 +313,7 @@ enum Pending {
     Outside { run: u32, step: Id, attempt: u32 },
     SayOutside { run: u32, step: Id, text: String },
     Decide(Decision),
+    Permit((RunId, Id)),
     Action(Live),
 }
 
@@ -356,6 +361,8 @@ pub struct Model {
     pub system: Option<System>,
     pub projects: Vec<Project>,
     pub security: SecurityDefault,
+    pub default_mode: PermissionMode,
+    permits: Permits,
     pub sessions: Vec<Session>,
     pub externals: Vec<Run>,
     pub watched: Vec<Group>,
@@ -364,6 +371,8 @@ pub struct Model {
     unfolded: HashSet<(u32, u32)>,
     pub worktrees: Vec<Worktree>,
     pub place: Option<(WorktreeId, Option<Engine>)>,
+    pub carried: Option<PermissionMode>,
+    pub unstarted: Option<Failure>,
     pub backends: Option<Vec<BackendInfo>>,
     pub models: HashMap<Backend, Offer>,
     commands: Vec<AgentCommands>,
@@ -420,6 +429,8 @@ impl Model {
             system: None,
             projects: vec![],
             security: SecurityDefault::default(),
+            default_mode: PermissionMode::default(),
+            permits: Permits::default(),
             sessions: vec![],
             externals: vec![],
             watched: vec![],
@@ -428,6 +439,8 @@ impl Model {
             unfolded: HashSet::new(),
             worktrees: vec![],
             place: None,
+            carried: None,
+            unstarted: None,
             open: None,
             outside: None,
             chosen_step: None,
@@ -509,9 +522,10 @@ impl Model {
         self.can.get(&run.into()).copied().unwrap_or_default()
     }
 
-    fn enable(&mut self, run: &Run) {
+    fn enable(&mut self, run: &Run) -> bool {
         let can = if run.connected() { run.can() } else { Abilities::default() };
         self.can.insert(run.id(), can);
+        self.read_permits(run)
     }
 
     pub fn run(&self) -> Option<RunId> {
@@ -659,7 +673,8 @@ impl Model {
     }
 
     pub fn pending(&self) -> usize {
-        self.groups().needs.len() + self.pending_sessions().count() + self.external_needs().count()
+        let asked = self.permits().len() + self.groups().needs.len();
+        asked + self.pending_sessions().count() + self.external_needs().count()
     }
 
     pub fn offer_reviews(&mut self, on: bool) {
@@ -904,6 +919,7 @@ impl Model {
             self.approving.clear();
             self.answering.clear();
             self.decided.clear();
+            self.drop_permits(None);
             self.discarding.clear();
             self.log.disconnected();
             self.tasks.output.disconnected();
@@ -930,9 +946,11 @@ impl Model {
                     commands,
                     tasks,
                     security,
+                    permission_mode,
                     watched,
                 }) => {
                     self.security = security;
+                    self.default_mode = permission_mode;
                     self.commands = commands.into_iter().map(clean_commands).collect();
                     self.projects = projects.into_iter().map(clean_project).collect();
                     self.changes |= Changes::PROJECTS;
@@ -952,7 +970,10 @@ impl Model {
                     let forgot = self.comments.forget(gone);
                     self.commented(forgot);
                     self.can.clear();
-                    runs.iter().for_each(|outline| self.enable(&outline.run));
+                    self.clear_permits();
+                    for outline in &runs {
+                        self.enable(&outline.run);
+                    }
                     self.reopen();
                     let outside = runs.iter().map(|outline| &outline.run);
                     let outside = outside.filter(|run| matches!(run.id(), RunId::External(_)));
@@ -974,13 +995,16 @@ impl Model {
             },
             ServerMessage::Reply { id, result } => {
                 if let Some(pending) = self.pending.remove(&id) {
+                    if let (Pending::OpenSession, Err(e)) = (&pending, &result) {
+                        self.unstarted = Some(e.clone());
+                    }
                     self.reply(pending, result.map_err(Live::from));
                 }
             }
             ServerMessage::Watched { group } => self.put_watched(group),
             ServerMessage::WatchedRemoved { group } => self.watched_gone(group),
             ServerMessage::Run(outline) if matches!(outline.run.id(), RunId::External(_)) => {
-                self.enable(&outline.run);
+                let _ = self.enable(&outline.run);
                 let RunId::External(id) = outline.run.id() else { return };
                 self.put_external(id, outline.run);
             }
@@ -989,14 +1013,17 @@ impl Model {
                 self.external_gone(id);
             }
             ServerMessage::Run(outline) if outline.plan.is_some() => {
-                self.enable(&outline.run);
+                let asks = self.enable(&outline.run);
+                let run = asks.then(|| outline.run.clone());
                 let Some(job) = outline.job().map(sanitized) else { return };
                 self.job_alert(&job);
                 self.put_job(job);
+                run.iter().for_each(|run| self.alert_permit(run));
                 self.reconcile();
             }
             ServerMessage::RunRemoved { run: RunId::Workflow(job) } => {
                 self.can.remove(&job.into());
+                self.drop_permits(Some(job.into()));
                 self.jobs.retain(|w| w.id != job);
                 self.changes |= Changes::JOBS;
                 self.reconcile();
@@ -1013,6 +1040,10 @@ impl Model {
                 self.security = security;
                 self.changes |= Changes::PROJECTS;
             }
+            ServerMessage::PermissionDefault { mode } => {
+                self.default_mode = mode;
+                self.changes |= Changes::PROJECTS | Changes::SESSIONS;
+            }
             ServerMessage::ProjectRemoved { project } => {
                 self.projects.retain(|p| p.id != project);
                 self.changes |= Changes::PROJECTS;
@@ -1021,7 +1052,9 @@ impl Model {
                 }
             }
             ServerMessage::Run(outline) => {
-                self.enable(&outline.run);
+                if self.enable(&outline.run) {
+                    self.alert_permit(&outline.run);
+                }
                 let Some(mut session) = Session::read(&outline.run) else { return };
                 if let Some(chosen) = self.chosen_engine(session.id) {
                     session.engine = chosen;
@@ -1043,6 +1076,7 @@ impl Model {
             }
             ServerMessage::RunRemoved { run } => {
                 self.can.remove(&run);
+                self.drop_permits(Some(run));
                 let RunId::Session(session) = run else { return };
                 let worktree = self.session(session).and_then(|s| self.worktree(s.worktree));
                 let project = worktree.and_then(|w| self.project_of(&w.repo));
@@ -1528,6 +1562,7 @@ impl Model {
                     self.fail(live!(toast.not_sent, error = e));
                 }
             }
+            Pending::Permit(key) => self.permit_answered(key, result),
             Pending::Action(done) => match result {
                 Ok(_) => self.inform(done),
                 Err(e) => self.fail(e),
@@ -1920,13 +1955,15 @@ impl Model {
         base: Option<String>,
         new_worktree: bool,
         engine: Engine,
+        mode: Option<PermissionMode>,
         message: Message,
     ) {
         if self.starting == Create::Sending {
             return;
         }
+        self.unstarted = None;
         let (files, text) = (message.files.paths(), message.text);
-        let command = Command::Open { place, base, new_worktree, engine, text, files };
+        let command = Command::Open { place, base, new_worktree, engine, text, files, mode };
         self.starting = match self.request(command, Pending::OpenSession) {
             Ok(()) => Create::Sending,
             Err(e) => Create::Failed(e),
@@ -2446,6 +2483,7 @@ pub mod tests {
             base_branch: "main".into(),
             task: "x".into(),
             delivery: DeliveryKind::Merge,
+            permission_mode: None,
             workflow: Workflow::standard("", "true", &Engines::default()),
         }
     }
@@ -2475,6 +2513,7 @@ pub mod tests {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                permission_mode: Default::default(),
                 watched: vec![],
             }),
         );
@@ -2981,7 +3020,12 @@ pub mod tests {
     fn each_agent_is_asked_for_its_limits_at_its_own_pace() {
         let asked = |minutes: Option<u64>, look: fn(&mut Model)| {
             let (mut model, rx) = model(at_gate("aaa1"));
-            let ready = |backend| BackendInfo { backend, problem: None, session_problem: None };
+            let ready = |backend| BackendInfo {
+                backend,
+                problem: None,
+                session_problem: None,
+                modes: vec![],
+            };
             model.backends = Some(Backend::ALL.map(ready).into());
             if let Some(minutes) = minutes {
                 let usage =
@@ -3019,6 +3063,7 @@ pub mod tests {
             backend,
             problem: session_problem.clone(),
             session_problem,
+            modes: vec![],
         };
         let out = |tool| Some(Problem::SessionExpired { tool }.into());
         model.backends = Some(vec![
@@ -3041,6 +3086,7 @@ pub mod tests {
             commands: vec![],
             tasks: vec![],
             security: Default::default(),
+            permission_mode: Default::default(),
             watched: vec![],
         };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));

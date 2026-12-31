@@ -196,6 +196,7 @@ mod tests {
             base_branch: "main".into(),
             task: "LA TAREA".into(),
             delivery: DeliveryKind::Merge,
+            permission_mode: None,
             workflow: Workflow::standard("pnpm install", "pnpm check", &Engines::recommended()),
         };
         let mut wf = Job::new(JobId(1), spec, 0).unwrap();

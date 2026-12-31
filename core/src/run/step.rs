@@ -160,8 +160,18 @@ pub struct Need {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Ask {
-    Questions { questions: Vec<String> },
-    Approve { commit: Option<String> },
+    Questions {
+        questions: Vec<String>,
+    },
+    Approve {
+        commit: Option<String>,
+    },
+    Permission {
+        tool: String,
+        detail: String,
+        #[serde(default)]
+        allow_session: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

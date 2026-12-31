@@ -6,7 +6,7 @@ use super::{DAY, HOUR, MAX_WINDOWS};
 use crate::{
     Tools,
     engines::{self, Launch},
-    query::{Next, converse},
+    query::{Next, converse_in},
     text,
 };
 
@@ -18,38 +18,50 @@ struct Answer {
 
 pub async fn read(tools: &Tools) -> Result<Usage> {
     let backend = Backend::Antigravity;
-    let mut launch = engines::launch(tools, &Engine::new(backend, None), "", "")?;
+    let mut launch = engines::launch(
+        tools,
+        &Engine::new(backend, None),
+        stardust_core::PermissionMode::Sandbox,
+        "",
+        "",
+    )?;
     if launch.long_lived_key {
         return Ok(Usage { billing: Billing::ApiKey, ..Usage::default() });
     }
     launch.env.push(("TZ", "UTC".into()));
     let client = json!({ "name": "stardust", "version": env!("CARGO_PKG_VERSION") });
     let hello = json!({ "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": client });
-    let session = json!({ "cwd": tools.home, "mcpServers": [] });
-    let launch = Launch {
-        args: vec!["acp".into()],
-        input: request(1, "initialize", hello) + &request(2, "session/new", session),
-        acp: None,
-        ..launch
-    };
     let mut asked = false;
-    let output = converse(tools, backend, launch, |line| {
-        let Ok(message) = serde_json::from_str::<Value>(line) else { return Next::Wait };
-        if message["id"] == 3 || !message["error"].is_null() {
-            return Next::Done;
-        }
-        let params = &message["params"];
-        let commands = params["update"]["availableCommands"].as_array();
-        let Some(commands) = commands.filter(|_| !asked) else { return Next::Wait };
-        let understood = commands.iter().any(|command| command["name"] == "usage");
-        if !understood {
-            return Next::Done;
-        }
-        asked = true;
-        let prompt = json!([{ "type": "text", "text": "/usage" }]);
-        let params = json!({ "sessionId": params["sessionId"], "prompt": prompt });
-        Next::Say(request(3, "session/prompt", params))
-    })
+    let output = converse_in(
+        tools,
+        backend,
+        move |home| {
+            let session = json!({ "cwd": home, "mcpServers": [] });
+            Ok(Launch {
+                args: vec!["acp".into()],
+                input: request(1, "initialize", hello) + &request(2, "session/new", session),
+                acp: None,
+                ..launch
+            })
+        },
+        |line| {
+            let Ok(message) = serde_json::from_str::<Value>(line) else { return Next::Wait };
+            if message["id"] == 3 || !message["error"].is_null() {
+                return Next::Done;
+            }
+            let params = &message["params"];
+            let commands = params["update"]["availableCommands"].as_array();
+            let Some(commands) = commands.filter(|_| !asked) else { return Next::Wait };
+            let understood = commands.iter().any(|command| command["name"] == "usage");
+            if !understood {
+                return Next::Done;
+            }
+            asked = true;
+            let prompt = json!([{ "type": "text", "text": "/usage" }]);
+            let params = json!({ "sessionId": params["sessionId"], "prompt": prompt });
+            Next::Say(request(3, "session/prompt", params))
+        },
+    )
     .await?;
     Ok(report(&answer(&output)?))
 }

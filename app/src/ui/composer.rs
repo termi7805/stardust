@@ -14,6 +14,7 @@ use super::{
     engine::{EngineEvent, EnginePicker},
     input::{Changed, Move, TextInput},
     manager::start_again,
+    modes::{ModeEvent, ModePicker, Side},
     tray::Tray,
     watch,
     widgets::*,
@@ -31,6 +32,7 @@ use crate::{
 actions!(session, [Send]);
 
 const ICON_IN: f32 = -7.;
+const NARROW: f32 = 560.;
 
 #[derive(Clone, PartialEq)]
 enum To {
@@ -45,6 +47,7 @@ pub struct Composer {
     input: Entity<TextInput>,
     commands: Entity<CommandMenu>,
     engine: Entity<EnginePicker>,
+    mode: Entity<ModePicker>,
     tray: Entity<Tray>,
     to: Option<To>,
     drafts: Vec<(To, Message)>,
@@ -78,7 +81,7 @@ impl Composer {
         let engine = cx.new(|cx| EnginePicker::new(model.clone(), Engine::default(), cx));
         cx.observe(&engine, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&engine, window, |this, picker, event, window, cx| match event {
-            EngineEvent::Opened => {}
+            EngineEvent::Opened => this.mode.update(cx, |mode, cx| mode.hide(cx)),
             EngineEvent::Chosen => {
                 let engine = picker.read(cx).engine();
                 let Some(To::Session(id)) = this.to else { return };
@@ -87,8 +90,15 @@ impl Composer {
             EngineEvent::Closed => this.focus(window, cx),
         })
         .detach();
+        let mode = cx.new(|cx| ModePicker::new(model.clone(), Side::Above, cx));
+        cx.observe(&mode, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&mode, window, |this, _, event, window, cx| match event {
+            ModeEvent::Opened => this.engine.update(cx, |picker, cx| picker.hide(cx)),
+            ModeEvent::Closed => this.focus(window, cx),
+        })
+        .detach();
         let (to, drafts, width) = (None, vec![], TEXT_W);
-        Self { model, input, commands, engine, tray, to, drafts, recalled: None, width }
+        Self { model, input, commands, engine, mode, tray, to, drafts, recalled: None, width }
     }
 
     pub fn tray(&self) -> &Entity<Tray> {
@@ -97,6 +107,10 @@ impl Composer {
 
     pub fn engine(&self) -> &Entity<EnginePicker> {
         &self.engine
+    }
+
+    pub fn mode(&self) -> &Entity<ModePicker> {
+        &self.mode
     }
 
     pub fn attach(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -186,6 +200,7 @@ impl Composer {
             self.turn_to(to.clone(), cx);
         }
         let To::Session(id) = to else { return };
+        self.mode.update(cx, |picker, cx| picker.follow(id.into(), cx));
         let (unsent, arrived) = self.model.update(cx, |m, _| {
             let mine = |all: &mut Vec<(SessionId, Message)>| {
                 all.extract_if(.., |(s, _)| *s == id)
@@ -394,16 +409,21 @@ impl Render for Composer {
                     if working { || t!(queue.placeholder) } else { || t!(session.placeholder) };
                 self.input.update(cx, |input, _| input.turn_into(hint, true));
                 let buttons = if working { 3. } else { 2. };
-                let controls = 38. * buttons + 44. + self.engine.read(cx).width(window, cx);
+                self.mode.update(cx, |mode, _| mode.fit(self.width < NARROW));
+                let pickers =
+                    self.engine.read(cx).width(window, cx) + self.mode.read(cx).width(window, cx);
+                let controls = 38. * buttons + 44. + pickers;
                 let room = (self.width - 48.).min(TEXT_W) - controls;
                 let text = self.input.read(cx).text();
                 if attached || text.contains('\n') || text_width(text, window) > room {
-                    let side = div().flex_1().min_w_0().flex().justify_end().child(engine);
+                    let side = div().flex_1().min_w_0().flex().justify_end().gap_1();
+                    let side = side.child(self.mode.clone()).child(engine);
                     composer((self.input.clone(), &self.tray), side.into_any_element(), action, cx)
                 } else {
                     let add = Tray::button(&self.tray).ml(px(ICON_IN));
                     let engine = div().min_w_0().child(engine);
-                    bar(line.child(add).child(write).child(engine).child(action))
+                    let mode = self.mode.clone();
+                    bar(line.child(add).child(write).child(mode).child(engine).child(action))
                 }
             }
         };

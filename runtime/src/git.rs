@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
@@ -17,7 +17,10 @@ use tokio::{
 
 use crate::{
     problem::Because,
-    sandbox::{Quota, Running, Sandbox, Tools},
+    sandbox::{
+        Quota, Running, Sandbox, Stream, Tools,
+        paths::{EXCLUDES_NAME, INPUT_NAME, SCRIPT_NAME},
+    },
     text,
 };
 
@@ -41,38 +44,195 @@ const QUOTA: Quota = Quota { memory_mb: 1024, max_tasks: 64, timeout_secs: 120 }
 const MAX_FILE: u64 = 100 << 20;
 const MAX_TOTAL: u64 = 300 << 20;
 
+#[cfg(unix)]
 const COMMIT_SCRIPT: &str = r#"
 set -eu
-cp -- "$GIT_DIR/index" /tmp/index
-mkdir -p /tmp/objects/info
-echo /base-objects > /tmp/objects/info/alternates
-export GIT_INDEX_FILE=/tmp/index GIT_OBJECT_DIRECTORY=/tmp/objects
-git ls-files -z --others --modified --exclude-standard > /tmp/files
-# Los borrados no tienen tamaño y hacen fallar a stat.
-xargs -0 -r stat -c %s -- < /tmp/files > /tmp/sizes 2> /dev/null || :
+tmp="${TMPDIR:-/tmp}"
+cp -- "$GIT_DIR/index" "$tmp/index"
+mkdir -p "$tmp/objects/info"
+printf '%s\n' "$STARDUST_BASE_OBJECTS" > "$tmp/objects/info/alternates"
+export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$tmp/objects"
+git ls-files -z --others --modified --exclude-standard > "$tmp/files"
+if [ -s "$tmp/files" ]; then
+    if stat -c %s /dev/null >/dev/null 2>&1; then
+        xargs -0 stat -c %s -- < "$tmp/files" > "$tmp/sizes" 2>/dev/null || :
+    else
+        xargs -0 stat -f %z -- < "$tmp/files" > "$tmp/sizes" 2>/dev/null || :
+    fi
+else
+    : > "$tmp/sizes"
+fi
 awk -v file="$MAX_FILE" -v total="$MAX_TOTAL" \
-    '$1 > file { exit 1 } { sum += $1 } sum > total { exit 1 }' /tmp/sizes || exit 90
+    '$1 > file { exit 1 } { sum += $1 } sum > total { exit 1 }' "$tmp/sizes" || exit 90
 git add --all -- .
 tree=$(git write-tree)
 echo "$tree"
-git rev-list --objects --no-object-names "$tree" --not "$BASE" > /tmp/list
-git pack-objects --quiet --stdout --window=0 < /tmp/list
+git rev-list --objects --no-object-names "$tree" --not "$BASE" > "$tmp/list"
+git pack-objects --quiet --stdout --window=0 < "$tmp/list"
 "#;
 
+#[cfg(windows)]
+const COMMIT_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$tmp = $env:TMPDIR
+Copy-Item -LiteralPath (Join-Path $env:GIT_DIR 'index') -Destination (Join-Path $tmp 'index')
+$objInfo = Join-Path $tmp 'objects\info'
+New-Item -ItemType Directory -Force -Path $objInfo | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $objInfo 'alternates'), $env:STARDUST_BASE_OBJECTS + "`n", $utf8)
+$env:GIT_INDEX_FILE = Join-Path $tmp 'index'
+$env:GIT_OBJECT_DIRECTORY = Join-Path $tmp 'objects'
+
+function Run-GitRaw([string]$gitArgs, [byte[]]$stdinBytes) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'git'
+    $psi.Arguments = $gitArgs
+    $psi.RedirectStandardInput = ($null -ne $stdinBytes)
+    $psi.RedirectStandardOutput = $true
+    $psi.UseShellExecute = $false
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($null -ne $stdinBytes) {
+        if ($stdinBytes.Length -gt 0) {
+            $proc.StandardInput.BaseStream.Write($stdinBytes, 0, $stdinBytes.Length)
+        }
+        $proc.StandardInput.Close()
+    }
+    $ms = New-Object System.IO.MemoryStream
+    $proc.StandardOutput.BaseStream.CopyTo($ms)
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+    return ,$ms.ToArray()
+}
+
+$rawFiles = Run-GitRaw 'ls-files -z --others --modified --exclude-standard' $null
+$maxFile = [int64]$env:MAX_FILE
+$maxTotal = [int64]$env:MAX_TOTAL
+$sum = [int64]0
+$start = 0
+for ($i = 0; $i -lt $rawFiles.Length; $i++) {
+    if ($rawFiles[$i] -eq 0) {
+        if ($i -gt $start) {
+            $rel = $utf8.GetString($rawFiles, $start, $i - $start)
+            $full = Join-Path $env:GIT_WORK_TREE $rel
+            if (Test-Path -LiteralPath $full -PathType Leaf) {
+                $len = (Get-Item -LiteralPath $full).Length
+                if ($len -gt $maxFile) { exit 90 }
+                $sum += $len
+                if ($sum -gt $maxTotal) { exit 90 }
+            }
+        }
+        $start = $i + 1
+    }
+}
+
+& git add --all -- .
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$treeBytes = Run-GitRaw 'write-tree' $null
+$tree = $utf8.GetString($treeBytes).Trim()
+$stdout = [Console]::OpenStandardOutput()
+$header = $utf8.GetBytes($tree + "`n")
+$stdout.Write($header, 0, $header.Length)
+$stdout.Flush()
+
+$listBytes = Run-GitRaw ("rev-list --objects --no-object-names " + $tree + " --not " + $env:BASE) $null
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = 'git'
+$psi.Arguments = 'pack-objects --quiet --stdout --window=0'
+$psi.RedirectStandardInput = $true
+$psi.RedirectStandardOutput = $true
+$psi.UseShellExecute = $false
+$proc = [System.Diagnostics.Process]::Start($psi)
+if ($listBytes.Length -gt 0) {
+    $proc.StandardInput.BaseStream.Write($listBytes, 0, $listBytes.Length)
+}
+$proc.StandardInput.Close()
+$proc.StandardOutput.BaseStream.CopyTo($stdout)
+$stdout.Flush()
+$proc.WaitForExit()
+exit $proc.ExitCode
+"#;
+
+#[cfg(unix)]
 const IGNORED_SCRIPT: &str = r#"
 set -eu
-mkdir /tmp/rules
-export GIT_INDEX_FILE=/tmp/index GIT_WORK_TREE=/tmp/rules
-cd /tmp/rules
+tmp="${TMPDIR:-/tmp}"
+mkdir -p "$tmp/rules"
+export GIT_INDEX_FILE="$tmp/index" GIT_WORK_TREE="$tmp/rules"
+cd "$tmp/rules"
 git read-tree "$BASE"
 git ls-files -z -- ':(glob)**/.gitignore' | git checkout-index -z --stdin
-git check-ignore -z --no-index --stdin < /run/stardust/entrada || [ $? = 1 ]
+git check-ignore -z --no-index --stdin < "$STARDUST_INPUT" || [ $? = 1 ]
 "#;
 
+#[cfg(windows)]
+const IGNORED_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$tmp = $env:TMPDIR
+$rules = Join-Path $tmp 'rules'
+New-Item -ItemType Directory -Force -Path $rules | Out-Null
+$env:GIT_INDEX_FILE = Join-Path $tmp 'index'
+$env:GIT_WORK_TREE = $rules
+Set-Location -LiteralPath $rules
+& git read-tree $env:BASE
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$lsPsi = New-Object System.Diagnostics.ProcessStartInfo
+$lsPsi.FileName = 'git'
+$lsPsi.Arguments = 'ls-files -z -- :(glob)**/.gitignore'
+$lsPsi.RedirectStandardOutput = $true
+$lsPsi.UseShellExecute = $false
+$lsProc = [System.Diagnostics.Process]::Start($lsPsi)
+$lsMs = New-Object System.IO.MemoryStream
+$lsProc.StandardOutput.BaseStream.CopyTo($lsMs)
+$lsProc.WaitForExit()
+if ($lsProc.ExitCode -ne 0) { exit $lsProc.ExitCode }
+$giBytes = $lsMs.ToArray()
+
+if ($giBytes.Length -gt 0) {
+    $coPsi = New-Object System.Diagnostics.ProcessStartInfo
+    $coPsi.FileName = 'git'
+    $coPsi.Arguments = 'checkout-index -z --stdin'
+    $coPsi.RedirectStandardInput = $true
+    $coPsi.UseShellExecute = $false
+    $coProc = [System.Diagnostics.Process]::Start($coPsi)
+    $coProc.StandardInput.BaseStream.Write($giBytes, 0, $giBytes.Length)
+    $coProc.StandardInput.Close()
+    $coProc.WaitForExit()
+    if ($coProc.ExitCode -ne 0) { exit $coProc.ExitCode }
+}
+
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = 'git'
+$psi.Arguments = 'check-ignore -z --no-index --stdin'
+$psi.RedirectStandardInput = $true
+$psi.RedirectStandardOutput = $true
+$psi.UseShellExecute = $false
+$proc = [System.Diagnostics.Process]::Start($psi)
+$inBytes = [System.IO.File]::ReadAllBytes($env:STARDUST_INPUT)
+if ($inBytes.Length -gt 0) {
+    $proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
+}
+$proc.StandardInput.Close()
+$stdout = [Console]::OpenStandardOutput()
+$proc.StandardOutput.BaseStream.CopyTo($stdout)
+$stdout.Flush()
+$proc.WaitForExit()
+if ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 1) { exit 0 }
+exit $proc.ExitCode
+"#;
+
+#[cfg(unix)]
 const REUSE_SCRIPT: &str = r#"
 set -eu
-cp -- "$GIT_DIR/index" /tmp/index
-export GIT_INDEX_FILE=/tmp/index
+tmp="${TMPDIR:-/tmp}"
+cp -- "$GIT_DIR/index" "$tmp/index"
+if [ "${STARDUST_CLEAN_GIT_DIR:-}" = "1" ]; then
+    mkdir -p "$tmp/gitdir/objects/info"
+    cp -- "$GIT_DIR/HEAD" "$tmp/gitdir/HEAD"
+    printf '%s\n' "$STARDUST_BASE_OBJECTS" > "$tmp/gitdir/objects/info/alternates"
+    export GIT_DIR="$tmp/gitdir"
+fi
+export GIT_INDEX_FILE="$tmp/index"
 find . -path ./.git -prune -o -name .gitignore ! -type d -exec rm -f -- {} +
 find . -path ./.git -prune \
     -o -type d \( -name node_modules -o -name .venv -o -name venv -o -name vendor \) -prune \
@@ -84,6 +244,47 @@ find . -path ./.git -prune \
     -prune -exec rm -rf -- {} +
 git read-tree --reset -u "$BASE"
 git clean -ffdq
+"#;
+
+#[cfg(windows)]
+const REUSE_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$tmp = $env:TMPDIR
+$cleanGit = Join-Path $tmp 'gitdir'
+$objInfo = Join-Path $cleanGit 'objects\info'
+New-Item -ItemType Directory -Force -Path $objInfo | Out-Null
+Copy-Item -LiteralPath (Join-Path $env:GIT_DIR 'HEAD') -Destination (Join-Path $cleanGit 'HEAD')
+Copy-Item -LiteralPath (Join-Path $env:GIT_DIR 'index') -Destination (Join-Path $tmp 'index')
+[System.IO.File]::WriteAllText((Join-Path $objInfo 'alternates'), $env:STARDUST_BASE_OBJECTS + "`n", $utf8)
+$env:GIT_DIR = $cleanGit
+$env:GIT_INDEX_FILE = Join-Path $tmp 'index'
+$skip = @('.git', 'node_modules', '.venv', 'venv', 'vendor')
+$removeNames = @(
+    'claude.md','claude.local.md','agents.md','agents.override.md','agent.md',
+    'gemini.md','context.md','.claude','.codex','.opencode','.gemini','.agents',
+    '.agent','.antigravity','.mcp.json','.cursor','.cursorrules'
+)
+function Clean-Tree($dir) {
+    foreach ($item in Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue) {
+        $lower = $item.Name.ToLowerInvariant()
+        if ($item.PSIsContainer -and ($skip -contains $lower)) { continue }
+        if ((-not $item.PSIsContainer) -and $lower -eq '.gitignore') {
+            Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue
+            continue
+        }
+        if (($removeNames -contains $lower) -or $lower.StartsWith('opencode.json')) {
+            Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            continue
+        }
+        if ($item.PSIsContainer) { Clean-Tree $item.FullName }
+    }
+}
+Clean-Tree $env:GIT_WORK_TREE
+& git read-tree --reset -u $env:BASE
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& git clean -ffdq
+exit $LASTEXITCODE
 "#;
 
 pub const OWN: &str = "stardust/";
@@ -460,26 +661,31 @@ impl Repo {
             true => sandbox.checkout(path, None).await?,
             false => sandbox.worktree(&self.root, path, writable).await?,
         }
-        sandbox.file(input, Path::new("/run/stardust/entrada"))?;
+        let input_path = sandbox.stage_file(INPUT_NAME, input)?;
         let objects = self.common.join("objects");
-        sandbox.args([OsStr::new("--ro-bind"), objects.as_os_str(), OsStr::new("/base-objects")]);
+        let base_objects = sandbox.expose_read_only(&objects, Path::new("/base-objects"))?;
+        sandbox.env("STARDUST_INPUT", &input_path);
+        sandbox.env("STARDUST_BASE_OBJECTS", &base_objects);
         sandbox.env("GIT_DIR", git_dir);
         sandbox.env("GIT_WORK_TREE", path);
         sandbox.env("GIT_ATTR_SOURCE", &self.empty_tree);
         sandbox.env("BASE", base);
         sandbox.env("MAX_FILE", MAX_FILE.to_string());
         sandbox.env("MAX_TOTAL", MAX_TOTAL.to_string());
-        let mut config: Vec<&str> =
-            CONFIG.iter().copied().chain(["core.sparseCheckout=false"]).collect();
+        let mut config: Vec<String> =
+            CONFIG.iter().copied().chain(["core.sparseCheckout=false"]).map(Into::into).collect();
         let exclude = self.common.join("info/exclude");
         if writable {
-            config.push("core.excludesFile=/dev/null");
+            config.push("core.excludesFile=/dev/null".into());
             if exclude.is_file() {
-                sandbox.file(b"", &exclude)?;
+                sandbox.hide_file(&exclude)?;
+                if !cfg!(target_os = "linux") {
+                    sandbox.env("STARDUST_CLEAN_GIT_DIR", "1");
+                }
             }
         } else if let Some(excludes) = self.user_excludes().await {
-            sandbox.file(&excludes, Path::new("/run/stardust/excludes"))?;
-            config.push("core.excludesFile=/run/stardust/excludes");
+            let excludes_path = sandbox.stage_file(EXCLUDES_NAME, &excludes)?;
+            config.push(format!("core.excludesFile={}", excludes_path.display()));
         }
         sandbox.env("GIT_CONFIG_COUNT", config.len().to_string());
         for (i, entry) in config.iter().enumerate() {
@@ -487,8 +693,9 @@ impl Repo {
             sandbox.env(&format!("GIT_CONFIG_KEY_{i}"), key);
             sandbox.env(&format!("GIT_CONFIG_VALUE_{i}"), value);
         }
-        let program = ["/bin/sh", "-c", script].map(OsString::from);
-        sandbox.spawn(&program, Stdio::null(), Stdio::piped(), Stdio::piped()).await
+        let script_path = sandbox.stage_file(SCRIPT_NAME, script.as_bytes())?;
+        let program = sandbox.shell_file(&script_path);
+        sandbox.spawn(&program, Stream::Null, Stream::Piped, Stream::Piped).await
     }
 
     async fn user_excludes(&self) -> Option<Vec<u8>> {

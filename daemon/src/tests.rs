@@ -59,6 +59,7 @@ use crate::{
 };
 
 mod externals;
+mod modes;
 mod queue;
 mod security;
 mod tasks;
@@ -118,6 +119,8 @@ struct Fake {
     github_hangs: Cell<bool>,
     cloned: RefCell<Vec<String>>,
     said: RefCell<Vec<(String, String)>>,
+    modes: RefCell<Vec<stardust_core::PermissionMode>>,
+    decisions: RefCell<Vec<stardust_core::PermissionDecision>>,
     resumed: RefCell<Vec<(Option<String>, String)>>,
     chosen: RefCell<Vec<Option<String>>>,
     knew: RefCell<Vec<Option<Vec<AgentCommand>>>>,
@@ -282,8 +285,10 @@ impl Backend for Fake {
         &self,
         request: RunRequest,
         events: mpsc::Sender<RunEvent>,
+        _decisions: Option<mpsc::Receiver<(String, stardust_core::PermissionDecision)>>,
         cancel: CancellationToken,
     ) -> Result<Outcome> {
+        self.modes.borrow_mut().push(request.mode);
         let prompt = match &request.job {
             run::Job::Agent { prompt, engine, .. } => {
                 self.engines.borrow_mut().push((request.name.clone(), engine.clone()));
@@ -314,6 +319,7 @@ impl Backend for Fake {
         cancel: CancellationToken,
     ) -> Result<()> {
         self.talking.set(self.talking.get() + 1);
+        self.modes.borrow_mut().push(request.mode);
         self.placed.borrow_mut().push(request.trees.clone());
         self.knew.borrow_mut().push(request.commands.clone());
         self.resumed.borrow_mut().push((request.resume.clone(), request.history.clone()));
@@ -349,6 +355,31 @@ impl Backend for Fake {
                 }
                 if text.ends_with("muere") {
                     bail!("se ha caído");
+                }
+                if text.starts_with("pide permiso") {
+                    events
+                        .send(SessionEvent::PermissionRequest {
+                            id: "req-1".into(),
+                            tool: "Bash".into(),
+                            detail: "cargo test".into(),
+                            allow_session: true,
+                        })
+                        .await?;
+                    let decision = loop {
+                        match inputs.recv().await {
+                            Some(Input::Decide { id, decision }) if id == "req-1" => {
+                                break decision;
+                            }
+                            Some(_) => continue,
+                            None => break stardust_core::PermissionDecision::Deny,
+                        }
+                    };
+                    self.decisions.borrow_mut().push(decision);
+                    let said = match decision {
+                        stardust_core::PermissionDecision::Deny => "denegado",
+                        _ => "permitido",
+                    };
+                    events.send(SessionEvent::Text(said.into())).await?;
                 }
                 if text.starts_with("delega") {
                     let (id, tool) = ("sub".to_owned(), "Agent".to_owned());
@@ -558,6 +589,7 @@ impl Backend for Fake {
             backend: Tool::Codex,
             problem: Some(Failure::other("sin sesión")),
             session_problem: None,
+            modes: vec![],
         }]
     }
 
@@ -652,6 +684,7 @@ impl Daemon {
             base_branch: "main".into(),
             task: String::new(),
             delivery: DeliveryKind::Merge,
+            permission_mode: None,
             workflow: Workflow {
                 name: "Prueba".into(),
                 nodes: vec![
@@ -686,6 +719,7 @@ impl Daemon {
             base_branch: "main".into(),
             task: "LA TAREA".into(),
             delivery,
+            permission_mode: None,
             workflow: Workflow::standard("pnpm install", "pnpm check", &Engines::recommended()),
         }
     }
@@ -765,6 +799,7 @@ impl Client {
                 engine,
                 text: text.into(),
                 files: vec![],
+                mode: None,
             })
             .await
         {
@@ -1433,6 +1468,7 @@ fn nothing_starts_where_agents_cannot_be_isolated() {
             engine: Engine::default(),
             text: "hola".into(),
             files: vec![],
+            mode: None,
         };
         for command in [Command::Create { spec: d.spec() }, open] {
             let refused = c.call(command).await.unwrap_err();
@@ -1690,6 +1726,7 @@ async fn reported(fake: Fake, spec: JobSpec, name: &str) -> (outline::Run, Resul
         name: node.spec.name.clone(),
         message: "m".into(),
         work,
+        mode: stardust_core::PermissionMode::Sandbox,
         run_name: format!("wf1-{name}-1"),
         logs: dir.path().into(),
         limits: run::Limits { memory_mb: 1, max_tasks: 1, timeout_secs: 1, max_log_bytes: 1 },
@@ -1697,8 +1734,9 @@ async fn reported(fake: Fake, spec: JobSpec, name: &str) -> (outline::Run, Resul
         resumed: None,
     };
     let (tx, mut rx) = mpsc::channel(256);
+    let (_dec_tx, dec_rx) = mpsc::channel(8);
     let key = (WF, node.spec.id.clone());
-    let done = execute(Rc::new(fake), task, 1, key, tx, CancellationToken::new()).await;
+    let done = execute(Rc::new(fake), task, 1, key, tx, dec_rx, CancellationToken::new()).await;
 
     let id = outline::RunId::Workflow(WF);
     let mut run =
@@ -2465,6 +2503,7 @@ async fn sessions_need_a_repository_memory_and_a_valid_model() {
                 engine: Engine::new(Tool::Codex, model),
                 text: "hola".into(),
                 files: vec![],
+                mode: None,
             };
             let (dir, repo) = (daemon.dir.path().to_owned(), daemon.dir.path().join("repo"));
             let error = client.call(open(dir, None)).await.unwrap_err();
@@ -2579,6 +2618,7 @@ async fn attachments_reach_the_agent_and_go_with_the_session() {
                 engine,
                 text: String::new(),
                 files: vec![at("nota.txt")],
+                mode: None,
             };
             let Ok(Reply::Created { run: RunId::Session(id) }) = client.call(open).await else {
                 panic!()
@@ -2682,6 +2722,7 @@ async fn a_project_groups_sessions_and_outlives_them() {
                 start: "pnpm dev".into(),
                 engine: Some(Engine::new(Tool::Codex, None)),
                 security: Some(SecurityDefault::UpTo(2)),
+                permission_mode: None,
             };
             let bad = ProjectDefaults { check: "a\u{202e}b".into(), ..defaults.clone() };
             let name = "Cobros".into();
@@ -2817,6 +2858,7 @@ async fn a_session_can_start_from_another_branch() {
                 engine: Engine::default(),
                 text: "hola".into(),
                 files: vec![],
+                mode: None,
             };
             let error = client.call(open("stardust/wt-1")).await.unwrap_err();
             assert!(error.contains("rama de trabajo"), "{error}");
@@ -2849,6 +2891,7 @@ async fn sessions_share_memory() {
                 engine: Engine::default(),
                 text: "hola".into(),
                 files: vec![],
+                mode: None,
             };
             let error = client.call(open()).await.unwrap_err();
             assert!(error.contains("no hay memoria"), "{error}");
@@ -3025,6 +3068,7 @@ async fn sessions_work_in_the_users_folder_unless_asked() {
                 engine: Engine::default(),
                 text: text.into(),
                 files: vec![],
+                mode: None,
             };
             let Ok(Reply::Created { run: RunId::Session(session) }) =
                 client.call(open(None, "hola")).await

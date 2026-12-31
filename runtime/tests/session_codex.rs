@@ -107,6 +107,7 @@ impl Fixture {
         let request = SessionRequest {
             name: format!("test-codex-{}", id.trim_start_matches('.')),
             engine: Engine::new(Backend::Codex, Some("un-modelo")),
+            mode: stardust_core::PermissionMode::Sandbox,
             repo,
             worktree,
             trees: None,

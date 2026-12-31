@@ -12,17 +12,17 @@ use std::{
 
 use stardust_core::{
     Attachment, Backend, Billing, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
-    Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, Level, Node, NodeId, NodeKind,
-    NodeSpec, NodeStatus, Notice, Problem, Project, ProjectId, Role, SecurityDefault, SessionId,
-    Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Usage, UsageRead, UsageWindow, Verdict, Warning,
-    Workflow, Worktree, WorktreeId, WorktreeStatus,
+    Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, Level, ModeSupport, Node, NodeId,
+    NodeKind, NodeSpec, NodeStatus, Notice, PermissionMode, Problem, Project, ProjectId, Role,
+    SecurityDefault, SessionId, Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Usage, UsageRead,
+    UsageWindow, Verdict, Warning, Workflow, Worktree, WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
     },
     run::{
-        Abilities, Content, Id, Order, Outcome, Parent, Report, Run, RunId, StepInfo, StepKind,
-        Transcript, UNNAMED, Write as Told,
+        Abilities, Ask, Content, Id, Need, Order, Outcome, Outline, Parent, Report, Run, RunId,
+        StepInfo, StepKind, Transcript, UNNAMED, Write as Told,
     },
 };
 use stardust_system::link::{Listener, Stream};
@@ -44,6 +44,9 @@ struct State {
     truncated: bool,
     projects: Vec<Project>,
     security: SecurityDefault,
+    mode: PermissionMode,
+    needs: Vec<(JobId, Id, Need)>,
+    asked: u32,
 }
 
 fn externals() -> Vec<Run> {
@@ -55,6 +58,7 @@ fn externals() -> Vec<Run> {
         interrupt: true,
         answer: true,
         approve: true,
+        decide: false,
         retry: true,
         cancel: true,
     };
@@ -115,7 +119,7 @@ fn talks() -> Vec<Run> {
 
 fn talk((id, tree, title, engine, model): (u32, u32, &str, Engine, &str)) -> Run {
     let (id, at) = (SessionId(id), 1_798_000_000_000);
-    let can = Abilities { say: true, interrupt: true, ..Abilities::default() };
+    let can = Abilities { say: true, interrupt: true, decide: true, ..Abilities::default() };
     let mut run = Run::new(id.into(), None, title.into(), can, at).unwrap();
     let chat = StepInfo {
         id: Id::chat(),
@@ -391,7 +395,10 @@ fn serve(mut stream: Stream, state: &Mutex<State>) -> io::Result<()> {
         }
         let mut state = state.lock().unwrap();
         let subscribe = matches!(command, Command::Subscribe);
-        let result = state.run(command).map_err(Failure::other);
+        let result = match state.jail_fails(&command) {
+            true => Err(Problem::SandboxFailed.into()),
+            false => state.run(command).map_err(Failure::other),
+        };
         send(&mut stream, &ServerMessage::Reply { id, result })?;
         if subscribe {
             state.clients.push(stream.try_clone()?);
@@ -457,7 +464,7 @@ impl State {
                         .iter()
                         .map(|run| run.outline().into())
                         .chain(self.externals.iter().map(|run| run.outline().into()))
-                        .chain(self.jobs.iter().map(Into::into))
+                        .chain(self.jobs.iter().map(|job| self.outline(job)))
                         .collect(),
                     projects: self.projects.clone(),
                     worktrees: worktrees(&self.jobs),
@@ -467,6 +474,7 @@ impl State {
                     ],
                     tasks: vec![],
                     security: self.security,
+                    permission_mode: self.mode,
                     watched: vec![],
                 });
             }
@@ -522,6 +530,9 @@ impl State {
                             .directives
                             .push(text);
                     }
+                    Order::Decide { need, .. } => {
+                        self.needs.retain(|(of, _, known)| (*of, &known.id) != (job, &need));
+                    }
                     Order::Say { .. } | Order::Interrupt { .. } => {
                         return Err("no admite eso".into());
                     }
@@ -570,6 +581,7 @@ impl State {
                     backend,
                     problem: problem.map(Failure::other),
                     session_problem: problem.map(Failure::other),
+                    modes: modes(backend),
                 };
                 let backends = [
                     (Backend::Claude, None),
@@ -716,12 +728,43 @@ impl State {
                 self.security = security;
                 self.broadcast(&ServerMessage::SecurityDefault { security });
             }
+            Command::SetPermissionDefault { mode } => {
+                self.mode = mode;
+                self.broadcast(&ServerMessage::PermissionDefault { mode });
+                self.follow_modes();
+            }
+            Command::SetMode { run: RunId::Session(session), mode } => {
+                let resolved = mode.unwrap_or(self.inherited(session));
+                self.change(session, Report::Mode { mode: resolved, own: mode.is_some() })?;
+            }
+            Command::SetMode { run: RunId::Workflow(job), mode } => {
+                let ix = position(&self.jobs, job)?;
+                self.jobs[ix].spec.permission_mode = mode;
+                changed = Some(ix);
+            }
+            Command::Order { run: RunId::Session(session), order: Order::Decide { need, .. } } => {
+                let step = Id::chat();
+                self.change(session, Report::Settled { step, attempt: 1, need })?;
+            }
+            Command::Open { engine, text, mode, .. } => {
+                let id = self.sessions.iter().map(|run| match run.id() {
+                    RunId::Session(id) => id.0,
+                    _ => 0,
+                });
+                let id = id.max().unwrap_or_default() + 1;
+                self.sessions.push(talk((id, 1, &text, engine, "claude-opus-5-6")));
+                let id = SessionId(id);
+                let resolved = mode.unwrap_or(self.inherited(id));
+                self.change(id, Report::Mode { mode: resolved, own: mode.is_some() })?;
+                return Ok(Reply::Created { run: id.into() });
+            }
             Command::UpdateProject { project, name, defaults } => {
                 let known = self.projects.iter_mut().find(|known| known.id == project);
                 let known = known.ok_or("no existe el proyecto")?;
                 (known.name, known.defaults) = (name, defaults);
                 let project = known.clone();
                 self.broadcast(&ServerMessage::Project { project });
+                self.follow_modes();
             }
             Command::Rename { run: RunId::Session(session), title } => {
                 self.change(session, Report::Title { title })?;
@@ -748,12 +791,12 @@ impl State {
             | Command::CloneProject { .. }
             | Command::CancelClone { .. }
             | Command::RemoveProject { .. }
-            | Command::Open { .. }
             | Command::Order { .. }
             | Command::Queue { .. }
             | Command::Rename { .. }
             | Command::Secure { .. }
             | Command::SetEngine { .. }
+            | Command::SetMode { .. }
             | Command::Instruct { .. }
             | Command::ReadLog { .. }
             | Command::ReadDiff { .. }
@@ -772,6 +815,73 @@ impl State {
             self.broadcast_job(ix);
         }
         Ok(Reply::Done)
+    }
+
+    fn jail_fails(&self, command: &Command) -> bool {
+        let Command::Open { mode, .. } = command else { return false };
+        env::args().any(|a| a == "--sin-jaula") && mode.unwrap_or(self.mode).uses_sandbox()
+    }
+
+    fn inherited(&self, session: SessionId) -> PermissionMode {
+        let tree = self.session(session).and_then(|run| run.step(&Id::chat())?.info.worktree);
+        let tree = worktrees(&self.jobs).into_iter().find(|known| Some(known.id) == tree);
+        let project = tree.and_then(|tree| self.projects.iter().find(|p| p.owns(&tree.repo)));
+        project.and_then(|project| project.defaults.permission_mode).unwrap_or(self.mode)
+    }
+
+    fn follow_modes(&mut self) {
+        let inherit: Vec<_> = self.sessions.iter().filter(|run| !run.own_mode()).collect();
+        let ids: Vec<_> = inherit.into_iter().map(Run::id).collect();
+        for id in ids {
+            let RunId::Session(id) = id else { continue };
+            let mode = self.inherited(id);
+            let _ = self.change(id, Report::Mode { mode, own: false });
+        }
+        (0..self.jobs.len()).for_each(|ix| self.broadcast_job(ix));
+    }
+
+    fn outline(&self, job: &Job) -> Outline {
+        let mut outline = Outline::from(job);
+        let own = job.spec.permission_mode;
+        let mode = own.unwrap_or(self.mode);
+        let _ = outline.run.apply(Report::Mode { mode, own: own.is_some() });
+        for (_, step, need) in self.needs.iter().filter(|(of, ..)| *of == job.id) {
+            let attempt = outline.run.step(step).map_or(1, |step| step.attempts.len() as u32);
+            let (step, need) = (step.clone(), need.clone());
+            let _ = outline.run.apply(Report::Need { step, attempt, need });
+        }
+        outline
+    }
+
+    fn need(&mut self, what: &str) -> Option<Need> {
+        let (tool, detail) = match what {
+            "orden" => ("Bash", "npm install && npm run build".into()),
+            "lineas" => ("Bash", SCRIPT.into()),
+            "larga" => ("Bash", format!("{}… [+2314]", SCRIPT.repeat(3).trim_end())),
+            "cambio" => ("Edit", "/home/dev/web/src/ajustes.ts\nnew_string:\nconst ttl = 600;\n\nold_string: const ttl = 300;".into()),
+            "fase" => ("Command", "pnpm install --frozen-lockfile\npnpm check".into()),
+            _ => return None,
+        };
+        self.asked += 1;
+        let allow_session = what != "fase";
+        let ask = Ask::Permission { tool: tool.into(), detail, allow_session };
+        let id = format!("pide-{}", self.asked).try_into().ok()?;
+        Some(Need { id, at: now(), ask, settled: false })
+    }
+
+    fn asks(&mut self, line: &str) -> Option<()> {
+        let (of, what) = line.strip_prefix("pide ")?.split_once(' ')?;
+        let need = self.need(what)?;
+        if let Some(job) = of.strip_prefix('w') {
+            let job = JobId(job.parse().ok()?);
+            let ix = self.jobs.iter().position(|known| known.id == job)?;
+            let node = self.jobs[ix].nodes.iter().find(|n| n.status == NodeStatus::Running)?;
+            self.needs.push((job, (&node.spec.id).into(), need));
+            self.broadcast_job(ix);
+            return Some(());
+        }
+        let step = Id::chat();
+        self.change(SessionId(of.parse().ok()?), Report::Need { step, attempt: 1, need }).ok()
     }
 
     fn session(&self, id: SessionId) -> Option<&Run> {
@@ -826,7 +936,12 @@ impl State {
 
     fn console(&mut self, line: &str) {
         match line {
-            _ if self.turn(line).is_some() => {}
+            _ if self.turn(line).is_some() || self.asks(line).is_some() => {}
+            "jaula" => {
+                let failure = Failure::from(Problem::SandboxFailed);
+                self.say(|t| vec![t.adding(Content::Problem { failure })]);
+                self.say(|t| t.finishing(Outcome::Failed, None, now()).into_iter().collect());
+            }
             "trabaja" => {
                 self.say(|t| t.finishing(Outcome::Done, None, now()).into_iter().collect());
                 self.say(|t| vec![t.starting(now())]);
@@ -941,7 +1056,7 @@ impl State {
     }
 
     fn broadcast_job(&mut self, ix: usize) {
-        self.broadcast(&ServerMessage::Run((&self.jobs[ix]).into()));
+        self.broadcast(&ServerMessage::Run(self.outline(&self.jobs[ix])));
     }
 
     fn broadcast(&mut self, message: &ServerMessage) {
@@ -960,6 +1075,9 @@ impl State {
             truncated: false,
             projects: projects(),
             security: SecurityDefault::default(),
+            mode: PermissionMode::default(),
+            needs: vec![],
+            asked: 0,
         };
 
         let mut oauth = custom_job(
@@ -1124,6 +1242,7 @@ fn job(number: u32, name: &str, repo: &str, delivery: DeliveryKind) -> Job {
         task: "…".into(),
         delivery,
         workflow: Workflow::standard("pnpm install", "pnpm check", &Engines::recommended()),
+        permission_mode: None,
     };
     Job::new(JobId(number), spec, now() - 300_000).unwrap()
 }
@@ -1163,6 +1282,7 @@ fn custom_job(
         task: "…".into(),
         delivery: DeliveryKind::Merge,
         workflow: Workflow { name: "A medida".into(), nodes, edges },
+        permission_mode: None,
     };
     Job::new(JobId(number), spec, now() - 300_000).unwrap()
 }
@@ -1405,6 +1525,25 @@ fn big_diff() -> String {
         diff.push_str(&format!("+export const TOKEN_{i} = {};\n", i * 31 % 977));
     }
     diff
+}
+
+const SCRIPT: &str = "for paquete in api web correo; do\n  cd \"paquetes/$paquete\"\n  \
+npm ci --ignore-scripts\n  npm run build -- --modo=produccion\n  cd ../..\ndone\n\
+tar czf entrega.tgz paquetes/*/dist\nsha256sum entrega.tgz > entrega.tgz.sha256\n\
+curl --fail -T entrega.tgz https://entregas.example.com/web/\nrm -r paquetes/*/dist\n";
+
+fn modes(backend: Backend) -> Vec<ModeSupport> {
+    let broken = env::args().any(|a| a == "--sin-jaula");
+    let mode = |mode| match (mode, backend) {
+        (PermissionMode::Sandbox, _) if broken => {
+            ModeSupport::unsupported(mode, Problem::SandboxFailed)
+        }
+        (PermissionMode::Automatic, Backend::Opencode) => {
+            ModeSupport::unsupported(mode, Problem::OpencodeNoAutomatic)
+        }
+        _ => ModeSupport::supported(mode),
+    };
+    PermissionMode::ALL.map(mode).into()
 }
 
 const ANSWER: &str = "Hecho: el token dura ahora 10 minutos.\n\n\

@@ -100,7 +100,7 @@ impl ContextMenu {
     }
 }
 
-fn step(enabled: &[bool], from: Option<usize>, by: isize) -> Option<usize> {
+pub(super) fn step(enabled: &[bool], from: Option<usize>, by: isize) -> Option<usize> {
     let ready: Vec<_> = (0..enabled.len()).filter(|ix| enabled[*ix]).collect();
     let last = ready.len().checked_sub(1)?;
     let to = match from.and_then(|from| ready.iter().position(|ix| *ix == from)) {

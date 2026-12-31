@@ -25,6 +25,7 @@ use super::{
     home::Home,
     limits::Limits,
     manager::Manager,
+    modes::{ChooseMode, ModePicker, SwitchMode, Warner, warner},
     monitor::Monitor,
     palette::{Offer, Palette, Picked},
     project::ProjectView,
@@ -84,6 +85,7 @@ pub struct Root {
     notice_timer: Task<()>,
     came_from: Option<FocusHandle>,
     farewell: Entity<Farewell>,
+    warner: Entity<Warner>,
     opening: Option<Task<()>>,
     _focus_lost: Subscription,
 }
@@ -135,6 +137,8 @@ impl Root {
         cx.subscribe(&explorer, |_, _, _: &Restaged, cx| cx.notify()).detach();
         let manager = cx.new(|cx| Manager::new(model.clone(), terminals.clone(), window, cx));
         cx.observe(&manager, |_, _, cx| cx.notify()).detach();
+        let warner = warner(&model, cx);
+        cx.observe(&warner, |_, _, cx| cx.notify()).detach();
         let stardome = cx.new(|cx| StardomeView::new(model.clone(), cx));
         let projects = cx.new(|cx| ProjectList::new(model.clone(), cx));
         cx.subscribe_in(&projects, window, |this, _, chosen: &Chosen, window, cx| {
@@ -153,7 +157,7 @@ impl Root {
             sidebar: cx.new(|cx| Sidebar::new(model.clone(), manager.clone(), window, cx)),
             welcome: cx.new(|cx| Welcome::new(window, cx)),
             home: cx.new(|cx| Home::new(model.clone(), window, cx)),
-            work: cx.new(|cx| Work::new(model.clone(), answers.clone(), cx)),
+            work: cx.new(|cx| Work::new(model.clone(), answers.clone(), window, cx)),
             dock: cx.new(|cx| Dock::new(model.clone(), terminals.clone(), cx)),
             run: cx.new(|cx| {
                 let (files, manager) = (files.clone(), manager.clone());
@@ -174,6 +178,7 @@ impl Root {
             notice_timer: Task::ready(()),
             came_from: None,
             farewell,
+            warner,
             opening: None,
             _focus_lost: focus_lost,
         }
@@ -220,7 +225,8 @@ impl Root {
         let all = reviews(&self.model, cx);
         let fixes = open.is_some_and(|id| all.read(cx).to_fix(id).is_some());
         let security = self.run.read(cx).offers_security(cx);
-        let offer = Offer { text, file, folder, closed, talk, fixes, security };
+        let modes = self.modes(cx).map_or_else(Vec::new, |modes| modes.read(cx).offers(cx));
+        let offer = Offer { text, file, folder, closed, talk, fixes, security, modes };
         let palette = cx.new(|cx| Palette::new(self.model.clone(), root, offer, window, cx));
         let picked = cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
             this.close_palette(window, cx);
@@ -233,6 +239,34 @@ impl Root {
         });
         self.palette = Some((palette, picked));
         cx.notify();
+    }
+
+    fn modes(&self, cx: &App) -> Option<Entity<ModePicker>> {
+        let model = self.model.read(cx);
+        match model.view {
+            _ if model.viewing => None,
+            View::NewSession => Some(self.start.read(cx).mode().clone()),
+            View::Session(_) | View::Workflow => Some(self.run.read(cx).mode(cx)),
+            _ => None,
+        }
+    }
+
+    fn choose_mode(&mut self, _: &ChooseMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        let Some(modes) = self.modes(cx) else { return };
+        if let View::Session(id) = self.model.read(cx).view {
+            act(&self.model, cx, |m| m.talk_to(id));
+        }
+        window.defer(cx, move |window, cx| {
+            modes.update(cx, |modes, cx| modes.show(window, cx));
+        });
+    }
+
+    fn switch_mode(&mut self, ask: &SwitchMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        if let Some(modes) = self.modes(cx) {
+            modes.update(cx, |modes, cx| modes.switch(ask.0, window, cx));
+        }
     }
 
     fn place(&self, cx: &App) -> Option<files::Root> {
@@ -559,13 +593,13 @@ impl Root {
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
         let from = self.model.read(cx).view;
-        let place = act(&self.model, cx, |m| m.place.take());
+        let (place, mode) = act(&self.model, cx, |m| (m.place.take(), m.carried.take()));
         act(&self.model, cx, |m| {
             m.read_backends();
             m.show(View::NewSession)
         });
         self.start.update(cx, |start, cx| match from {
-            _ if place.is_some() => start.choose_worktree(place, window, cx),
+            _ if place.is_some() => start.choose_worktree(place, mode, window, cx),
             View::Project(id) => start.choose_project(id, window, cx),
             _ => start.enter(window, cx),
         });
@@ -579,6 +613,9 @@ impl Root {
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.farewell.update(cx, |farewell, cx| farewell.stay(cx)) {
+            return;
+        }
+        if self.warner.update(cx, |warner, cx| warner.withdraw(window, cx)) {
             return;
         }
         if self.palette.is_some() {
@@ -742,17 +779,20 @@ impl Render for Root {
         let sign_in = self.sign_in.as_ref().map(|(s, _)| s.clone().into_any_element());
         let farewell = self.farewell.update(cx, |farewell, cx| farewell.asked(cx));
         let farewell = farewell.map(IntoElement::into_any_element);
+        let warning = self.warner.update(cx, |warner, cx| warner.asked(cx));
+        let warning = warning.map(IntoElement::into_any_element);
         let question = self.explorer.update(cx, |explorer, cx| explorer.asked(cx));
         let question = question.or(self.manager.update(cx, |manager, cx| manager.asked(cx)));
         let question = question.map(IntoElement::into_any_element);
         let away = cx.listener(|this, _, window, cx| match this.palette.is_some() {
+            _ if this.warner.update(cx, |warner, cx| warner.withdraw(window, cx)) => {}
             true => this.close_palette(window, cx),
             false => {
                 this.explorer.update(cx, |explorer, cx| explorer.withdraw(window, cx));
                 this.manager.update(cx, |manager, cx| manager.withdraw(window, cx));
             }
         });
-        let asked = farewell.or(palette).or(sign_in).or(question);
+        let asked = farewell.or(warning).or(palette).or(sign_in).or(question);
         let modal = asked.map(|asked| overlay(asked, window, away));
         let told = desk::is_told(window, cx).then(|| notice(&self.model, cx)).flatten();
         let row = |height: f32| div().h(px(height)).flex_none();
@@ -772,6 +812,8 @@ impl Render for Root {
             .on_action(cx.listener(Self::find_in_talk))
             .on_action(cx.listener(Self::fix_findings))
             .on_action(cx.listener(Self::choose_security))
+            .on_action(cx.listener(Self::choose_mode))
+            .on_action(cx.listener(Self::switch_mode))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::dismiss))

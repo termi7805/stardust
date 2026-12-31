@@ -149,6 +149,7 @@ mod tests {
     #[test]
     fn a_workflow_only_has_an_author_if_a_single_agent_changed_things() {
         let spec = JobSpec {
+            permission_mode: None,
             name: "x".into(),
             repo: "/r".into(),
             base_branch: "main".into(),

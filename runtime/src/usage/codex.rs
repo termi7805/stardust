@@ -29,7 +29,13 @@ pub async fn read(tools: &Tools) -> Result<Usage> {
     let launch = Launch {
         args: vec!["app-server".into()],
         input: messages.iter().map(|message| format!("{message}\n")).collect(),
-        ..engines::launch(tools, &Engine::new(Backend::Codex, None), "", "")?
+        ..engines::launch(
+            tools,
+            &Engine::new(Backend::Codex, None),
+            stardust_core::PermissionMode::Sandbox,
+            "",
+            "",
+        )?
     };
     let left = Cell::new(2u8);
     let output = ask(tools, Backend::Codex, launch, |line| {

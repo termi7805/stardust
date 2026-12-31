@@ -1,4 +1,4 @@
-use stardust_core::{Place, Project, ProjectDefaults, ProjectId, SecurityDefault};
+use stardust_core::{PermissionMode, Place, Project, ProjectDefaults, ProjectId, SecurityDefault};
 use stardust_runtime::git::OWN;
 
 use super::*;
@@ -67,9 +67,11 @@ impl<B: Backend> Engine<B> {
             bail!(Problem::BadDefaults);
         }
         project.defaults = defaults;
+        let repo = project.repo.clone();
         self.store.update_project(&project)?;
         self.projects.insert(id, project.clone());
         self.broadcast(|| ServerMessage::Project { project });
+        self.refresh_session_modes(Some(&repo));
         Ok(())
     }
 
@@ -86,6 +88,49 @@ impl<B: Backend> Engine<B> {
     pub(super) fn security_of(&self, repo: &Path) -> SecurityDefault {
         let project = self.projects.values().find(|project| project.owns(repo));
         project.and_then(|project| project.defaults.security).unwrap_or(self.security)
+    }
+
+    pub(super) fn set_permission_default(&mut self, mode: PermissionMode) -> Result<()> {
+        self.store.save_permission_mode(mode)?;
+        self.permission_mode = mode;
+        self.broadcast(|| ServerMessage::PermissionDefault { mode });
+        self.refresh_session_modes(None);
+        Ok(())
+    }
+
+    pub(super) fn permission_mode_of(
+        &self,
+        session_override: Option<PermissionMode>,
+        repo: &Path,
+    ) -> PermissionMode {
+        let project = self
+            .projects
+            .values()
+            .find(|project| project.owns(repo))
+            .and_then(|project| project.defaults.permission_mode);
+        PermissionMode::resolve(session_override, project, self.permission_mode)
+    }
+
+    pub(super) fn check_mode(
+        &self,
+        tool: stardust_core::Backend,
+        mode: PermissionMode,
+    ) -> Result<()> {
+        if mode.uses_sandbox() && !self.backend.isolates() {
+            bail!(Problem::NoIsolation);
+        }
+        let support = self.backend.mode_support(tool).into_iter().find(|s| s.mode == mode);
+        if let Some(support) = support
+            && !support.available
+        {
+            return Err(support
+                .reason
+                .unwrap_or_else(|| {
+                    Problem::ModeUnsupported { tool, mode, reason: String::new() }.into()
+                })
+                .into());
+        }
+        Ok(())
     }
 
     pub(super) fn remove_project(&mut self, id: ProjectId) -> Result<()> {

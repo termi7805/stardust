@@ -1345,6 +1345,7 @@ The agents work with it: if you do not want them to have access to your account,
         decide = "It needs you to decide something";
         review = "It is ready for your review";
         finished = "It has finished";
+        permission = "It asks for your permission";
     }
 
     settings {
@@ -1985,6 +1986,15 @@ The agents work with it: if you do not want them to have access to your account,
         no_networks = "the networks cannot be seen";
         bad_run_name(name) = "invalid attempt name: “{name}”";
         sandbox_files = "the private files of the sandbox could not be prepared";
+        sandbox_proxy = "the local network proxy of the sandbox could not start";
+        sandbox_profile = "the sandbox profile could not be prepared";
+        bad_sandbox_path(path) = "the path {path} cannot be used inside the sandbox";
+        sandbox_container = "the Windows AppContainer could not be prepared";
+        sandbox_job = "the Windows job object could not be prepared";
+        sandbox_acl(path) = "the sandbox permissions on {path} could not be applied";
+        sandbox_acl_revert(path) = "the sandbox permissions on {path} could not be restored";
+        publish_unavailable = "publishing a local port is not supported on Windows without disabling loopback isolation";
+        sandbox_watchdog_limits = "⚠ on macOS, memory and process limits are enforced by a watchdog rather than the kernel, so short spikes may exceed them briefly";
         cannot_open_worktree = "the worktree cannot be opened";
         bad_git_file = "the .git file of the worktree is not valid";
         linked_git_file(path) = "{path} is not a file of the repository itself, so an agent could make git run something outside the sandbox. Use a new worktree";
@@ -1996,6 +2006,11 @@ The agents work with it: if you do not want them to have access to your account,
         no_systemctl = "could not run systemctl";
         still_alive(unit) = "could not confirm that {unit} has ended";
         opencode_account_only(provider) = "OpenCode is connected to {provider} with an account. Stardust only uses it with API keys: choose another provider or add a key with `opencode auth login`";
+        mode_unsupported(tool, mode, reason) = "{tool} does not support {mode} mode: {reason}";
+        opencode_no_automatic = "OpenCode has no built-in automatic permission classifier";
+        codex_needs_app_server = "this Codex installation does not support `codex app-server` for interactive permissions";
+        permission_denied = "permission was denied";
+        permission_timed_out = "permission request timed out without an answer";
         command_ended(exit, tail) = "the command ended {exit}\n{tail}";
         command_ended_after(exit, fixes, tail) = "the command ended {exit} after {fixes} fixes\n{tail}";
         tool_ended(tool, exit, tail) = "{tool} ended {exit}\n{tail}";
@@ -2007,6 +2022,87 @@ The agents work with it: if you do not want them to have access to your account,
         exit_code(code) = "with code {code}";
         exit_killed(code) = "forcibly (code {code}): it probably exceeded the memory limit";
         exit_gone = "forcibly: it probably exceeded the memory limit";
+    }
+
+    permission {
+        sandbox = "Sandbox";
+        ask = "Ask";
+        automatic = "Automatic";
+        full_access = "Full access";
+    }
+
+    modes {
+        pick = "Agent permissions";
+        chip(mode) = "Permissions: {mode}";
+        sandbox_note = "Works locked inside your project. Does not ask.";
+        ask_note = "Asks for your permission before acting.";
+        automatic_note = "The agent checks its own actions and asks you when in doubt.";
+        full_access_note = "No sandbox and no questions.";
+        from_project(mode) = "Project default ({mode})";
+        from_default(mode) = "Default ({mode})";
+        project_origin = "Project default";
+        default_origin = "Default";
+        own_origin = "Chosen here";
+        busy = "You can change it when the agent finishes";
+        offline = "You can change it when the connection is back";
+        choose = "Change the agent permissions…";
+        stay = "Stay in the sandbox";
+        ask_question = "Work outside the sandbox?";
+        ask_warning = "It will ask for your permission before acting. What you allow is done with your permissions: it can touch files outside the project and use your network.";
+        ask_confirm = "Use Ask";
+        automatic_question = "Let the agent decide?";
+        automatic_warning = "It will work outside the sandbox. It does without asking what it considers safe, and it can be wrong. It can touch files outside the project and use your network.";
+        automatic_confirm = "Use Automatic";
+        full_access_question = "Give the agent full access?";
+        full_access_warning = "It can read, change and delete any file of yours, use your network and run programs, without asking you. A malicious text in the project or on a website could take advantage of it.";
+        full_access_confirm = "Give full access";
+        everywhere = "It applies to every session and workflow with nothing else chosen, including the ones that already exist.";
+        in_project = "It applies to every session and workflow of the project with nothing else chosen, including the ones that already exist.";
+        title = "Agent permissions";
+        note = "What they can do without asking you. You can change it in each project or session.";
+        default_saved = "Default permissions saved";
+        offers = "What each agent offers on this computer";
+        all_four = "All four modes";
+        and(first, last) = "{first} and {last}";
+        no_modes = "No mode available";
+        reading = "Checking what it offers…";
+        no_automatic = "It has no automatic mode";
+        project_note = "It applies to whatever has nothing else chosen.";
+        jailed = "The agent has not started: the sandbox does not work on this computer";
+        jailed_note = "The mode is never changed on its own.";
+        how_to_fix = "See how to fix it";
+        other = "Choose another mode";
+    }
+
+    permit {
+        asks = "Asks for permission";
+        run(agent) = "{agent} wants to run a command";
+        change(agent) = "{agent} wants to change a file";
+        read(agent) = "{agent} wants to read a file";
+        browse(agent) = "{agent} wants to open a web page";
+        search(agent) = "{agent} wants to search the web";
+        prepare = "Stardust wants to run the project setup";
+        phase = "The workflow wants to run a command";
+        other(agent, tool) = "{agent} wants to use {tool}";
+        someone = "The agent";
+        left(time) = "{time} left";
+        request = "What it asks for";
+        scroll = "Scroll the text to read all of it.";
+        cut = "The text is longer and does not fit. If you do not know what is missing, do not allow it.";
+        will_run = "It will run in your project, without the sandbox. If you do not answer or you close the app, it does not run.";
+        will_do = "It is done without the sandbox. If you do not answer or you close the app, it is not done.";
+        agent_decides = "The agent decides what counts as similar, and it can remember it beyond this session.";
+        once = "Allow once";
+        same_command = "Allow this command in the session";
+        any_file = "Allow changing any file in the session";
+        these_files = "Allow changing these files in the session";
+        same_request = "Allow this same request in the session";
+        alike = "Allow this and similar requests in the session";
+        deny = "Do not allow";
+        sent = "Sent";
+        more(n) = match n { 1 => "and 1 more request", _ => "and {n} more requests" };
+        not_sent(error) = "Your answer was not sent: {error}";
+        open = "Open";
     }
 
     spec {

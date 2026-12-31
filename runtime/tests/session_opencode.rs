@@ -202,6 +202,7 @@ async fn prepare(base: &Path, program: &str, provider: &str) -> (Tools, SessionR
     let request = SessionRequest {
         name: format!("test-{}", name.trim_start_matches('.')),
         engine: Engine::new(Backend::Opencode, Some("a/modelo")).with_effort(Some("high")),
+        mode: stardust_core::PermissionMode::Sandbox,
         repo,
         worktree,
         trees: None,
@@ -442,6 +443,7 @@ async fn the_real_program_tells_a_workflow_when_a_subagent_works() {
     let request = RunRequest {
         name: request.name,
         job: Job::Agent { prompt: "SUBAGENTE".into(), engine: request.engine, may_ask: false },
+        mode: stardust_core::PermissionMode::Sandbox,
         worktree: request.worktree,
         repo: request.repo,
         log_path: dir.path().join("log"),

@@ -2,7 +2,7 @@ use std::{collections::HashSet, fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DeliveryKind, Workflow};
+use crate::{DeliveryKind, PermissionMode, Workflow};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -245,6 +245,8 @@ pub struct JobSpec {
     pub task: String,
     #[serde(default)]
     pub delivery: DeliveryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
     pub workflow: Workflow,
 }
 

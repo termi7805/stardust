@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use stardust_core::{
-    Engine, Pause, Problem, Queue, SessionId, Spent, StillWorking, WorktreeId,
+    Engine, Pause, PermissionMode, Problem, Queue, SessionId, Spent, StillWorking, WorktreeId,
     run::{
         Abilities, Applied, Attempt, Content, Id, Outcome, Parent, Report, Run, RunId, Status,
         StepInfo, StepKind, Transcript, UNNAMED, Write,
@@ -22,6 +22,7 @@ pub struct SessionRecord {
     pub resume: Option<String>,
     pub accepted: Option<Engine>,
     pub queue: Queue,
+    pub mode_override: Option<PermissionMode>,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +32,8 @@ struct Head {
     accepted: Option<Engine>,
     #[serde(default)]
     queue: Queue,
+    #[serde(default)]
+    mode_override: Option<PermissionMode>,
 }
 
 #[derive(Deserialize)]
@@ -47,10 +50,17 @@ impl SessionRecord {
         engine: Engine,
         now: u64,
     ) -> Self {
-        let can = Abilities { say: true, interrupt: true, ..Abilities::default() };
+        let can = Abilities { say: true, interrupt: true, decide: true, ..Abilities::default() };
         let title = if title.is_empty() { id.to_string() } else { title };
         let run = Run::new(id.into(), None, title, can, now).expect("el título es una línea corta");
-        let mut record = Self { id, run, resume: None, accepted: None, queue: Queue::default() };
+        let mut record = Self {
+            id,
+            run,
+            resume: None,
+            accepted: None,
+            queue: Queue::default(),
+            mode_override: None,
+        };
         let step = StepInfo {
             id: Id::chat(),
             parent: None,
@@ -65,21 +75,27 @@ impl SessionRecord {
     }
 
     pub fn read(head: &[u8], chat: &[u8]) -> Option<(Self, Transcript)> {
-        let Head { mut run, resume, accepted, queue } = serde_json::from_slice(head).ok()?;
+        let Head { mut run, resume, accepted, queue, mode_override } =
+            serde_json::from_slice(head).ok()?;
         let Chat { step, transcript } = serde_json::from_slice(chat).ok()?;
         run["steps"] = json!([step]);
+        run["own_mode"] = json!(mode_override.is_some());
         let record = Self::of(serde_json::from_value(run).ok()?, resume, accepted)?;
-        Some((Self { queue, ..record }, transcript))
+        Some((Self { queue, mode_override, ..record }, transcript))
     }
 
-    pub fn of(run: Run, resume: Option<String>, accepted: Option<Engine>) -> Option<Self> {
+    pub fn of(mut run: Run, resume: Option<String>, accepted: Option<Engine>) -> Option<Self> {
         let RunId::Session(id) = run.id() else { return None };
         let chat = run.step(&Id::chat())?;
         chat.current().filter(|attempt| attempt.number == ONLY)?;
         if chat.info.worktree.is_none() || chat.info.engine.is_none() {
             return None;
         }
-        Some(Self { id, run, resume, accepted, queue: Queue::default() })
+        if !run.can().decide {
+            let can = Abilities { decide: true, ..run.can() };
+            let _ = run.apply(Report::Connected { can });
+        }
+        Some(Self { id, run, resume, accepted, queue: Queue::default(), mode_override: None })
     }
 
     pub fn load(&mut self, transcript: Transcript) {
@@ -87,13 +103,19 @@ impl SessionRecord {
     }
 
     pub fn rows(&self) -> serde_json::Result<(Value, Value)> {
-        let Self { run, resume, accepted, queue, .. } = self;
+        let Self { run, resume, accepted, queue, mode_override, .. } = self;
         let mut run = serde_json::to_value(run)?;
         run["steps"] = json!([]);
         let chat = json!({
             "step": self.run.step(&Id::chat()), "transcript": self.transcript().head(),
         });
-        let head = json!({ "run": run, "resume": resume, "accepted": accepted, "queue": queue });
+        let head = json!({
+            "run": run,
+            "resume": resume,
+            "accepted": accepted,
+            "queue": queue,
+            "mode_override": mode_override,
+        });
         Ok((head, chat))
     }
 
@@ -119,7 +141,16 @@ impl SessionRecord {
     }
 
     pub fn idle(&self) -> Result<(), StillWorking> {
-        if self.now().status() == Status::Working { Err(StillWorking) } else { Ok(()) }
+        if matches!(self.now().status(), Status::Working | Status::Waiting) {
+            Err(StillWorking)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: PermissionMode) -> bool {
+        let own = self.mode_override.is_some();
+        self.apply(Report::Mode { mode, own }).outline
     }
 
     pub fn apply(&mut self, report: Report) -> Applied {

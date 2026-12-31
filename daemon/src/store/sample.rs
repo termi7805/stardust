@@ -44,6 +44,7 @@ fn spec() -> JobSpec {
         base_branch: "main".into(),
         task: "Arregla".into(),
         delivery: DeliveryKind::PullRequest,
+        permission_mode: None,
         workflow: Workflow {
             name: "Prueba".into(),
             nodes: vec![

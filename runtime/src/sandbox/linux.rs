@@ -21,7 +21,11 @@ use stardust_core::Problem;
 use tempfile::NamedTempFile;
 use tokio::{process::Child, runtime::Handle, sync::oneshot};
 
-use super::{Quota, Tools};
+use super::{
+    Enforcement, Isolation, Quota, Stream, Tools,
+    paths::PathMap,
+    shared::{GIT_PARTS, protect_git, tree_of, validate_run_name},
+};
 use crate::{engines::Launch, problem::Because};
 
 const HOME_TOOLS: &[&str] = &[
@@ -127,43 +131,6 @@ fn unit(name: &str) -> String {
     format!("stardust-{name}.scope")
 }
 
-const GIT_PARTS: &[&str] =
-    &["HEAD", "objects", "refs", "packed-refs", "reftable", "shallow", "info"];
-
-fn tree_of(git_dir: &Path) -> PathBuf {
-    std::fs::read_to_string(git_dir.join("gitdir")).unwrap_or_default().trim_end().into()
-}
-
-fn protect_git(common: &Path, git_dir: &Path) -> Result<Vec<PathBuf>> {
-    let commondir = common.join("commondir");
-    if commondir.symlink_metadata().is_err() {
-        std::fs::write(&commondir, ".\n")
-            .because(Problem::CannotCreate { path: (&commondir).into() })?;
-    }
-    let hooks = common.join("hooks");
-    std::fs::create_dir_all(&hooks).because(Problem::CannotCreate { path: (&hooks).into() })?;
-    let mut found = vec![];
-    if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
-        found = entries.map(|entry| Ok(entry?.path())).collect::<Result<_>>()?;
-    }
-    for dir in [common, git_dir] {
-        let config = dir.join("config.worktree");
-        if config.symlink_metadata().is_err() {
-            std::fs::write(&config, "")
-                .because(Problem::CannotCreate { path: (&config).into() })?;
-        }
-    }
-    for name in ["commondir", "hooks", "modules", "config", "config.worktree", "worktrees"] {
-        let path = common.join(name);
-        let linked = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
-        ensure!(!linked, Problem::LinkedGitFile { path: path.into() });
-    }
-    let own = std::fs::read_to_string(&commondir)
-        .because(Problem::CannotRead { path: (&commondir).into() })?;
-    ensure!(own.trim_end() == ".", Problem::LinkedGitFile { path: commondir.into() });
-    Ok(found)
-}
-
 fn private_dir(tools: &Tools) -> Result<PathBuf> {
     let dir = tools.runtime_dir.join("stardust-sandbox");
     match DirBuilder::new().mode(0o700).create(&dir) {
@@ -180,6 +147,12 @@ fn private_dir(tools: &Tools) -> Result<PathBuf> {
 
 pub const ISOLATES: bool = true;
 
+pub const ISOLATION: Isolation = Isolation {
+    memory: Enforcement::Kernel,
+    tasks: Enforcement::Kernel,
+    time: Enforcement::Kernel,
+};
+
 pub fn cleanup_stale(tools: &Tools) -> Result<()> {
     for entry in std::fs::read_dir(private_dir(tools)?)? {
         std::fs::remove_file(entry?.path())?;
@@ -189,6 +162,7 @@ pub fn cleanup_stale(tools: &Tools) -> Result<()> {
 
 pub struct Sandbox {
     tools: Tools,
+    paths: PathMap,
     unit: String,
     quota: Quota,
     args: Vec<OsString>,
@@ -199,9 +173,7 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new(tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
-        let valid = (1..=150).contains(&name.len())
-            && name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
-        ensure!(valid, Problem::BadRunName { name: name.into() });
+        validate_run_name(name)?;
         ensure!(
             tools.bwrap.is_file(),
             Problem::MissingProgram {
@@ -225,6 +197,7 @@ impl Sandbox {
             );
         }
         let mut new = Self {
+            paths: PathMap::mounted(tools.home.clone()),
             tools: tools.clone(),
             unit: unit(name),
             quota,
@@ -262,6 +235,10 @@ impl Sandbox {
         Ok(new)
     }
 
+    pub fn home(&self) -> &Path {
+        self.paths.home()
+    }
+
     pub fn args<A: AsRef<OsStr>>(&mut self, args: impl IntoIterator<Item = A>) {
         self.args.extend(args.into_iter().map(|a| a.as_ref().to_owned()));
     }
@@ -270,12 +247,57 @@ impl Sandbox {
         self.args([OsStr::new("--setenv"), OsStr::new(key), value.as_ref()]);
     }
 
+    pub fn chdir(&mut self, path: &Path) {
+        self.args([OsStr::new("--chdir"), path.as_os_str()]);
+    }
+
     pub fn bind(&mut self, kind: &str, path: &Path) {
         self.args([OsStr::new(kind), path.as_os_str(), path.as_os_str()]);
     }
 
-    pub fn keep(&mut self, own: &Path, target: &Path) {
+    pub fn allow_read(&mut self, path: &Path) -> Result<()> {
+        self.bind("--ro-bind", path);
+        Ok(())
+    }
+
+    pub fn keep(&mut self, own: &Path, home_relative: &Path) -> Result<()> {
+        let target = self.paths.home_target(home_relative);
         self.args([OsStr::new("--bind"), own.as_os_str(), target.as_os_str()]);
+        Ok(())
+    }
+
+    pub fn stage_file(&mut self, name: &str, content: &[u8]) -> Result<PathBuf> {
+        let target = self.paths.staged_file(name);
+        self.file(content, &target)?;
+        Ok(target)
+    }
+
+    pub fn expose_read_only(&mut self, real: &Path, virtual_path: &Path) -> Result<PathBuf> {
+        let target = self.paths.read_only_target(real, virtual_path);
+        self.args([OsStr::new("--ro-bind"), real.as_os_str(), target.as_os_str()]);
+        Ok(target)
+    }
+
+    pub fn hide_file(&mut self, target: &Path) -> Result<()> {
+        self.file(b"", target)
+    }
+
+    pub fn shell_file(&self, script: &Path) -> Vec<OsString> {
+        vec!["/bin/sh".into(), script.as_os_str().to_owned()]
+    }
+
+    pub fn shell_script(
+        &mut self,
+        script: &str,
+        program: &Path,
+        args: &[String],
+    ) -> Result<Vec<OsString>> {
+        Ok(["/bin/sh", "-c", script]
+            .into_iter()
+            .map(OsString::from)
+            .chain([program.as_os_str().to_owned()])
+            .chain(args.iter().map(OsString::from))
+            .collect())
     }
 
     pub fn file(&mut self, content: &[u8], target: &Path) -> Result<()> {
@@ -311,8 +333,9 @@ impl Sandbox {
         Ok(())
     }
 
-    pub fn publish(&mut self, port: u16) {
+    pub fn publish(&mut self, port: u16) -> Result<u16> {
         self.port = Some(port);
+        Ok(port)
     }
 
     pub fn agent(&mut self, program: &Path, launch: &Launch) -> Result<()> {
@@ -320,7 +343,7 @@ impl Sandbox {
         let home = self.tools.home.clone();
         if let Some(account) = &launch.account {
             let target = home.join(account.target);
-            self.keep(&account.source, &target);
+            self.args([OsStr::new("--bind"), account.source.as_os_str(), target.as_os_str()]);
             for own in account.own {
                 self.args([OsStr::new("--tmpfs"), target.join(own).as_os_str()]);
             }
@@ -446,9 +469,9 @@ impl Sandbox {
     pub async fn spawn(
         mut self,
         program: &[OsString],
-        stdin: Stdio,
-        stdout: Stdio,
-        stderr: Stdio,
+        stdin: Stream,
+        stdout: Stream,
+        stderr: Stream,
     ) -> Result<Running> {
         if !self.network {
             self.args(["--unshare-net"]);
@@ -527,9 +550,9 @@ impl Sandbox {
             .arg(blocked)
             .arg(&self.tools.bwrap)
             .args(program)
-            .stdin(stdin)
-            .stdout(stdout)
-            .stderr(stderr);
+            .stdin(Stdio::from(stdin))
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
         let (child, guard) = spawn(command, self.unit).await?;
         let path = status.path().to_owned();
         self.files.extend([options, status, filter]);

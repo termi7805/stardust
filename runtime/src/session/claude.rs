@@ -7,12 +7,12 @@ use std::{
 use anyhow::Result;
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
-use stardust_core::{Attachment, Engine, Failure, Spent};
+use stardust_core::{Attachment, Engine, Failure, PermissionDecision, PermissionMode, Spent};
 use stardust_system::files::peek;
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, offered, with_paths};
 use crate::{
-    engines::{self, Launch, usd},
+    engines::{self, ClaudePermissions, Launch, usd},
     sandbox::Tools,
     text,
 };
@@ -58,6 +58,7 @@ pub struct Claude {
     ask: Cell<bool>,
     spent_usd: Cell<f64>,
     worktree: RefCell<PathBuf>,
+    permissions: ClaudePermissions,
 }
 
 impl Provider for Claude {
@@ -65,7 +66,7 @@ impl Provider for Claude {
         &[(".claude/projects", ".stardust/.claude/projects")]
     }
 
-    fn stays(&self) -> bool {
+    fn stays(&self, _mode: PermissionMode) -> bool {
         true
     }
 
@@ -73,15 +74,18 @@ impl Provider for Claude {
         &self,
         tools: &Tools,
         engine: &Engine,
+        mode: PermissionMode,
         place: &Place,
         resume: Option<&str>,
     ) -> Result<Launch> {
-        let mut launch = engines::launch(tools, engine, &place.told, "")?;
+        let mut launch = engines::launch(tools, engine, mode, &place.told, "")?;
         let args = &mut launch.args;
         args.retain(|arg| arg != "--no-session-persistence");
-        args.extend(
-            ["--input-format=stream-json", "--include-partial-messages", SETTINGS].map(Into::into),
-        );
+        for flag in ["--input-format=stream-json", "--include-partial-messages", SETTINGS] {
+            if !args.iter().any(|arg| arg == flag) {
+                args.push(flag.into());
+            }
+        }
         args.extend(resume.map(|id| format!("--resume={id}")));
         launch.env.push(("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".into()));
         launch.env.push(("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1".into()));
@@ -142,7 +146,28 @@ impl Provider for Claude {
         Some(format!("{request}\n"))
     }
 
+    fn decide(&mut self, id: &str, decision: PermissionDecision) -> String {
+        self.permissions.decide(id, decision);
+        self.permissions.output()
+    }
+
+    fn deny_pending(&mut self) -> String {
+        self.permissions.deny_all();
+        self.permissions.output()
+    }
+
+    fn reply(&mut self) -> String {
+        self.permissions.output()
+    }
+
+    fn busy(&self) -> bool {
+        self.permissions.has_pending()
+    }
+
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
+        if let Some((id, tool, detail, allow_session)) = self.permissions.handle(event) {
+            return vec![SessionEvent::PermissionRequest { id, tool, detail, allow_session }];
+        }
         let response = &event["response"];
         if event["type"] == "control_response" && response["request_id"] == SPENT {
             let total = usd(&response["response"]["session"]["total_cost_usd"]);
@@ -324,8 +349,9 @@ mod tests {
         let chosen = plain.clone().with_effort(Some("max"));
         for resume in [None, Some("90e21e43-2429-484e-9402-7b9008603bf7")] {
             let efforts = |engine| {
-                let launch =
-                    Claude::default().launch(&tools, engine, &Place::default(), resume).unwrap();
+                let launch = Claude::default()
+                    .launch(&tools, engine, PermissionMode::Sandbox, &Place::default(), resume)
+                    .unwrap();
                 assert!(launch.env.contains(&("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".into())));
                 let resumed = launch.args.iter().any(|arg| arg.starts_with("--resume="));
                 assert_eq!(resumed, resume.is_some());

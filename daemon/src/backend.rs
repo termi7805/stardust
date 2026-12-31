@@ -13,7 +13,8 @@ use std::{
 
 use anyhow::Result;
 use stardust_core::{
-    DeliveryState, DiffStat, GithubRepo, Problem, Snapshot, Usage,
+    DeliveryState, DiffStat, GithubRepo, ModeSupport, PermissionDecision, PermissionMode, Problem,
+    Snapshot, Usage,
     protocol::{BackendInfo, Branch, CloneStage, ModelInfo},
 };
 use stardust_review::{Author, Review, Trouble, judge};
@@ -63,6 +64,7 @@ pub trait Backend: 'static {
         &self,
         request: RunRequest,
         events: mpsc::Sender<RunEvent>,
+        decisions: Option<mpsc::Receiver<(String, PermissionDecision)>>,
         cancel: CancellationToken,
     ) -> Result<Outcome>;
     async fn converse(
@@ -126,6 +128,23 @@ pub trait Backend: 'static {
     fn memory(&self) -> Memory;
     fn isolates(&self) -> bool {
         stardust_runtime::ISOLATES
+    }
+    fn mode_support(&self, backend: stardust_core::Backend) -> Vec<ModeSupport> {
+        match Tools::detect() {
+            Ok(tools) => stardust_runtime::mode_support(&tools, backend),
+            Err(_) => PermissionMode::ALL
+                .into_iter()
+                .map(|mode| match mode {
+                    PermissionMode::Sandbox if !self.isolates() => {
+                        ModeSupport::unsupported(mode, Problem::NoIsolation)
+                    }
+                    PermissionMode::Automatic if backend == stardust_core::Backend::Opencode => {
+                        ModeSupport::unsupported(mode, Problem::OpencodeNoAutomatic)
+                    }
+                    _ => ModeSupport::supported(mode),
+                })
+                .collect(),
+        }
     }
 }
 
@@ -211,9 +230,10 @@ impl Backend for RealBackend {
         &self,
         request: RunRequest,
         events: mpsc::Sender<RunEvent>,
+        decisions: Option<mpsc::Receiver<(String, PermissionDecision)>>,
         cancel: CancellationToken,
     ) -> Result<Outcome> {
-        run::run(request, events, cancel).await
+        run::run_interactive(&Tools::detect()?, request, events, decisions, cancel).await
     }
 
     async fn converse(

@@ -8,6 +8,7 @@ const ALL: Abilities = Abilities {
     interrupt: true,
     answer: true,
     approve: true,
+    decide: true,
     retry: true,
     cancel: true,
 };
@@ -757,4 +758,49 @@ fn disordered_reports_never_break_a_run() {
             }
         }
     }
+}
+
+#[test]
+fn permission_needs_wait_without_failing_and_external_cannot_change_mode() {
+    let mut run = workflow();
+    assert_eq!(run.mode(), crate::PermissionMode::Sandbox);
+    let ask = |own| Report::Mode { mode: crate::PermissionMode::Ask, own };
+    assert!(run.apply(ask(false)).unwrap().outline);
+    assert_eq!((run.mode(), run.own_mode()), (crate::PermissionMode::Ask, false));
+    assert!(run.apply(ask(true)).unwrap().outline);
+    assert!(run.own_mode());
+    assert!(!run.apply(ask(true)).unwrap().outline);
+    run.apply(step("work")).unwrap();
+    run.apply(started("work", 1, 10)).unwrap();
+    let need = Need {
+        id: id("p1"),
+        at: 11,
+        ask: Ask::Permission { tool: "Bash".into(), detail: "ls".into(), allow_session: true },
+        settled: false,
+    };
+    run.apply(Report::Need { step: id("work"), attempt: 1, need: need.clone() }).unwrap();
+    assert_eq!(run.status(), Status::Waiting);
+    let decide = Order::Decide {
+        step: id("work"),
+        need: id("p1"),
+        decision: crate::PermissionDecision::AllowOnce,
+    };
+    assert_eq!(run.accepts(&decide), Ok(()));
+    let approve = Order::Approve { step: id("work"), need: id("p1"), commit: None };
+    assert_eq!(run.accepts(&approve), Err(Refused::NotWaiting));
+    run.apply(Report::Settled { step: id("work"), attempt: 1, need: id("p1") }).unwrap();
+    assert_eq!(run.status(), Status::Working);
+    assert_eq!(run.accepts(&decide), Err(Refused::NotWaiting));
+
+    let mut ext = external();
+    assert_eq!(
+        ext.apply(Report::Mode { mode: crate::PermissionMode::FullAccess, own: true }),
+        Err(Rejected::NotAllowed)
+    );
+    ext.apply(step("work")).unwrap();
+    ext.apply(started("work", 1, 10)).unwrap();
+    assert_eq!(
+        ext.apply(Report::Need { step: id("work"), attempt: 1, need }),
+        Err(Rejected::NotAllowed)
+    );
 }

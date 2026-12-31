@@ -19,7 +19,13 @@ const NO_TRAFFIC: &str = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
 const QUIET: [&str; 2] = ["DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"];
 
 pub async fn read(tools: &Tools) -> Result<Usage> {
-    let mut launch = engines::launch(tools, &Engine::new(Backend::Claude, None), "", "")?;
+    let mut launch = engines::launch(
+        tools,
+        &Engine::new(Backend::Claude, None),
+        stardust_core::PermissionMode::Sandbox,
+        "",
+        "",
+    )?;
     if launch.long_lived_key {
         return Ok(Usage { billing: Billing::ApiKey, ..Usage::default() });
     }

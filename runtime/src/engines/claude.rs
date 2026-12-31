@@ -1,31 +1,59 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
-use serde_json::Value;
-use stardust_core::{Backend, Engine};
+use serde_json::{Value, json};
+use stardust_core::{Backend, Engine, PermissionDecision, PermissionMode};
 
 use super::{Launch, Parser, Progress, enter, sum, usd};
 use crate::{sandbox::Tools, text};
 
-pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
+pub fn launch(
+    tools: &Tools,
+    engine: &Engine,
+    mode: PermissionMode,
+    place: &str,
+    prompt: &str,
+) -> Result<Launch> {
     let model = engine.model.as_deref();
+    let perm_flag = match mode {
+        PermissionMode::Sandbox | PermissionMode::FullAccess => {
+            "--permission-mode=bypassPermissions"
+        }
+        PermissionMode::Ask => "--permission-mode=default",
+        PermissionMode::Automatic => "--permission-mode=auto",
+    };
     let mut args: Vec<String> = [
         "--print",
         "--output-format=stream-json",
         "--verbose",
-        "--permission-mode=bypassPermissions",
+        perm_flag,
         "--strict-mcp-config",
         "--no-session-persistence",
         "--no-chrome",
     ]
     .map(Into::into)
     .into();
+    if mode.asks() {
+        args.push("--permission-prompt-tool=stdio".into());
+        if !prompt.is_empty() {
+            args.push("--input-format=stream-json".into());
+        }
+    }
     args.push(format!("--append-system-prompt={}", place));
     args.extend(model.map(|m| format!("--model={m}")));
     args.extend(engine.effort.as_ref().map(|effort| format!("--effort={effort}")));
+    let input = if mode.asks() && !prompt.is_empty() {
+        let msg = json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "text", "text": prompt }] },
+        });
+        format!("{msg}\n")
+    } else {
+        prompt.into()
+    };
     let launch = Launch {
         args,
-        input: prompt.into(),
+        input,
         env: vec![
             ("CLAUDE_CONFIG_DIR", tools.home.join(".stardust/.claude").into()),
             ("ANTHROPIC_CONFIG_DIR", tools.home.join(".stardust/.anthropic").into()),
@@ -36,6 +64,119 @@ pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Resu
         ..Launch::default()
     };
     enter(tools, Backend::Claude, launch)
+}
+
+fn allowance(tool: &str, input: &Value) -> String {
+    if matches!(tool, "Edit" | "MultiEdit" | "NotebookEdit" | "Write") {
+        return tool.to_owned();
+    }
+    let mut input = input.clone();
+    if let Some(fields) = input.as_object_mut() {
+        fields.remove("description");
+    }
+    format!("{tool}\n{input}")
+}
+
+#[derive(Default)]
+pub(crate) struct ClaudePermissions {
+    pending: HashMap<String, (String, Value)>,
+    allowed: HashSet<String>,
+    output: String,
+}
+
+impl ClaudePermissions {
+    pub fn handle(&mut self, event: &Value) -> Option<(String, String, String, bool)> {
+        if event["type"] != "control_request" {
+            return None;
+        }
+        let req_id = event["request_id"].as_str()?;
+        let req = &event["request"];
+        if req["subtype"] != "can_use_tool" {
+            let reply = json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "error",
+                    "request_id": req_id,
+                    "error": "unsupported control request",
+                },
+            });
+            self.output.push_str(&reply.to_string());
+            self.output.push('\n');
+            return None;
+        }
+        let tool_name = req["tool_name"].as_str().unwrap_or("tool").to_owned();
+        let input = req["input"].clone();
+        if self.allowed.contains(&allowance(&tool_name, &input)) {
+            self.send_allow(req_id, input);
+            return None;
+        }
+        let tool = text::one_line(&tool_name, 100);
+        let detail = super::asked(&input);
+        self.pending.insert(req_id.to_owned(), (tool_name, input));
+        Some((req_id.to_owned(), tool, detail, true))
+    }
+
+    pub fn decide(&mut self, id: &str, decision: PermissionDecision) -> bool {
+        let Some((tool_name, input)) = self.pending.remove(id) else {
+            return false;
+        };
+        match decision {
+            PermissionDecision::AllowOnce => self.send_allow(id, input),
+            PermissionDecision::AllowSession => {
+                self.allowed.insert(allowance(&tool_name, &input));
+                self.send_allow(id, input);
+            }
+            PermissionDecision::Deny => self.send_deny(id),
+        }
+        true
+    }
+
+    pub fn deny_all(&mut self) {
+        let all: Vec<_> = self.pending.drain().collect();
+        for (id, _) in all {
+            self.send_deny(&id);
+        }
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn output(&mut self) -> String {
+        std::mem::take(&mut self.output)
+    }
+
+    fn send_allow(&mut self, id: &str, input: Value) {
+        let reply = json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": id,
+                "response": {
+                    "behavior": "allow",
+                    "updatedInput": input,
+                },
+            },
+        });
+        self.output.push_str(&reply.to_string());
+        self.output.push('\n');
+    }
+
+    fn send_deny(&mut self, id: &str) {
+        let reply = json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": id,
+                "response": {
+                    "behavior": "deny",
+                    "message": "Permission denied by user",
+                },
+            },
+        });
+        self.output.push_str(&reply.to_string());
+        self.output.push('\n');
+    }
 }
 
 pub fn tokens(usage: &Value) -> u64 {
@@ -57,10 +198,17 @@ pub struct Events {
     done: u64,
     current: (String, u64),
     behind: HashSet<String>,
+    permissions: ClaudePermissions,
+    active: bool,
 }
 
 impl Parser for Events {
     fn event(&mut self, event: &Value, progress: &mut Progress) {
+        if let Some((id, tool, detail, allow_session)) = self.permissions.handle(event) {
+            self.active = true;
+            progress.permission_request(id, tool, detail, allow_session);
+            return;
+        }
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => progress.model(&event["model"]),
             Some("system") if event["task_type"] == "local_agent" => {
@@ -89,9 +237,28 @@ impl Parser for Events {
                     }
                 }
             }
-            Some("result") => self.result(event, progress),
+            Some("result") => {
+                self.active = false;
+                self.result(event, progress);
+            }
             _ => {}
         }
+    }
+
+    fn decide(&mut self, id: &str, decision: PermissionDecision) -> bool {
+        self.permissions.decide(id, decision)
+    }
+
+    fn deny_pending(&mut self) {
+        self.permissions.deny_all();
+    }
+
+    fn reply(&mut self) -> String {
+        self.permissions.output()
+    }
+
+    fn listening(&self) -> bool {
+        self.active || self.permissions.has_pending()
     }
 }
 
@@ -154,7 +321,8 @@ mod tests {
         let mut tools = Tools::detect().unwrap();
         tools.accounts = dir.path().join("cuentas");
         crate::accounts::save_key(&tools, Backend::Claude, "sk-de-prueba").unwrap();
-        let args = |engine: Engine| launch(&tools, &engine, "", "").unwrap().args;
+        let args =
+            |engine: Engine| launch(&tools, &engine, PermissionMode::Sandbox, "", "").unwrap().args;
         let engine = Engine::new(Backend::Claude, Some("claude-opus-5-6"));
         let plain = args(engine.clone());
         assert!(!plain.iter().any(|arg| arg.contains("effort")), "{plain:?}");
@@ -167,7 +335,7 @@ mod tests {
 
     #[test]
     fn stream_becomes_events_and_readable_log() {
-        let mut stream = Stream::new(Backend::Claude, None);
+        let mut stream = Stream::new(Backend::Claude, None, None);
         let (mut log, mut events) = (String::new(), vec![]);
         let usage = json!({"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 999});
         for line in [
@@ -214,7 +382,7 @@ mod tests {
 
     #[test]
     fn a_subagent_in_the_background_works_until_claude_says_it_is_done() {
-        let mut stream = Stream::new(Backend::Claude, None);
+        let mut stream = Stream::new(Backend::Claude, None, None);
         let call = |id: &str| {
             json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": id, "name": "Agent", "input": {"description": id}}]}})
@@ -250,7 +418,7 @@ mod tests {
     #[test]
     fn failures_are_explained() {
         let run = |line: Value, code| {
-            let mut stream = Stream::new(Backend::Claude, None);
+            let mut stream = Stream::new(Backend::Claude, None, None);
             stream.line(line.to_string().as_bytes());
             crate::problem::said(stream.outcome(code, "cola").unwrap_err())
         };
@@ -261,5 +429,57 @@ mod tests {
         assert!(run(json!({}), Some(0)).contains("sin dar un resultado"));
         let good = json!({"type": "result", "subtype": "success", "result": "ok"});
         assert!(run(good, Some(3)).contains("código 3"));
+    }
+
+    #[test]
+    fn claude_permissions_allow_session_deny_and_reject_unknown() {
+        let mut perms = ClaudePermissions::default();
+        let req = |id: &str, tool: &str, cmd: &str| {
+            json!({
+                "type": "control_request",
+                "request_id": id,
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": tool,
+                    "input": { "command": cmd }
+                }
+            })
+        };
+
+        let got = perms.handle(&req("r1", "Bash", "ls")).unwrap();
+        assert_eq!(got, ("r1".into(), "Bash".into(), "ls".into(), true));
+        assert!(perms.decide("r1", PermissionDecision::AllowSession));
+        let out: Value = serde_json::from_str(perms.output().trim()).unwrap();
+        assert_eq!(out["response"]["response"]["behavior"], "allow");
+
+        assert!(perms.handle(&req("r5", "Bash", "ls -a")).is_some());
+        perms.deny_all();
+        perms.output();
+        assert!(perms.handle(&req("r2", "Bash", "ls")).is_none());
+        let out: Value = serde_json::from_str(perms.output().trim()).unwrap();
+        assert_eq!(out["response"]["request_id"], "r2");
+        assert_eq!(out["response"]["response"]["behavior"], "allow");
+
+        let long = format!("ls\nrm -rf x\n{}", "é".repeat(2000));
+        let (_, _, detail, _) = perms.handle(&req("r6", "Bash", &long)).unwrap();
+        assert!(detail.starts_with("ls\nrm -rf x\n") && detail.ends_with(']'));
+        perms.deny_all();
+        perms.output();
+
+        assert!(perms.handle(&req("r3", "Edit", "a.rs")).is_some());
+        perms.deny_all();
+        let out: Value = serde_json::from_str(perms.output().trim()).unwrap();
+        assert_eq!(out["response"]["request_id"], "r3");
+        assert_eq!(out["response"]["response"]["behavior"], "deny");
+
+        let unknown = json!({
+            "type": "control_request",
+            "request_id": "r4",
+            "request": { "subtype": "unknown_hook" }
+        });
+        assert!(perms.handle(&unknown).is_none());
+        let out: Value = serde_json::from_str(perms.output().trim()).unwrap();
+        assert_eq!(out["response"]["subtype"], "error");
+        assert_eq!(out["response"]["request_id"], "r4");
     }
 }

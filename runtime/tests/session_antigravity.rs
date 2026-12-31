@@ -106,6 +106,7 @@ impl Fixture {
         let request = SessionRequest {
             name: format!("test-agy-{}", id.trim_start_matches('.')),
             engine: Engine::new(Backend::Antigravity, None),
+            mode: stardust_core::PermissionMode::Sandbox,
             repo,
             worktree,
             trees: None,
@@ -445,6 +446,7 @@ async fn jobs_and_sessions_ask_for_the_model_with_its_effort() {
         let request = RunRequest {
             name: f.request.name.clone(),
             job: Job::Agent { prompt: "haz algo".into(), engine, may_ask: false },
+            mode: stardust_core::PermissionMode::Sandbox,
             worktree: f.request.worktree.clone(),
             repo: f.request.repo.clone(),
             log_path: f.request.state.join("registro"),

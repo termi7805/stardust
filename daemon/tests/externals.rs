@@ -314,6 +314,7 @@ echo fin"
     let request = RunRequest {
         name: format!("test-{}", id.trim_start_matches('.')),
         job: Job::Command { run: inside },
+        mode: stardust_core::PermissionMode::Sandbox,
         worktree,
         repo,
         log_path: base.join("log/salida.log"),

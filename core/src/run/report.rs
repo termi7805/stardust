@@ -3,7 +3,7 @@ use std::{fmt, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Changes, Id, Link, Need, Outcome, StepInfo, Write};
-use crate::{Failure, ProjectId};
+use crate::{Failure, PermissionDecision, PermissionMode, ProjectId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -12,6 +12,7 @@ pub struct Abilities {
     pub interrupt: bool,
     pub answer: bool,
     pub approve: bool,
+    pub decide: bool,
     pub retry: bool,
     pub cancel: bool,
 }
@@ -27,6 +28,11 @@ pub enum Report {
     },
     Archived {
         archived: bool,
+    },
+    Mode {
+        mode: PermissionMode,
+        #[serde(default)]
+        own: bool,
     },
     Connected {
         can: Abilities,
@@ -172,6 +178,11 @@ pub enum Order {
         step: Id,
         need: Id,
         reason: String,
+    },
+    Decide {
+        step: Id,
+        need: Id,
+        decision: PermissionDecision,
     },
     Retry {
         step: Id,

@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, ScrollAnchor, SharedString, Stateful,
     Window, div, prelude::*,
 };
-use stardust_core::Backend;
+use stardust_core::{Backend, PermissionMode};
 use stardust_system::process::LINKS;
 use stardust_texts::t;
 
@@ -11,6 +11,7 @@ use super::{
     desk,
     input::{TextInput, Typed},
     menus,
+    modes::{self, Question, Scope},
     shortcuts::shortcut,
     stardome::StardomeView,
     watch,
@@ -92,7 +93,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&stardome, |_, _, cx| cx.notify()).detach();
-        let mask = Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::JOBS;
+        let mask = Changes::PROJECTS
+            | Changes::SESSIONS
+            | Changes::STATUS
+            | Changes::SYSTEM
+            | Changes::JOBS;
         watch(&model, mask, cx);
         let Settings { language, notifications_off, pairs_off, .. } = Settings::load();
         let notifies = !notifications_off;
@@ -426,6 +431,50 @@ impl SettingsView {
         }
     }
 
+    fn choose_mode(&mut self, mode: PermissionMode, window: &mut Window, cx: &mut Context<Self>) {
+        let (model, now) = (self.model.clone(), self.model.read(cx).default_mode);
+        if mode == now {
+            return;
+        }
+        let target = model.clone();
+        modes::warner(&model, cx).update(cx, |warner, cx| {
+            let question = Question::new(mode, now, Some(Scope::Everywhere));
+            let change = move |_: &mut Window, cx: &mut gpui::App| {
+                act(&target, cx, |m| m.set_default_mode(mode));
+            };
+            warner.ask(question, change, window, cx);
+        });
+    }
+
+    fn modes(&self, cx: &mut Context<Self>) -> Div {
+        let model = self.model.read(cx);
+        let (now, online) = (model.default_mode, model.online());
+        let tiles = PermissionMode::ALL.map(|mode| {
+            let ready = Backend::ALL.iter().any(|backend| model.refusal(*backend, mode).is_none());
+            let ready = online && ready;
+            modes::tile(mode, now == mode, ready).when(ready, |tile| {
+                tile.on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose_mode(mode, window, cx);
+                }))
+            })
+        });
+        let agents = Backend::ALL.map(|backend| {
+            let offered = modes::offered(model, backend);
+            let detail = match modes::missing(model, backend) {
+                Some(why) => format!("{offered}. {why}"),
+                None => offered,
+            };
+            line(logo(backend, 18.), backend.label(), detail)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().flex().flex_wrap().gap_2().children(tiles))
+            .child(muted().text_size(SMALL).child(t!(modes.offers)))
+            .child(lines(agents.into()))
+    }
+
     fn leave(&mut self, backend: Backend, cx: &mut Context<Self>) {
         self.leaving = Some((backend, true));
         let this = cx.weak_entity();
@@ -498,6 +547,7 @@ impl Render for SettingsView {
         let scroll = scale::scroll("settings-scroll", window, cx);
         let accounts = Backend::ALL.map(|b| self.account(b, cx)).into();
         let service = self.service(cx);
+        let modes = self.modes(cx);
         let languages = self.languages(cx);
         let sizes = self.text_sizes(cx);
         let mut sizes_note = t!(
@@ -552,6 +602,7 @@ impl Render for SettingsView {
                 )
                 .child(section(t!(stardome.title), t!(stardome.note), stardome))
                 .child(section(t!(settings.accounts), t!(settings.accounts_note), lines(accounts)))
+                .child(section(t!(modes.title), t!(modes.note), modes))
                 .child(section(
                     t!(settings.service),
                     t!(settings.service_note),

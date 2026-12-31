@@ -48,6 +48,7 @@ impl Model {
                 let able = match need.ask {
                     Ask::Questions { .. } => can.answer,
                     Ask::Approve { .. } => can.approve,
+                    Ask::Permission { .. } => can.decide,
                 };
                 able && !self.decided(&(id, step.info.id.clone(), need.id.clone()))
             });
@@ -220,6 +221,7 @@ mod tests {
         interrupt: true,
         answer: true,
         approve: true,
+        decide: true,
         retry: true,
         cancel: true,
     };

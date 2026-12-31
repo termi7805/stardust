@@ -67,7 +67,7 @@ fn note(step: &run::Step) -> String {
     let mut open = step.current().into_iter().flat_map(|now| &now.needs).filter(|n| !n.settled);
     match open.next().map(|need| &need.ask) {
         Some(Ask::Questions { questions }) => clean(&questions.join(" "), LINE_CHARS),
-        Some(Ask::Approve { .. }) => t!(external.approval).into(),
+        Some(Ask::Approve { .. } | Ask::Permission { .. }) => t!(external.approval).into(),
         None => status_label(step.status()).into(),
     }
 }

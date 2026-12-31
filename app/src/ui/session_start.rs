@@ -4,7 +4,9 @@ use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window,
     anchored, deferred, div, prelude::*,
 };
-use stardust_core::{Engine, Place, Project, ProjectId, Worktree, WorktreeId};
+use stardust_core::{
+    Engine, Failure, PermissionMode, Place, Project, ProjectId, Worktree, WorktreeId,
+};
 use stardust_texts::t;
 
 use super::{
@@ -15,6 +17,8 @@ use super::{
     engine::{self, EngineEvent, EnginePicker},
     folder_picker::{FolderPicker, Picked},
     input::TextInput,
+    modes::{self, ModeEvent, ModePicker, Side},
+    shell::center_width,
     tray::{Tray, drops},
     watch,
     widgets::*,
@@ -29,6 +33,7 @@ use crate::{
 };
 
 const MAX_RECENT: usize = 5;
+const NARROW: f32 = 700.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -49,10 +54,12 @@ pub struct SessionStart {
     path: Entity<TextInput>,
     picker: Entity<FolderPicker>,
     engine: Entity<EnginePicker>,
+    mode: Entity<ModePicker>,
     menu_focus: FocusHandle,
     recent: Vec<String>,
     menu: Option<Menu>,
     error: Option<Live>,
+    jailed: Option<Failure>,
 }
 
 impl SessionStart {
@@ -73,10 +80,13 @@ impl SessionStart {
                 Create::Created => {
                     this.input.update(cx, |input, cx| input.set_text("", cx));
                     this.tray.update(cx, |tray, cx| tray.set(Files::default(), cx));
+                    this.mode.update(cx, |mode, cx| mode.set(None, cx));
                     act(&model, cx, |m| m.starting = Create::Idle);
                 }
                 Create::Failed(e) => {
-                    this.error = Some(e);
+                    let failure = act(&model, cx, |m| m.unstarted.take());
+                    this.jailed = failure.filter(Failure::is_sandbox_error);
+                    this.error = this.jailed.is_none().then_some(e);
                     act(&model, cx, |m| m.starting = Create::Idle);
                 }
                 Create::Idle | Create::Sending => {}
@@ -105,11 +115,27 @@ impl SessionStart {
         .detach();
         let engine = cx.new(|cx| EnginePicker::new(model.clone(), engine, cx));
         cx.subscribe_in(&engine, window, |this, _, event, window, cx| {
-            this.error = None;
+            (this.error, this.jailed) = (None, None);
             match event {
-                EngineEvent::Opened => this.menu = None,
+                EngineEvent::Opened => {
+                    this.menu = None;
+                    this.mode.update(cx, |mode, cx| mode.hide(cx));
+                }
                 EngineEvent::Chosen => {}
                 EngineEvent::Closed => this.focus(window, cx),
+            }
+            cx.notify();
+        })
+        .detach();
+        let mode = cx.new(|cx| ModePicker::new(model.clone(), Side::Below, cx));
+        cx.subscribe_in(&mode, window, |this, _, event, window, cx| {
+            (this.error, this.jailed) = (None, None);
+            match event {
+                ModeEvent::Opened => {
+                    this.menu = None;
+                    this.engine.update(cx, |picker, cx| picker.hide(cx));
+                }
+                ModeEvent::Closed => this.focus(window, cx),
             }
             cx.notify();
         })
@@ -125,12 +151,14 @@ impl SessionStart {
             base: None,
             new_worktree: false,
             engine,
+            mode,
             menu_focus: cx.focus_handle(),
             path,
             picker,
             recent,
             menu: None,
             error: None,
+            jailed: None,
         }
     }
 
@@ -164,6 +192,7 @@ impl SessionStart {
     ) {
         (self.project, self.base, self.error) = (Some(project), None, None);
         (self.worktree, self.new_worktree) = (None, false);
+        self.mode.update(cx, |mode, cx| mode.set(None, cx));
         let defaults = self.project(cx).and_then(|p| p.defaults.engine.clone());
         if let Some(engine) = defaults {
             self.engine.update(cx, |picker, cx| picker.set(engine, cx));
@@ -195,10 +224,12 @@ impl SessionStart {
     pub fn choose_worktree(
         &mut self,
         place: Option<(WorktreeId, Option<Engine>)>,
+        mode: Option<PermissionMode>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (worktree, engine) = place.unzip();
+        self.mode.update(cx, |picker, cx| picker.set(mode, cx));
         if let Some(engine) = engine.flatten() {
             self.engine.update(cx, |picker, cx| picker.set(engine, cx));
         }
@@ -250,8 +281,9 @@ impl SessionStart {
         if self.menu == Some(menu) {
             return self.close(window, cx);
         }
-        (self.menu, self.error) = (Some(menu), None);
+        (self.menu, self.error, self.jailed) = (Some(menu), None, None);
         self.engine.update(cx, |picker, cx| picker.hide(cx));
+        self.mode.update(cx, |picker, cx| picker.hide(cx));
         if menu == Menu::Branch {
             self.read_branches(cx);
         }
@@ -264,7 +296,7 @@ impl SessionStart {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.menu, self.error) = (None, None);
+        (self.menu, self.error, self.jailed) = (None, None, None);
         self.focus(window, cx);
         cx.notify();
     }
@@ -272,6 +304,7 @@ impl SessionStart {
     fn choose_repo(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         (self.project, self.repo, self.base, self.error) = (None, path, None, None);
         (self.worktree, self.new_worktree) = (None, false);
+        self.mode.update(cx, |mode, cx| mode.set(None, cx));
         self.read_branches(cx);
         self.path.update(cx, |input, cx| input.set_text("", cx));
         self.close(window, cx);
@@ -321,7 +354,15 @@ impl SessionStart {
         } else {
             repo_error(&repo).map(|e| live!(start.repository, error = e))
         };
-        if self.error.is_none() {
+        self.follow_mode(cx);
+        let mode = self.mode.read(cx);
+        let refused = mode.refusal(mode.now(cx), cx).filter(|_| self.error.is_none());
+        let mode = mode.own();
+        self.jailed = refused.clone().filter(Failure::is_sandbox_error);
+        if let Some(refused) = refused.filter(|_| self.jailed.is_none()) {
+            self.error = Some(refused.into());
+        }
+        if self.error.is_none() && self.jailed.is_none() {
             let place = match &project {
                 _ if self.worktree(cx).is_some() => {
                     Place::Worktree { worktree: self.worktree.take().expect("elegido") }
@@ -346,7 +387,7 @@ impl SessionStart {
                 if let Err(e) = settings.save() {
                     m.fail(live!(start.not_remembered, error = e));
                 }
-                m.start_session(place, base, new_worktree, engine, Message { text, files })
+                m.start_session(place, base, new_worktree, engine, mode, Message { text, files })
             });
         }
         cx.notify();
@@ -361,6 +402,16 @@ impl SessionStart {
             Own::Rename | Own::Clear => self.error = Some(live!(start.needs_session)),
         }
         cx.notify();
+    }
+
+    pub fn mode(&self) -> &Entity<ModePicker> {
+        &self.mode
+    }
+
+    fn follow_mode(&self, cx: &mut Context<Self>) {
+        let backend = self.engine.read(cx).engine().backend;
+        let project = self.project(cx).map(|project| project.id);
+        self.mode.update(cx, |mode, _| mode.start(backend, project));
     }
 
     pub fn read_models(&self, cx: &mut Context<Self>) {
@@ -451,7 +502,8 @@ impl SessionStart {
                 .child(div().flex_none().text_size(SMALL).text_color(color).child(state))
                 .when(chosen, |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.choose_worktree(Some((id, None)), window, cx)
+                    let mode = this.mode.read(cx).own();
+                    this.choose_worktree(Some((id, None)), mode, window, cx)
                 }))
         });
         let worktrees = worktrees.collect::<Vec<_>>();
@@ -544,6 +596,7 @@ impl SessionStart {
             .child(self.picker(Menu::Repo, repo, cx).ml(px(-6.)))
             .children(branch.map(|branch| self.picker(Menu::Branch, branch, cx)))
             .child(self.engine.clone())
+            .child(self.mode.clone())
             .into_any_element()
     }
 }
@@ -570,6 +623,8 @@ pub(super) fn repo_error(repo: &Path) -> Option<Live> {
 
 impl Render for SessionStart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_mode(cx);
+        self.mode.update(cx, |mode, _| mode.fit(center_width(window) < NARROW));
         let model = self.model.read(cx);
         let sending = model.starting == Create::Sending;
         let ready = model.online() && !sending;
@@ -584,7 +639,8 @@ impl Render for SessionStart {
         let repo = self.repo(cx);
         let backend = self.engine.read(cx).engine().backend;
         let composer = commands::attach(&self.commands, (backend, &repo), composer, window, cx);
-        engine::closing(&self.engine, drops(&self.tray, Some(repo.clone()), div()), cx)
+        let page = drops(&self.tray, Some(repo.clone()), div());
+        modes::closing(&self.mode, engine::closing(&self.engine, page, cx), cx)
             .size_full()
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| match this.menu {
                 Some(_) => this.close(window, cx),
@@ -611,15 +667,40 @@ impl Render for SessionStart {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t!(nav.new_session)),
             )
-            .child(div().relative().w_full().child(composer).children(
-                self.error.clone().filter(|_| self.menu.is_none()).map(|e| {
-                    let close = dismiss("dismiss-error").on_click(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        cx.notify();
-                    }));
-                    let card = fault(&e.to_string()).w_full().max_w(px(TEXT_W)).child(close);
-                    div().absolute().top_full().w_full().px_6().flex().justify_center().child(card)
-                }),
-            ))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(composer)
+                    .children(self.error.clone().filter(|_| self.menu.is_none()).map(|e| {
+                        let close =
+                            dismiss("dismiss-error").on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            }));
+                        let card = fault(&e.to_string()).w_full().max_w(px(TEXT_W)).child(close);
+                        div()
+                            .absolute()
+                            .top_full()
+                            .w_full()
+                            .px_6()
+                            .flex()
+                            .justify_center()
+                            .child(card)
+                    }))
+                    .children(self.jailed.as_ref().filter(|_| self.menu.is_none()).map(
+                        |failure| {
+                            let card = modes::jailed(failure).w_full().max_w(px(TEXT_W));
+                            div()
+                                .absolute()
+                                .top_full()
+                                .w_full()
+                                .px_6()
+                                .flex()
+                                .justify_center()
+                                .child(card)
+                        },
+                    )),
+            )
     }
 }

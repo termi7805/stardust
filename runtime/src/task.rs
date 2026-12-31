@@ -1,13 +1,7 @@
-use std::{
-    collections::VecDeque,
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
-};
+use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
 use anyhow::{Result, bail};
-use stardust_core::{Problem, ProjectTask};
+use stardust_core::{PermissionMode, Problem, ProjectTask};
 use stardust_system::process::{self, Pipe};
 use tokio::{
     io::AsyncReadExt,
@@ -18,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     run::Limits,
-    sandbox::{Quota, SCRIPT, Sandbox, Tools},
+    sandbox::{Quota, Runner, Stream, Tools, paths::SCRIPT_NAME},
     text::{self, Line, Lines},
 };
 
@@ -31,6 +25,7 @@ const MAX_BATCH: usize = 1000;
 pub struct TaskRequest {
     pub name: String,
     pub command: String,
+    pub mode: PermissionMode,
     pub repo: PathBuf,
     pub worktree: PathBuf,
     pub trees: Option<PathBuf>,
@@ -77,22 +72,22 @@ pub async fn run_with(
     }
     let Limits { memory_mb, max_tasks, timeout_secs, .. } = request.limits;
     let quota = Quota { memory_mb, max_tasks, timeout_secs };
-    let mut sandbox = Sandbox::new(tools, &request.name, quota)?;
-    sandbox.developer()?;
+    let mut runner = Runner::new(request.mode, tools, &request.name, quota)?;
+    runner.developer()?;
     if let Some(port) = request.port {
-        sandbox.publish(port);
-        sandbox.env(ProjectTask::PORT, port.to_string());
+        let inner_port = runner.publish(port)?;
+        runner.env(ProjectTask::PORT, inner_port.to_string());
     }
-    sandbox.file(request.command.as_bytes(), Path::new(SCRIPT))?;
+    let script = runner.stage_file(SCRIPT_NAME, request.command.as_bytes())?;
     match &request.trees {
-        Some(trees) => sandbox.checkout(&request.worktree, Some(trees)).await?,
-        None => sandbox.worktree(&request.repo, &request.worktree, true).await?,
+        Some(trees) => runner.checkout(&request.worktree, Some(trees)).await?,
+        None => runner.worktree(&request.repo, &request.worktree, true).await?,
     }
     let (reader, writer) = std::io::pipe()?;
     let pipe = process::pipe(reader)?;
-    let program: [OsString; 2] = ["/bin/sh".into(), SCRIPT.into()];
-    let stdout = writer.try_clone()?.into();
-    let mut running = sandbox.spawn(&program, Stdio::null(), stdout, writer.into()).await?;
+    let program = runner.shell_file(&script);
+    let stdout = Stream::Writer(writer.try_clone()?);
+    let mut running = runner.spawn(&program, Stream::Null, stdout, Stream::Writer(writer)).await?;
     let mut reader = Reader::new(pipe, output);
     let result = tokio::select! {
         biased;

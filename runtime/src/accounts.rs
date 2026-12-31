@@ -24,6 +24,7 @@ use crate::{
 pub(crate) struct Mount {
     pub source: PathBuf,
     pub target: &'static str,
+    pub sessions: &'static [&'static str],
     pub own: &'static [&'static str],
     pub fixed: &'static [(&'static str, &'static str)],
 }
@@ -125,8 +126,8 @@ const ANTIGRAVITY: Layout = Layout {
     mounted: ".gemini",
     target: ".gemini",
     sessions: &[
-        ".gemini/antigravity-cli/antigravity-oauth-token-unified",
-        ".gemini/antigravity-cli/antigravity-oauth-token",
+        "antigravity-cli/antigravity-oauth-token-unified",
+        "antigravity-cli/antigravity-oauth-token",
     ],
     own: &[
         "config",
@@ -178,8 +179,9 @@ pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
     if let (Key::Variable(variable), Some(key)) = (layout.key, read_key(&folder)?) {
         return Ok(Account::Key(variable, key.into()));
     }
+    let source = folder.join(layout.mounted);
     let used = |path: &&str| {
-        let path = folder.join(path);
+        let path = source.join(path);
         path.symlink_metadata().is_ok_and(|m| match m.is_dir() {
             true => fs::read_dir(&path).is_ok_and(|mut all| all.next().is_some()),
             false => m.len() > 0,
@@ -192,10 +194,9 @@ pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
             command: format!("stardust login {}", backend.program())
         }
     );
-    let source = folder.join(layout.mounted);
     prepare(&source, layout)?;
-    let Layout { target, own, fixed, .. } = layout;
-    Ok(Account::Session(Mount { source, target, own, fixed }))
+    let Layout { target, sessions, own, fixed, .. } = layout;
+    Ok(Account::Session(Mount { source, target, sessions, own, fixed }))
 }
 
 fn prepare(source: &Path, layout: &Layout) -> Result<()> {
@@ -384,7 +385,8 @@ fn know(folder: PathBuf, stamp: Stamp, valid: bool, lasts: Duration) {
 }
 
 fn stamp(folder: &Path, layout: &Layout) -> Stamp {
-    let mut pending: Vec<_> = layout.sessions.iter().map(|path| folder.join(path)).collect();
+    let source = folder.join(layout.mounted);
+    let mut pending: Vec<_> = layout.sessions.iter().map(|path| source.join(path)).collect();
     let mut stamp = (0, 0, None);
     while let Some(path) = pending.pop() {
         let Ok(meta) = path.symlink_metadata() else { continue };
@@ -424,7 +426,8 @@ pub(crate) async fn expired(tools: &Tools, backend: Backend) -> Option<Problem> 
     }
     let engine = Engine::new(backend, None);
     let args = layout.status.iter().map(|&arg| arg.into()).collect();
-    let launch = engines::launch(tools, &engine, "", "").ok()?;
+    let launch =
+        engines::launch(tools, &engine, stardust_core::PermissionMode::Sandbox, "", "").ok()?;
     let launch = Launch { args, input: String::new(), acp: None, ..launch };
     let asked = query::run(tools, backend, launch, STATUS_LIMIT, |_| query::Next::Wait).await;
     let Answer { output, errors, code } = asked.ok()?;

@@ -3,7 +3,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DeliveryKind, Failure, Notice, Problem, SessionId, Spent, ToolStep, Verdict, WorktreeId,
+    DeliveryKind, Failure, Notice, PermissionMode, Problem, SessionId, Spent, ToolStep, Verdict,
+    WorktreeId,
     run::{Ask, Id, Need, Outcome, RunId},
     spec::{JobSpec, NodeId, NodeKind, NodeSpec, SpecError},
     workflow::finds_nothing,
@@ -125,6 +126,8 @@ pub struct JobHeader {
     pub base_branch: String,
     #[serde(default)]
     pub delivery: DeliveryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
     pub edges: Vec<crate::spec::EdgeSpec>,
 }
 
@@ -281,6 +284,7 @@ impl Job {
             repo: spec.repo,
             base_branch: spec.base_branch,
             delivery: spec.delivery,
+            permission_mode: spec.permission_mode,
             edges: workflow.edges,
         };
         Ok(Self { id, spec, nodes, created_at: now })

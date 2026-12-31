@@ -300,6 +300,7 @@ mod tests {
             base_branch: "main".into(),
             task: "x".into(),
             delivery: DeliveryKind::Merge,
+            permission_mode: None,
             workflow: Workflow::standard("a", "b", &Engines::recommended()),
         };
         Job::new(JobId(4), spec, 0).unwrap()

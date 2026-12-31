@@ -5,7 +5,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use stardust_core::{Backend, Engine, ProjectId, SessionId, UsageRead};
+use stardust_core::{Backend, Engine, PermissionMode, ProjectId, SessionId, UsageRead};
 use stardust_texts::{Lang, set_lang};
 
 use crate::{editors::OwnCommand, frame::Frame, review::Level, scale::Sizes};
@@ -77,6 +77,7 @@ pub struct Settings {
     pub editor: Option<String>,
     pub editor_command: OwnCommand,
     pub side_width: Option<f32>,
+    pub warned_modes: Vec<PermissionMode>,
     pub sizes: Sizes,
     pub usage: HashMap<Backend, UsageRead>,
 }

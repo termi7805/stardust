@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Engine, MAX_FIXES, WorktreeId, is_deceptive};
+use crate::{Engine, MAX_FIXES, PermissionMode, WorktreeId, is_deceptive};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -47,6 +47,8 @@ pub struct ProjectDefaults {
     pub engine: Option<Engine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub security: Option<SecurityDefault>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
 }
 
 impl ProjectDefaults {

@@ -290,6 +290,9 @@ pub fn row(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
 }
 
 pub fn look(model: &Model, session: &Session) -> (&'static str, Rgba) {
+    if model.wants_permit(session.id) {
+        return (t!(permit.asks), COLOR_SEMANTIC_CHECKPOINT);
+    }
     match model.setup_waits(session.id) {
         true => (t!(setup.asks), COLOR_SEMANTIC_CHECKPOINT),
         false => session_look(session),

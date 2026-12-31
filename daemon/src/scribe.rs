@@ -80,7 +80,9 @@ impl Scribe {
                 known.then(|| self.progress(Some(model), Spent::default())).into_iter().collect()
             }
             RunEvent::Spent(spent) => vec![self.progress(None, spent)],
-            RunEvent::LogLines(_) => vec![],
+            RunEvent::LogLines(_)
+            | RunEvent::PermissionRequest { .. }
+            | RunEvent::PermissionSettled { .. } => vec![],
         }
     }
 

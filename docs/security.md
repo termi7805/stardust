@@ -4,24 +4,24 @@
 
 **What is not trusted:** what an agent writes or runs, the content of the repository (it may carry prompt injection), the output of the processes and any other user of the computer.
 
-**What is trusted:** the user, their programs outside the sandbox, and the installed binaries of `git`, `gh`, `bwrap`, `systemd` and the agent tools.
+**What is trusted:** the user, their programs outside the sandbox, and the installed binaries of `git`, `gh`, `bwrap`, `systemd`, `sandbox-exec`, the Windows AppContainer/Job Object runtime, and the agent tools.
 
 | # | Risk | Required control |
 | --- | --- | --- |
-| 1 | An agent changes files outside its worktree | `bwrap`: read-only system, with writing only in the worktree and a private `/tmp` |
-| 2 | An agent reads the user's secrets (`~/.ssh`, tokens, other repos) | `$HOME` and the original checkout hidden; git settings without remotes or credentials; an account for Stardust in each tool, separate from the one the person uses every day, or an API key; empty environment also for `systemd-run` and `bwrap` (`/proc/1/environ`); no inherited descriptors; seccomp prevents the use of the kernel keyring |
-| 3 | An agent approves its own gate | `$XDG_RUNTIME_DIR` and the socket do not exist inside the sandbox |
-| 4 | Persistence through `~/.claude` (hooks, settings) | Private settings for each attempt; the user's are never writable |
-| 5 | Git runs the agent's code outside the sandbox (hooks, tampered `.git`, `fsmonitor`) | `.git` is read-only for the agent; the daemon uses explicit `--git-dir`/`--work-tree`, without hooks or fsmonitor. The operations that read the worktree run in a sandbox without network or `$HOME`, and nested repositories, new gitlinks, pipes and devices are rejected |
+| 1 | An agent changes files outside its worktree | Linux: `bwrap` read-only system, writing only in the worktree and a private `/tmp`. macOS: Seatbelt (`sandbox-exec`) deny-by-default profile allowing writes only in the worktree, private run home/tmp, and kept session folders. Windows: per-run AppContainer with recorded/reverted minimal SID ACLs allowing writes only in the worktree, private run staging, and kept session folders |
+| 2 | An agent reads the user's secrets (`~/.ssh`, tokens, other repos) | `$HOME`/`%USERPROFILE%` and the original checkout hidden; git settings without remotes or credentials in worktrees; an account for Stardust in each tool, separate from the one the person uses every day, or an API key; clean environment; no inherited descriptors (`close_fds` on Unix, `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` on Windows); kernel keyring blocked via seccomp on Linux, Keychain and `/private/var/folders` denied on macOS, Credential Manager isolated by AppContainer on Windows |
+| 3 | An agent approves its own gate | `$XDG_RUNTIME_DIR` (Linux), `~/Library/Application Support/stardust` (macOS — with worktrees and kept session folders selectively granted while sockets, DB, lock, and other accounts remain denied), and `%LOCALAPPDATA%\stardust` (Windows) are inaccessible inside the sandbox |
+| 4 | Persistence through `~/.claude` (hooks, settings) | Private settings for each attempt; the user's are never writable; on macOS and Windows `LiveAccount` shares only the tool's explicit credential/session paths (hard-linked files + live session folders + atomic-rename sync of that explicit list only), keeps `own` private, and protects `fixed` files and their writable parent directories against modification and rename |
+| 5 | Git runs the agent's code outside the sandbox (hooks, tampered `.git`, `fsmonitor`) | `.git` is read-only in worktrees and protected against rename/delete/hard-link/case-variant tampering in checkouts (`file-write-unlink`/`file-link` + case-insensitive regexes on macOS; NTFS `DenyWrite`/`DenyDeleteRename`/`DenyDeleteChild` on Windows); the daemon uses explicit `--git-dir`/`--work-tree`, without hooks or fsmonitor. Operations that read the worktree run in an offline sandbox without `$HOME`, and nested repositories, new gitlinks, pipes, devices, and (on Windows) UNC paths and reparse points are rejected |
 | 6 | Something other than what was reviewed is approved | The approval includes the commit that was seen, and exactly that one is delivered. Each diff states the commit it compares, and warns about binaries, links, submodules and permissions |
 | 7 | The user's changes are lost when merging | Only on a clean checkout; otherwise, an error, and the gate stays open. The base of the job must still be in the branch, so that withdrawn commits do not come back |
-| 8 | A process exhausts RAM, processes or disk | cgroups with a memory and process limit, maximum time, caps on the log and on events; also for git, with a lock per repository |
-| 9 | Orphan processes are left behind | Its own PID namespace, which dies with the attempt |
+| 8 | A process exhausts RAM, processes or disk | Linux: cgroups with memory (`MemoryMax`, `MemorySwapMax=0`) and process (`TasksMax`) limits. Windows: Job Object (`JOB_OBJECT_LIMIT_JOB_MEMORY`, `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`) plus Stardust's wall-clock timer. macOS: XNU ignores memory rlimits and `RLIMIT_NPROC` is per-UID (not used), so memory, task, and time limits are enforced by a ~150 ms watchdog polling the process tree (exposed clearly to the person; short spikes may briefly exceed the limit). Maximum time and caps on log/events apply on all three; git also uses a lock per repository |
+| 9 | Orphan processes are left behind | Linux: own PID namespace + cgroup kill + `PR_SET_PDEATHSIG`. Windows: Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, assigned while suspended before the process runs. macOS: process group + host watchdog watching a private `0600` liveness FIFO from the daemon plus `STARDUST_RUN_TAG` environment discovery for detached processes (a detached child that explicitly clears its environment can still escape), plus boot-time and `lstart`-verified `cleanup_stale` on startup |
 | 10 | Another user uses the socket | 0700 directory, 0600 socket and a check of the client's UID |
 | 11 | A client exhausts the daemon's memory | Bounded lines, queues and responses |
 | 12 | Injection through ids, branches or paths | Validation in `stardust-core`; separate arguments, never a shell |
 | 13 | Deceptive text in the UI (ANSI, control characters, bidi) | Neutralized before it is shown |
-| 14 | An agent controls the desktop or services of the computer through the local network | Each run has its own network namespace (`pasta`): inside it, neither the computer's localhost nor its abstract sockets exist, and the local network and VPNs are blocked |
+| 14 | An agent controls the desktop or services of the computer through the local network | Linux: own network namespace (`pasta`), blocking host localhost, abstract sockets, LAN and VPNs. macOS: Seatbelt denies all direct outbound connections and external Unix sockets, allowing outbound TCP only to Stardust's local filtering proxy (HTTP CONNECT / SOCKS5), which resolves DNS on the host and blocks loopback, RFC1918, CGNAT, link-local, multicast, IPv4-mapped IPv6 and host interface IPs. Windows: AppContainer WFP blocks all networking when offline, and allows only `internetClient` when online (blocking host loopback, private LAN/VPN, and global named pipes) |
 | 15 | A pull request publishes something that was not approved or carries harmful text | Nothing leaves before approval; a new branch, without `--force`, always a draft; a single commit with the approved tree, without the intermediate history; the base must already be on GitHub; mentions, closing keywords and hidden HTML disabled |
 | 16 | Cloning a repository runs something, brings it from somewhere else or overwrites files | Only `owner/repo` from github.com, validated, over https or SSH and behind `--`; without submodules, hooks, templates or attributes of the repository (and therefore without filters). It is cloned into a temporary folder next to the destination, which can only replace an empty folder; if it fails, is cancelled or takes more than an hour, all the processes die and only what it created is deleted |
 | 17 | Another program poses as a connected one, or changes its work | A 256-bit key per run, given only once; only its SHA-256 is kept, and it is compared in constant time. A run that does not exist and a wrong key give the same response |
@@ -50,7 +50,43 @@ A session works **in the person's folder and branch**, unless they choose a new 
 - What the person runs later in that folder may have been written by the agent: scripts, a `Makefile`, hooks kept in the repository (`core.hooksPath`), settings included from it, nested repositories, a half-done rebase or a worktree created while the agent was working. For work that is not trusted, use a new worktree.
 - Choosing another branch changes the folder with `git switch`, without hooks and without forcing: if it would overwrite changes, git refuses. It does not change while another agent is working in it.
 
-If the sandbox is not available, the node **fails**: it is never run without it.
+If the sandbox is not available, the run **fails**: it is never silently downgraded to another mode.
+
+## Permission modes
+
+Stardust defaults to **Sandbox** mode on Linux, macOS and Windows. Existing sessions, projects and settings without a saved mode open in Sandbox. The person may choose a different mode in Settings (system default), per project, or per session/workflow — resolved by the daemon in the single order **session → project → system default**. Only the person can change the mode through the app socket: nothing in the repository, no agent and no external program (`external.sock`) can change it.
+
+| Mode | Stardust sandbox | Who approves actions | What is protected | What is NOT protected |
+| --- | --- | --- | --- | --- |
+| **Sandbox** (default) | Yes | Nobody (full autonomy inside the sandbox) | Filesystem isolation (worktree + private staging only), `$HOME`/`%USERPROFILE%` and Stardust data/sockets hidden, host loopback/LAN/VPN blocked, kernel/watchdog limits, full process-tree kill | Everything inside the worktree and internet egress (see table above and `docs/design-sandboxes.md`) |
+| **Ask** | No | The person, from Stardust (`Allow once`, `Allow for this session`, `Deny`) | Process-tree termination on stop/cancel, Stardust's own account isolated from the person's personal account, fail-closed denial on unknown requests / timeout / app closed, human gate before each action (including workflow commands and project setup) | The agent runs with the person's OS user permissions outside Stardust's sandbox: any approved action (or a bug/bypass in the agent itself) can read/write the person's home, SSH keys, Stardust sockets/data, and host loopback/LAN services |
+| **Automatic** | No | The agent's own safety reviewer/classifier; uncertain actions are escalated to the person in Stardust | Same process-tree termination and Stardust account isolation as Ask; fail-closed denial when escalated requests time out or the app is closed | Same OS-level exposure as Ask; relies on the agent's own reviewer/classifier (and Codex's own `workspace-write` sandbox for Codex), not on Stardust's OS sandbox |
+| **Full access** | No | Nobody | Process-tree termination on stop/cancel, Stardust account isolation (env overrides), Windows Job Object memory/process limits | No OS filesystem/network isolation and no per-action confirmation: the agent has full access to everything the person's user account can reach |
+
+### Per-agent behavior and availability
+
+If an agent or system does not support a mode, Stardust reports it as unavailable with the reason and refuses to start in that mode — it never silently substitutes another mode.
+
+| Agent | Sandbox | Ask | Automatic | Full access |
+| --- | --- | --- | --- | --- |
+| **Claude Code** | `--permission-mode=bypassPermissions` inside Stardust sandbox | `--permission-mode=default --permission-prompt-tool=stdio` (`control_request` `can_use_tool`) | `--permission-mode=auto --permission-prompt-tool=stdio` (classifier reviews; escalations via `can_use_tool`) | `--permission-mode=bypassPermissions` outside sandbox |
+| **Codex** | `codex exec --dangerously-bypass-approvals-and-sandbox` inside Stardust sandbox | `codex app-server` (`approvalPolicy: "on-request"`, `approvalsReviewer: "user"`, `sandbox: "workspace-write"`) | `codex app-server` (`approvalPolicy: "on-request"`, `approvalsReviewer: "guardian_subagent"`, `sandbox: "workspace-write"`) | `codex exec --dangerously-bypass-approvals-and-sandbox` outside sandbox |
+| **OpenCode** | `opencode run --auto` inside Stardust sandbox | `opencode acp` with `opencode.json` `"permission": { "*": "ask" }` (ACP `session/request_permission`) | **Unavailable**: OpenCode has no built-in automatic permission classifier | `opencode run --auto` with `"permission": { "*": "allow" }` outside sandbox |
+| **Antigravity (`agy`)** | `agy acp --dangerously-skip-permissions` inside Stardust sandbox | `agy acp --mode=accept-edits` (ACP `session/request_permission`) | `agy acp --mode=auto` (ACP `session/request_permission` on escalations) | `agy acp --dangerously-skip-permissions` outside sandbox |
+
+### Controls outside the sandbox (Linux, macOS, Windows)
+
+- **Process tree termination:**
+  - **Linux & macOS:** each run starts in its own process group (`process_group(0)`) with a unique `STARDUST_RUN_TAG`. Stopping, cancelling, or finishing sends `SIGTERM` then `SIGKILL` to the process group and to any detached (`setsid`) descendants still carrying `STARDUST_RUN_TAG` (via `/proc/*/environ` on Linux, `ps -Eww` on macOS). A detached descendant that explicitly clears its environment can still escape, same as on macOS in Sandbox mode.
+  - **Windows:** each run is assigned while suspended (`CREATE_SUSPENDED`) to a Win32 Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `JOB_OBJECT_LIMIT_JOB_MEMORY`, and `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` (without AppContainer or ACL changes). Stopping the session or the daemon dying terminates the entire tree atomically in the kernel.
+- **Limits outside the sandbox:** wall-clock timeout applies on all three systems (pausing while waiting for a human permission decision so waiting does not count as a failure). On Windows, memory and active-process limits remain kernel-enforced via the Job Object; on Linux and macOS, no OS memory/process cap is enforced outside Sandbox mode.
+- **Credentials outside the sandbox:** Stardust strips ambient provider API keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) from the child environment and points each agent to Stardust's own staged account/key instead of the person's personal account:
+  - **Claude Code:** `CLAUDE_CONFIG_DIR` and `ANTHROPIC_CONFIG_DIR` point to the staged Stardust account (`LiveAccount` syncs only credential files); real `$HOME`/`%USERPROFILE%` stays intact for user toolchains.
+  - **Codex:** `CODEX_HOME` points to the staged Stardust account (`LiveAccount` syncs `auth.json`); real `$HOME`/`%USERPROFILE%` stays intact.
+  - **OpenCode:** `XDG_CONFIG_HOME` and `XDG_DATA_HOME` point to the staged Stardust config and API key; real `$HOME`/`%USERPROFILE%` stays intact.
+  - **Antigravity (`agy`):** `agy` has no separate config-directory variable for its OAuth token file storage, so Stardust sets `HOME` (and `USERPROFILE` on Windows) to the staged session home with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` so it uses Stardust's account rather than the person's `~/.gemini`.
+  - Note: because there is no OS sandbox in Ask / Automatic / Full access modes, a process running outside the sandbox *can* still access the person's real home directory if it reads paths directly or is approved to run arbitrary commands.
+- **Fail-closed approvals:** unknown permission requests, malformed payloads, timeouts (5 minutes), session cancellation, or closing the app (zero subscribers connected to the daemon) always result in **Deny**, never approval.
 
 ## Preparing and starting a project
 
@@ -59,7 +95,8 @@ The commands are the person's, but what they run may not be: `pnpm dev` runs wha
 - Only new worktrees are prepared, once. A session in the person's folder is not.
 - If the preparation fails, the agent does not start until the person tries again, goes on anyway or stops the session.
 - The port is on the computer's `127.0.0.1`: any program of the computer can connect to it while the project runs, also those of other users.
-- On macOS and Windows there is no sandbox yet, so there are no sessions, and nothing is prepared or started. **Whoever adds one there has to end the whole tree of processes when it stops** and repeat the tests there.
+- On macOS, Seatbelt restricts the process to binding and accepting inbound connections only on its published localhost port while keeping all other outbound loopback ports blocked; stopping the task or daemon kills the process tree via the watchdog.
+- On Windows, project preparation and published projects run in the native AppContainer + Job Object sandbox without WSL or administrator permissions: when a port is published, Stardust listens on `127.0.0.1:<port>` outside and relays over per-SID restricted Named Pipes to a small relay process inside the same AppContainer and Job Object, which connects to the project's ephemeral loopback port (`PORT`). Stopping the task or daemon terminates both the project and the relay via the Job Object. See [design-sandboxes.md](./design-sandboxes.md) for the full threat-by-threat comparison and known platform differences.
 
 ## The person's terminal
 
@@ -101,7 +138,9 @@ A program on the computer can show its work and receive what the person asks for
 **Stardust's agents cannot reach this entrance:**
 
 - On Linux, `bwrap` does not mount `$XDG_RUNTIME_DIR`, so the socket does not exist inside, and the sandbox refuses to start if any folder it has to mount contains it. `an_agent_cannot_use_this_entrance` (`daemon/tests/externals.rs`) checks it, with the same program that does get in from outside.
-- On macOS and Windows there is no sandbox yet, and without it Stardust does not start any agent. There are therefore no agents that could use it. This does not protect the socket: **whoever adds a sandbox on those systems has to hide `external.sock` and `watch.sock` too** and repeat the test there.
+- On macOS, Seatbelt denies `~/Library/Application Support/stardust` (both filesystem and Unix sockets), and the sandbox refuses to start if the repository or worktree contains the runtime or accounts directory.
+- On Windows, the per-run AppContainer has no ACL entry on `%LOCALAPPDATA%\stardust`, so `stardust.sock`, `external.sock`, and `watch.sock` are unreachable inside the sandbox, and the sandbox refuses to start if the repository or worktree contains the runtime or accounts directory.
+- The macOS and Windows behavioral test suites (`runtime/tests/sandbox_macos.rs` and `runtime/tests/sandbox_windows.rs`) mirror the Linux tests and must be verified on real macOS and Windows hosts.
 
 **Out of scope:** a malicious program that already runs as the same person. It can open runs with any name, and also use the app's socket or read their files. The key separates connectors from each other, not from the person. On Linux and macOS the client's UID is also checked; on Windows only the permissions of the profile folder protect it.
 

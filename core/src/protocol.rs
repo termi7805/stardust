@@ -3,14 +3,14 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Access, Backend, DeliveryKind, Engine, Event, Failure, JobSpec, Place, Project,
-    ProjectDefaults, ProjectId, ProjectTask, Queue, QueueChange, SecurityDefault, SessionId,
-    TaskKind, UsageRead, Worktree, WorktreeId,
+    Access, Backend, DeliveryKind, Engine, Event, Failure, JobSpec, ModeSupport, PermissionMode,
+    Place, Project, ProjectDefaults, ProjectId, ProjectTask, Queue, QueueChange, SecurityDefault,
+    SessionId, TaskKind, UsageRead, Worktree, WorktreeId,
     run::{Id, Order, Outline, RunId, Transcript, Write},
     watch::Group,
 };
 
-pub const VERSION: u32 = 31;
+pub const VERSION: u32 = 32;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -101,6 +101,13 @@ pub enum Command {
     SetSecurityDefault {
         security: SecurityDefault,
     },
+    SetPermissionDefault {
+        mode: PermissionMode,
+    },
+    SetMode {
+        run: RunId,
+        mode: Option<PermissionMode>,
+    },
     RemoveProject {
         project: ProjectId,
     },
@@ -115,6 +122,8 @@ pub enum Command {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<PermissionMode>,
     },
     Queue {
         run: RunId,
@@ -184,6 +193,8 @@ pub enum Reply {
         commands: Vec<AgentCommands>,
         tasks: Vec<ProjectTask>,
         security: SecurityDefault,
+        #[serde(default)]
+        permission_mode: PermissionMode,
         watched: Vec<Group>,
     },
     ProjectCreated {
@@ -230,6 +241,8 @@ pub struct BackendInfo {
     pub problem: Option<Failure>,
     #[serde(default)]
     pub session_problem: Option<Failure>,
+    #[serde(default)]
+    pub modes: Vec<ModeSupport>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,6 +314,7 @@ pub enum ServerMessage {
     Project { project: Project },
     ProjectRemoved { project: ProjectId },
     SecurityDefault { security: SecurityDefault },
+    PermissionDefault { mode: PermissionMode },
     Cloning { dest: PathBuf, stage: CloneStage, percent: u8 },
     Run(Outline),
     RunRemoved { run: RunId },

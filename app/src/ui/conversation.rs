@@ -20,6 +20,7 @@ use super::{
     finder::Finder,
     input::Copy,
     markdown::{self, Block, draw},
+    modes,
     select::{self, Join, Piece, Pieces, Selection, aim, copied, found_color, surface},
     tray, watch,
     widgets::*,
@@ -635,6 +636,9 @@ fn entry(
                     .into_any_element(),
             })
         }
+        Content::Problem { failure } if failure.is_sandbox_error() => {
+            body.child(modes::jailed(failure))
+        }
         Content::Problem { failure } => body.child(accounts::failed(failure)),
     };
     let row = div().w_full().flex().justify_center().px_6();
@@ -720,6 +724,7 @@ mod tests {
             base_branch: "main".into(),
             task: "x".into(),
             delivery: Default::default(),
+            permission_mode: None,
             workflow: Workflow::standard("a", "b", &Default::default()),
         };
         let mut job = Job::new(JobId(1), spec, 0).unwrap();

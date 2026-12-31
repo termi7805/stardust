@@ -637,6 +637,7 @@ mod attaching {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                permission_mode: Default::default(),
                 watched: vec![],
             };
             self.on(cx, |main, _, cx| {
@@ -977,6 +978,7 @@ mod terminals {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                permission_mode: Default::default(),
                 watched: vec![],
             };
             self.on(cx, |main, _, cx| {
@@ -1288,6 +1290,7 @@ mod choosing {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                permission_mode: Default::default(),
                 watched: vec![],
             };
             self.on(cx, |main, _, cx| {
@@ -1527,6 +1530,164 @@ mod choosing {
             assert_eq!((stage.at(cx), stage.seeks(cx)), (At::List, true));
             stage.press(stage.main, "enter", cx);
             assert_eq!(stage.at(cx), At::Out(View::NewProject));
+        });
+    }
+}
+
+mod modes {
+    use stardust_core::{
+        Backend, ModeSupport, PermissionMode, Problem, SessionId,
+        protocol::BackendInfo,
+        run::{Abilities, Ask, Id, Need, Report},
+    };
+
+    use super::*;
+    use crate::ui::permits::ARM_AFTER;
+
+    const ONE: [(u32, &str, &str); 1] = [(1, "primera", "uno")];
+
+    fn ask(stage: &Stage, id: &str, cx: &mut AsyncApp) {
+        let ask = Ask::Permission {
+            tool: "Bash".into(),
+            detail: "npm ci\nnpm test".into(),
+            allow_session: true,
+        };
+        let need =
+            Need { id: id.try_into().unwrap(), at: crate::text::now_ms(), ask, settled: false };
+        change(stage, cx, |run| {
+            let can = Abilities { say: true, decide: true, ..Abilities::default() };
+            run.apply(Report::Connected { can }).unwrap();
+            run.apply(Report::Need { step: Id::chat(), attempt: 1, need }).unwrap();
+        });
+    }
+
+    fn change(stage: &Stage, cx: &mut AsyncApp, edit: impl FnOnce(&mut stardust_core::run::Run)) {
+        stage.on(cx, |main, _, cx| {
+            act(&main.model, cx, |m| {
+                let mut run = m.session(SessionId(1)).unwrap().run();
+                edit(&mut run);
+                m.receive(Incoming::Message(ServerMessage::Run(run.into())));
+            });
+        });
+    }
+
+    fn armed(stage: &Stage, cx: &mut AsyncApp) -> bool {
+        stage.on(cx, |main, _, cx| main.run.read(cx).permits().read(cx).is_armed())
+    }
+
+    fn picker(stage: &Stage, cx: &mut AsyncApp) -> Entity<ModePicker> {
+        stage.on(cx, |main, _, cx| main.modes(cx).unwrap())
+    }
+
+    fn stays(stage: &Stage, cx: &mut AsyncApp) -> Option<bool> {
+        stage.on(cx, |main, window, cx| main.warner.read(cx).stays(window))
+    }
+
+    #[test]
+    fn a_request_waits_before_it_can_be_allowed_and_takes_no_focus() {
+        play(async |stage, cx| {
+            stage.with_sessions(&ONE, cx);
+            stage.go(View::Session(SessionId(1)), cx);
+            stage.on(cx, |main, window, cx| {
+                main.run.update(cx, |run, cx| run.write("a medias", window, cx));
+            });
+            let before = stage.on(cx, |_, window, cx| window.focused(cx));
+            ask(stage, "uno", cx);
+            assert!(!armed(stage, cx), "acaba de salir");
+            assert!(stage.on(cx, |_, window, cx| window.focused(cx)) == before);
+            cx.background_executor().timer(ARM_AFTER * 2).await;
+            assert!(armed(stage, cx));
+            stage.go(View::Work, cx);
+            stage.go(View::Session(SessionId(1)), cx);
+            assert!(!armed(stage, cx), "volver a la sesión la pone otra vez bajo el ratón");
+            stage.press(stage.main, "enter space", cx);
+            let left = stage.on(cx, |main, _, cx| {
+                let model = main.model.read(cx);
+                (model.permits().len(), model.permit_sent(&model.permits()[0]))
+            });
+            assert_eq!(left, (1, false), "el teclado no contesta");
+        });
+    }
+
+    #[test]
+    fn leaving_the_sandbox_asks_with_the_focus_on_staying() {
+        play(async |stage, cx| {
+            stage.with_sessions(&ONE, cx);
+            stage.go(View::NewSession, cx);
+            let picker = picker(stage, cx);
+            let choose = |mode, cx: &mut AsyncApp| {
+                stage.on(cx, |_, window, cx| {
+                    picker.update(cx, |picker, cx| picker.switch(Some(mode), window, cx));
+                });
+            };
+            let own = |cx: &mut AsyncApp| picker.read_with(cx, |picker, _| picker.own());
+            choose(PermissionMode::FullAccess, cx);
+            assert_eq!(stays(stage, cx), Some(true));
+            stage.press(stage.main, "enter", cx);
+            assert_eq!((stays(stage, cx), own(cx)), (None, None), "aceptar sin mirar se queda");
+            choose(PermissionMode::FullAccess, cx);
+            stage.press(stage.main, "escape", cx);
+            assert_eq!((stays(stage, cx), own(cx)), (None, None));
+            choose(PermissionMode::Sandbox, cx);
+            until(cx, "elegir la jaula", |cx| {
+                picker.read(cx).own() == Some(PermissionMode::Sandbox)
+            })
+            .await;
+            assert_eq!(stays(stage, cx), None);
+        });
+    }
+
+    #[test]
+    fn what_an_agent_does_not_offer_cannot_be_chosen() {
+        play(async |stage, cx| {
+            stage.with_sessions(&ONE, cx);
+            stage.go(View::NewSession, cx);
+            let picker = picker(stage, cx);
+            stage.on(cx, |main, window, cx| {
+                let modes = PermissionMode::ALL.map(|mode| match mode {
+                    PermissionMode::Automatic => {
+                        ModeSupport::unsupported(mode, Problem::OpencodeNoAutomatic)
+                    }
+                    _ => ModeSupport::supported(mode),
+                });
+                let backends = Backend::ALL.map(|backend| BackendInfo {
+                    backend,
+                    problem: None,
+                    session_problem: None,
+                    modes: modes.clone().into(),
+                });
+                act(&main.model, cx, |m| m.backends = Some(backends.into()));
+                picker.update(cx, |picker, cx| {
+                    let offers = picker.offers(cx);
+                    let offers = offers.into_iter().map(|(_, _, mode)| mode).collect::<Vec<_>>();
+                    let ready =
+                        [PermissionMode::Sandbox, PermissionMode::Ask, PermissionMode::FullAccess];
+                    assert_eq!(offers, ready.map(Some));
+                    picker.switch(Some(PermissionMode::Automatic), window, cx);
+                    assert_eq!(picker.own(), None);
+                });
+            });
+            assert_eq!(stays(stage, cx), None);
+            assert!(stage.on(cx, |main, _, cx| main.model.read(cx).notice.is_some()));
+        });
+    }
+
+    #[test]
+    fn a_session_shows_the_mode_it_inherits_and_the_one_it_chose() {
+        play(async |stage, cx| {
+            stage.with_sessions(&ONE, cx);
+            stage.go(View::Session(SessionId(1)), cx);
+            let modes = picker(stage, cx);
+            let now = modes.read_with(cx, |modes, cx| modes.now(cx));
+            assert_eq!(now, PermissionMode::Sandbox);
+            change(stage, cx, |run| {
+                run.apply(Report::Mode { mode: PermissionMode::Ask, own: true }).unwrap();
+            });
+            let picker = picker(stage, cx);
+            let (now, offers) =
+                picker.read_with(cx, |picker, cx| (picker.now(cx), picker.offers(cx)));
+            assert_eq!(now, PermissionMode::Ask);
+            assert!(offers.iter().any(|(_, _, mode)| mode.is_none()), "se puede volver");
         });
     }
 }

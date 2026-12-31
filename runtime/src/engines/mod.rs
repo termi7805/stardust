@@ -2,20 +2,22 @@ use std::{collections::HashSet, ffi::OsString, path::Path};
 
 use anyhow::{Result, ensure};
 use serde_json::Value;
-use stardust_core::{Backend, Engine, Failure, Problem, Spent};
+use stardust_core::{
+    Backend, Engine, Failure, ModeSupport, PermissionDecision, PermissionMode, Problem, Spent,
+};
 
 use crate::{
     accounts::{self, Account, Mount},
     acp,
     run::RunEvent,
-    sandbox::Tools,
-    session::SessionEvent,
+    sandbox::{ISOLATES, Tools},
+    session::{SessionEvent, codex::app_server::AppServer},
     text,
 };
 
-pub(crate) use claude::tokens as claude_tokens;
+pub(crate) use claude::{ClaudePermissions, tokens as claude_tokens};
 pub(crate) use codex::tokens as codex_tokens;
-pub(crate) use opencode::tokens as opencode_tokens;
+pub(crate) use opencode::{config_with_mode as opencode_config, tokens as opencode_tokens};
 
 mod antigravity;
 mod claude;
@@ -39,15 +41,59 @@ pub struct Launch {
     pub env: Vec<(&'static str, OsString)>,
     pub long_lived_key: bool,
     pub(crate) acp: Option<acp::Client>,
+    pub(crate) codex_app_server: Option<AppServer>,
 }
 
-pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
+pub fn mode_support(_tools: &Tools, backend: Backend) -> Vec<ModeSupport> {
+    PermissionMode::ALL
+        .into_iter()
+        .map(|mode| match mode {
+            PermissionMode::Sandbox => {
+                if ISOLATES {
+                    ModeSupport::supported(mode)
+                } else {
+                    ModeSupport::unsupported(mode, Problem::NoIsolation)
+                }
+            }
+            PermissionMode::Ask => ModeSupport::supported(mode),
+            PermissionMode::Automatic => match backend {
+                Backend::Opencode => ModeSupport::unsupported(mode, Problem::OpencodeNoAutomatic),
+                _ => ModeSupport::supported(mode),
+            },
+            PermissionMode::FullAccess => ModeSupport::supported(mode),
+        })
+        .collect()
+}
+
+pub fn check_mode(tools: &Tools, backend: Backend, mode: PermissionMode) -> Result<()> {
+    let support = mode_support(tools, backend).into_iter().find(|s| s.mode == mode);
+    if let Some(support) = support
+        && !support.available
+    {
+        return Err(support
+            .reason
+            .unwrap_or_else(|| {
+                Problem::ModeUnsupported { tool: backend, mode, reason: String::new() }.into()
+            })
+            .into());
+    }
+    Ok(())
+}
+
+pub fn launch(
+    tools: &Tools,
+    engine: &Engine,
+    mode: PermissionMode,
+    place: &str,
+    prompt: &str,
+) -> Result<Launch> {
     installed(tools, engine.backend)?;
+    check_mode(tools, engine.backend, mode)?;
     match engine.backend {
-        Backend::Claude => claude::launch(tools, engine, place, prompt),
-        Backend::Codex => codex::launch(tools, engine, place, prompt),
-        Backend::Opencode => opencode::launch(&tools.opencode_keys, engine, place, prompt),
-        Backend::Antigravity => antigravity::launch(tools, engine, place, prompt),
+        Backend::Claude => claude::launch(tools, engine, mode, place, prompt),
+        Backend::Codex => codex::launch(tools, engine, mode, place, prompt),
+        Backend::Opencode => opencode::launch(&tools.opencode_keys, engine, mode, place, prompt),
+        Backend::Antigravity => antigravity::launch(tools, engine, mode, place, prompt),
     }
 }
 
@@ -58,7 +104,7 @@ pub fn check(tools: &Tools, backend: Backend) -> Result<()> {
             opencode::providers(&tools.opencode_keys)?;
         }
         Backend::Claude | Backend::Codex | Backend::Antigravity => {
-            launch(tools, &Engine::new(backend, None), "", "")?;
+            launch(tools, &Engine::new(backend, None), PermissionMode::FullAccess, "", "")?;
         }
     }
     Ok(())
@@ -218,6 +264,16 @@ impl Progress {
         self.finish(Err(error));
     }
 
+    fn permission_request(
+        &mut self,
+        id: String,
+        tool: String,
+        detail: String,
+        allow_session: bool,
+    ) {
+        self.events.push(RunEvent::PermissionRequest { id, tool, detail, allow_session });
+    }
+
     fn finish(&mut self, result: Result<String, String>) {
         let failed = result.is_err();
         self.events.extend(self.open.drain().map(|id| RunEvent::StepEnded { id, failed }));
@@ -229,6 +285,12 @@ trait Parser: Send {
     fn event(&mut self, event: &Value, progress: &mut Progress);
 
     fn told(&mut self, _told: &Value, _progress: &mut Progress) {}
+
+    fn decide(&mut self, _id: &str, _decision: PermissionDecision) -> bool {
+        false
+    }
+
+    fn deny_pending(&mut self) {}
 
     fn reply(&mut self) -> String {
         String::new()
@@ -246,14 +308,26 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub(crate) fn new(backend: Backend, acp: Option<acp::Client>) -> Self {
+    pub(crate) fn new(
+        backend: Backend,
+        acp: Option<acp::Client>,
+        codex_app_server: Option<AppServer>,
+    ) -> Self {
         let parser: Box<dyn Parser> = match backend {
             Backend::Claude => Box::new(claude::Events::default()),
-            Backend::Codex => Box::new(codex::Events::default()),
-            Backend::Opencode => Box::new(opencode::Events::default()),
+            Backend::Codex => Box::new(codex::Events::new(codex_app_server)),
+            Backend::Opencode => Box::new(opencode::Events::new(acp)),
             Backend::Antigravity => Box::new(antigravity::Events::new(acp)),
         };
         Self { backend, parser, progress: Progress::default() }
+    }
+
+    pub fn decide(&mut self, id: &str, decision: PermissionDecision) -> bool {
+        self.parser.decide(id, decision)
+    }
+
+    pub fn deny_pending(&mut self) {
+        self.parser.deny_pending();
     }
 
     pub fn line(&mut self, line: &[u8]) -> (String, Vec<RunEvent>) {
@@ -314,6 +388,12 @@ fn explain(tool: Backend, error: &str) -> Option<Problem> {
     let error = error.to_lowercase();
     let has = |list: &[&str]| list.iter().any(|s| error.contains(s));
     let code = |code: &str| error.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == code);
+    if tool == Backend::Codex
+        && error.contains("app-server")
+        && has(&["unrecognized subcommand", "unknown command", "unexpected argument"])
+    {
+        return Some(Problem::CodexNeedsAppServer);
+    }
     if has(&[
         "invalid model",
         "unknown model",
@@ -354,24 +434,61 @@ fn explain(tool: Backend, error: &str) -> Option<Problem> {
     }
 }
 
+const MAX_ASKED: usize = 1900;
+const MAIN_KEYS: [&str; 11] = [
+    "command",
+    "CommandLine",
+    "file_path",
+    "filePath",
+    "path",
+    "Path",
+    "pattern",
+    "url",
+    "query",
+    "description",
+    "prompt",
+];
+
+pub(crate) fn asked(input: &Value) -> String {
+    let Some(fields) = input.as_object() else {
+        return whole(input.as_str().unwrap_or(&input.to_string()));
+    };
+    let main = MAIN_KEYS.iter().find(|key| input[**key].is_string());
+    let mut rest: Vec<_> = fields
+        .iter()
+        .filter(|(key, _)| main != Some(&key.as_str()) && *key != "description")
+        .map(|(key, value)| match value.as_str() {
+            Some(text) if text.contains('\n') => format!("{key}:\n{text}"),
+            Some(text) => format!("{key}: {text}"),
+            None => format!("{key}: {value}"),
+        })
+        .collect();
+    rest.sort_by_key(String::len);
+    let main = main.and_then(|key| input[*key].as_str()).map(str::to_owned);
+    let lines: Vec<_> = main.into_iter().chain(rest).collect();
+    whole(&if lines.is_empty() { input.to_string() } else { lines.join("\n") })
+}
+
+pub(crate) fn whole(text: &str) -> String {
+    let mut text = text::clean(text.trim_end());
+    if text.len() > MAX_ASKED {
+        let cut = text.floor_char_boundary(MAX_ASKED);
+        let rest = text[cut..].chars().count();
+        text.truncate(cut);
+        text.push_str(&format!("… [+{rest}]"));
+    }
+    text
+}
+
+fn main_text(input: &Value) -> Option<&str> {
+    MAIN_KEYS.iter().find_map(|key| input[key].as_str()).or(input.as_str())
+}
+
 pub(crate) fn detail(input: &Value) -> String {
     if let (Some(role), Some(prompt)) = (input["Role"].as_str(), input["Prompt"].as_str()) {
         return text::one_line(&format!("{role}: {prompt}"), 200);
     }
-    let keys = [
-        "command",
-        "CommandLine",
-        "file_path",
-        "filePath",
-        "path",
-        "Path",
-        "pattern",
-        "url",
-        "query",
-        "description",
-        "prompt",
-    ];
-    match keys.iter().find_map(|key| input[key].as_str()).or(input.as_str()) {
+    match main_text(input) {
         Some(text) => text::one_line(text, 200),
         None => text::one_line(&input.to_string(), 200),
     }
@@ -388,6 +505,18 @@ fn sum(usage: &Value, keys: &[&str]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_request_shows_every_field_that_matters() {
+        let edit = json!({ "file_path": "src/a.rs", "old_string": "a\nb", "new_string": "c" });
+        assert_eq!(asked(&edit), "src/a.rs\nnew_string: c\nold_string:\na\nb");
+        let bash = json!({ "command": "ls", "description": "Lista", "timeout": 9 });
+        assert_eq!(asked(&bash), "ls\ntimeout: 9");
+        assert_eq!(asked(&json!({ "command": "ls" })), "ls");
+        assert_eq!(asked(&json!("hola")), "hola");
+        assert!(asked(&json!({ "file_path": "a", "content": "x".repeat(5000) })).ends_with(']'));
+    }
 
     #[test]
     fn a_usage_limit_is_told_apart_however_the_agent_says_it() {
@@ -486,13 +615,74 @@ mod tests {
                     format!("{common}{model}{effort}{end}"),
                 ),
             ] {
-                let launch = launch(&tools, &engine, "sitio", "hola").unwrap();
+                let launch =
+                    launch(&tools, &engine, PermissionMode::Sandbox, "sitio", "hola").unwrap();
                 assert_eq!(launch.args.join(" "), expected);
                 assert!(launch.env.iter().map(|(name, _)| name).eq(envs), "{:?}", launch.env);
                 assert_eq!(launch.account.is_some(), backend == Backend::Codex);
                 assert_eq!(launch.long_lived_key, backend != Backend::Codex);
             }
         }
+
+        let claude_ask =
+            launch(&tools, &Engine::new(Backend::Claude, None), PermissionMode::Ask, "p", "hi")
+                .unwrap();
+        assert!(claude_ask.args.contains(&"--permission-mode=default".into()));
+        assert!(claude_ask.args.contains(&"--permission-prompt-tool=stdio".into()));
+        let claude_auto = launch(
+            &tools,
+            &Engine::new(Backend::Claude, None),
+            PermissionMode::Automatic,
+            "p",
+            "hi",
+        )
+        .unwrap();
+        assert!(claude_auto.args.contains(&"--permission-mode=auto".into()));
+        assert!(claude_auto.args.contains(&"--permission-prompt-tool=stdio".into()));
+
+        let codex_ask =
+            launch(&tools, &Engine::new(Backend::Codex, None), PermissionMode::Ask, "p", "hi")
+                .unwrap();
+        assert_eq!(codex_ask.args, ["app-server"]);
+        assert!(codex_ask.codex_app_server.is_some());
+
+        let oc_ask = launch(
+            &tools,
+            &Engine::new(Backend::Opencode, Some("a/m")),
+            PermissionMode::Ask,
+            "p",
+            "hi",
+        )
+        .unwrap();
+        assert_eq!(oc_ask.args, ["acp", "--print-logs", "--log-level=error"]);
+        assert!(oc_ask.acp.is_some());
+        let oc_auto = launch(
+            &tools,
+            &Engine::new(Backend::Opencode, Some("a/m")),
+            PermissionMode::Automatic,
+            "p",
+            "hi",
+        );
+        assert!(oc_auto.is_err());
+
+        let agy_ask = launch(
+            &tools,
+            &Engine::new(Backend::Antigravity, None),
+            PermissionMode::Ask,
+            "p",
+            "hi",
+        )
+        .unwrap();
+        assert_eq!(agy_ask.args, ["acp", "--mode=accept-edits"]);
+        let agy_auto = launch(
+            &tools,
+            &Engine::new(Backend::Antigravity, None),
+            PermissionMode::Automatic,
+            "p",
+            "hi",
+        )
+        .unwrap();
+        assert_eq!(agy_auto.args, ["acp", "--mode=auto"]);
     }
 
     pub fn replay(
@@ -500,7 +690,7 @@ mod tests {
         lines: &str,
         code: Option<i32>,
     ) -> (Result<String>, String, Vec<RunEvent>) {
-        replay_in(Stream::new(backend, None), lines, code)
+        replay_in(Stream::new(backend, None, None), lines, code)
     }
 
     pub fn replay_in(

@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
@@ -11,8 +10,8 @@ pub use relay::history;
 use anyhow::{Result, bail};
 use serde_json::Value;
 use stardust_core::{
-    Attachment, Backend, Engine, Failure, Problem, Spent, Usage, is_deceptive,
-    protocol::AgentCommand,
+    Attachment, Backend, Engine, Failure, PERMISSION_WAIT, PermissionDecision, PermissionMode,
+    Problem, Spent, Usage, is_deceptive, protocol::AgentCommand,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -26,7 +25,7 @@ use crate::{
     engines::{self, Launch},
     problem::{Because, describe},
     run::Limits,
-    sandbox::{Quota, Running, Sandbox, Tools},
+    sandbox::{Active, Quota, Runner, Stream, Tools},
     text::{self, Line, Lines},
 };
 
@@ -52,6 +51,7 @@ const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct SessionRequest {
     pub name: String,
     pub engine: Engine,
+    pub mode: PermissionMode,
     pub repo: PathBuf,
     pub worktree: PathBuf,
     pub trees: Option<PathBuf>,
@@ -67,6 +67,7 @@ pub struct SessionRequest {
 pub enum Input {
     Engine(Engine),
     Message(Message),
+    Decide { id: String, decision: PermissionDecision },
     Interrupt,
 }
 
@@ -99,6 +100,8 @@ pub enum SessionEvent {
     Text(String),
     Step { id: String, tool: String, detail: String },
     StepEnded { id: String, failed: bool },
+    PermissionRequest { id: String, tool: String, detail: String, allow_session: bool },
+    PermissionSettled { id: String },
     Subagent { id: String, event: Box<SessionEvent> },
     Usage(Usage),
     TurnEnded { spent: Spent, error: Option<Failure> },
@@ -126,12 +129,13 @@ struct Place {
 trait Provider: Send {
     fn kept(&self) -> &'static [(&'static str, &'static str)];
 
-    fn stays(&self) -> bool;
+    fn stays(&self, mode: PermissionMode) -> bool;
 
     fn launch(
         &self,
         tools: &Tools,
         engine: &Engine,
+        mode: PermissionMode,
         place: &Place,
         resume: Option<&str>,
     ) -> Result<Launch>;
@@ -141,6 +145,14 @@ trait Provider: Send {
     }
 
     fn message(&mut self, text: &str, files: &[Attachment]) -> String;
+
+    fn decide(&mut self, _id: &str, _decision: PermissionDecision) -> String {
+        String::new()
+    }
+
+    fn deny_pending(&mut self) -> String {
+        String::new()
+    }
 
     fn knows_place(&self) -> bool {
         false
@@ -338,7 +350,7 @@ struct Talk<'a> {
 
 impl Talk<'_> {
     async fn run(mut self) -> Result<()> {
-        let stays = self.provider.stays();
+        let stays = self.provider.stays(self.request.mode);
         let mut resume = self.request.resume.take().filter(|id| valid_id(id));
         if resume.is_some() && self.kept_mb() > self.provider.max_kept_mb() {
             resume = None;
@@ -428,9 +440,20 @@ impl Talk<'_> {
     }
 
     fn told(&self) -> String {
-        match &self.request.trees {
-            Some(trees) => engines::in_checkout(trees),
-            None => engines::ISOLATED.into(),
+        match (&self.request.trees, self.request.mode.uses_sandbox()) {
+            (Some(trees), true) => engines::in_checkout(trees),
+            (Some(_), false) => {
+                "You work directly in the user's folder and branch, where there may be \
+                 uncommitted changes of theirs: do not discard or rewrite them. Commit or \
+                 change branch only if they ask you to."
+                    .into()
+            }
+            (None, true) => engines::ISOLATED.into(),
+            (None, false) => {
+                "You work in a Stardust worktree. Do not change branch; Stardust saves your \
+                 changes when you finish."
+                    .into()
+            }
         }
     }
 
@@ -516,7 +539,7 @@ impl Talk<'_> {
             match input? {
                 Input::Message(message) => return Some(message),
                 Input::Engine(engine) => self.choose(engine),
-                Input::Interrupt => {}
+                Input::Decide { .. } | Input::Interrupt => {}
             }
         }
     }
@@ -527,12 +550,14 @@ impl Talk<'_> {
         resume: Option<&str>,
         said: &str,
         files: &[Attachment],
-    ) -> Result<Running> {
+    ) -> Result<Active> {
         let Self { tools, request, provider, .. } = self;
+        engines::check_mode(tools, request.engine.backend, request.mode)?;
         let Limits { memory_mb, max_tasks, .. } = request.limits;
         let quota = Quota { memory_mb, max_tasks, timeout_secs: MAX_LIFE.as_secs() };
-        let mut sandbox = Sandbox::new(tools, &format!("{}-{process}", request.name), quota)?;
-        sandbox.developer()?;
+        let mut runner =
+            Runner::new(request.mode, tools, &format!("{}-{process}", request.name), quota)?;
+        runner.developer()?;
         let path = request.worktree.canonicalize()?;
         let place = Place {
             path,
@@ -541,24 +566,27 @@ impl Talk<'_> {
             said: said.into(),
             files: files.into(),
         };
-        let launch = provider.launch(tools, &request.engine, &place, resume)?;
+        let launch = provider.launch(tools, &request.engine, request.mode, &place, resume)?;
         let path = tools.program(request.engine.backend).path.canonicalize()?;
-        sandbox.agent(&path, &launch)?;
+        runner.agent(&path, &launch)?;
         private_folder(&request.attachments)?;
-        sandbox.bind("--ro-bind", &request.attachments);
+        runner.allow_read(&request.attachments)?;
         for (folder, target) in provider.kept() {
             let own = request.state.join(folder);
             private_folder(&own)?;
-            sandbox.keep(&own, &tools.home.join(target));
+            runner.keep(&own, Path::new(target))?;
         }
         match &request.trees {
-            Some(trees) => sandbox.checkout(&request.worktree, Some(trees)).await?,
-            None => sandbox.worktree(&request.repo, &request.worktree, true).await?,
+            Some(trees) => runner.checkout(&request.worktree, Some(trees)).await?,
+            None => runner.worktree(&request.repo, &request.worktree, true).await?,
         }
-        let shell = launch.script.map(|script| ["/bin/sh", "-c", script].map(Into::into));
-        let program = shell.into_iter().flatten().chain([path.into()]);
-        let program: Vec<_> = program.chain(launch.args.into_iter().map(Into::into)).collect();
-        sandbox.spawn(&program, Stdio::piped(), Stdio::piped(), Stdio::piped()).await
+        let program: Vec<_> = match launch.script {
+            Some(script) => runner.shell_script(script, &path, &launch.args)?,
+            None => {
+                [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect()
+            }
+        };
+        runner.spawn(&program, Stream::Piped, Stream::Piped, Stream::Piped).await
     }
 
     async fn follow(&mut self) -> bool {
@@ -586,16 +614,16 @@ impl Talk<'_> {
 
     async fn attend(
         &mut self,
-        running: &mut Running,
+        running: &mut Active,
         (prompt, files): (&str, &[Attachment]),
         resume: &mut Option<String>,
     ) -> Result<End> {
-        let stays = self.provider.stays();
+        let stays = self.provider.stays(self.request.mode);
         let launched = self.request.engine.clone();
         let mut changed = None;
-        let mut stdin = running.child.stdin.take().expect("stdin es una tubería");
-        let mut stdout = running.child.stdout.take().expect("stdout es una tubería");
-        let mut stderr = running.child.stderr.take().expect("stderr es una tubería");
+        let mut stdin = running.take_stdin().expect("stdin es una tubería");
+        let mut stdout = running.take_stdout().expect("stdout es una tubería");
+        let mut stderr = running.take_stderr().expect("stderr es una tubería");
 
         let (say, mut said) = mpsc::unbounded_channel::<String>();
         let _ = say.send(self.provider.message(prompt, files));
@@ -642,6 +670,10 @@ impl Talk<'_> {
         tokio::pin!(deadline);
         let mut silent = limit.is_some();
 
+        let mut pending_perms: Vec<(String, Instant)> = vec![];
+        let perm_deadline = tokio::time::sleep(MAX_LIFE);
+        tokio::pin!(perm_deadline);
+
         let mut following = tokio::time::interval(FOLLOW);
         following.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
@@ -649,9 +681,18 @@ impl Talk<'_> {
         let mut lines = Lines::new(MAX_JSON_LINE, false);
         let (mut buffer, mut ready) = (vec![0; 32 * 1024], vec![]);
         loop {
+            if let Some(next_at) = pending_perms.iter().map(|(_, at)| *at).min() {
+                perm_deadline.as_mut().reset(next_at);
+            }
             let n = tokio::select! {
                 biased;
-                () = self.cancel.cancelled() => return Ok(End::Closed),
+                () = self.cancel.cancelled() => {
+                    let deny = self.provider.deny_pending();
+                    if !deny.is_empty() && let Some(open) = &say {
+                        let _ = open.send(deny);
+                    }
+                    return Ok(End::Closed);
+                }
                 () = &mut write, if writing => {
                     writing = false;
                     continue;
@@ -666,9 +707,36 @@ impl Talk<'_> {
                     }
                     continue;
                 }
+                () = &mut perm_deadline, if !pending_perms.is_empty() => {
+                    let now = Instant::now();
+                    let expired: Vec<String> = pending_perms
+                        .extract_if(.., |(_, at)| *at <= now)
+                        .map(|(id, _)| id)
+                        .collect();
+                    for id in expired {
+                        let reply = self.provider.decide(&id, PermissionDecision::Deny);
+                        if !reply.is_empty() && let Some(open) = &say {
+                            let _ = open.send(reply);
+                        }
+                        if self.events.send(SessionEvent::PermissionSettled { id }).await.is_err() {
+                            return Ok(End::Closed);
+                        }
+                    }
+                    continue;
+                }
                 input = self.input.recv(), if listening => {
                     match input {
                         Some(Input::Engine(engine)) => self.choose(engine),
+                        Some(Input::Decide { id, decision }) => {
+                            pending_perms.retain(|(p, _)| p != &id);
+                            let reply = self.provider.decide(&id, decision);
+                            if !reply.is_empty() && let Some(open) = &say {
+                                let _ = open.send(reply);
+                            }
+                            if self.events.send(SessionEvent::PermissionSettled { id }).await.is_err() {
+                                return Ok(End::Closed);
+                            }
+                        }
                         Some(Input::Message(message)) if stays && self.request.engine != launched => {
                             (say, listening, changed) = (None, false, Some(message));
                             deadline.as_mut().reset(Instant::now() + CLOSE_LIMIT);
@@ -681,17 +749,33 @@ impl Talk<'_> {
                                 self.relay.asked(&message);
                             }
                         }
-                        Some(Input::Interrupt) => match (self.provider.interrupt(), &say) {
-                            (Some(text), Some(say)) => {
-                                let _ = say.send(text);
+                        Some(Input::Interrupt) => {
+                            let deny = self.provider.deny_pending();
+                            if !deny.is_empty() && let Some(open) = &say {
+                                let _ = open.send(deny);
                             }
-                            _ => {
-                                self.spent = ended.map(|(spent, _)| spent).unwrap_or_default();
-                                return Ok(End::Interrupted);
+                            for (id, _) in pending_perms.drain(..) {
+                                let _ = self.events.send(SessionEvent::PermissionSettled { id }).await;
                             }
-                        },
+                            match (self.provider.interrupt(), &say) {
+                                (Some(text), Some(say)) => {
+                                    let _ = say.send(text);
+                                }
+                                _ => {
+                                    self.spent = ended.map(|(spent, _)| spent).unwrap_or_default();
+                                    return Ok(End::Interrupted);
+                                }
+                            }
+                        }
                         None => {
                             listening = false;
+                            let deny = self.provider.deny_pending();
+                            if !deny.is_empty() && let Some(open) = &say {
+                                let _ = open.send(deny);
+                            }
+                            for (id, _) in pending_perms.drain(..) {
+                                let _ = self.events.send(SessionEvent::PermissionSettled { id }).await;
+                            }
                             say = say.filter(|_| self.provider.busy());
                         }
                     }
@@ -733,6 +817,10 @@ impl Talk<'_> {
                             self.request.commands = Some(commands.clone());
                             SessionEvent::Commands(commands)
                         }
+                        SessionEvent::PermissionRequest { id, tool, detail, allow_session } => {
+                            pending_perms.push((id.clone(), Instant::now() + PERMISSION_WAIT));
+                            SessionEvent::PermissionRequest { id, tool, detail, allow_session }
+                        }
                         SessionEvent::TurnEnded { error: Some(error), .. }
                             if resuming && self.provider.lost(&error.raw()) =>
                         {
@@ -767,6 +855,12 @@ impl Talk<'_> {
                     }
                     self.relay.answered(&event);
                     if self.events.send(event).await.is_err() {
+                        let deny = self.provider.deny_pending();
+                        if !deny.is_empty()
+                            && let Some(open) = &say
+                        {
+                            let _ = open.send(deny);
+                        }
                         return Ok(End::Closed);
                     }
                 }

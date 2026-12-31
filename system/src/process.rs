@@ -8,3 +8,5 @@ pub use kind::{
 };
 #[cfg(feature = "tokio")]
 pub use kind::{Pipe, pipe, told_to_stop};
+#[cfg(unix)]
+pub use kind::{current_uid, is_alive, terminate_group_and_pids};

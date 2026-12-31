@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use stardust_core::{Backend, Problem, protocol::BackendInfo};
+use stardust_core::{Backend, ModeSupport, PermissionMode, Problem, protocol::BackendInfo};
 use tokio::{task::spawn_blocking, time::timeout};
 
 use crate::{Tools, accounts, engines, problem::failure};
@@ -10,11 +10,18 @@ pub async fn available() -> Vec<BackendInfo> {
         Ok(tools) => available_with(&tools).await,
         Err(error) => {
             let problem = Some(failure(error));
+            let modes = |err: &stardust_core::Failure| {
+                PermissionMode::ALL
+                    .into_iter()
+                    .map(|mode| ModeSupport::unsupported(mode, err.clone()))
+                    .collect()
+            };
             Backend::ALL
                 .map(|backend| BackendInfo {
                     backend,
                     problem: problem.clone(),
                     session_problem: problem.clone(),
+                    modes: problem.as_ref().map_or_else(Vec::new, modes),
                 })
                 .into()
         }
@@ -31,20 +38,23 @@ async fn state(tools: &Tools, backend: Backend) -> BackendInfo {
     let check = spawn_blocking({
         let tools = tools.clone();
         move || {
-            [engines::check, engines::check_session]
-                .map(|check| check(&tools, backend).err().map(failure))
+            let problems = [engines::check, engines::check_session]
+                .map(|check| check(&tools, backend).err().map(failure));
+            let modes = engines::mode_support(&tools, backend);
+            (problems, modes)
         }
     });
     let late = || Some(Problem::CheckTimedOut.into());
-    let [mut problem, mut session_problem] = match timeout(Duration::from_secs(2), check).await {
-        Ok(Ok(problems)) => problems,
-        _ => [late(), late()],
-    };
+    let ([mut problem, mut session_problem], modes) =
+        match timeout(Duration::from_secs(2), check).await {
+            Ok(Ok(result)) => result,
+            _ => ([late(), late()], vec![]),
+        };
     if problem.is_none()
         && let Some(expired) = accounts::expired(tools, backend).await
     {
         problem = Some(expired.into());
         session_problem = problem.clone();
     }
-    BackendInfo { backend, problem, session_problem }
+    BackendInfo { backend, problem, session_problem, modes }
 }

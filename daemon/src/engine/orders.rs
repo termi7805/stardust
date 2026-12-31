@@ -10,7 +10,9 @@ impl<B: Backend> Engine<B> {
         let done = match run {
             RunId::Session(id) => {
                 let step = match &order {
-                    Order::Say { step, .. } | Order::Interrupt { step } => step,
+                    Order::Say { step, .. }
+                    | Order::Interrupt { step }
+                    | Order::Decide { step, .. } => step,
                     _ => return respond.send(Err(Problem::CannotDo { run }.into())),
                 };
                 if let Err(e) = self.is_chat(id, step) {
@@ -21,6 +23,9 @@ impl<B: Backend> Engine<B> {
                         return self.attach_and_say(respond, id, (text, files));
                     }
                     Order::Say { text, .. } => self.hear_person(id, text, Default::default()),
+                    Order::Decide { need, decision, .. } => {
+                        self.decide_session(id, &need, decision)
+                    }
                     _ => self.interrupt(id),
                 }
             }
@@ -42,6 +47,9 @@ impl<B: Backend> Engine<B> {
                 Order::Answer { step, need, text } => {
                     let node = self.still_asks(id, &step, &need);
                     node.and_then(|node| self.answer(id, node, text))
+                }
+                Order::Decide { step, need, decision } => {
+                    node_id(&step).and_then(|node| self.decide_workflow(id, node, &need, decision))
                 }
                 Order::Retry { step } => node_id(&step).and_then(|node| self.retry(id, node)),
                 Order::Cancel => self.cancel(id),

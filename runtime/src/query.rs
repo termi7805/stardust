@@ -1,6 +1,6 @@
 use std::{
     ffi::OsString,
-    process::Stdio,
+    path::Path,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
@@ -8,8 +8,7 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use stardust_core::{Backend, Problem};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::ChildStdin,
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time::timeout,
 };
 
@@ -17,7 +16,7 @@ use crate::{
     Tools,
     engines::Launch,
     problem::Because,
-    sandbox::{Quota, Sandbox},
+    sandbox::{Quota, Sandbox, Stream},
     text,
 };
 
@@ -58,7 +57,16 @@ pub(crate) async fn converse(
     launch: Launch,
     next: impl FnMut(&str) -> Next,
 ) -> Result<String> {
-    let Answer { output, errors, code } = run(tools, backend, launch, LIMIT, next).await?;
+    converse_in(tools, backend, |_| Ok(launch), next).await
+}
+
+pub(crate) async fn converse_in(
+    tools: &Tools,
+    backend: Backend,
+    make_launch: impl FnOnce(&Path) -> Result<Launch>,
+    next: impl FnMut(&str) -> Next,
+) -> Result<String> {
+    let Answer { output, errors, code } = run_in(tools, backend, make_launch, LIMIT, next).await?;
     if code != Some(0) {
         bail!(Problem::ToolFailed { tool: backend, code, reason: errors });
     }
@@ -72,23 +80,31 @@ pub(crate) async fn run(
     limit: Duration,
     next: impl FnMut(&str) -> Next,
 ) -> Result<Answer> {
+    run_in(tools, backend, |_| Ok(launch), limit, next).await
+}
+
+pub(crate) async fn run_in(
+    tools: &Tools,
+    backend: Backend,
+    make_launch: impl FnOnce(&Path) -> Result<Launch>,
+    limit: Duration,
+    next: impl FnMut(&str) -> Next,
+) -> Result<Answer> {
     let path = tools.program(backend).path.canonicalize()?;
     static READS: AtomicU32 = AtomicU32::new(0);
     let number = READS.fetch_add(1, Ordering::Relaxed);
     let unit = format!("consulta-{}-{number}", std::process::id());
     let mut sandbox = Sandbox::new(tools, &unit, QUOTA)?;
     sandbox.developer()?;
+    let home = sandbox.home().to_owned();
+    let launch = make_launch(&home)?;
     sandbox.agent(&path, &launch)?;
-    sandbox.args(["--chdir".as_ref(), tools.home.as_os_str()]);
-    let shell = launch.script.map(|script| ["/bin/sh", "-c", script].map(Into::into));
-    let program: Vec<OsString> = shell
-        .into_iter()
-        .flatten()
-        .chain([path.into()])
-        .chain(launch.args.into_iter().map(Into::into))
-        .collect();
-    let mut running =
-        sandbox.spawn(&program, Stdio::piped(), Stdio::piped(), Stdio::piped()).await?;
+    sandbox.chdir(&home);
+    let program: Vec<OsString> = match launch.script {
+        Some(script) => sandbox.shell_script(script, &path, &launch.args)?,
+        None => [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect(),
+    };
+    let mut running = sandbox.spawn(&program, Stream::Piped, Stream::Piped, Stream::Piped).await?;
     let stdout = running.child.stdout.take().expect("stdout es una tubería");
     let stderr = running.child.stderr.take().expect("stderr es una tubería");
     let mut stdin = running.child.stdin.take().filter(|_| !launch.input.is_empty());
@@ -117,7 +133,7 @@ pub(crate) async fn run(
 
 async fn read_until(
     from: impl AsyncRead + Unpin,
-    mut to: Option<&mut ChildStdin>,
+    mut to: Option<&mut (impl AsyncWrite + Unpin)>,
     mut next: impl FnMut(&str) -> Next,
 ) -> Result<String, Stop> {
     let mut from = BufReader::new(from.take(MAX_OUTPUT));
