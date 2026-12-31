@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use stardust_core::{Backend, Engine, ProjectId, SessionId, UsageRead};
 use stardust_texts::{Lang, set_lang};
 
-use crate::{frame::Frame, review::Level, scale::Sizes};
+use crate::{editors::OwnCommand, frame::Frame, review::Level, scale::Sizes};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,6 +73,9 @@ pub struct Settings {
     pub folded: BTreeSet<ProjectId>,
     pub changes_hidden: bool,
     pub markdown: Reading,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+    pub editor_command: OwnCommand,
     pub side_width: Option<f32>,
     pub sizes: Sizes,
     pub usage: HashMap<Backend, UsageRead>,

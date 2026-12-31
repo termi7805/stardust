@@ -1,13 +1,14 @@
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Stateful, Window, div,
-    prelude::*,
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, ScrollAnchor, SharedString, Stateful,
+    Window, div, prelude::*,
 };
 use stardust_core::Backend;
 use stardust_system::process::LINKS;
 use stardust_texts::t;
 
 use super::{
-    Confirm, Dismiss, LargerText, OpenSignIn, SmallerText, UsualText, accounts, act, desk,
+    Confirm, Dismiss, LargerText, OpenInEditor, OpenSignIn, SmallerText, UsualText, accounts, act,
+    desk,
     input::{TextInput, Typed},
     menus,
     shortcuts::shortcut,
@@ -18,15 +19,17 @@ use super::{
 use crate::{
     client::Status,
     launch,
-    model::{Changes, Model},
+    model::{Changes, Model, View},
     scale::{self, Part, Sizes, Step, Unit},
     settings::{Language, Settings},
     text::{explain, live},
     theme::*,
 };
 
+mod editors;
 mod watching;
 
+use editors::EditorsState;
 use watching::WatchingState;
 
 pub const WIDTH: f32 = 640.;
@@ -43,6 +46,7 @@ pub struct SettingsView {
     sizes: [Entity<TextInput>; 2],
     wrong: Option<Part>,
     watching: WatchingState,
+    editors: EditorsState,
 }
 
 pub fn line(icon: AnyElement, name: &str, detail: String) -> Div {
@@ -96,6 +100,9 @@ impl SettingsView {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.watching.look_again();
+                if this.model.read(cx).view == View::Settings {
+                    this.look_for_editors(cx);
+                }
                 cx.notify();
             }
         })
@@ -113,6 +120,7 @@ impl SettingsView {
             sizes,
             wrong: None,
             watching: WatchingState::read(),
+            editors: EditorsState::new(cx),
         };
         this.write_sizes(cx);
         this
@@ -177,6 +185,7 @@ impl SettingsView {
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.confirming = false;
         self.watching = WatchingState::read();
+        self.read_editors(cx);
         self.show_sizes(cx);
         self.leaving = self.leaving.filter(|(_, sent)| *sent);
         self.off_path = LINKS && !Settings::load().path_notice_closed && !launch::on_path();
@@ -503,6 +512,10 @@ impl Render for SettingsView {
         let notifications = self.notifications(cx);
         let watching = self.watching(cx);
         let pairs = self.pairs(cx);
+        let editors = self.editors(cx);
+        let editors_note = t!(editor.note, keys = shortcut(&OpenInEditor, cx));
+        let anchor = ScrollAnchor::for_handle(scroll.clone());
+        self.seek_editors(&anchor, window, cx);
         let stardome = self.stardome.update(cx, |stardome, cx| stardome.card(cx));
         let path = self.off_path.then(|| self.path_notice(cx));
         div().id("settings").size_full().track_scroll(&scroll).overflow_y_scroll().child(
@@ -532,6 +545,11 @@ impl Render for SettingsView {
                 ))
                 .child(section(t!(watching.title), t!(watching.note), watching))
                 .child(section(t!(settings.pairs), t!(settings.pairs_note), pairs))
+                .child(
+                    section(t!(editor.title), editors_note, editors)
+                        .id("editors")
+                        .anchor_scroll(Some(anchor)),
+                )
                 .child(section(t!(stardome.title), t!(stardome.note), stardome))
                 .child(section(t!(settings.accounts), t!(settings.accounts_note), lines(accounts)))
                 .child(section(

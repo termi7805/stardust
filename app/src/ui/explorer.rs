@@ -24,7 +24,7 @@ use self::{
     manage::Manage,
 };
 use super::{
-    Confirm, Dismiss, FindFile, FindText, OpenWindow, SelectDown, SelectUp, act,
+    Confirm, Dismiss, FindFile, FindText, OpenInEditor, OpenWindow, SelectDown, SelectUp, act,
     context_menu::OpenMenu,
     desk::Desk,
     file_view::{
@@ -1293,6 +1293,7 @@ impl Render for Explorer {
                 cx.listener(|this, _: &OpenMenu, window, cx| this.show_menu_here(window, cx)),
             )
             .on_action(cx.listener(|this, _: &Rename, window, cx| this.rename_target(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenInEditor, _, cx| this.edit_target_outside(cx)))
             .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard_target(window, cx)))
             .on_action(cx.listener(|this, _: &Cut, window, cx| this.cut_target(window, cx)))
             .on_action(cx.listener(|this, _: &Copy, window, cx| this.copy_target(window, cx)))

@@ -44,6 +44,7 @@ use super::{
     widgets::*,
 };
 use crate::{
+    editors,
     files::{self, Reach, Root, Trouble},
     ink::{Code, Colors, Ink, Splice, clip},
     lines::Way,
@@ -188,6 +189,14 @@ impl Doc {
         if kept {
             self.paced = Some(self.sheet.top);
         }
+    }
+
+    fn in_editor(&self) -> editors::Ask {
+        let page = self.sheet.page.as_ref();
+        let line = page.map(|(page, _)| page.line_of(self.sheet.head) + 1);
+        let line = line.or(self.sheet.aim_line().map(|line| line + 1));
+        let (root, path) = (self.root.clone(), self.path.clone());
+        editors::Ask { root, path, reach: self.reach, line }
     }
 
     fn has_failed(&self) -> bool {
@@ -358,6 +367,10 @@ impl FileView {
         let preview = self.doc().and_then(|doc| doc.preview.as_ref());
         self.focus.contains_focused(window, cx)
             || preview.is_some_and(|p| p.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    pub fn in_editor(&self) -> Option<editors::Ask> {
+        self.doc().map(Doc::in_editor)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {

@@ -10,12 +10,14 @@ use stardust_texts::t;
 use super::{
     Confirm, FixFindings, FocusNext, FocusPrevious, NewSession, ToggleTerminal, act,
     context_menu::Choice,
+    editor,
     explorer::OpenFolder,
     reviews::reviews,
     terminals::{Asks, Terminals},
     widgets::*,
 };
 use crate::{
+    editors::Ask,
     files::Root,
     model::{Changes, Deed, Loss, Model, View, runs},
     talk::Session,
@@ -98,6 +100,7 @@ impl Manager {
             let (icon, label) = match deed {
                 Deed::Open => ("link", t!(explorer.open)),
                 Deed::Files => ("files", t!(session.see_files)),
+                Deed::Editor => ("code", t!(editor.open)),
                 Deed::Terminal => ("terminal", t!(session.terminal)),
                 Deed::Again if in_place => ("plus", t!(session.same_folder)),
                 Deed::Again => ("plus", t!(session.same_worktree)),
@@ -149,6 +152,9 @@ impl Manager {
             (Deed::Files, Some(_), Some(root)) => {
                 let folder = OpenFolder { root, path: PathBuf::new() };
                 window.dispatch_action(Box::new(folder), cx);
+            }
+            (Deed::Editor, Some(_), Some(root)) => {
+                editor::open(Ask::folder(root), &self.model, cx);
             }
             (Deed::Terminal, Some(_), _) => {
                 act(&self.model, cx, |m| m.visit(id));
