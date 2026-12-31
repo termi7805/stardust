@@ -133,9 +133,12 @@ impl<B: Backend> Engine<B> {
             TaskKind::Setup => self.config.limits,
             TaskKind::Start => Limits { timeout_secs: NO_LIMIT_SECS, ..self.config.limits },
         };
+        let session_override = self.sessions.record(session).and_then(|r| r.mode_override);
+        let mode = self.permission_mode_of(session_override, &worktree.repo);
         let request = TaskRequest {
             name: format!("tarea{}-{run}-{now}", session.0),
             command,
+            mode,
             repo: worktree.repo.clone(),
             worktree: worktree.path.clone(),
             trees: self.trees_of(worktree),
@@ -169,7 +172,9 @@ impl<B: Backend> Engine<B> {
         worktree.can_enter()?;
         let known = self.tasks.all.get(&(session, kind));
         ensure!(known.is_none_or(|entry| !entry.task.alive()), Problem::AlreadyStarted);
-        self.room_for_agent()?;
+        let session_override = self.sessions.record(session).and_then(|r| r.mode_override);
+        let mode = self.permission_mode_of(session_override, &worktree.repo);
+        self.room_for_agent(mode.uses_sandbox())?;
         let taken: Vec<_> = self.tasks.all.values().filter(|entry| entry.task.alive()).collect();
         let taken: Vec<_> = taken.iter().filter_map(|entry| entry.task.port).collect();
         let port = free_port(known.and_then(|entry| entry.task.port), &taken)?;

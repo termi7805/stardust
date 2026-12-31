@@ -930,6 +930,7 @@ impl Model {
                     commands,
                     tasks,
                     security,
+                    permission_mode: _,
                     watched,
                 }) => {
                     self.security = security;
@@ -1013,6 +1014,7 @@ impl Model {
                 self.security = security;
                 self.changes |= Changes::PROJECTS;
             }
+            ServerMessage::PermissionDefault { .. } => {}
             ServerMessage::ProjectRemoved { project } => {
                 self.projects.retain(|p| p.id != project);
                 self.changes |= Changes::PROJECTS;
@@ -1926,7 +1928,8 @@ impl Model {
             return;
         }
         let (files, text) = (message.files.paths(), message.text);
-        let command = Command::Open { place, base, new_worktree, engine, text, files };
+        let command =
+            Command::Open { place, base, new_worktree, engine, text, files, mode: None };
         self.starting = match self.request(command, Pending::OpenSession) {
             Ok(()) => Create::Sending,
             Err(e) => Create::Failed(e),
@@ -2446,6 +2449,7 @@ pub mod tests {
             base_branch: "main".into(),
             task: "x".into(),
             delivery: DeliveryKind::Merge,
+            permission_mode: None,
             workflow: Workflow::standard("", "true", &Engines::default()),
         }
     }
@@ -2475,6 +2479,7 @@ pub mod tests {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                permission_mode: Default::default(),
                 watched: vec![],
             }),
         );
@@ -2981,7 +2986,12 @@ pub mod tests {
     fn each_agent_is_asked_for_its_limits_at_its_own_pace() {
         let asked = |minutes: Option<u64>, look: fn(&mut Model)| {
             let (mut model, rx) = model(at_gate("aaa1"));
-            let ready = |backend| BackendInfo { backend, problem: None, session_problem: None };
+            let ready = |backend| BackendInfo {
+                backend,
+                problem: None,
+                session_problem: None,
+                modes: vec![],
+            };
             model.backends = Some(Backend::ALL.map(ready).into());
             if let Some(minutes) = minutes {
                 let usage =
@@ -3019,6 +3029,7 @@ pub mod tests {
             backend,
             problem: session_problem.clone(),
             session_problem,
+            modes: vec![],
         };
         let out = |tool| Some(Problem::SessionExpired { tool }.into());
         model.backends = Some(vec![
@@ -3041,6 +3052,7 @@ pub mod tests {
             commands: vec![],
             tasks: vec![],
             security: Default::default(),
+            permission_mode: Default::default(),
             watched: vec![],
         };
         reply(&mut model, SUBSCRIBE_ID, Ok(state));

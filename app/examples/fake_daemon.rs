@@ -13,7 +13,8 @@ use std::{
 use stardust_core::{
     Attachment, Backend, Billing, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
     Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, Level, Node, NodeId, NodeKind,
-    NodeSpec, NodeStatus, Notice, Problem, Project, ProjectId, Role, SecurityDefault, SessionId,
+    NodeSpec, NodeStatus, Notice, PermissionMode, Problem, Project, ProjectId, Role, SecurityDefault,
+    SessionId,
     Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Usage, UsageRead, UsageWindow, Verdict, Warning,
     Workflow, Worktree, WorktreeId, WorktreeStatus,
     protocol::{
@@ -55,6 +56,7 @@ fn externals() -> Vec<Run> {
         interrupt: true,
         answer: true,
         approve: true,
+        decide: false,
         retry: true,
         cancel: true,
     };
@@ -467,6 +469,7 @@ impl State {
                     ],
                     tasks: vec![],
                     security: self.security,
+                    permission_mode: PermissionMode::default(),
                     watched: vec![],
                 });
             }
@@ -522,7 +525,7 @@ impl State {
                             .directives
                             .push(text);
                     }
-                    Order::Say { .. } | Order::Interrupt { .. } => {
+                    Order::Say { .. } | Order::Interrupt { .. } | Order::Decide { .. } => {
                         return Err("no admite eso".into());
                     }
                 }
@@ -570,6 +573,7 @@ impl State {
                     backend,
                     problem: problem.map(Failure::other),
                     session_problem: problem.map(Failure::other),
+                    modes: vec![],
                 };
                 let backends = [
                     (Backend::Claude, None),
@@ -754,6 +758,8 @@ impl State {
             | Command::Rename { .. }
             | Command::Secure { .. }
             | Command::SetEngine { .. }
+            | Command::SetPermissionDefault { .. }
+            | Command::SetMode { .. }
             | Command::Instruct { .. }
             | Command::ReadLog { .. }
             | Command::ReadDiff { .. }
@@ -1124,6 +1130,7 @@ fn job(number: u32, name: &str, repo: &str, delivery: DeliveryKind) -> Job {
         task: "…".into(),
         delivery,
         workflow: Workflow::standard("pnpm install", "pnpm check", &Engines::recommended()),
+        permission_mode: None,
     };
     Job::new(JobId(number), spec, now() - 300_000).unwrap()
 }
@@ -1163,6 +1170,7 @@ fn custom_job(
         task: "…".into(),
         delivery: DeliveryKind::Merge,
         workflow: Workflow { name: "A medida".into(), nodes, edges },
+        permission_mode: None,
     };
     Job::new(JobId(number), spec, now() - 300_000).unwrap()
 }

@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use stardust_core::{
-    Action, DiffStat, FixLoop, Problem, Verdict,
+    Action, DiffStat, FixLoop, PermissionDecision, PermissionMode, Problem, Verdict,
     run::{Outcome as Ending, Report},
 };
 use stardust_review::Author;
@@ -52,6 +52,7 @@ pub struct Task {
     pub name: String,
     pub message: String,
     pub work: Work,
+    pub mode: PermissionMode,
     pub run_name: String,
     pub logs: PathBuf,
     pub limits: Limits,
@@ -97,6 +98,7 @@ pub async fn execute<B: Backend>(
     attempt: u32,
     key: Key,
     tx: mpsc::Sender<Msg>,
+    decisions: mpsc::Receiver<(String, PermissionDecision)>,
     cancel: CancellationToken,
 ) -> Result<Finish> {
     let Task { target, path, branch, parents, base, git_limit, .. } = &task;
@@ -117,7 +119,8 @@ pub async fn execute<B: Backend>(
     let step = key.1.as_str().try_into().expect("cabe: el del nodo es más estricto");
     let mut scribe = Scribe::new(step, attempt);
     let reporter = Reporter { key, attempt, tx };
-    let runner = Runner { backend: &*backend, task: &task, cancel: &cancel, reporter };
+    let mut runner =
+        Runner { backend: &*backend, task: &task, cancel: &cancel, reporter, decisions };
     let mut told = None;
     let (summary, read_only) = match &task.work {
         Work::Gate => {
@@ -226,11 +229,62 @@ struct Runner<'a, B> {
     task: &'a Task,
     cancel: &'a CancellationToken,
     reporter: Reporter,
+    decisions: mpsc::Receiver<(String, PermissionDecision)>,
 }
 
+const COMMAND_PERMISSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 impl<B: Backend> Runner<'_, B> {
+    async fn ask_command_permission(&mut self, id: &str, command: &str) -> Result<()> {
+        if self.task.mode != PermissionMode::Ask {
+            return Ok(());
+        }
+        let _ = self
+            .reporter
+            .tx
+            .send(Msg::PermissionRequest {
+                key: self.reporter.key.clone(),
+                attempt: self.reporter.attempt,
+                id: id.to_owned(),
+                tool: "Command".into(),
+                detail: clip(command, 200),
+                allow_session: false,
+            })
+            .await;
+        let decision = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => None,
+            () = sleep(COMMAND_PERMISSION_TIMEOUT) => None,
+            got = async {
+                while let Some((got_id, dec)) = self.decisions.recv().await {
+                    if got_id == id {
+                        return Some(dec);
+                    }
+                }
+                None
+            } => got,
+        };
+        let _ = self
+            .reporter
+            .tx
+            .send(Msg::PermissionSettled {
+                key: self.reporter.key.clone(),
+                attempt: self.reporter.attempt,
+                id: id.to_owned(),
+            })
+            .await;
+        if self.cancel.is_cancelled() {
+            bail!(Problem::Cancelled);
+        }
+        match decision {
+            Some(PermissionDecision::AllowOnce | PermissionDecision::AllowSession) => Ok(()),
+            Some(PermissionDecision::Deny) => bail!(Problem::PermissionDenied),
+            None => bail!(Problem::PermissionTimedOut),
+        }
+    }
+
     async fn run(
-        &self,
+        &mut self,
         scribe: &mut Scribe,
         suffix: &str,
         title: Option<String>,
@@ -241,6 +295,9 @@ impl<B: Backend> Runner<'_, B> {
         }
         let read_only = matches!(self.task.work, Work::Agent { read_only: true, .. });
         let name = format!("{}{suffix}", self.task.run_name);
+        if let Job::Command { run } = &job {
+            self.ask_command_permission(&format!("cmd-{name}"), run).await?;
+        }
         let log_path = self.task.logs.join(format!("{name}.log"));
         let mut segment = Segment { title, path: log_path.clone(), lines: 0 };
         let reports = match &job {
@@ -252,6 +309,7 @@ impl<B: Backend> Runner<'_, B> {
         let request = RunRequest {
             name,
             job,
+            mode: self.task.mode,
             worktree: self.task.path.clone(),
             repo: self.task.target.repo.clone(),
             log_path,
@@ -259,14 +317,36 @@ impl<B: Backend> Runner<'_, B> {
             read_only,
         };
         let (events, received) = mpsc::channel(64);
-        let run = self.backend.run(request, events, self.cancel.clone());
-        let (outcome, lines) = tokio::join!(run, self.reporter.relay(scribe, received));
+        let (dec_tx, dec_rx) = mpsc::channel(8);
+        let decisions_in = &mut self.decisions;
+        let forward_decisions = async {
+            while let Some(item) = decisions_in.recv().await {
+                if dec_tx.send(item).await.is_err() {
+                    break;
+                }
+            }
+            std::future::pending::<()>().await
+        };
+        let run = self.backend.run(
+            request,
+            events,
+            self.task.mode.asks().then_some(dec_rx),
+            self.cancel.clone(),
+        );
+        let work = async {
+            let (outcome, lines) = tokio::join!(run, self.reporter.relay(scribe, received));
+            (outcome, lines)
+        };
+        let (outcome, lines) = tokio::select! {
+            res = work => res,
+            () = forward_decisions => unreachable!(),
+        };
         segment.lines = lines;
         Ok((outcome?, segment))
     }
 
     async fn command(
-        &self,
+        &mut self,
         scribe: &mut Scribe,
         run: &str,
         fix: Option<&(FixLoop, FixPrompt)>,
@@ -310,7 +390,7 @@ impl<B: Backend> Runner<'_, B> {
     }
 
     async fn fix(
-        &self,
+        &mut self,
         scribe: &mut Scribe,
         engine: &stardust_core::Engine,
         round: u32,
@@ -339,7 +419,7 @@ impl<B: Backend> Runner<'_, B> {
     }
 
     async fn security(
-        &self,
+        &mut self,
         scribe: &mut Scribe,
         plan: Plan<'_>,
         by: Option<Author>,
@@ -368,7 +448,7 @@ impl<B: Backend> Runner<'_, B> {
     }
 
     async fn rounds(
-        &self,
+        &mut self,
         scribe: &mut Scribe,
         Plan { fix: spec, prompt, check }: Plan<'_>,
         progress: &mut Progress,
@@ -404,7 +484,7 @@ impl<B: Backend> Runner<'_, B> {
     }
 
     async fn check(
-        &self,
+        &mut self,
         scribe: &mut Scribe,
         (spec, prompt): (&FixLoop, &FixPrompt),
         run: &str,
@@ -436,7 +516,7 @@ impl<B: Backend> Runner<'_, B> {
     }
 
     async fn improve(
-        &self,
+        &mut self,
         scribe: &mut Scribe,
         spec: &FixLoop,
         ask: String,
@@ -484,7 +564,7 @@ impl<B: Backend> Runner<'_, B> {
     }
 
     async fn attempt(
-        &self,
+        &mut self,
         scribe: &mut Scribe,
         id: String,
         suffix: &str,
@@ -566,6 +646,31 @@ impl Reporter {
             let Some(event) = event else { break };
             flush_at.get_or_insert_with(|| Instant::now() + RELAY_EVERY);
             match &event {
+                RunEvent::PermissionRequest { id, tool, detail, allow_session } => {
+                    let _ = self
+                        .tx
+                        .send(Msg::PermissionRequest {
+                            key: self.key.clone(),
+                            attempt: self.attempt,
+                            id: id.clone(),
+                            tool: tool.clone(),
+                            detail: detail.clone(),
+                            allow_session: *allow_session,
+                        })
+                        .await;
+                    continue;
+                }
+                RunEvent::PermissionSettled { id } => {
+                    let _ = self
+                        .tx
+                        .send(Msg::PermissionSettled {
+                            key: self.key.clone(),
+                            attempt: self.attempt,
+                            id: id.clone(),
+                        })
+                        .await;
+                    continue;
+                }
                 RunEvent::StepStarted { .. } if started_now >= MAX_STEPS_PER_BATCH => {
                     batch.omitted = true;
                     continue;

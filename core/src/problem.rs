@@ -3,8 +3,8 @@ use std::{fmt, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Backend, JobId, NodeId, ProjectId, SessionId, SpecError, StillWorking, TransitionError,
-    WorktreeError, WorktreeId,
+    Backend, JobId, NodeId, PermissionMode, ProjectId, SessionId, SpecError, StillWorking,
+    TransitionError, WorktreeError, WorktreeId,
     run::{Refused, Rejected, RunId},
 };
 
@@ -67,6 +67,31 @@ impl Failure {
         self.0.iter().find_map(|p| match p {
             Problem::SignedOut { tool, .. } | Problem::SessionExpired { tool } => Some(*tool),
             _ => None,
+        })
+    }
+
+    pub fn is_sandbox_error(&self) -> bool {
+        self.has(|p| {
+            matches!(
+                p,
+                Problem::NoIsolation
+                    | Problem::MissingProgram { .. }
+                    | Problem::NoNetworks
+                    | Problem::SandboxFiles
+                    | Problem::SandboxProxy
+                    | Problem::SandboxProfile
+                    | Problem::BadSandboxPath { .. }
+                    | Problem::SandboxContainer
+                    | Problem::SandboxJob
+                    | Problem::SandboxAcl { .. }
+                    | Problem::SandboxFailed
+                    | Problem::SandboxDied
+                    | Problem::NoSystemctl
+                    | Problem::HoldsHome
+                    | Problem::HoldsRuntimeDir
+                    | Problem::LinkedGitFile { .. }
+                    | Problem::BadGitFile
+            )
         })
     }
 }
@@ -372,6 +397,11 @@ pub enum Problem {
     NoSystemctl,
     StillAlive { unit: String },
     OpencodeAccountOnly { provider: String },
+    ModeUnsupported { tool: Backend, mode: PermissionMode, reason: String },
+    OpencodeNoAutomatic,
+    CodexNeedsAppServer,
+    PermissionDenied,
+    PermissionTimedOut,
     Other { detail: String },
 }
 

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -20,9 +20,10 @@ use agent_client_protocol_schema::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use stardust_core::PermissionDecision;
 use stardust_system::files::peek;
 
-use crate::session::Message as Prompt;
+use crate::{engines, session::Message as Prompt, text};
 
 const MODEL_OPTION: &str = "model";
 const SUBAGENT: &str = "invoke_subagent";
@@ -38,6 +39,7 @@ pub(crate) enum Update {
     Commands(Vec<(String, Option<String>)>),
     Tool { id: String, name: String, input: Value },
     ToolEnded { id: String, output: String, failed: bool },
+    PermissionRequest { id: String, tool: String, detail: String, allow_session: bool },
     Usage(u64),
     Ended(Result<String, String>),
 }
@@ -50,9 +52,15 @@ enum Call {
     Prompt,
 }
 
+struct PendingPermission {
+    rpc_id: RequestId,
+    options: Vec<(PermissionOptionId, PermissionOptionKind)>,
+}
+
 #[derive(Default)]
 pub(crate) struct Client {
     pub cwd: PathBuf,
+    auto_approve: bool,
     model: Option<String>,
     resume: Option<String>,
     session: Option<SessionId>,
@@ -61,6 +69,8 @@ pub(crate) struct Client {
     takes: PromptCapabilities,
     asked: Option<(i64, Call)>,
     calls: i64,
+    perm_seq: u64,
+    pending_permissions: HashMap<String, PendingPermission>,
     ready: bool,
     broken: bool,
     working: bool,
@@ -83,6 +93,11 @@ impl Client {
         Self { model: own(model), resume: own(resume), ..Self::default() }
     }
 
+    pub fn with_auto_approve(mut self, auto_approve: bool) -> Self {
+        self.auto_approve = auto_approve;
+        self
+    }
+
     pub fn prompt(&mut self, text: &str) {
         self.attach(text.into());
     }
@@ -97,7 +112,35 @@ impl Client {
     }
 
     pub fn busy(&self) -> bool {
-        !self.broken && (self.asked.is_some() || !self.prompts.is_empty())
+        !self.broken
+            && (self.asked.is_some()
+                || !self.prompts.is_empty()
+                || !self.pending_permissions.is_empty())
+    }
+
+    pub fn decide_permission(&mut self, id: &str, decision: PermissionDecision) -> bool {
+        let Some(pending) = self.pending_permissions.remove(id) else {
+            return false;
+        };
+        let outcome = select_option(&pending.options, decision);
+        let result = RequestPermissionResponse::new(outcome);
+        self.send(Response::<RequestPermissionResponse, Error>::Result {
+            id: pending.rpc_id,
+            result,
+        });
+        true
+    }
+
+    pub fn deny_all_pending(&mut self) {
+        let all: Vec<_> = self.pending_permissions.drain().collect();
+        for (_, pending) in all {
+            let outcome = select_option(&pending.options, PermissionDecision::Deny);
+            let result = RequestPermissionResponse::new(outcome);
+            self.send(Response::<RequestPermissionResponse, Error>::Result {
+                id: pending.rpc_id,
+                result,
+            });
+        }
     }
 
     pub fn broken(&self) -> bool {
@@ -110,10 +153,7 @@ impl Client {
 
     pub fn receive(&mut self, message: &Value) -> Vec<Update> {
         match message["method"].as_str() {
-            Some(method) if !message["id"].is_null() => {
-                self.answer(method, message);
-                vec![]
-            }
+            Some(method) if !message["id"].is_null() => self.answer(method, message),
             Some(method) if method == CLIENT_METHOD_NAMES.session_update => {
                 self.update(&message["params"]["update"])
             }
@@ -164,14 +204,47 @@ impl Client {
         self.output.push('\n');
     }
 
-    fn answer(&mut self, method: &str, request: &Value) {
-        let Ok(id) = RequestId::deserialize(&request["id"]) else { return };
-        self.send(if method == CLIENT_METHOD_NAMES.session_request_permission {
-            let result = RequestPermissionResponse::new(permission(&request["params"]));
-            Response::Result { id, result }
-        } else {
-            Response::Error { id, error: Error::method_not_found() }
+    fn answer(&mut self, method: &str, request: &Value) -> Vec<Update> {
+        let Ok(id) = RequestId::deserialize(&request["id"]) else { return vec![] };
+        if method != CLIENT_METHOD_NAMES.session_request_permission {
+            self.send(Response::<(), Error>::Error { id, error: Error::method_not_found() });
+            return vec![];
+        }
+        let params = &request["params"];
+        if self.auto_approve {
+            let result = RequestPermissionResponse::new(permission(params));
+            self.send(Response::<RequestPermissionResponse, Error>::Result { id, result });
+            return vec![];
+        }
+        let call = ToolCallUpdate::deserialize(&params["toolCall"]);
+        let question = call.as_ref().is_ok_and(|c| c.tool_call_id.0.starts_with("interaction_"));
+        let options = parse_options(params);
+        let has_allow = options.iter().any(|(_, kind)| {
+            matches!(kind, PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways)
         });
+        if question || !has_allow {
+            let result = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
+            self.send(Response::<RequestPermissionResponse, Error>::Result { id, result });
+            return vec![];
+        }
+        self.perm_seq += 1;
+        let perm_id = format!("acp-perm-{}", self.perm_seq);
+        let allow_session =
+            options.iter().any(|(_, kind)| *kind == PermissionOptionKind::AllowAlways);
+        let tool_call = &params["toolCall"];
+        let tool_raw = tool_call["name"]
+            .as_str()
+            .or(tool_call["title"].as_str())
+            .or(tool_call["kind"].as_str())
+            .unwrap_or("tool");
+        let tool = text::one_line(tool_raw, 100);
+        let detail = if !tool_call["rawInput"].is_null() {
+            engines::detail(&tool_call["rawInput"])
+        } else {
+            text::one_line(tool_call["title"].as_str().unwrap_or_default(), 200)
+        };
+        self.pending_permissions.insert(perm_id.clone(), PendingPermission { rpc_id: id, options });
+        vec![Update::PermissionRequest { id: perm_id, tool, detail, allow_session }]
     }
 
     fn answered(&mut self, call: Call, message: &Value) -> Vec<Update> {
@@ -416,19 +489,49 @@ fn commands(all: &Value) -> Option<Update> {
     Some(Update::Commands(known.collect()))
 }
 
+fn parse_options(params: &Value) -> Vec<(PermissionOptionId, PermissionOptionKind)> {
+    params["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|option| {
+            let id = PermissionOptionId::deserialize(&option["optionId"]).ok()?;
+            let kind = PermissionOptionKind::deserialize(&option["kind"]).ok()?;
+            Some((id, kind))
+        })
+        .collect()
+}
+
+fn select_option(
+    options: &[(PermissionOptionId, PermissionOptionKind)],
+    decision: PermissionDecision,
+) -> RequestPermissionOutcome {
+    let pick = |wanted: &[PermissionOptionKind]| {
+        wanted.iter().find_map(|target| {
+            options.iter().find(|(_, kind)| kind == target).map(|(id, _)| id.clone())
+        })
+    };
+    let chosen = match decision {
+        PermissionDecision::AllowOnce => pick(&[PermissionOptionKind::AllowOnce]),
+        PermissionDecision::AllowSession => {
+            pick(&[PermissionOptionKind::AllowAlways, PermissionOptionKind::AllowOnce])
+        }
+        PermissionDecision::Deny => {
+            pick(&[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways])
+        }
+    };
+    chosen.map_or(RequestPermissionOutcome::Cancelled, |id| {
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id))
+    })
+}
+
 fn permission(params: &Value) -> RequestPermissionOutcome {
     let call = ToolCallUpdate::deserialize(&params["toolCall"]);
     let question = call.is_ok_and(|call| call.tool_call_id.0.starts_with("interaction_"));
-    let options = params["options"].as_array().into_iter().flatten();
-    let allow = options.filter(|_| !question).find(|option| {
-        PermissionOptionKind::deserialize(&option["kind"])
-            .is_ok_and(|kind| kind == PermissionOptionKind::AllowOnce)
-    });
-    allow
-        .and_then(|option| PermissionOptionId::deserialize(&option["optionId"]).ok())
-        .map_or(RequestPermissionOutcome::Cancelled, |id| {
-            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id))
-        })
+    if question {
+        return RequestPermissionOutcome::Cancelled;
+    }
+    select_option(&parse_options(params), PermissionDecision::AllowOnce)
 }
 
 fn tokens(usage: &Value) -> u64 {
@@ -466,7 +569,7 @@ mod tests {
     }
 
     fn talking() -> Client {
-        let mut client = Client::new(None, None);
+        let mut client = Client::new(None, None).with_auto_approve(true);
         client.prompt("uno");
         reply(&mut client, json!({ "protocolVersion": 1 }));
         reply(&mut client, json!({ "sessionId": "s" }));
@@ -798,6 +901,77 @@ mod tests {
         };
         assert_eq!(compact("failed"), [Update::Ended(Err("sin resumen".into()))]);
         assert_eq!(compact("completed"), [Update::Ended(Ok(String::new()))]);
+    }
+
+    #[test]
+    fn ask_mode_forwards_permissions_and_fails_closed_on_unknown_or_cancel() {
+        let mut client = Client::new(None, None);
+        client.prompt("uno");
+        reply(&mut client, json!({ "protocolVersion": 1 }));
+        reply(&mut client, json!({ "sessionId": "s" }));
+        client.output();
+
+        let ask = |id: &str, name: &str| {
+            json!({
+                "id": id,
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": {
+                        "toolCallId": "tc1",
+                        "name": name,
+                        "rawInput": { "command": "cargo test" }
+                    },
+                    "options": [
+                        { "optionId": "deny_one", "kind": "reject_once" },
+                        { "optionId": "allow_one", "kind": "allow_once" },
+                        { "optionId": "allow_all", "kind": "allow_always" }
+                    ]
+                }
+            })
+        };
+
+        let updates = client.receive(&ask("req-1", "run_command"));
+        assert_eq!(
+            updates,
+            [Update::PermissionRequest {
+                id: "acp-perm-1".into(),
+                tool: "run_command".into(),
+                detail: "cargo test".into(),
+                allow_session: true,
+            }]
+        );
+        assert!(sent(&mut client).is_empty());
+        assert!(client.busy());
+
+        assert!(client.decide_permission("acp-perm-1", PermissionDecision::AllowSession));
+        assert!(!client.decide_permission("acp-perm-1", PermissionDecision::AllowOnce));
+        let answers = sent(&mut client);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0]["id"], "req-1");
+        assert_eq!(
+            answers[0]["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow_all" })
+        );
+
+        let updates = client.receive(&ask("req-2", "write_file"));
+        assert_eq!(updates.len(), 1);
+        client.deny_all_pending();
+        let answers = sent(&mut client);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0]["id"], "req-2");
+        assert_eq!(
+            answers[0]["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "deny_one" })
+        );
+
+        let bad = json!({
+            "id": "req-3",
+            "method": "session/request_permission",
+            "params": { "toolCall": { "toolCallId": "tc2" }, "options": [] }
+        });
+        assert!(client.receive(&bad).is_empty());
+        let answers = sent(&mut client);
+        assert_eq!(answers[0]["result"]["outcome"], json!({ "outcome": "cancelled" }));
     }
 
     #[test]

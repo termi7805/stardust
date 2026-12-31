@@ -192,6 +192,11 @@ impl ProjectView {
             start: text(&editing.start),
             engine: editing.backend.map(|b| Engine::new(b, model).with_effort(effort)),
             security: self.model.read(cx).project(id).and_then(|p| p.defaults.security),
+            permission_mode: self
+                .model
+                .read(cx)
+                .project(id)
+                .and_then(|p| p.defaults.permission_mode),
         };
         if name.is_empty() {
             editing.error = Some(|| t!(project.needs_name));

@@ -16,7 +16,7 @@
 | 6 | Something other than what was reviewed is approved | The approval includes the commit that was seen, and exactly that one is delivered. Each diff states the commit it compares, and warns about binaries, links, submodules and permissions |
 | 7 | The user's changes are lost when merging | Only on a clean checkout; otherwise, an error, and the gate stays open. The base of the job must still be in the branch, so that withdrawn commits do not come back |
 | 8 | A process exhausts RAM, processes or disk | Linux: cgroups with memory (`MemoryMax`, `MemorySwapMax=0`) and process (`TasksMax`) limits. Windows: Job Object (`JOB_OBJECT_LIMIT_JOB_MEMORY`, `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`) plus Stardust's wall-clock timer. macOS: XNU ignores memory rlimits and `RLIMIT_NPROC` is per-UID (not used), so memory, task, and time limits are enforced by a ~150 ms watchdog polling the process tree (exposed clearly to the person; short spikes may briefly exceed the limit). Maximum time and caps on log/events apply on all three; git also uses a lock per repository |
-| 9 | Orphan processes are left behind | Linux: own PID namespace + cgroup kill + `PR_SET_PDEATHSIG`. Windows: Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, assigned while suspended before the process runs. macOS: process group + host watchdog watching an OS liveness pipe from the daemon, plus boot-time and `lstart`-verified `cleanup_stale` on startup |
+| 9 | Orphan processes are left behind | Linux: own PID namespace + cgroup kill + `PR_SET_PDEATHSIG`. Windows: Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, assigned while suspended before the process runs. macOS: process group + host watchdog watching a private `0600` liveness FIFO from the daemon plus `STARDUST_RUN_TAG` environment discovery for detached processes (a detached child that explicitly clears its environment can still escape), plus boot-time and `lstart`-verified `cleanup_stale` on startup |
 | 10 | Another user uses the socket | 0700 directory, 0600 socket and a check of the client's UID |
 | 11 | A client exhausts the daemon's memory | Bounded lines, queues and responses |
 | 12 | Injection through ids, branches or paths | Validation in `stardust-core`; separate arguments, never a shell |
@@ -50,7 +50,43 @@ A session works **in the person's folder and branch**, unless they choose a new 
 - What the person runs later in that folder may have been written by the agent: scripts, a `Makefile`, hooks kept in the repository (`core.hooksPath`), settings included from it, nested repositories, a half-done rebase or a worktree created while the agent was working. For work that is not trusted, use a new worktree.
 - Choosing another branch changes the folder with `git switch`, without hooks and without forcing: if it would overwrite changes, git refuses. It does not change while another agent is working in it.
 
-If the sandbox is not available, the node **fails**: it is never run without it.
+If the sandbox is not available, the run **fails**: it is never silently downgraded to another mode.
+
+## Permission modes
+
+Stardust defaults to **Sandbox** mode on Linux, macOS and Windows. Existing sessions, projects and settings without a saved mode open in Sandbox. The person may choose a different mode in Settings (system default), per project, or per session/workflow — resolved by the daemon in the single order **session → project → system default**. Only the person can change the mode through the app socket: nothing in the repository, no agent and no external program (`external.sock`) can change it.
+
+| Mode | Stardust sandbox | Who approves actions | What is protected | What is NOT protected |
+| --- | --- | --- | --- | --- |
+| **Sandbox** (default) | Yes | Nobody (full autonomy inside the sandbox) | Filesystem isolation (worktree + private staging only), `$HOME`/`%USERPROFILE%` and Stardust data/sockets hidden, host loopback/LAN/VPN blocked, kernel/watchdog limits, full process-tree kill | Everything inside the worktree and internet egress (see table above and `docs/design-sandboxes.md`) |
+| **Ask** | No | The person, from Stardust (`Allow once`, `Allow for this session`, `Deny`) | Process-tree termination on stop/cancel, Stardust's own account isolated from the person's personal account, fail-closed denial on unknown requests / timeout / app closed, human gate before each action (including workflow commands and project setup) | The agent runs with the person's OS user permissions outside Stardust's sandbox: any approved action (or a bug/bypass in the agent itself) can read/write the person's home, SSH keys, Stardust sockets/data, and host loopback/LAN services |
+| **Automatic** | No | The agent's own safety reviewer/classifier; uncertain actions are escalated to the person in Stardust | Same process-tree termination and Stardust account isolation as Ask; fail-closed denial when escalated requests time out or the app is closed | Same OS-level exposure as Ask; relies on the agent's own reviewer/classifier (and Codex's own `workspace-write` sandbox for Codex), not on Stardust's OS sandbox |
+| **Full access** | No | Nobody | Process-tree termination on stop/cancel, Stardust account isolation (env overrides), Windows Job Object memory/process limits | No OS filesystem/network isolation and no per-action confirmation: the agent has full access to everything the person's user account can reach |
+
+### Per-agent behavior and availability
+
+If an agent or system does not support a mode, Stardust reports it as unavailable with the reason and refuses to start in that mode — it never silently substitutes another mode.
+
+| Agent | Sandbox | Ask | Automatic | Full access |
+| --- | --- | --- | --- | --- |
+| **Claude Code** | `--permission-mode=bypassPermissions` inside Stardust sandbox | `--permission-mode=default --permission-prompt-tool=stdio` (`control_request` `can_use_tool`) | `--permission-mode=auto --permission-prompt-tool=stdio` (classifier reviews; escalations via `can_use_tool`) | `--permission-mode=bypassPermissions` outside sandbox |
+| **Codex** | `codex exec --dangerously-bypass-approvals-and-sandbox` inside Stardust sandbox | `codex app-server` (`approvalPolicy: "on-request"`, `approvalsReviewer: "user"`, `sandbox: "workspace-write"`) | `codex app-server` (`approvalPolicy: "on-request"`, `approvalsReviewer: "guardian_subagent"`, `sandbox: "workspace-write"`) | `codex exec --dangerously-bypass-approvals-and-sandbox` outside sandbox |
+| **OpenCode** | `opencode run --auto` inside Stardust sandbox | `opencode acp` with `opencode.json` `"permission": { "*": "ask" }` (ACP `session/request_permission`) | **Unavailable**: OpenCode has no built-in automatic permission classifier | `opencode run --auto` with `"permission": { "*": "allow" }` outside sandbox |
+| **Antigravity (`agy`)** | `agy acp --dangerously-skip-permissions` inside Stardust sandbox | `agy acp --mode=accept-edits` (ACP `session/request_permission`) | `agy acp --mode=auto` (ACP `session/request_permission` on escalations) | `agy acp --dangerously-skip-permissions` outside sandbox |
+
+### Controls outside the sandbox (Linux, macOS, Windows)
+
+- **Process tree termination:**
+  - **Linux & macOS:** each run starts in its own process group (`process_group(0)`) with a unique `STARDUST_RUN_TAG`. Stopping, cancelling, or finishing sends `SIGTERM` then `SIGKILL` to the process group and to any detached (`setsid`) descendants still carrying `STARDUST_RUN_TAG` (via `/proc/*/environ` on Linux, `ps -Eww` on macOS). A detached descendant that explicitly clears its environment can still escape, same as on macOS in Sandbox mode.
+  - **Windows:** each run is assigned while suspended (`CREATE_SUSPENDED`) to a Win32 Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `JOB_OBJECT_LIMIT_JOB_MEMORY`, and `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` (without AppContainer or ACL changes). Stopping the session or the daemon dying terminates the entire tree atomically in the kernel.
+- **Limits outside the sandbox:** wall-clock timeout applies on all three systems (pausing while waiting for a human permission decision so waiting does not count as a failure). On Windows, memory and active-process limits remain kernel-enforced via the Job Object; on Linux and macOS, no OS memory/process cap is enforced outside Sandbox mode.
+- **Credentials outside the sandbox:** Stardust strips ambient provider API keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) from the child environment and points each agent to Stardust's own staged account/key instead of the person's personal account:
+  - **Claude Code:** `CLAUDE_CONFIG_DIR` and `ANTHROPIC_CONFIG_DIR` point to the staged Stardust account (`LiveAccount` syncs only credential files); real `$HOME`/`%USERPROFILE%` stays intact for user toolchains.
+  - **Codex:** `CODEX_HOME` points to the staged Stardust account (`LiveAccount` syncs `auth.json`); real `$HOME`/`%USERPROFILE%` stays intact.
+  - **OpenCode:** `XDG_CONFIG_HOME` and `XDG_DATA_HOME` point to the staged Stardust config and API key; real `$HOME`/`%USERPROFILE%` stays intact.
+  - **Antigravity (`agy`):** `agy` has no separate config-directory variable for its OAuth token file storage, so Stardust sets `HOME` (and `USERPROFILE` on Windows) to the staged session home with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` so it uses Stardust's account rather than the person's `~/.gemini`.
+  - Note: because there is no OS sandbox in Ask / Automatic / Full access modes, a process running outside the sandbox *can* still access the person's real home directory if it reads paths directly or is approved to run arbitrary commands.
+- **Fail-closed approvals:** unknown permission requests, malformed payloads, timeouts (5 minutes), session cancellation, or closing the app (zero subscribers connected to the daemon) always result in **Deny**, never approval.
 
 ## Preparing and starting a project
 

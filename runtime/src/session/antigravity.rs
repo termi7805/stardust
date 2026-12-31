@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Attachment, Engine, Failure, Spent, ToolKind};
+use stardust_core::{Attachment, Engine, Failure, PermissionDecision, PermissionMode, Spent, ToolKind};
 
 use super::{
     MAX_ERROR, Message, Place, Provider, SessionEvent, offered,
@@ -71,7 +71,7 @@ impl Provider for Antigravity {
         ]
     }
 
-    fn stays(&self) -> bool {
+    fn stays(&self, _mode: PermissionMode) -> bool {
         true
     }
 
@@ -79,16 +79,17 @@ impl Provider for Antigravity {
         &self,
         tools: &Tools,
         engine: &Engine,
+        mode: PermissionMode,
         place: &Place,
         resume: Option<&str>,
     ) -> Result<Launch> {
-        let mut client = Client::for_engine(engine, resume);
+        let mut client = Client::for_engine(engine, resume).with_auto_approve(!mode.asks());
         client.cwd = place.path.clone();
         self.client.replace(client);
         self.shown.take();
         let brain = place.state.join(BRAIN);
         self.subagents.replace(Subagents { brain, ..Subagents::default() });
-        engines::launch(tools, engine, &place.told, "")
+        engines::launch(tools, engine, mode, &place.told, "")
     }
 
     fn takes(&self, _file: &Attachment) -> bool {
@@ -99,6 +100,18 @@ impl Provider for Antigravity {
         self.shown.get_mut().asked.push_back(text.into());
         let client = self.client.get_mut();
         client.attach(Message { text: text.into(), files: files.into() });
+        client.output()
+    }
+
+    fn decide(&mut self, id: &str, decision: PermissionDecision) -> String {
+        let client = self.client.get_mut();
+        client.decide_permission(id, decision);
+        client.output()
+    }
+
+    fn deny_pending(&mut self) -> String {
+        let client = self.client.get_mut();
+        client.deny_all_pending();
         client.output()
     }
 
@@ -202,6 +215,9 @@ impl Shown {
                         SessionEvent::Text(format!("\n\n{}", text::reveal(&content)))
                     }),
                 );
+            }
+            Update::PermissionRequest { id, tool, detail, allow_session } => {
+                events.push(SessionEvent::PermissionRequest { id, tool, detail, allow_session });
             }
             Update::Usage(tokens) => self.tokens = Some(tokens),
             Update::Ended(outcome) => {

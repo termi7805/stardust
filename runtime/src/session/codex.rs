@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Attachment, Engine, Failure, Spent};
+use stardust_core::{Attachment, Engine, Failure, PermissionDecision, PermissionMode, Spent};
 use stardust_system::files::peek;
 use stardust_texts::t;
 
@@ -24,7 +24,10 @@ use crate::{
     text,
 };
 
+pub(crate) mod app_server;
 mod skills;
+
+use app_server::{AppServer, AppUpdate, Reviewer};
 
 pub const READY: bool = true;
 
@@ -77,6 +80,7 @@ pub struct Codex {
     followed: Vec<Followed>,
     project: RefCell<Option<PathBuf>>,
     shown: RefCell<Option<(PathBuf, String)>>,
+    app_server: RefCell<Option<AppServer>>,
 }
 
 struct Followed {
@@ -90,8 +94,8 @@ impl Provider for Codex {
         &[(SESSIONS, SESSIONS)]
     }
 
-    fn stays(&self) -> bool {
-        false
+    fn stays(&self, mode: PermissionMode) -> bool {
+        mode.asks()
     }
 
     fn takes(&self, file: &Attachment) -> bool {
@@ -102,10 +106,29 @@ impl Provider for Codex {
         &self,
         tools: &Tools,
         engine: &Engine,
+        mode: PermissionMode,
         place: &Place,
         resume: Option<&str>,
     ) -> Result<Launch> {
-        let mut launch = engines::launch(tools, engine, &place.told, "")?;
+        let mut launch = engines::launch(tools, engine, mode, &place.told, "")?;
+        if mode.asks() {
+            let reviewer = match mode {
+                PermissionMode::Automatic => Reviewer::Guardian,
+                _ => Reviewer::User,
+            };
+            let mut server = AppServer::new(
+                engine.model.as_deref(),
+                engine.effort.as_deref(),
+                resume,
+                reviewer,
+            );
+            server.cwd = place.path.clone();
+            self.app_server.replace(Some(server));
+            self.project.replace(Some(place.path.clone()));
+            self.sessions.replace(place.state.join(SESSIONS));
+            return Ok(launch);
+        }
+        self.app_server.replace(None);
         launch.args.retain(|arg| arg != "--ephemeral");
         let stdin = launch.args.len() - 1;
         let images = place.files.iter().map(|file| format!("--image={}", file.path.display()));
@@ -127,7 +150,44 @@ impl Provider for Codex {
     }
 
     fn message(&mut self, text: &str, files: &[Attachment]) -> String {
+        if let Some(server) = self.app_server.get_mut() {
+            let body = if text.trim().is_empty() && files.is_empty() { "" } else { text };
+            server.prompt(body, files);
+            return server.output();
+        }
         if text.trim().is_empty() { with_paths("", files.iter()) } else { text.into() }
+    }
+
+    fn interrupt(&mut self) -> Option<String> {
+        self.app_server.get_mut().as_mut()?.interrupt()
+    }
+
+    fn decide(&mut self, id: &str, decision: PermissionDecision) -> String {
+        if let Some(server) = self.app_server.get_mut() {
+            server.decide(id, decision);
+            return server.output();
+        }
+        String::new()
+    }
+
+    fn deny_pending(&mut self) -> String {
+        if let Some(server) = self.app_server.get_mut() {
+            server.deny_all_pending();
+            return server.output();
+        }
+        String::new()
+    }
+
+    fn reply(&mut self) -> String {
+        self.app_server.get_mut().as_mut().map(AppServer::output).unwrap_or_default()
+    }
+
+    fn busy(&self) -> bool {
+        self.app_server.borrow().as_ref().is_some_and(AppServer::busy)
+    }
+
+    fn broken(&self) -> bool {
+        self.app_server.borrow().as_ref().is_some_and(AppServer::broken)
     }
 
     fn shows_subagents(&self) -> bool {
@@ -169,6 +229,41 @@ impl Provider for Codex {
     }
 
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
+        if let Some(server) = self.app_server.get_mut() {
+            let mut out = vec![];
+            for update in server.receive(event) {
+                match update {
+                    AppUpdate::Started(id) => {
+                        out.push(SessionEvent::Started { id });
+                        if let Some(project) = self.project.get_mut().take() {
+                            out.push(skills(&project));
+                        }
+                    }
+                    AppUpdate::Text { text, new } => {
+                        out.push(SessionEvent::Text(if new { format!("\n\n{text}") } else { text }));
+                    }
+                    AppUpdate::ToolStarted { id, tool, detail } => {
+                        out.push(SessionEvent::Step { id, tool, detail });
+                    }
+                    AppUpdate::ToolEnded { id, failed, .. } => {
+                        out.push(SessionEvent::StepEnded { id, failed });
+                    }
+                    AppUpdate::PermissionRequest { id, tool, detail, allow_session } => {
+                        out.push(SessionEvent::PermissionRequest {
+                            id,
+                            tool,
+                            detail,
+                            allow_session,
+                        });
+                    }
+                    AppUpdate::Usage(_) => {}
+                    AppUpdate::TurnEnded { spent, error } => {
+                        out.push(SessionEvent::TurnEnded { spent, error });
+                    }
+                }
+            }
+            return out;
+        }
         let events = self.translate(event);
         if !events.iter().any(SessionEvent::ends) {
             return events;

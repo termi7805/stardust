@@ -1,6 +1,6 @@
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Backend, Engine};
+use stardust_core::{Backend, Engine, PermissionDecision, PermissionMode};
 
 use super::{Launch, Parser, Progress, enter};
 use crate::{
@@ -8,11 +8,26 @@ use crate::{
     sandbox::Tools,
 };
 
-pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
-    let mut client = Client::for_engine(engine, None);
-    client.prompt(&super::with_place(place, prompt));
+pub fn launch(
+    tools: &Tools,
+    engine: &Engine,
+    mode: PermissionMode,
+    place: &str,
+    prompt: &str,
+) -> Result<Launch> {
+    let mut client = Client::for_engine(engine, None).with_auto_approve(!mode.asks());
+    if !prompt.is_empty() {
+        client.prompt(&super::with_place(place, prompt));
+    }
+    let args: Vec<String> = match mode {
+        PermissionMode::Sandbox | PermissionMode::FullAccess => {
+            ["acp", "--dangerously-skip-permissions"].map(Into::into).into()
+        }
+        PermissionMode::Ask => ["acp", "--mode=accept-edits"].map(Into::into).into(),
+        PermissionMode::Automatic => ["acp", "--mode=auto"].map(Into::into).into(),
+    };
     let launch = Launch {
-        args: ["acp", "--dangerously-skip-permissions"].map(Into::into).into(),
+        args,
         input: client.output(),
         env: vec![("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true".into())],
         acp: Some(client),
@@ -72,11 +87,22 @@ impl Parser for Events {
                 Update::Text { text, .. } => self.pending.push_str(&text),
                 Update::Tool { id, name, input } => progress.start(&id, &name, &input),
                 Update::ToolEnded { id, output, failed } => progress.end(&id, &output, failed),
+                Update::PermissionRequest { id, tool, detail, allow_session } => {
+                    progress.permission_request(id, tool, detail, allow_session);
+                }
                 Update::Usage(tokens) => progress.spent(Some(tokens), None),
                 Update::Ended(Ok(text)) => progress.succeed(&text),
                 Update::Ended(Err(error)) => progress.fail(&error),
             }
         }
+    }
+
+    fn decide(&mut self, id: &str, decision: PermissionDecision) -> bool {
+        self.client.decide_permission(id, decision)
+    }
+
+    fn deny_pending(&mut self) {
+        self.client.deny_all_pending();
     }
 
     fn reply(&mut self) -> String {
@@ -109,9 +135,9 @@ mod tests {
     }
 
     fn replay(lines: &str) -> (Result<String>, String, Vec<RunEvent>) {
-        let mut client = Client::new(None, None);
+        let mut client = Client::new(None, None).with_auto_approve(true);
         client.prompt("haz algo");
-        replay_in(Stream::new(Backend::Antigravity, Some(client)), lines, Some(0))
+        replay_in(Stream::new(Backend::Antigravity, Some(client), None), lines, Some(0))
     }
 
     #[test]

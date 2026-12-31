@@ -1,17 +1,18 @@
 #[path = "windows/win32.rs"]
-mod win32;
+pub(crate) mod win32;
 
 use std::{
     collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    thread::JoinHandle,
 };
 
 use anyhow::{Result, ensure};
@@ -31,9 +32,10 @@ use super::{
 };
 use crate::{engines::Launch, problem::Because};
 use win32::{
-    AppContainer, ChildIo, JobObject, NetAccess, ProcessHandle, SpawnSpec, apply_acl,
-    check_no_reparse_point, connect_named_pipe, create_junction, create_restricted_named_pipe,
-    is_owned_by_current_user, revert_acl, spawn_in_appcontainer,
+    AppContainer, ChildIo, JobObject, NetAccess, ProcessHandle, SpawnSpec, StopEvent,
+    apply_acl_sid_string, check_no_reparse_point, connect_named_pipe_cancellable, create_junction,
+    create_restricted_named_pipe, is_owned_by_current_user, pipe_read_cancellable,
+    pipe_write_all_cancellable, revert_acl, spawn_in_appcontainer,
 };
 
 const HOME_TOOLS: &[&str] = &[
@@ -218,14 +220,16 @@ struct RelaySpec<'a> {
 
 struct PublishRelay {
     host_port: u16,
-    stop: Arc<AtomicBool>,
+    stop_flag: Arc<AtomicBool>,
+    stop_event: Arc<StopEvent>,
+    accept_thread: Option<JoinHandle<()>>,
     _relay_proc: ProcessHandle,
 }
 
 impl PublishRelay {
     fn start(spec: &RelaySpec<'_>) -> Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", spec.host_port))
-            .because(Problem::SandboxFailed)?;
+        let listener =
+            TcpListener::bind(("127.0.0.1", spec.host_port)).because(Problem::SandboxFailed)?;
         let sddl = relay_pipe_sddl(spec.container.sid_string())?;
         let ctl_name = format!(r"\\.\pipe\{}-ctl", spec.prefix);
         let ctl_handle = create_restricted_named_pipe(&ctl_name, &sddl, true)?;
@@ -256,68 +260,108 @@ impl PublishRelay {
             Stream::Null,
         )?;
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_event = Arc::new(StopEvent::new()?);
+        let stop_bg = Arc::clone(&stop_flag);
+        let event_bg = Arc::clone(&stop_event);
         let prefix_bg = spec.prefix.to_owned();
         let sddl_bg = sddl;
-        std::thread::Builder::new()
+        let accept_thread = std::thread::Builder::new()
             .name("stardust-win-relay".into())
             .spawn(move || {
-                if connect_named_pipe(&ctl_handle).is_err() {
+                if connect_named_pipe_cancellable(&ctl_handle, &event_bg, 15_000).is_err() {
                     return;
                 }
-                let mut ctl_file = fs::File::from(ctl_handle);
                 let mut conn_id: u64 = 0;
                 for incoming in listener.incoming() {
-                    if stop_bg.load(Ordering::Relaxed) {
+                    if stop_bg.load(Ordering::Acquire) {
                         break;
                     }
                     let Ok(stream) = incoming else {
                         break;
                     };
+                    if stop_bg.load(Ordering::Acquire) {
+                        break;
+                    }
                     conn_id = conn_id.saturating_add(1);
                     let in_name = format!(r"\\.\pipe\{prefix_bg}-{conn_id}-in");
                     let out_name = format!(r"\\.\pipe\{prefix_bg}-{conn_id}-out");
                     let Ok(pipe_in) = create_restricted_named_pipe(&in_name, &sddl_bg, true) else {
                         continue;
                     };
-                    let Ok(pipe_out) = create_restricted_named_pipe(&out_name, &sddl_bg, false) else {
+                    let Ok(pipe_out) = create_restricted_named_pipe(&out_name, &sddl_bg, false)
+                    else {
                         continue;
                     };
-                    if writeln!(ctl_file, "{conn_id}").is_err() || ctl_file.flush().is_err() {
+                    let line = format!("{conn_id}\n");
+                    if pipe_write_all_cancellable(&ctl_handle, line.as_bytes(), &event_bg).is_err()
+                    {
                         break;
                     }
+                    let ev_conn = Arc::clone(&event_bg);
                     std::thread::spawn(move || {
-                        if connect_named_pipe(&pipe_in).is_err() {
+                        if connect_named_pipe_cancellable(&pipe_in, &ev_conn, 10_000).is_err() {
                             return;
                         }
-                        if connect_named_pipe(&pipe_out).is_err() {
+                        if connect_named_pipe_cancellable(&pipe_out, &ev_conn, 10_000).is_err() {
                             return;
                         }
                         let Ok(mut tcp_read) = stream.try_clone() else {
                             return;
                         };
                         let mut tcp_write = stream;
-                        let mut to_container = fs::File::from(pipe_in);
-                        let mut from_container = fs::File::from(pipe_out);
+                        let ev_w = Arc::clone(&ev_conn);
                         let t = std::thread::spawn(move || {
-                            let _ = std::io::copy(&mut tcp_read, &mut to_container);
-                            let _ = to_container.flush();
+                            let mut buf = [0u8; 8192];
+                            loop {
+                                match tcp_read.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => {
+                                        if pipe_write_all_cancellable(&pipe_in, &buf[..n], &ev_w)
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            drop(pipe_in);
                         });
-                        let _ = std::io::copy(&mut from_container, &mut tcp_write);
+                        let mut buf = [0u8; 8192];
+                        loop {
+                            match pipe_read_cancellable(&pipe_out, &mut buf, &ev_conn) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if tcp_write.write_all(&buf[..n]).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         let _ = tcp_write.shutdown(Shutdown::Both);
+                        drop(pipe_out);
                         let _ = t.join();
                     });
                 }
             })
             .because(Problem::SandboxFailed)?;
 
-        Ok(Self { host_port: spec.host_port, stop, _relay_proc: spawned.process })
+        Ok(Self {
+            host_port: spec.host_port,
+            stop_flag,
+            stop_event,
+            accept_thread: Some(accept_thread),
+            _relay_proc: spawned.process,
+        })
     }
 
-    fn stop(&self) {
-        if !self.stop.swap(true, Ordering::Relaxed) {
+    fn stop(&mut self) {
+        if !self.stop_flag.swap(true, Ordering::AcqRel) {
+            self.stop_event.signal();
             let _ = TcpStream::connect(("127.0.0.1", self.host_port));
+        }
+        if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
         }
     }
 }
@@ -387,8 +431,23 @@ impl Sandbox {
             ("GIT_OPTIONAL_LOCKS", OsString::from("0")),
             ("GIT_TERMINAL_PROMPT", OsString::from("0")),
             ("STARDOME_AGENT", OsString::from("1")),
+            ("NODE_OPTIONS", OsString::from("--preserve-symlinks --preserve-symlinks-main")),
         ] {
             env.insert(key.into(), value);
+        }
+        for key in [
+            "SystemDrive",
+            "ProgramData",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+            "OS",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                env.insert(key.into(), value);
+            }
         }
         let git_path = windows_path_variable(&tools.home, &tools.git)?;
         env.insert("PATH".into(), git_path);
@@ -863,31 +922,57 @@ impl Sandbox {
         let cwd = self.chdir.clone().unwrap_or_else(|| self.paths.home().to_path_buf());
 
         let container = AppContainer::create(&self.container_name)?;
-        let ordered: Vec<_> = self
-            .acl
-            .ordered_entries()
-            .into_iter()
-            .filter(|entry| {
-                entry.access != AclAccess::TraverseOnly
-                    || is_owned_by_current_user(&entry.path).unwrap_or(false)
-            })
-            .collect();
-        let journal = AclJournal {
-            container_name: container.name().to_owned(),
-            sid: container.sid_string().to_owned(),
-            staging: self.staging.clone(),
-            paths: AclPlan::touched_paths_from(&ordered),
-        };
-        journal.write_atomic(&self.journal_path)?;
+        let raw_entries = self.acl.ordered_entries();
+        let container_name = container.name().to_owned();
+        let sid_string = container.sid_string().to_owned();
+        let staging_bg = self.staging.clone();
+        let journal_path_bg = self.journal_path.clone();
 
-        for entry in &ordered {
-            if let Err(err) =
-                apply_acl(&entry.path, container.sid_ptr(), entry.access, entry.inherit)
-            {
-                let _ = revert_journal(&journal, &self.journal_path);
-                return Err(err);
+        struct CancelFlag(Arc<AtomicBool>);
+        impl Drop for CancelFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
             }
         }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_guard = CancelFlag(Arc::clone(&cancelled));
+
+        let journal = tokio::task::spawn_blocking(move || -> Result<AclJournal> {
+            let ordered: Vec<_> = raw_entries
+                .into_iter()
+                .filter(|entry| {
+                    entry.access != AclAccess::TraverseOnly
+                        || is_owned_by_current_user(&entry.path).unwrap_or(false)
+                })
+                .collect();
+            let journal = AclJournal {
+                container_name,
+                sid: sid_string.clone(),
+                staging: staging_bg,
+                paths: AclPlan::touched_paths_from(&ordered),
+            };
+            journal.write_atomic(&journal_path_bg)?;
+            for entry in &ordered {
+                if cancelled.load(Ordering::Acquire) {
+                    let _ = revert_journal(&journal, &journal_path_bg);
+                    return Err(Problem::Cancelled.into());
+                }
+                if let Err(err) =
+                    apply_acl_sid_string(&entry.path, &sid_string, entry.access, entry.inherit)
+                {
+                    let _ = revert_journal(&journal, &journal_path_bg);
+                    return Err(err);
+                }
+            }
+            if cancelled.load(Ordering::Acquire) {
+                let _ = revert_journal(&journal, &journal_path_bg);
+                return Err(Problem::Cancelled.into());
+            }
+            Ok(journal)
+        })
+        .await
+        .because(Problem::SandboxDied)??;
+        std::mem::forget(cancel_guard);
 
         let extra_tasks = if self.publish.is_some() { 1 } else { 0 };
         let job = match JobObject::create(self.quota, extra_tasks) {
@@ -986,14 +1071,14 @@ impl Running {
         let code = tokio::task::spawn_blocking(move || process.wait_exit())
             .await
             .because(Problem::SandboxDied)??;
-        if self.job.as_ref().is_some_and(JobObject::hit_memory_limit) {
+        if self.job.as_ref().is_some_and(|j| j.hit_memory_limit() || j.hit_task_limit()) {
             return Ok(None);
         }
         Ok(code)
     }
 
     pub async fn finish(mut self) -> Result<()> {
-        if let Some(relay) = self.relay.take() {
+        if let Some(mut relay) = self.relay.take() {
             relay.stop();
         }
         if let Some(job) = self.job.take() {
@@ -1009,7 +1094,12 @@ impl Running {
             None => Ok(()),
         };
         let revert_res = match self.journal.take() {
-            Some(journal) => revert_journal(&journal, &self.journal_path),
+            Some(journal) => {
+                let path = self.journal_path.clone();
+                tokio::task::spawn_blocking(move || revert_journal(&journal, &path))
+                    .await
+                    .because(Problem::SandboxDied)?
+            }
             None => Ok(()),
         };
         sync_res?;
@@ -1019,7 +1109,7 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(relay) = self.relay.take() {
+        if let Some(mut relay) = self.relay.take() {
             relay.stop();
         }
         if let Some(job) = self.job.take() {

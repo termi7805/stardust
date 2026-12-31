@@ -18,7 +18,13 @@ struct Answer {
 
 pub async fn read(tools: &Tools) -> Result<Usage> {
     let backend = Backend::Antigravity;
-    let mut launch = engines::launch(tools, &Engine::new(backend, None), "", "")?;
+    let mut launch = engines::launch(
+        tools,
+        &Engine::new(backend, None),
+        stardust_core::PermissionMode::Sandbox,
+        "",
+        "",
+    )?;
     if launch.long_lived_key {
         return Ok(Usage { billing: Billing::ApiKey, ..Usage::default() });
     }

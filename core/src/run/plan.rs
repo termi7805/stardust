@@ -8,7 +8,8 @@ use super::{
 };
 use crate::{
     DeliveryKind, DiffStat, EdgeSpec, Job, Node, NodeId, NodeKind, NodeSpec, NodeStatus, Past,
-    Problem, Role, Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Verdict, job::JobHeader,
+    PermissionMode, Problem, Role, Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Verdict,
+    job::JobHeader,
 };
 
 const MAX_TOOLS: usize = 200;
@@ -28,6 +29,8 @@ pub struct Plan {
     pub repo: PathBuf,
     pub base_branch: String,
     pub delivery: DeliveryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
     pub phases: Vec<Phase>,
 }
 
@@ -62,6 +65,7 @@ impl From<&Job> for Outline {
         let can = Abilities {
             answer: true,
             approve: true,
+            decide: true,
             retry: true,
             cancel: true,
             ..Abilities::default()
@@ -77,6 +81,7 @@ impl From<&Job> for Outline {
             title: job.spec.name.clone(),
             project: None,
             archived: false,
+            mode: job.spec.permission_mode.unwrap_or_default(),
             can,
             connected: true,
             created_at: job.created_at,
@@ -103,6 +108,7 @@ impl From<&Job> for Outline {
             repo: job.spec.repo.clone(),
             base_branch: job.spec.base_branch.clone(),
             delivery: job.spec.delivery,
+            permission_mode: job.spec.permission_mode,
             phases: job.nodes.iter().map(phase).collect(),
         };
         Self { run, plan: Some(plan) }
@@ -146,6 +152,7 @@ impl Outline {
             repo: plan.repo,
             base_branch: plan.base_branch,
             delivery: plan.delivery,
+            permission_mode: plan.permission_mode,
             edges: run.links.into_iter().map(edge).collect::<Option<_>>()?,
         };
         (!nodes.is_empty()).then_some(Job { id, spec, nodes, created_at: run.created_at })
@@ -364,6 +371,9 @@ fn node(phase: Phase, step: &Step, kept: Vec<ToolStep>) -> Node {
         (Some(End { at, error, .. }), _) => (NodeStatus::Failed, Some(at), error, vec![]),
         (None, Some(Need { at, ask: Ask::Questions { questions }, .. })) => {
             (NodeStatus::Failed, Some(at), Some(Problem::NeedsDecision.into()), questions)
+        }
+        (None, Some(Need { ask: Ask::Permission { .. }, .. })) => {
+            (NodeStatus::Running, None, None, vec![])
         }
         (None, Some(_)) => (NodeStatus::Checkpoint, None, None, vec![]),
         (None, None) if now.started_at.is_none() => (NodeStatus::Queued, None, None, vec![]),

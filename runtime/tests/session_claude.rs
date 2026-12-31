@@ -108,6 +108,7 @@ impl Fixture {
         let request = SessionRequest {
             name,
             engine: Engine::default(),
+            mode: stardust_core::PermissionMode::Sandbox,
             repo,
             worktree,
             trees: None,

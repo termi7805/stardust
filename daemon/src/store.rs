@@ -7,8 +7,8 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, ErrorCode, params};
 use serde::{Deserialize, Serialize};
 use stardust_core::{
-    Event, Failure, Job, JobId, NodeId, Problem, Project, ProjectDefaults, ProjectId,
-    SecurityDefault, SessionId, Worktree, WorktreeId,
+    Event, Failure, Job, JobId, NodeId, PermissionMode, Problem, Project, ProjectDefaults,
+    ProjectId, SecurityDefault, SessionId, Worktree, WorktreeId,
     protocol::AgentCommands,
     run::{Id, Report, Run, RunId, Transcript},
     watch::Group,
@@ -90,6 +90,7 @@ pub struct Saved {
     pub events: Vec<Event>,
     pub commands: Vec<AgentCommands>,
     pub security: SecurityDefault,
+    pub permission_mode: PermissionMode,
     pub next_job: u32,
     pub next_session: u32,
     pub next_worktree: u32,
@@ -177,6 +178,14 @@ impl Store {
         self.db.execute(
             "INSERT OR REPLACE INTO settings VALUES ('security', ?)",
             [serde_json::to_string(&security)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_permission_mode(&mut self, mode: PermissionMode) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO settings VALUES ('permission_mode', ?)",
+            [serde_json::to_string(&mode)?],
         )?;
         Ok(())
     }
@@ -459,6 +468,11 @@ fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) ->
         .and_then(|(_, data)| serde_json::from_slice(data).ok())
         .filter(|security: &SecurityDefault| security.valid())
         .unwrap_or_default();
+    let permission_mode = "SELECT 0, value FROM settings WHERE key = 'permission_mode'";
+    let permission_mode = rows(&tx, permission_mode)?
+        .first()
+        .and_then(|(_, data)| serde_json::from_slice(data).ok())
+        .unwrap_or_default();
     let next = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
     let next_job = runs::next(&tx, WORKFLOW, "last_discarded")?;
     let next_session = runs::next(&tx, SESSION, "last_session")?;
@@ -481,6 +495,7 @@ fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) ->
         events,
         commands,
         security,
+        permission_mode,
         next_job,
         next_session,
         next_worktree: next_worktree as u32,

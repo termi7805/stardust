@@ -1,5 +1,6 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     path::{Path, PathBuf},
 };
 
@@ -323,6 +324,252 @@ pub fn render(policy: &SeatbeltPolicy) -> Result<String> {
     Ok(out)
 }
 
+pub const INNER_BOOT: &str = r#"marker=$1; shift; printf '1\n' > "$marker"; exec "$@""#;
+
+pub const WATCHDOG_SCRIPT: &str = r#"
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+LC_ALL=C
+export LC_ALL
+
+exec 8<&0
+exec 9>&2
+exec 2>/dev/null
+
+profile=$1
+status=$2
+runfile=$3
+marker=$4
+staging=$5
+mem_kb=$6
+max_tasks=$7
+timeout_s=$8
+sandbox_exec=$9
+shift 9
+liveness_fifo=$1
+boot_time=$2
+temp_root=$3
+agent_env=$4
+run_tag=$5
+daemon_pid=$6
+daemon_lstart=$7
+shift 7
+
+PS=/bin/ps
+[ -x "$PS" ] || PS=/usr/bin/ps
+AWK=/usr/bin/awk
+[ -x "$AWK" ] || AWK=/bin/awk
+CAT=/bin/cat
+[ -x "$CAT" ] || CAT=/usr/bin/cat
+ID=/usr/bin/id
+[ -x "$ID" ] || ID=/bin/id
+
+ulimit -c 0 2>/dev/null || :
+pgid=$$
+pgid_lstart=$(LC_ALL=C "$PS" -p "$pgid" -o lstart= 2>/dev/null | "$AWK" '{$1=$1; print}')
+tracked=""
+tracked_lines=""
+child=""
+child_lstart=""
+watcher=""
+sleep_pid=""
+
+find_tagged() {
+    if [ -d /proc/self ]; then
+        for ef in /proc/[0-9]*/environ; do
+            p=${ef#/proc/}
+            p=${p%/environ}
+            [ "$p" = "$$" ] && continue
+            if grep -a -F -q "STARDUST_RUN_TAG=$run_tag" "$ef" 2>/dev/null; then
+                printf '%s\n' "$p"
+            fi
+        done | "$AWK" '{ out = (out == "" ? $1 : out "," $1) } END { print out }'
+    else
+        LC_ALL=C "$PS" -Eww -u "$("$ID" -u)" -o pid=,command= 2>/dev/null | "$AWK" -v k="STARDUST_RUN_TAG" -v v="$run_tag" -v self="$$" '
+        BEGIN { needle = k "=" v }
+        $1 != self && index($0, needle) > 0 {
+            out = (out == "" ? $1 : out "," $1)
+        }
+        END { print out }'
+    fi
+}
+
+collect_tree() {
+    LC_ALL=C "$PS" -axo pid=,ppid=,pgid=,rss=,lstart= 2>/dev/null | "$AWK" -v root="$1" -v pg="$2" -v prev="$3" -v extra="$4" -v self="$$" -v wpid="$watcher" '
+    BEGIN {
+        n = split(prev, a, ",")
+        for (i = 1; i <= n; i++) if (a[i] != "") seen[a[i]] = 1
+        m = split(extra, b, ",")
+        for (i = 1; i <= m; i++) if (b[i] != "") seen[b[i]] = 1
+        if (root != "") seen[root] = 1
+    }
+    {
+        pid[NR] = $1; ppid[NR] = $2; pgid_arr[NR] = $3; rss[NR] = $4
+        lstart[NR] = $5 " " $6 " " $7 " " $8 " " $9
+        if ($3 == pg && $1 != self && $1 != wpid && $2 != wpid) seen[$1] = 1
+    }
+    END {
+        changed = 1
+        while (changed) {
+            changed = 0
+            for (i = 1; i <= NR; i++) {
+                if ((ppid[i] in seen) && !(pid[i] in seen) && pid[i] != self && pid[i] != wpid) {
+                    seen[pid[i]] = 1
+                    changed = 1
+                }
+            }
+        }
+        delete seen[self]
+        if (wpid != "") delete seen[wpid]
+        total_rss = 0
+        count = 0
+        list = ""
+        records = ""
+        for (i = 1; i <= NR; i++) {
+            if (pid[i] in seen) {
+                total_rss += rss[i]
+                count++
+                list = (list == "" ? pid[i] : list "," pid[i])
+                records = records "pid\t" pid[i] "\t" lstart[i] "\n"
+            }
+        }
+        printf "%d %d %s\n%s", count, total_rss, list, records
+    }'
+}
+
+save_runfile() {
+    tmpf="${runfile}.tmp"
+    {
+        printf 'boot\t%s\n' "$boot_time"
+        printf 'tag\t%s\n' "$run_tag"
+        [ -n "$pgid_lstart" ] && printf 'pgid\t%s\t%s\n' "$pgid" "$pgid_lstart"
+        [ -n "$child" ] && [ -n "$child_lstart" ] && printf 'child\t%s\t%s\n' "$child" "$child_lstart"
+        printf 'staging\t%s\n' "$staging"
+        [ -n "$temp_root" ] && printf 'temp\t%s\n' "$temp_root"
+        [ -n "$tracked_lines" ] && printf '%s' "$tracked_lines"
+    } > "$tmpf" && mv -f "$tmpf" "$runfile"
+}
+
+kill_children() {
+    [ -n "$sleep_pid" ] && kill -9 "$sleep_pid" 2>/dev/null || :
+    tagged_now=$(find_tagged)
+    all_pids="$tracked,$tagged_now,$child"
+    for p in $(printf '%s' "$all_pids" | tr ',' ' '); do
+        [ -n "$p" ] && [ "$p" != "$$" ] && [ "$p" != "$watcher" ] && kill -9 "$p" 2>/dev/null || :
+    done
+    [ -n "$watcher" ] && kill -9 "$watcher" 2>/dev/null || :
+}
+
+kill_all() {
+    kill_children
+    kill -9 -- -"$pgid" 2>/dev/null || :
+}
+
+daemon_dead() {
+    printf '{"killed":"daemon"}\n' >> "$status"
+    kill_children
+    rm -f "$runfile" "${runfile}.tmp"
+    rm -rf "$staging"
+    [ -n "$temp_root" ] && rm -rf "$temp_root"
+    kill -9 -- -"$pgid" 2>/dev/null || :
+    exit 137
+}
+
+trap daemon_dead USR1
+
+(
+    exec 8<&- 9>&-
+    "$CAT" < "$liveness_fifo" >/dev/null 2>&1
+    kill -USR1 "$$" 2>/dev/null || :
+) &
+watcher=$!
+
+(
+    exec 0<&8 2>&9 8<&- 9>&-
+    . "$agent_env"
+    exec "$sandbox_exec" -f "$profile" -- "$@"
+) &
+child=$!
+exec 8<&- 9>&-
+
+child_lstart=$(LC_ALL=C "$PS" -p "$child" -o lstart= 2>/dev/null | "$AWK" '{$1=$1; print}')
+tracked="$child"
+[ -n "$child_lstart" ] && tracked_lines=$(printf 'pid\t%s\t%s\n' "$child" "$child_lstart")
+save_runfile
+printf '{"child-pid":%s}\n' "$child" >> "$status"
+
+if [ -n "$daemon_pid" ] && [ -n "$daemon_lstart" ]; then
+    cur_daemon=$(LC_ALL=C "$PS" -p "$daemon_pid" -o lstart= 2>/dev/null | "$AWK" '{$1=$1; print}')
+    if [ "$cur_daemon" != "$daemon_lstart" ]; then
+        daemon_dead
+    fi
+fi
+
+start=$(date +%s)
+while kill -0 "$child" 2>/dev/null; do
+    now=$(date +%s)
+    if [ $((now - start)) -ge "$timeout_s" ]; then
+        printf '{"killed":"timeout"}\n' >> "$status"
+        kill_all
+        exit 137
+    fi
+    tagged_now=$(find_tagged)
+    raw=$(collect_tree "$child" "$pgid" "$tracked" "$tagged_now")
+    header=$(printf '%s\n' "$raw" | head -n 1)
+    body=$(printf '%s\n' "$raw" | tail -n +2)
+    set -- $header
+    count=${1:-0}
+    rss=${2:-0}
+    new_list=${3:-}
+    if [ -n "$new_list" ]; then
+        tracked="$new_list"
+        tracked_lines="$body
+"
+        save_runfile
+    fi
+    if [ "$mem_kb" -gt 0 ] && [ "$rss" -gt "$mem_kb" ]; then
+        printf '{"oom":true}\n' >> "$status"
+        kill_all
+        exit 137
+    fi
+    if [ "$max_tasks" -gt 0 ] && [ "$count" -gt "$max_tasks" ]; then
+        printf '{"tasks":true}\n' >> "$status"
+        kill_all
+        exit 137
+    fi
+    sleep 0.15 &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || :
+    sleep_pid=""
+done
+
+wait "$child"
+rc=$?
+printf '{"exit-code":%s}\n' "$rc" >> "$status"
+kill_children
+exit "$rc"
+"#;
+
+pub fn format_env_script(env: &BTreeMap<String, OsString>) -> Result<String> {
+    let mut out = String::new();
+    if !env.contains_key("LC_ALL") {
+        out.push_str("unset LC_ALL\n");
+    }
+    for (key, value) in env {
+        let valid_key =
+            key.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
+        ensure!(
+            valid_key && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            Problem::SandboxFailed
+        );
+        let text = value.to_str().because(Problem::SandboxFailed)?;
+        ensure!(!text.bytes().any(|b| b == 0), Problem::SandboxFailed);
+        let escaped = text.replace('\'', "'\\''");
+        out.push_str(&format!("export {key}='{escaped}'\n"));
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrackedPid {
     pub pid: i32,
@@ -332,6 +579,7 @@ pub struct TrackedPid {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MacRunRecord {
     pub boot_time: String,
+    pub tag: String,
     pub pgid: TrackedPid,
     pub child: TrackedPid,
     pub pids: Vec<TrackedPid>,
@@ -366,6 +614,9 @@ fn parse_tracked(line: &str) -> Option<TrackedPid> {
 pub fn format_runfile(record: &MacRunRecord) -> String {
     let mut out = String::new();
     out.push_str(&format!("boot\t{}\n", record.boot_time));
+    if !record.tag.is_empty() {
+        out.push_str(&format!("tag\t{}\n", record.tag));
+    }
     if record.pgid.pid > 0 && !record.pgid.lstart.is_empty() {
         out.push_str(&format!("pgid\t{}\t{}\n", record.pgid.pid, record.pgid.lstart));
     }
@@ -394,6 +645,7 @@ pub fn parse_runfile(text: &str) -> MacRunRecord {
         };
         match tag {
             "boot" => record.boot_time = rest.trim().to_owned(),
+            "tag" => record.tag = rest.trim().to_owned(),
             "pgid" => {
                 if let Some(tracked) = parse_tracked(rest) {
                     record.pgid = tracked;
@@ -924,6 +1176,7 @@ mod tests {
         );
         let record = MacRunRecord {
             boot_time: "1712345678".into(),
+            tag: "sd-100-0-abc".into(),
             pgid: TrackedPid { pid: 100, lstart: "Mon Dec 31 10:00:01 2026".into() },
             child: TrackedPid { pid: 101, lstart: "Mon Dec 31 10:00:02 2026".into() },
             pids: vec![
@@ -959,5 +1212,254 @@ mod tests {
         });
         assert_eq!(exact.pgid, Some(100));
         assert_eq!(exact.pids, vec![101, 102]);
+    }
+
+    #[test]
+    fn env_script_quotes_safely_and_rejects_invalid_keys() {
+        let mut env = BTreeMap::new();
+        env.insert("PATH".into(), OsString::from("/custom/bin:/usr/bin"));
+        env.insert("API_KEY".into(), OsString::from("a'b$c`d\ne"));
+        let script = format_env_script(&env).unwrap();
+        assert!(script.starts_with("unset LC_ALL\n"));
+        assert!(script.contains("export API_KEY='a'\\''b$c`d\ne'\n"));
+        assert!(script.contains("export PATH='/custom/bin:/usr/bin'\n"));
+
+        let mut bad = BTreeMap::new();
+        bad.insert("BAD;KEY".into(), OsString::from("1"));
+        assert!(format_env_script(&bad).is_err());
+        let mut bad2 = BTreeMap::new();
+        bad2.insert("1NUM".into(), OsString::from("1"));
+        assert!(format_env_script(&bad2).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn watchdog_works_in_dash_and_bash_posix() {
+        use std::{
+            fs,
+            io::Write,
+            os::unix::{fs::PermissionsExt, process::CommandExt},
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+
+        let mut shells: Vec<Vec<&str>> = Vec::new();
+        if Path::new("/bin/dash").is_file() {
+            shells.push(vec!["/bin/dash"]);
+        }
+        if Path::new("/bin/bash").is_file() {
+            shells.push(vec!["/bin/bash", "--posix"]);
+        }
+        assert!(!shells.is_empty(), "need dash or bash");
+
+        let alive_by_mark = |mark: &str| -> usize {
+            fs::read_dir("/proc")
+                .unwrap()
+                .filter_map(|e| fs::read(e.ok()?.path().join("cmdline")).ok())
+                .filter(|cmd| String::from_utf8_lossy(cmd).contains(mark))
+                .count()
+        };
+
+        let wait_gone = |mark: &str| {
+            let start = Instant::now();
+            while alive_by_mark(mark) > 0 {
+                assert!(start.elapsed() < Duration::from_secs(10), "process survived: {mark}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+
+        let run_case = |shell: &[&str],
+                        mem_kb: u64,
+                        max_tasks: u32,
+                        timeout_s: u64,
+                        stdin_data: Option<&[u8]>,
+                        close_fifo_after_ms: Option<u64>,
+                        cmd: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let staging = dir.path().join("staging");
+            let tmp = dir.path().join("tmp");
+            fs::create_dir_all(&staging).unwrap();
+            fs::create_dir_all(&tmp).unwrap();
+            let watchdog = staging.join("watchdog.sh");
+            let fake_sb = staging.join("fake-sb.sh");
+            let profile = staging.join("profile.sb");
+            let status = staging.join("status.json");
+            let runfile = dir.path().join("run.run");
+            let marker = tmp.join("started");
+            let agent_env = staging.join("agent.env");
+            let fifo = staging.join("liveness.fifo");
+
+            fs::write(&watchdog, WATCHDOG_SCRIPT).unwrap();
+            fs::set_permissions(&watchdog, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(&fake_sb, "#!/bin/sh\nshift 3\nexec \"$@\"\n").unwrap();
+            fs::set_permissions(&fake_sb, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(&profile, "(version 1)\n").unwrap();
+            fs::write(&status, "").unwrap();
+
+            static CASE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = CASE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tag = format!("sd-test-{}-{seq}", std::process::id());
+            let mut env = BTreeMap::new();
+            env.insert("PATH".into(), OsString::from("/usr/bin:/bin"));
+            env.insert("STARDUST_RUN_TAG".into(), OsString::from(&tag));
+            env.insert("AGENT_ONLY".into(), OsString::from("yes-secret"));
+            fs::write(&agent_env, format_env_script(&env).unwrap()).unwrap();
+
+            assert!(Command::new("mkfifo").args(["-m", "600"]).arg(&fifo).status().unwrap().success());
+            let r_dummy = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo)
+                .unwrap();
+            let w_live = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+            drop(r_dummy);
+
+            let mut c = Command::new(shell[0]);
+            c.env_clear()
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .env("LC_ALL", "C")
+                .args(&shell[1..])
+                .arg(&watchdog)
+                .arg(&profile)
+                .arg(&status)
+                .arg(&runfile)
+                .arg(&marker)
+                .arg(&staging)
+                .arg(mem_kb.to_string())
+                .arg(max_tasks.to_string())
+                .arg(timeout_s.to_string())
+                .arg(&fake_sb)
+                .arg(&fifo)
+                .arg("boot1")
+                .arg(&tmp)
+                .arg(&agent_env)
+                .arg(&tag)
+                .arg("")
+                .arg("")
+                .args(["/bin/sh", "-c", INNER_BOOT, "sh"])
+                .arg(&marker)
+                .args(["/bin/sh", "-c", cmd])
+                .stdin(if stdin_data.is_some() { Stdio::piped() } else { Stdio::null() })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0);
+
+            let mut child = c.spawn().unwrap();
+            if let Some(bytes) = stdin_data {
+                let mut stdin = child.stdin.take().unwrap();
+                stdin.write_all(bytes).unwrap();
+                drop(stdin);
+            }
+            if let Some(ms) = close_fifo_after_ms {
+                let start = Instant::now();
+                while !marker.exists() && start.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::thread::sleep(Duration::from_millis(ms));
+                drop(w_live);
+            } else {
+                std::thread::spawn(move || {
+                    let _keep = w_live;
+                    std::thread::sleep(Duration::from_secs(30));
+                });
+            }
+            let out = child.wait_with_output().unwrap();
+            let status_text = fs::read_to_string(&status).unwrap_or_default();
+            let staging_exists = staging.exists();
+            let runfile_exists = runfile.exists();
+            let tmp_exists = tmp.exists();
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+                status_text,
+                staging_exists,
+                runfile_exists,
+                tmp_exists,
+            )
+        };
+
+        use std::os::unix::fs::OpenOptionsExt;
+
+        for shell in &shells {
+            let (code, stdout, stderr, status, _, _, _) = run_case(
+                shell,
+                0,
+                0,
+                10,
+                Some(b"hola-stdin\n"),
+                None,
+                r#"read line; printf 'got:%s:%s\n' "$line" "$AGENT_ONLY"; printf 'agent-err\n' >&2; exit 7"#,
+            );
+            assert_eq!(code, Some(7), "{shell:?}: stdout={stdout:?} stderr={stderr:?}");
+            assert_eq!(stdout, "got:hola-stdin:yes-secret\n", "{shell:?}");
+            assert_eq!(stderr, "agent-err\n", "{shell:?}");
+            assert!(status.contains("\"exit-code\":7"), "{shell:?}: {status}");
+
+            let mark_det = format!("73101.{}", std::process::id());
+            let (code, stdout, stderr, _, _, _, _) = run_case(
+                shell,
+                0,
+                0,
+                10,
+                None,
+                None,
+                &format!("(setsid sleep {mark_det} </dev/null >/dev/null 2>&1 &); sleep 0.2; echo ok"),
+            );
+            assert_eq!(code, Some(0), "{shell:?}");
+            assert_eq!(stdout, "ok\n", "{shell:?}");
+            assert_eq!(stderr, "", "{shell:?}: stderr leaked: {stderr:?}");
+            wait_gone(&mark_det);
+
+            let mark_to = format!("73102.{}", std::process::id());
+            let (_, _, stderr, status, _, _, _) = run_case(
+                shell,
+                0,
+                0,
+                1,
+                None,
+                None,
+                &format!("(setsid sleep {mark_to} </dev/null >/dev/null 2>&1 &); sleep {mark_to}"),
+            );
+            assert!(status.contains("\"killed\":\"timeout\""), "{shell:?}: {status}");
+            assert!(!stderr.contains("Killed"), "{shell:?}: {stderr:?}");
+            wait_gone(&mark_to);
+
+            let (_, _, _, status, _, _, _) = run_case(
+                shell,
+                8 * 1024,
+                0,
+                10,
+                None,
+                None,
+                "python3 -c 'x = bytearray(40 << 20); import time; time.sleep(5)'",
+            );
+            assert!(status.contains("\"oom\":true"), "{shell:?}: {status}");
+
+            let (_, _, _, status, _, _, _) = run_case(
+                shell,
+                0,
+                4,
+                10,
+                None,
+                None,
+                "for i in 1 2 3 4 5 6; do sleep 10 & done; wait",
+            );
+            assert!(status.contains("\"tasks\":true"), "{shell:?}: {status}");
+
+            let mark_dead = format!("73103.{}", std::process::id());
+            let (_, _, stderr, _, staging_exists, runfile_exists, tmp_exists) = run_case(
+                shell,
+                0,
+                0,
+                15,
+                None,
+                Some(200),
+                &format!("(setsid sleep {mark_dead} </dev/null >/dev/null 2>&1 &); sleep {mark_dead}"),
+            );
+            assert!(!stderr.contains("Killed"), "{shell:?}: {stderr:?}");
+            assert!(!staging_exists && !runfile_exists && !tmp_exists, "{shell:?}: leftovers");
+            wait_gone(&mark_dead);
+        }
     }
 }

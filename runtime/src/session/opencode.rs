@@ -1,12 +1,15 @@
 use std::{cell::RefCell, collections::HashMap, io::Read, path::Path};
 
-use anyhow::{Context, Result, ensure};
-use serde_json::{Map, Value, json};
-use stardust_core::{Attachment, Engine, Failure, Spent, ToolKind, protocol::AgentCommand};
+use anyhow::{Context, Result};
+use serde_json::Value;
+use stardust_core::{
+    Attachment, Engine, Failure, PermissionDecision, PermissionMode, Spent, ToolKind,
+    protocol::AgentCommand,
+};
 use stardust_system::files::peek;
 use stardust_texts::t;
 
-use super::{MAX_ERROR, Place, Provider, SessionEvent, with_paths};
+use super::{MAX_ERROR, Place, Provider, SessionEvent, offered, with_paths};
 use crate::{
     acp::{Client, Update},
     engines::{self, Launch, usd},
@@ -176,6 +179,10 @@ enum Turn {
         text: String,
     },
     Compact(Box<Client>),
+    Acp {
+        client: Box<Client>,
+        tokens: Option<u64>,
+    },
 }
 
 fn compacts(text: &str) -> bool {
@@ -187,8 +194,8 @@ impl Provider for Opencode {
         &[(".local/share/opencode/stardust", ".local/share/opencode/stardust")]
     }
 
-    fn stays(&self) -> bool {
-        false
+    fn stays(&self, mode: PermissionMode) -> bool {
+        mode == PermissionMode::Ask
     }
 
     fn takes(&self, file: &Attachment) -> bool {
@@ -199,6 +206,7 @@ impl Provider for Opencode {
         &self,
         tools: &Tools,
         engine: &Engine,
+        mode: PermissionMode,
         place: &Place,
         resume: Option<&str>,
     ) -> Result<Launch> {
@@ -206,24 +214,44 @@ impl Provider for Opencode {
         let expanded = commands::expand(&place.path, engine, &place.said).filter(|_| !compacts);
         let model = expanded.as_ref().and_then(|expanded| expanded.model.as_deref());
         let own = model.map(|model| Engine::new(engine.backend, Some(model)));
-        let mut launch = engines::launch(tools, own.as_ref().unwrap_or(engine), &place.told, "")?;
+        let chosen_engine = own.as_ref().unwrap_or(engine);
+        let mut launch = engines::launch(tools, chosen_engine, mode, &place.told, "")?;
+        let (_, keys) = launch.files.pop().context("faltan las claves de OpenCode")?;
+        launch.files.retain(|(name, _)| *name != ".config/opencode/opencode.json");
+        launch.files.push((".config/opencode/opencode.json", engines::opencode_config(&keys, mode)?));
+        launch.env.push(("OPENCODE_DB", "stardust/opencode.db".into()));
+        *self.resume.borrow_mut() = resume.map(Into::into);
+        *self.offered.borrow_mut() = Some(commands::offer(&place.path, engine));
+
+        if mode == PermissionMode::Ask {
+            let acp_model = match (&chosen_engine.model, &chosen_engine.effort) {
+                (Some(m), Some(e)) => {
+                    let base = m.split_once('#').map_or(m.as_str(), |(b, _)| b);
+                    Some(format!("{base}/{e}"))
+                }
+                (Some(m), None) => Some(m.replace('#', "/")),
+                (None, _) => None,
+            };
+            launch.args = ["acp", "--print-logs", "--log-level=error"].map(Into::into).into();
+            let mut client = Client::new(acp_model.as_deref(), resume).with_auto_approve(false);
+            client.cwd = place.path.clone();
+            *self.turn.borrow_mut() = Turn::Acp { client: Box::new(client), tokens: None };
+            return Ok(launch);
+        }
+
         launch.args.retain(|arg| arg != "--archived");
         if resume.is_some() {
             launch.args.push("--continue".into());
         }
         launch.args.extend(place.files.iter().map(|f| format!("--file={}", f.path.display())));
-        let (_, keys) = launch.files.pop().context("faltan las claves de OpenCode")?;
-        launch.files.push((".config/opencode/opencode.json", config(&keys)?));
-        launch.env.push(("OPENCODE_DB", "stardust/opencode.db".into()));
-        *self.resume.borrow_mut() = resume.map(Into::into);
-        *self.offered.borrow_mut() = Some(commands::offer(&place.path, engine));
         let said = place.said.clone();
         *self.turn.borrow_mut() = match expanded.map(|expanded| expanded.prompt) {
             _ if compacts => {
                 let model = launch.args.iter().find_map(|arg| arg.strip_prefix("--model="));
                 let model = model.map(|model| model.replace('#', "/"));
                 launch.args = ["acp", "--print-logs", "--log-level=error"].map(Into::into).into();
-                let mut client = Client::new(model.as_deref(), resume);
+                let mut client =
+                    Client::new(model.as_deref(), resume).with_auto_approve(!mode.asks());
                 client.cwd = place.path.clone();
                 Turn::Compact(Box::new(client))
             }
@@ -251,6 +279,31 @@ impl Provider for Opencode {
                 client.prompt("/compact");
                 client.output()
             }
+            Turn::Acp { client, tokens } => {
+                *tokens = None;
+                client.attach(super::Message { text: text.into(), files: files.into() });
+                client.output()
+            }
+        }
+    }
+
+    fn decide(&mut self, id: &str, decision: PermissionDecision) -> String {
+        match self.turn.get_mut() {
+            Turn::Acp { client, .. } | Turn::Compact(client) => {
+                client.decide_permission(id, decision);
+                client.output()
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn deny_pending(&mut self) -> String {
+        match self.turn.get_mut() {
+            Turn::Acp { client, .. } | Turn::Compact(client) => {
+                client.deny_all_pending();
+                client.output()
+            }
+            _ => String::new(),
         }
     }
 
@@ -264,27 +317,88 @@ impl Provider for Opencode {
 
     fn reply(&mut self) -> String {
         match self.turn.get_mut() {
-            Turn::Compact(client) => client.output(),
+            Turn::Compact(client) | Turn::Acp { client, .. } => client.output(),
             _ => String::new(),
         }
     }
 
     fn busy(&self) -> bool {
-        matches!(&*self.turn.borrow(), Turn::Compact(client) if client.busy())
+        matches!(
+            &*self.turn.borrow(),
+            Turn::Compact(client) | Turn::Acp { client, .. } if client.busy()
+        )
     }
 
     fn broken(&self) -> bool {
-        matches!(&*self.turn.borrow(), Turn::Compact(client) if client.broken())
+        matches!(
+            &*self.turn.borrow(),
+            Turn::Compact(client) | Turn::Acp { client, .. } if client.broken()
+        )
     }
 
     fn parse(&mut self, event: &Value) -> Vec<SessionEvent> {
         let string = |v: &Value, max| text::one_line(v.as_str().unwrap_or_default(), max);
         let part = &event["part"];
-        let offered = self.offered.get_mut().take();
-        let mut events: Vec<_> = offered.map(SessionEvent::Commands).into_iter().collect();
-        if let Turn::Compact(client) = self.turn.get_mut() {
-            events.extend(client.receive(event).into_iter().flat_map(compacted));
-            return events;
+        let offered_cmds = self.offered.get_mut().take();
+        let mut events: Vec<_> = offered_cmds.map(SessionEvent::Commands).into_iter().collect();
+        match self.turn.get_mut() {
+            Turn::Compact(client) => {
+                events.extend(client.receive(event).into_iter().flat_map(compacted));
+                return events;
+            }
+            Turn::Acp { client, tokens } => {
+                for update in client.receive(event) {
+                    match update {
+                        Update::Started(id) => events.push(SessionEvent::Started { id }),
+                        Update::Model(model) => {
+                            events.push(SessionEvent::Model(text::one_line(&model, 100)));
+                        }
+                        Update::Text { text, new } => {
+                            let text = text::reveal(&text);
+                            events.push(SessionEvent::Text(if new {
+                                format!("\n\n{text}")
+                            } else {
+                                text
+                            }));
+                        }
+                        Update::Commands(all) => {
+                            let all = all.iter().map(|(name, about)| (&name[..], about.as_deref()));
+                            events.push(SessionEvent::Commands(offered('/', all)));
+                        }
+                        Update::Tool { id, name, input } => {
+                            events.push(SessionEvent::Step {
+                                id: text::one_line(&id, 100),
+                                tool: text::one_line(&name, 100),
+                                detail: engines::detail(&input),
+                            });
+                        }
+                        Update::ToolEnded { id, failed, .. } => {
+                            events.push(SessionEvent::StepEnded {
+                                id: text::one_line(&id, 100),
+                                failed,
+                            });
+                        }
+                        Update::PermissionRequest { id, tool, detail, allow_session } => {
+                            events.push(SessionEvent::PermissionRequest {
+                                id,
+                                tool,
+                                detail,
+                                allow_session,
+                            });
+                        }
+                        Update::Usage(n) => *tokens = Some(n),
+                        Update::Ended(outcome) => {
+                            let error = outcome
+                                .err()
+                                .map(|e| Failure::other(text::truncate(text::clean(&e), MAX_ERROR)));
+                            let spent = Spent { tokens: tokens.take(), cost_usd: None };
+                            events.push(SessionEvent::TurnEnded { spent, error });
+                        }
+                    }
+                }
+                return events;
+            }
+            Turn::Said | Turn::Expanded { .. } => {}
         }
         let unsaid = event["error"]["message"].as_str().is_some_and(|e| e.starts_with(BAD_IMAGE));
         if let Some(id) = event["sessionID"].as_str().filter(|id| !id.is_empty() && !unsaid) {
@@ -377,20 +491,9 @@ fn compacted(update: Update) -> Vec<SessionEvent> {
     }
 }
 
-fn config(auth: &[u8]) -> Result<Vec<u8>> {
-    let auth: Map<String, Value> = serde_json::from_slice(auth)?;
-    let (provider, value) = auth.into_iter().next().context("sin proveedores")?;
-    ensure!(
-        value["type"] == "api",
-        "las sesiones con OpenCode necesitan una clave de API, y la cuenta de {provider} está \
-         conectada de otra forma: elige un modelo de un proveedor con clave"
-    );
-    let settings = json!({ "apiKey": value["key"] });
-    Ok(json!({ "providers": { provider: { "settings": settings } } }).to_string().into_bytes())
-}
-
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use stardust_core::Backend;
 
     use super::*;
@@ -587,7 +690,10 @@ mod tests {
         std::fs::write(&tools.opencode_keys, r#"{"uno":{"type":"api","key":"CLAVE"}}"#).unwrap();
         let args = |effort, resume| {
             let engine = Engine::new(Backend::Opencode, Some("uno/m")).with_effort(effort);
-            Opencode::default().launch(&tools, &engine, &Place::default(), resume).unwrap().args
+            Opencode::default()
+                .launch(&tools, &engine, PermissionMode::Sandbox, &Place::default(), resume)
+                .unwrap()
+                .args
         };
         for (effort, model) in [(Some("high"), "--model=uno/m#high"), (None, "--model=uno/m")] {
             for resume in [None, Some("ses_1")] {
@@ -654,10 +760,16 @@ mod tests {
 
     #[test]
     fn only_api_keys_enter_the_configuration() {
-        let key = config(br#"{"uno":{"type":"api","key":"CLAVE"}}"#).unwrap();
+        let key =
+            engines::opencode_config(br#"{"uno":{"type":"api","key":"CLAVE"}}"#, PermissionMode::Sandbox)
+                .unwrap();
         let expected = json!({"providers": {"uno": {"settings": {"apiKey": "CLAVE"}}}});
         assert_eq!(serde_json::from_slice::<Value>(&key).unwrap(), expected);
-        let oauth = config(br#"{"dos":{"type":"oauth","access":"ACCESO"}}"#).unwrap_err();
+        let oauth = engines::opencode_config(
+            br#"{"dos":{"type":"oauth","access":"ACCESO"}}"#,
+            PermissionMode::Sandbox,
+        )
+        .unwrap_err();
         assert!(
             oauth.to_string().contains("clave de API") && !oauth.to_string().contains("ACCESO")
         );

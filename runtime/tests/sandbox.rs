@@ -735,6 +735,7 @@ done"#,
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
+        mode: stardust_core::PermissionMode::Sandbox,
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
         trees: None,
@@ -863,6 +864,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x","total_
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
+        mode: stardust_core::PermissionMode::Sandbox,
         repo: repo.clone(),
         worktree: repo.clone(),
         trees: Some(trees.clone()),

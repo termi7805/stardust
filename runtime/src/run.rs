@@ -8,7 +8,9 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use stardust_core::{Engine, Problem, Spent, protocol::MAX_LOG_LINES};
+use stardust_core::{
+    Engine, PermissionDecision, PermissionMode, Problem, Spent, protocol::MAX_LOG_LINES,
+};
 use stardust_system::{
     files::private_file,
     process::{self, Pipe},
@@ -26,7 +28,7 @@ use crate::{
     engines::{self, Stream},
     problem::{Because, describe},
     sandbox::{
-        Enforcement, ISOLATION, Quota, Running, Sandbox, Stream as SandboxStream, Tools,
+        Active, Enforcement, ISOLATION, Quota, Runner, Stream as SandboxStream, Tools,
         paths::SCRIPT_NAME,
     },
     session::told_apart,
@@ -39,6 +41,7 @@ const KEY_WARNING: &str = "⚠ el agente recibe una clave de API que no caduca. 
                            serviría hasta que la revoques: mejor una con límite de gasto";
 const TAIL_LINES: usize = 20;
 const FLUSH_EVERY: Duration = Duration::from_millis(100);
+const PERMISSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
 pub enum Job {
@@ -57,6 +60,7 @@ pub enum Outcome {
 pub struct RunRequest {
     pub name: String,
     pub job: Job,
+    pub mode: PermissionMode,
     pub worktree: PathBuf,
     pub repo: PathBuf,
     pub log_path: PathBuf,
@@ -76,6 +80,8 @@ pub struct Limits {
 pub enum RunEvent {
     StepStarted { id: String, tool: String, detail: String },
     StepEnded { id: String, failed: bool },
+    PermissionRequest { id: String, tool: String, detail: String, allow_session: bool },
+    PermissionSettled { id: String },
     Model(String),
     Text(String),
     Spent(Spent),
@@ -96,8 +102,18 @@ pub async fn run_with(
     events: mpsc::Sender<RunEvent>,
     cancel: CancellationToken,
 ) -> Result<Outcome> {
+    run_interactive(tools, request, events, None, cancel).await
+}
+
+pub async fn run_interactive(
+    tools: &Tools,
+    request: RunRequest,
+    events: mpsc::Sender<RunEvent>,
+    decisions: Option<mpsc::Receiver<(String, PermissionDecision)>>,
+    cancel: CancellationToken,
+) -> Result<Outcome> {
     let mut log = Log::create(&request.log_path, request.limits.max_log_bytes).await?;
-    let result = execute(tools, &request, &mut log, &events, &cancel).await;
+    let result = execute(tools, &request, &mut log, &events, decisions, &cancel).await;
     let problem = match &result {
         Err(error) => {
             let problem = describe(error);
@@ -123,6 +139,7 @@ async fn execute(
     request: &RunRequest,
     log: &mut Log,
     events: &mpsc::Sender<RunEvent>,
+    decisions: Option<mpsc::Receiver<(String, PermissionDecision)>>,
     cancel: &CancellationToken,
 ) -> Result<Outcome> {
     if cancel.is_cancelled() {
@@ -130,51 +147,66 @@ async fn execute(
     }
     let Limits { memory_mb, max_tasks, timeout_secs, .. } = request.limits;
     let quota = Quota { memory_mb, max_tasks, timeout_secs };
-    let mut sandbox = Sandbox::new(tools, &request.name, quota)?;
-    sandbox.developer()?;
+    let mut runner = Runner::new(request.mode, tools, &request.name, quota)?;
+    runner.developer()?;
     let (reader, writer) = std::io::pipe()?;
     let plain = process::pipe(reader)?;
     let (program, agent, stdin, stdout): (Vec<OsString>, _, _, SandboxStream) = match &request.job {
         Job::Command { run } => {
-            let script = sandbox.stage_file(SCRIPT_NAME, run.as_bytes())?;
+            let script = runner.stage_file(SCRIPT_NAME, run.as_bytes())?;
             let stdout = SandboxStream::Writer(writer.try_clone()?);
-            (sandbox.shell_file(&script), None, SandboxStream::Null, stdout)
+            (runner.shell_file(&script), None, SandboxStream::Null, stdout)
         }
         Job::Agent { prompt, engine, may_ask } => {
             let asking = may_ask.then(|| ask::instructions(prompt));
             let prompt = asking.as_deref().unwrap_or(prompt);
-            let mut launch = engines::launch(tools, engine, engines::ISOLATED, prompt)?;
+            let place = if request.mode.uses_sandbox() {
+                engines::ISOLATED
+            } else {
+                "You work in a Stardust worktree. Do not change branch; Stardust saves your \
+                 changes when you finish."
+            };
+            let mut launch = engines::launch(tools, engine, request.mode, place, prompt)?;
+            let worktree_canon = request.worktree.canonicalize()?;
             if let Some(client) = &mut launch.acp {
-                client.cwd = request.worktree.canonicalize()?;
+                client.cwd = worktree_canon.clone();
             }
-            if ISOLATION.memory == Enforcement::Watchdog {
+            if let Some(server) = &mut launch.codex_app_server {
+                server.cwd = worktree_canon;
+            }
+            if request.mode.uses_sandbox() && ISOLATION.memory == Enforcement::Watchdog {
                 log.write(stardust_texts::t!(problem.sandbox_watchdog_limits)).await?;
             }
             if launch.long_lived_key {
                 log.write(KEY_WARNING).await?;
             }
             let path = tools.program(engine.backend).path.canonicalize()?;
-            sandbox.agent(&path, &launch)?;
+            runner.agent(&path, &launch)?;
             let args = launch.args.into_iter().map(Into::into);
             let program = [path.into()].into_iter().chain(args).collect();
             let agent = Agent {
                 input: launch.input,
-                stream: Stream::new(engine.backend, launch.acp),
+                stream: Stream::new(engine.backend, launch.acp, launch.codex_app_server),
                 may_ask: *may_ask,
+                keep_stdin_open: request.mode.asks(),
             };
             (program, Some(agent), SandboxStream::Piped, SandboxStream::Piped)
         }
     };
-    sandbox.worktree(&request.repo, &request.worktree, !request.read_only).await?;
+    runner.worktree(&request.repo, &request.worktree, !request.read_only).await?;
     let mut running =
-        sandbox.spawn(&program, stdin, stdout, SandboxStream::Writer(writer)).await?;
-    let limit = Duration::from_secs(timeout_secs);
-    let result = tokio::select! {
-        biased;
-        () = cancel.cancelled() => Err(Problem::Cancelled.into()),
-        () = sleep(limit) => Err(Problem::TimedOut { secs: timeout_secs }.into()),
-        result = drive(&mut running, plain, agent, log, events) => result,
-    };
+        runner.spawn(&program, stdin, stdout, SandboxStream::Writer(writer)).await?;
+    let result = drive(
+        &mut running,
+        plain,
+        agent,
+        log,
+        events,
+        decisions,
+        Duration::from_secs(timeout_secs),
+        cancel,
+    )
+    .await;
     running.finish().await?;
     result
 }
@@ -183,25 +215,32 @@ struct Agent {
     input: String,
     stream: Stream,
     may_ask: bool,
+    keep_stdin_open: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive(
-    running: &mut Running,
+    running: &mut Active,
     mut plain: Pipe,
     agent: Option<Agent>,
     log: &mut Log,
     events: &mpsc::Sender<RunEvent>,
+    mut decisions: Option<mpsc::Receiver<(String, PermissionDecision)>>,
+    limit: Duration,
+    cancel: &CancellationToken,
 ) -> Result<Outcome> {
     let may_ask = agent.as_ref().is_some_and(|a| a.may_ask);
+    let keep_stdin_open = agent.as_ref().is_some_and(|a| a.keep_stdin_open);
     let (input, mut agent) = agent.map(|a| (a.input, a.stream)).unzip();
-    let mut json: Pin<Box<dyn AsyncRead + Send>> = match running.child.stdout.take() {
+    let mut json: Pin<Box<dyn AsyncRead + Send>> = match running.take_stdout() {
         Some(stdout) => Box::pin(stdout),
         None => Box::pin(tokio::io::empty()),
     };
-    let stdin = running.child.stdin.take();
+    let stdin = running.take_stdin();
     let (say, mut said) = mpsc::unbounded_channel::<String>();
     let _ = say.send(input.unwrap_or_default());
-    let mut say = agent.as_ref().is_some_and(Stream::listening).then_some(say);
+    let mut say =
+        (keep_stdin_open || agent.as_ref().is_some_and(Stream::listening)).then_some(say);
     let send_input = async {
         let Some(mut stdin) = stdin else { return };
         while let Some(text) = said.recv().await {
@@ -221,8 +260,97 @@ async fn drive(
         let mut reported = 0;
         let mut busy = Duration::ZERO;
         let mut lines = vec![];
+        let mut pending_perms: Vec<(String, Instant)> = vec![];
+        let mut remaining = limit;
+        let mut work_started = Instant::now();
+        let run_deadline = sleep(remaining);
+        tokio::pin!(run_deadline);
+        let perm_deadline = sleep(PERMISSION_TIMEOUT);
+        tokio::pin!(perm_deadline);
+
         while plain_open || json_open {
+            let waiting = !pending_perms.is_empty();
+            if waiting {
+                if let Some(next_at) = pending_perms.iter().map(|(_, at)| *at).min() {
+                    perm_deadline.as_mut().reset(next_at);
+                }
+            } else {
+                run_deadline.as_mut().reset(work_started + remaining);
+            }
             tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    if let (Some(agent), Some(open)) = (&mut agent, &say) {
+                        agent.deny_pending();
+                        let reply = agent.reply();
+                        if !reply.is_empty() {
+                            let _ = open.send(reply);
+                        }
+                    }
+                    say = None;
+                    bail!(Problem::Cancelled);
+                }
+                () = &mut run_deadline, if !waiting => {
+                    say = None;
+                    bail!(Problem::TimedOut { secs: limit.as_secs() });
+                }
+                () = &mut perm_deadline, if waiting => {
+                    let now = Instant::now();
+                    let expired: Vec<String> = pending_perms
+                        .extract_if(.., |(_, at)| *at <= now)
+                        .map(|(id, _)| id)
+                        .collect();
+                    for id in expired {
+                        if let (Some(agent), Some(open)) = (&mut agent, &say) {
+                            agent.decide(&id, PermissionDecision::Deny);
+                            let reply = agent.reply();
+                            if !reply.is_empty() {
+                                let _ = open.send(reply);
+                            }
+                        }
+                        let _ = events.send(RunEvent::PermissionSettled { id }).await;
+                    }
+                    if pending_perms.is_empty() {
+                        work_started = Instant::now();
+                    }
+                }
+                dec = async {
+                    match &mut decisions {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if decisions.is_some() => {
+                    match dec {
+                        Some((id, decision)) => {
+                            pending_perms.retain(|(p, _)| p != &id);
+                            if let (Some(agent), Some(open)) = (&mut agent, &say) {
+                                agent.decide(&id, decision);
+                                let reply = agent.reply();
+                                if !reply.is_empty() {
+                                    let _ = open.send(reply);
+                                }
+                            }
+                            let _ = events.send(RunEvent::PermissionSettled { id }).await;
+                            if pending_perms.is_empty() {
+                                work_started = Instant::now();
+                            }
+                        }
+                        None => {
+                            decisions = None;
+                            if let (Some(agent), Some(open)) = (&mut agent, &say) {
+                                agent.deny_pending();
+                                let reply = agent.reply();
+                                if !reply.is_empty() {
+                                    let _ = open.send(reply);
+                                }
+                            }
+                            for (id, _) in pending_perms.drain(..) {
+                                let _ = events.send(RunEvent::PermissionSettled { id }).await;
+                            }
+                            work_started = Instant::now();
+                        }
+                    }
+                }
                 n = plain.read(&mut plain_buf), if plain_open => {
                     let n = n?;
                     plain_open = n > 0;
@@ -254,13 +382,32 @@ async fn drive(
                             _ => ("[evento demasiado largo, omitido]".into(), vec![]),
                         };
                         busy += started.elapsed();
+                        let mut filtered = Vec::with_capacity(news.1.len());
+                        for event in news.1 {
+                            if let RunEvent::PermissionRequest { ref id, .. } = event {
+                                if decisions.is_some() {
+                                    if pending_perms.is_empty() {
+                                        remaining = remaining.saturating_sub(work_started.elapsed());
+                                    }
+                                    pending_perms.push((id.clone(), Instant::now() + PERMISSION_TIMEOUT));
+                                    filtered.push(event);
+                                } else if let Some(agent) = &mut agent {
+                                    agent.decide(id, PermissionDecision::Deny);
+                                }
+                            } else {
+                                filtered.push(event);
+                            }
+                        }
                         if let (Some(agent), Some(open)) = (&mut agent, &say) {
-                            let _ = open.send(agent.reply());
-                            if !agent.listening() {
+                            let reply = agent.reply();
+                            if !reply.is_empty() {
+                                let _ = open.send(reply);
+                            }
+                            if !keep_stdin_open && !agent.listening() {
                                 say = None;
                             }
                         }
-                        pass_on(news, log, events).await?;
+                        pass_on((news.0, filtered), log, events).await?;
                     }
                     if busy > Duration::from_millis(1) {
                         sleep(busy * 3).await;

@@ -2,12 +2,14 @@ use std::{
     collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder, OpenOptions},
-    io::{ErrorKind, PipeWriter, Write},
+    io::{ErrorKind, Write},
     net::IpAddr,
-    os::unix::{
-        fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
-        io::AsRawFd,
-        process::CommandExt,
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -15,14 +17,17 @@ use std::{
         Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Result, ensure};
 use nix::{
-    fcntl::{FcntlArg, FdFlag, fcntl},
-    sys::signal::{Signal, kill, killpg},
-    unistd::{Pid, geteuid},
+    fcntl::{OFlag, open},
+    sys::{
+        signal::{Signal, kill, killpg},
+        stat::Mode,
+    },
+    unistd::{Pid, geteuid, mkfifo},
 };
 use stardust_core::Problem;
 use tokio::process::Child;
@@ -32,8 +37,8 @@ use super::{
     paths::PathMap,
     proxy::{FilteringProxy, NetworkPolicy},
     seatbelt::{
-        MacRunRecord, SeatbeltPolicy, TrackedPid, format_runfile, parse_boottime_sec,
-        parse_runfile, plan_kills, render,
+        INNER_BOOT, MacRunRecord, SeatbeltPolicy, TrackedPid, WATCHDOG_SCRIPT, format_env_script,
+        format_runfile, parse_boottime_sec, parse_runfile, plan_kills, render,
     },
     shared::{
         GIT_PARTS, LiveAccount, agent_read_grants, protect_git, tree_of, validate_run_name,
@@ -66,161 +71,6 @@ const SYSTEM_PATH: &[&str] = &[
 ];
 
 const MAX_SHORT_TMP_BYTES: usize = 56;
-
-const INNER_BOOT: &str = r#"marker=$1; shift; printf '1\n' > "$marker"; exec "$@""#;
-
-const WATCHDOG_SCRIPT: &str = r#"
-profile=$1
-status=$2
-runfile=$3
-marker=$4
-staging=$5
-mem_kb=$6
-max_tasks=$7
-timeout_s=$8
-sandbox_exec=$9
-watch_fd=${10}
-boot_time=${11}
-temp_root=${12}
-shift 12
-
-ulimit -c 0 2>/dev/null || :
-pgid=$$
-pgid_lstart=$(LC_ALL=C /bin/ps -p "$pgid" -o lstart= 2>/dev/null | awk '{$1=$1; print}')
-tracked=""
-tracked_lines=""
-child=""
-child_lstart=""
-
-collect_tree() {
-    LC_ALL=C /bin/ps -axo pid=,ppid=,pgid=,rss=,lstart= 2>/dev/null | awk -v root="$1" -v pg="$2" -v prev="$3" '
-    BEGIN {
-        n = split(prev, a, ",")
-        for (i = 1; i <= n; i++) if (a[i] != "") seen[a[i]] = 1
-        seen[root] = 1
-    }
-    {
-        pid[NR] = $1; ppid[NR] = $2; pgid_arr[NR] = $3; rss[NR] = $4
-        ls = $5 " " $6 " " $7 " " $8 " " $9
-        lstart[NR] = ls
-        if ($3 == pg) seen[$1] = 1
-    }
-    END {
-        changed = 1
-        while (changed) {
-            changed = 0
-            for (i = 1; i <= NR; i++) {
-                if ((ppid[i] in seen) && !(pid[i] in seen)) {
-                    seen[pid[i]] = 1
-                    changed = 1
-                }
-            }
-        }
-        total_rss = 0
-        count = 0
-        list = ""
-        records = ""
-        for (i = 1; i <= NR; i++) {
-            if (pid[i] in seen) {
-                total_rss += rss[i]
-                count++
-                list = (list == "" ? pid[i] : list "," pid[i])
-                records = records "pid\t" pid[i] "\t" lstart[i] "\n"
-            }
-        }
-        printf "%d %d %s\n%s", count, total_rss, list, records
-    }'
-}
-
-save_runfile() {
-    tmpf="${runfile}.tmp"
-    {
-        printf 'boot\t%s\n' "$boot_time"
-        [ -n "$pgid_lstart" ] && printf 'pgid\t%s\t%s\n' "$pgid" "$pgid_lstart"
-        [ -n "$child" ] && [ -n "$child_lstart" ] && printf 'child\t%s\t%s\n' "$child" "$child_lstart"
-        printf 'staging\t%s\n' "$staging"
-        [ -n "$temp_root" ] && printf 'temp\t%s\n' "$temp_root"
-        [ -n "$tracked_lines" ] && printf '%s' "$tracked_lines"
-    } > "$tmpf" && mv -f "$tmpf" "$runfile"
-}
-
-kill_children() {
-    for p in $(printf '%s' "$tracked" | tr ',' ' '); do
-        [ -n "$p" ] && [ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null || :
-    done
-    [ -n "$child" ] && [ "$child" != "$$" ] && kill -9 "$child" 2>/dev/null || :
-    [ -n "$watcher" ] && kill -9 "$watcher" 2>/dev/null || :
-}
-
-kill_all() {
-    kill_children
-    kill -9 -- -"$pgid" 2>/dev/null || :
-}
-
-daemon_dead() {
-    printf '{"killed":"daemon"}\n' >> "$status"
-    kill_children
-    rm -f "$runfile" "${runfile}.tmp"
-    rm -rf "$staging"
-    [ -n "$temp_root" ] && rm -rf "$temp_root"
-    kill -9 -- -"$pgid" 2>/dev/null || :
-    exit 137
-}
-
-trap daemon_dead USR1
-
-(cat <&"$watch_fd" >/dev/null 2>&1; kill -USR1 "$$" 2>/dev/null || :) &
-watcher=$!
-eval "exec ${watch_fd}<&-"
-
-"$sandbox_exec" -f "$profile" -- "$@" &
-child=$!
-child_lstart=$(LC_ALL=C /bin/ps -p "$child" -o lstart= 2>/dev/null | awk '{$1=$1; print}')
-tracked="$child"
-[ -n "$child_lstart" ] && tracked_lines=$(printf 'pid\t%s\t%s\n' "$child" "$child_lstart")
-save_runfile
-printf '{"child-pid":%s}\n' "$child" >> "$status"
-
-start=$(date +%s)
-while kill -0 "$child" 2>/dev/null; do
-    now=$(date +%s)
-    if [ $((now - start)) -ge "$timeout_s" ]; then
-        printf '{"killed":"timeout"}\n' >> "$status"
-        kill_all
-        exit 137
-    fi
-    raw=$(collect_tree "$child" "$pgid" "$tracked")
-    header=$(printf '%s\n' "$raw" | head -n 1)
-    body=$(printf '%s\n' "$raw" | tail -n +2)
-    set -- $header
-    count=${1:-0}
-    rss=${2:-0}
-    new_list=${3:-}
-    if [ -n "$new_list" ]; then
-        tracked="$new_list"
-        tracked_lines="$body
-"
-        save_runfile
-    fi
-    if [ "$mem_kb" -gt 0 ] && [ "$rss" -gt "$mem_kb" ]; then
-        printf '{"oom":true}\n' >> "$status"
-        kill_all
-        exit 137
-    fi
-    if [ "$max_tasks" -gt 0 ] && [ "$count" -gt "$max_tasks" ]; then
-        printf '{"tasks":true}\n' >> "$status"
-        kill_all
-        exit 137
-    fi
-    sleep 0.15
-done
-
-wait "$child"
-rc=$?
-printf '{"exit-code":%s}\n' "$rc" >> "$status"
-kill_children
-exit "$rc"
-"#;
 
 pub const ISOLATES: bool = true;
 
@@ -258,6 +108,38 @@ fn process_lstart(pid: i32) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
 }
 
+fn find_tagged_pids(tag: &str) -> Vec<i32> {
+    if tag.is_empty() {
+        return Vec::new();
+    }
+    let uid = geteuid().as_raw().to_string();
+    let Ok(out) = Command::new("/bin/ps")
+        .env("LC_ALL", "C")
+        .args(["-Eww", "-u", &uid, "-o", "pid=,command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let needle = format!("STARDUST_RUN_TAG={tag}");
+    let self_pid = std::process::id() as i32;
+    let mut found = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if !line.contains(&needle) {
+            continue;
+        }
+        if let Some(pid) = line.split_whitespace().next().and_then(|s| s.parse::<i32>().ok())
+            && pid > 0
+            && pid != self_pid
+        {
+            found.push(pid);
+        }
+    }
+    found
+}
+
 fn kill_verified_record(record: &MacRunRecord) {
     let boot = current_boottime();
     let plan = plan_kills(record, boot.as_deref(), process_lstart);
@@ -266,6 +148,11 @@ fn kill_verified_record(record: &MacRunRecord) {
     }
     for pid in plan.pids {
         let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+    }
+    if !record.tag.is_empty() && boot.as_deref() == Some(record.boot_time.as_str()) {
+        for pid in find_tagged_pids(&record.tag) {
+            let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+        }
     }
 }
 
@@ -936,17 +823,41 @@ impl Sandbox {
         let status_path = self.staging.join("status.json");
         let marker_path = self.paths.temp().join(".stardust-started");
         let watchdog_path = self.staging.join("watchdog.sh");
+        let env_path = self.staging.join("agent.env");
+        let liveness_fifo = self.staging.join("liveness.fifo");
+
+        static TAG_SEQ: AtomicU64 = AtomicU64::new(0);
+        let tag_seq = TAG_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let run_tag = format!("sd-{}-{tag_seq}-{stamp}", std::process::id());
+        self.env("STARDUST_RUN_TAG", &run_tag);
+        let env_script = format_env_script(&self.env)?;
+
         fs::write(&profile_path, profile_text).because(Problem::SandboxFiles)?;
         fs::write(&status_path, "").because(Problem::SandboxFiles)?;
         fs::write(&watchdog_path, WATCHDOG_SCRIPT).because(Problem::SandboxFiles)?;
+        fs::write(&env_path, env_script).because(Problem::SandboxFiles)?;
         fs::set_permissions(&profile_path, fs::Permissions::from_mode(0o400))
+            .because(Problem::SandboxFiles)?;
+        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o400))
             .because(Problem::SandboxFiles)?;
         fs::set_permissions(&watchdog_path, fs::Permissions::from_mode(0o700))
             .because(Problem::SandboxFiles)?;
 
-        let (watch_r, watch_w) = std::io::pipe().because(Problem::SandboxFailed)?;
-        let watch_fd = watch_r.as_raw_fd();
+        mkfifo(&liveness_fifo, Mode::S_IRUSR | Mode::S_IWUSR).because(Problem::SandboxFiles)?;
+        let r_dummy = open(
+            &liveness_fifo,
+            OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .because(Problem::SandboxFailed)?;
+        let watch_w = open(&liveness_fifo, OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::empty())
+            .because(Problem::SandboxFailed)?;
+        drop(r_dummy);
+
         let boot_time = current_boottime().unwrap_or_default();
+        let daemon_pid = std::process::id() as i32;
+        let daemon_lstart = process_lstart(daemon_pid).unwrap_or_default();
         let temp_root_arg = self
             .temp_root
             .as_ref()
@@ -955,9 +866,8 @@ impl Sandbox {
 
         let mut command = Command::new("/bin/sh");
         command.env_clear();
-        for (key, value) in &self.env {
-            command.env(key, value);
-        }
+        command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        command.env("LC_ALL", "C");
         if let Some(dir) = &self.chdir {
             command.current_dir(dir);
         } else {
@@ -976,9 +886,13 @@ impl Sandbox {
             .arg(self.quota.max_tasks.to_string())
             .arg(timeout_s.to_string())
             .arg(&self.tools.sandbox_exec)
-            .arg(watch_fd.to_string())
+            .arg(&liveness_fifo)
             .arg(&boot_time)
             .arg(&temp_root_arg)
+            .arg(&env_path)
+            .arg(&run_tag)
+            .arg(daemon_pid.to_string())
+            .arg(&daemon_lstart)
             .args(["/bin/sh", "-c", INNER_BOOT, "sh"])
             .arg(&marker_path)
             .args(program)
@@ -990,21 +904,18 @@ impl Sandbox {
         static SPAWNING: Mutex<()> = Mutex::new(());
         let child = {
             let _lock = SPAWNING.lock();
-            close_fds::set_fds_cloexec(3, &[watch_fd]);
-            fcntl(&watch_r, FcntlArg::F_SETFD(FdFlag::empty()))
-                .because(Problem::SandboxFailed)?;
-            let res = tokio::process::Command::from(command)
+            close_fds::set_fds_cloexec(3, &[]);
+            tokio::process::Command::from(command)
                 .kill_on_drop(true)
                 .spawn()
-                .because(Problem::SandboxFailed);
-            drop(watch_r);
-            res?
+                .because(Problem::SandboxFailed)?
         };
         let pgid = child.id().map(|id| id as i32).unwrap_or(0);
         let pgid_lstart = process_lstart(pgid).unwrap_or_default();
         if pgid > 0 && !pgid_lstart.is_empty() {
             let initial = MacRunRecord {
                 boot_time: boot_time.clone(),
+                tag: run_tag.clone(),
                 pgid: TrackedPid { pid: pgid, lstart: pgid_lstart.clone() },
                 child: TrackedPid { pid: pgid, lstart: pgid_lstart.clone() },
                 pids: vec![TrackedPid { pid: pgid, lstart: pgid_lstart.clone() }],
@@ -1019,6 +930,7 @@ impl Sandbox {
         Ok(Running {
             child,
             boot_time,
+            run_tag,
             pgid: TrackedPid { pid: pgid, lstart: pgid_lstart },
             status: status_path,
             marker: marker_path,
@@ -1036,6 +948,7 @@ impl Sandbox {
 pub struct Running {
     pub child: Child,
     boot_time: String,
+    run_tag: String,
     pgid: TrackedPid,
     status: PathBuf,
     marker: PathBuf,
@@ -1043,7 +956,7 @@ pub struct Running {
     staging: PathBuf,
     temp_root: Option<PathBuf>,
     account: Option<LiveAccount>,
-    liveness: Option<PipeWriter>,
+    liveness: Option<OwnedFd>,
     _proxy: Option<FilteringProxy>,
     _name: String,
 }
@@ -1056,6 +969,9 @@ impl Running {
             .unwrap_or_default();
         if record.boot_time.is_empty() {
             record.boot_time = self.boot_time.clone();
+        }
+        if record.tag.is_empty() {
+            record.tag = self.run_tag.clone();
         }
         if record.pgid.pid == 0 && self.pgid.pid > 0 {
             record.pgid = self.pgid.clone();

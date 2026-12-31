@@ -4,6 +4,8 @@
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), path = "sandbox/none.rs")]
 mod kind;
 
+pub mod check;
+pub(crate) mod direct;
 pub(crate) mod paths;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod proxy;
@@ -14,15 +16,190 @@ pub(crate) mod shared;
 pub(crate) mod win_plan;
 
 use std::{
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::Stdio,
 };
 
 use anyhow::Result;
-use stardust_core::Backend;
+use stardust_core::{Backend, PermissionMode};
 
+pub use check::{CheckResult, run_self_check};
 pub use kind::{ISOLATES, ISOLATION, cleanup_stale};
 pub(crate) use kind::{Running, Sandbox};
+
+use crate::engines::Launch;
+use direct::{DirectRunning, DirectSandbox};
+
+pub(crate) enum Runner {
+    Sandboxed(Box<Sandbox>),
+    Direct(Box<DirectSandbox>),
+}
+
+pub(crate) enum Active {
+    Sandboxed(Box<Running>),
+    Direct(Box<DirectRunning>),
+}
+
+#[cfg(not(windows))]
+pub(crate) type ChildStdin = tokio::process::ChildStdin;
+#[cfg(not(windows))]
+pub(crate) type ChildStdout = tokio::process::ChildStdout;
+#[cfg(not(windows))]
+pub(crate) type ChildStderr = tokio::process::ChildStderr;
+
+#[cfg(windows)]
+pub(crate) type ChildStdin = tokio::fs::File;
+#[cfg(windows)]
+pub(crate) type ChildStdout = tokio::fs::File;
+#[cfg(windows)]
+pub(crate) type ChildStderr = tokio::fs::File;
+
+impl Runner {
+    pub fn new(mode: PermissionMode, tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
+        if mode.uses_sandbox() {
+            Ok(Self::Sandboxed(Box::new(Sandbox::new(tools, name, quota)?)))
+        } else {
+            Ok(Self::Direct(Box::new(DirectSandbox::new(tools, name, quota)?)))
+        }
+    }
+
+    pub fn developer(&mut self) -> Result<()> {
+        match self {
+            Self::Sandboxed(s) => s.developer(),
+            Self::Direct(d) => d.developer(),
+        }
+    }
+
+    pub fn publish(&mut self, host_port: u16) -> Result<u16> {
+        match self {
+            Self::Sandboxed(s) => s.publish(host_port),
+            Self::Direct(d) => d.publish(host_port),
+        }
+    }
+
+    pub fn env(&mut self, name: &str, value: impl AsRef<OsStr>) {
+        match self {
+            Self::Sandboxed(s) => s.env(name, value),
+            Self::Direct(d) => d.env(name, value.as_ref().to_os_string()),
+        }
+    }
+
+    pub fn stage_file(&mut self, name: &str, content: &[u8]) -> Result<PathBuf> {
+        match self {
+            Self::Sandboxed(s) => s.stage_file(name, content),
+            Self::Direct(d) => d.stage_file(name, content),
+        }
+    }
+
+    pub fn shell_file(&self, script: &Path) -> Vec<OsString> {
+        match self {
+            Self::Sandboxed(s) => s.shell_file(script),
+            Self::Direct(d) => d.shell_file(script),
+        }
+    }
+
+    pub fn shell_script(
+        &mut self,
+        script: &str,
+        program: &Path,
+        args: &[String],
+    ) -> Result<Vec<OsString>> {
+        match self {
+            Self::Sandboxed(s) => s.shell_script(script, program, args),
+            Self::Direct(d) => d.shell_script(script, program, args),
+        }
+    }
+
+    pub fn agent(&mut self, program: &Path, launch: &Launch) -> Result<()> {
+        match self {
+            Self::Sandboxed(s) => s.agent(program, launch),
+            Self::Direct(d) => d.agent(program, launch),
+        }
+    }
+
+    pub fn allow_read(&mut self, path: &Path) -> Result<()> {
+        match self {
+            Self::Sandboxed(s) => s.allow_read(path),
+            Self::Direct(d) => d.allow_read(path),
+        }
+    }
+
+    pub fn keep(&mut self, own: &Path, target: &Path) -> Result<()> {
+        match self {
+            Self::Sandboxed(s) => s.keep(own, target),
+            Self::Direct(d) => d.keep(own, target),
+        }
+    }
+
+    pub async fn worktree(&mut self, repo: &Path, worktree: &Path, writable: bool) -> Result<()> {
+        match self {
+            Self::Sandboxed(s) => s.worktree(repo, worktree, writable).await,
+            Self::Direct(d) => d.worktree(repo, worktree, writable).await,
+        }
+    }
+
+    pub async fn checkout(&mut self, root: &Path, trees: Option<&Path>) -> Result<()> {
+        match self {
+            Self::Sandboxed(s) => s.checkout(root, trees).await,
+            Self::Direct(d) => d.checkout(root, trees).await,
+        }
+    }
+
+    pub async fn spawn(
+        self,
+        program: &[OsString],
+        stdin: Stream,
+        stdout: Stream,
+        stderr: Stream,
+    ) -> Result<Active> {
+        match self {
+            Self::Sandboxed(s) => {
+                Ok(Active::Sandboxed(Box::new(s.spawn(program, stdin, stdout, stderr).await?)))
+            }
+            Self::Direct(d) => {
+                Ok(Active::Direct(Box::new(d.spawn(program, stdin, stdout, stderr).await?)))
+            }
+        }
+    }
+}
+
+impl Active {
+    pub fn take_stdin(&mut self) -> Option<ChildStdin> {
+        match self {
+            Self::Sandboxed(r) => r.child.stdin.take(),
+            Self::Direct(r) => r.child.stdin.take(),
+        }
+    }
+
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        match self {
+            Self::Sandboxed(r) => r.child.stdout.take(),
+            Self::Direct(r) => r.child.stdout.take(),
+        }
+    }
+
+    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
+        match self {
+            Self::Sandboxed(r) => r.child.stderr.take(),
+            Self::Direct(r) => r.child.stderr.take(),
+        }
+    }
+
+    pub async fn wait(&mut self) -> Result<Option<i32>> {
+        match self {
+            Self::Sandboxed(r) => r.wait().await,
+            Self::Direct(r) => r.wait().await,
+        }
+    }
+
+    pub async fn finish(self) -> Result<()> {
+        match self {
+            Self::Sandboxed(r) => r.finish().await,
+            Self::Direct(r) => r.finish().await,
+        }
+    }
+}
 
 pub(crate) enum Stream {
     Null,

@@ -1,17 +1,58 @@
 use crate::problem::Because;
-use stardust_core::{Engine, Problem};
+use stardust_core::{Engine, PermissionDecision, PermissionMode, Problem};
 use std::{collections::BTreeMap, path::Path};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Launch, Parser, Progress, sum, usd};
-use crate::session::opencode::{PLUGIN, Subagents};
+use crate::{
+    acp::{Client, Update},
+    session::opencode::{PLUGIN, Subagents},
+};
 
-pub fn launch(session: &Path, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
+pub fn launch(
+    session: &Path,
+    engine: &Engine,
+    mode: PermissionMode,
+    place: &str,
+    prompt: &str,
+) -> Result<Launch> {
+    if mode == PermissionMode::Automatic {
+        bail!(Problem::OpencodeNoAutomatic);
+    }
     let model = engine.model.as_deref();
+    if model.is_none() && engine.effort.is_some() {
+        bail!(Problem::ModelNeedsProvider);
+    }
+    let (auth, long_lived_key) = credentials(session, model)?;
+    if mode == PermissionMode::Ask {
+        let acp_model = match (model, engine.effort.as_deref()) {
+            (Some(m), Some(e)) => Some(variant(m, e).replace('#', "/")),
+            (Some(m), None) => Some(m.replace('#', "/")),
+            (None, _) => None,
+        };
+        let mut client = Client::new(acp_model.as_deref(), None).with_auto_approve(false);
+        if !prompt.is_empty() {
+            client.prompt(&super::with_place(place, prompt));
+        }
+        let cfg = config_with_mode(&auth, mode)?;
+        return Ok(Launch {
+            args: ["acp", "--print-logs", "--log-level=error"].map(Into::into).into(),
+            input: client.output(),
+            files: vec![
+                (PLUGIN.0, PLUGIN.1.into()),
+                (".config/opencode/opencode.json", cfg),
+                (".local/share/opencode/auth.json", auth),
+            ],
+            env: vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".into())],
+            long_lived_key,
+            acp: Some(client),
+            ..Launch::default()
+        });
+    }
     let mut args: Vec<String> =
         ["run", "--standalone", "--archived", "--format=json", "--auto"].map(Into::into).into();
     match (model, engine.effort.as_deref()) {
@@ -21,15 +62,41 @@ pub fn launch(session: &Path, engine: &Engine, place: &str, prompt: &str) -> Res
         (None, None) => {}
     }
     args.extend(["--print-logs", "--log-level=error"].map(Into::into));
-    let (session, long_lived_key) = credentials(session, model)?;
+    let mut files = vec![(PLUGIN.0, PLUGIN.1.into())];
+    if mode == PermissionMode::FullAccess {
+        files.push((".config/opencode/opencode.json", config_with_mode(&auth, mode)?));
+    }
+    files.push((".local/share/opencode/auth.json", auth));
     Ok(Launch {
         args,
         input: super::with_place(place, prompt),
-        files: vec![(PLUGIN.0, PLUGIN.1.into()), (".local/share/opencode/auth.json", session)],
+        files,
         env: vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".into())],
         long_lived_key,
         ..Launch::default()
     })
+}
+
+pub(crate) fn config_with_mode(auth: &[u8], mode: PermissionMode) -> Result<Vec<u8>> {
+    let auth: Map<String, Value> = serde_json::from_slice(auth)?;
+    let (provider, value) = auth.into_iter().next().context("sin proveedores")?;
+    ensure!(
+        value["type"] == "api",
+        "las sesiones con OpenCode necesitan una clave de API, y la cuenta de {provider} está \
+         conectada de otra forma: elige un modelo de un proveedor con clave"
+    );
+    let settings = json!({ "apiKey": value["key"] });
+    let mut cfg = json!({ "providers": { provider: { "settings": settings } } });
+    match mode {
+        PermissionMode::Ask => {
+            cfg["permission"] = json!({ "*": "ask" });
+        }
+        PermissionMode::FullAccess => {
+            cfg["permission"] = json!({ "*": "allow" });
+        }
+        PermissionMode::Sandbox | PermissionMode::Automatic => {}
+    }
+    Ok(cfg.to_string().into_bytes())
 }
 
 fn variant(model: &str, effort: &str) -> String {
@@ -112,10 +179,56 @@ pub struct Events {
     tokens: u64,
     cost: Option<f64>,
     subagents: Subagents,
+    acp: Option<Client>,
+    pending: String,
+}
+
+impl Events {
+    pub(crate) fn new(acp: Option<Client>) -> Self {
+        Self { acp, ..Self::default() }
+    }
+
+    fn flush(&mut self, progress: &mut Progress) {
+        let text = std::mem::take(&mut self.pending);
+        if !text.trim().is_empty() {
+            progress.speak(text.trim());
+        }
+    }
 }
 
 impl Parser for Events {
     fn event(&mut self, event: &Value, progress: &mut Progress) {
+        if let Some(client) = &mut self.acp {
+            for update in client.receive(event) {
+                let same = matches!(
+                    update,
+                    Update::Text { new: false, .. } | Update::Usage(_) | Update::Commands(_)
+                );
+                if !same {
+                    self.flush(progress);
+                }
+                match update {
+                    Update::Started(_) | Update::Commands(_) => {}
+                    Update::Model(model) => progress.model(&model.into()),
+                    Update::Text { text, .. } => self.pending.push_str(&text),
+                    Update::Tool { id, name, input } => progress.start(&id, &name, &input),
+                    Update::ToolEnded { id, output, failed } => progress.end(&id, &output, failed),
+                    Update::PermissionRequest { id, tool, detail, allow_session } => {
+                        progress.permission_request(id, tool, detail, allow_session);
+                    }
+                    Update::Usage(tokens) => progress.spent(Some(tokens), None),
+                    Update::Ended(Ok(text)) => {
+                        self.flush(progress);
+                        progress.succeed(&text);
+                    }
+                    Update::Ended(Err(error)) => {
+                        self.flush(progress);
+                        progress.fail(&error);
+                    }
+                }
+            }
+            return;
+        }
         let part = &event["part"];
         match event["type"].as_str() {
             Some("text") => {
@@ -151,6 +264,24 @@ impl Parser for Events {
 
     fn told(&mut self, told: &Value, progress: &mut Progress) {
         progress.follow(self.subagents.told(told));
+    }
+
+    fn decide(&mut self, id: &str, decision: PermissionDecision) -> bool {
+        self.acp.as_mut().is_some_and(|c| c.decide_permission(id, decision))
+    }
+
+    fn deny_pending(&mut self) {
+        if let Some(client) = &mut self.acp {
+            client.deny_all_pending();
+        }
+    }
+
+    fn reply(&mut self) -> String {
+        self.acp.as_mut().map(Client::output).unwrap_or_default()
+    }
+
+    fn listening(&self) -> bool {
+        self.acp.as_ref().is_some_and(Client::busy)
     }
 }
 
@@ -198,7 +329,7 @@ mod tests {
     fn a_subagent_works_until_the_plugin_says_it_is_done() {
         let recording = include_str!("../../tests/fixtures/sessions/opencode/subagent.jsonl");
         let hear = |plugin: bool| {
-            let mut stream = crate::engines::Stream::new(Backend::Opencode, None);
+            let mut stream = crate::engines::Stream::new(Backend::Opencode, None, None);
             let lines = recording.lines().map(|line| line.parse::<Value>().unwrap());
             let events = lines.flat_map(|line| match line.get("stardust") {
                 Some(told) if plugin => stream.told(told).1,
@@ -221,7 +352,7 @@ mod tests {
         std::fs::write(&source, r#"{"uno":{"type":"api","key":"CLAVE"}}"#).unwrap();
         let chosen = |model, effort| {
             let engine = Engine::new(Backend::Opencode, model).with_effort(effort);
-            launch(&source, &engine, "", "hola").map(|launch| {
+            launch(&source, &engine, PermissionMode::Sandbox, "", "hola").map(|launch| {
                 let run = ["run", "--standalone", "--archived", "--format=json", "--auto"];
                 assert_eq!(launch.args[..5], run);
                 let own = launch.args.len() - 2;

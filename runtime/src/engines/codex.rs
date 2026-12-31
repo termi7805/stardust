@@ -1,11 +1,42 @@
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Backend, Engine};
+use stardust_core::{Backend, Engine, PermissionDecision, PermissionMode};
 
 use super::{Launch, Parser, Progress, enter, sum};
-use crate::{sandbox::Tools, session::codex::Codex};
+use crate::{
+    sandbox::Tools,
+    session::codex::{
+        Codex,
+        app_server::{AppServer, AppUpdate, Reviewer},
+    },
+};
 
-pub fn launch(tools: &Tools, engine: &Engine, place: &str, prompt: &str) -> Result<Launch> {
+pub fn launch(
+    tools: &Tools,
+    engine: &Engine,
+    mode: PermissionMode,
+    place: &str,
+    prompt: &str,
+) -> Result<Launch> {
+    if mode.asks() {
+        let reviewer = match mode {
+            PermissionMode::Automatic => Reviewer::Guardian,
+            _ => Reviewer::User,
+        };
+        let mut server =
+            AppServer::new(engine.model.as_deref(), engine.effort.as_deref(), None, reviewer);
+        if !prompt.is_empty() {
+            server.prompt(&super::with_place(place, prompt), &[]);
+        }
+        let launch = Launch {
+            args: vec!["app-server".into()],
+            input: server.output(),
+            env: vec![("CODEX_SQLITE_HOME", "/tmp".into())],
+            codex_app_server: Some(server),
+            ..Launch::default()
+        };
+        return enter(tools, Backend::Codex, launch);
+    }
     let launch = Launch {
         args: args(engine),
         input: super::with_place(place, prompt),
@@ -40,10 +71,60 @@ pub struct Events {
     tokens: u64,
     last: String,
     session: Codex,
+    app_server: Option<AppServer>,
+    pending_text: String,
+}
+
+impl Events {
+    pub(crate) fn new(app_server: Option<AppServer>) -> Self {
+        Self { app_server, ..Self::default() }
+    }
+
+    fn flush_pending(&mut self, progress: &mut Progress) {
+        let text = std::mem::take(&mut self.pending_text);
+        if !text.trim().is_empty() {
+            progress.speak(text.trim());
+        }
+    }
 }
 
 impl Parser for Events {
     fn event(&mut self, event: &Value, progress: &mut Progress) {
+        if let Some(server) = &mut self.app_server {
+            let updates = server.receive(event);
+            let final_text = server.last_text().to_owned();
+            for update in updates {
+                let same = matches!(update, AppUpdate::Text { new: false, .. } | AppUpdate::Usage(_));
+                if !same {
+                    self.flush_pending(progress);
+                }
+                match update {
+                    AppUpdate::Started(_) => {}
+                    AppUpdate::Text { text, .. } => self.pending_text.push_str(&text),
+                    AppUpdate::ToolStarted { id, tool, detail } => {
+                        progress.start(&id, &tool, &detail.into());
+                    }
+                    AppUpdate::ToolEnded { id, output, failed } => {
+                        progress.end(&id, &output, failed);
+                    }
+                    AppUpdate::PermissionRequest { id, tool, detail, allow_session } => {
+                        progress.permission_request(id, tool, detail, allow_session);
+                    }
+                    AppUpdate::Usage(tokens) => progress.spent(Some(tokens), None),
+                    AppUpdate::TurnEnded { spent, error } => {
+                        self.flush_pending(progress);
+                        if spent.tokens.is_some() || spent.cost_usd.is_some() {
+                            progress.spent(spent.tokens, spent.cost_usd);
+                        }
+                        match error {
+                            Some(err) => progress.fail(&err.raw()),
+                            None => progress.succeed(&final_text),
+                        }
+                    }
+                }
+            }
+            return;
+        }
         let item = &event["item"];
         match event["type"].as_str() {
             Some("item.started") => start(item, progress),
@@ -77,6 +158,24 @@ impl Parser for Events {
             Some("error") => progress.say(event["message"].as_str().unwrap_or_default()),
             _ => {}
         }
+    }
+
+    fn decide(&mut self, id: &str, decision: PermissionDecision) -> bool {
+        self.app_server.as_mut().is_some_and(|s| s.decide(id, decision))
+    }
+
+    fn deny_pending(&mut self) {
+        if let Some(server) = &mut self.app_server {
+            server.deny_all_pending();
+        }
+    }
+
+    fn reply(&mut self) -> String {
+        self.app_server.as_mut().map(AppServer::output).unwrap_or_default()
+    }
+
+    fn listening(&self) -> bool {
+        self.app_server.as_ref().is_some_and(AppServer::busy)
     }
 }
 

@@ -113,6 +113,7 @@ fn state(worktrees: Vec<Worktree>, sessions: &[Session]) -> ServerMessage {
         commands: vec![],
         tasks: vec![],
         security: Default::default(),
+        permission_mode: Default::default(),
         watched: vec![],
     };
     ServerMessage::Reply { id: SUBSCRIBE_ID, result: Ok(reply) }
@@ -490,6 +491,7 @@ fn at_gate(folder: &Path, commit: &str) -> Workflow {
         base_branch: "main".into(),
         task: "x".into(),
         delivery: DeliveryKind::Merge,
+        permission_mode: None,
         workflow: stardust_core::Workflow::standard("", "true", &Engines::default()),
     };
     let mut job = Workflow::new(JobId(1), spec, 0).unwrap();

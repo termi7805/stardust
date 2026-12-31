@@ -637,6 +637,7 @@ mod attaching {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                permission_mode: Default::default(),
                 watched: vec![],
             };
             self.on(cx, |main, _, cx| {
@@ -977,6 +978,7 @@ mod terminals {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                permission_mode: Default::default(),
                 watched: vec![],
             };
             self.on(cx, |main, _, cx| {
@@ -1288,6 +1290,7 @@ mod choosing {
                 commands: vec![],
                 tasks: vec![],
                 security: Default::default(),
+                permission_mode: Default::default(),
                 watched: vec![],
             };
             self.on(cx, |main, _, cx| {

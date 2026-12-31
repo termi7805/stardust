@@ -15,8 +15,8 @@ use std::{
 
 use nix::{
     fcntl::{FcntlArg, OFlag, fcntl},
-    sys::signal::{Signal, killpg},
-    unistd::{Pid, close},
+    sys::signal::{Signal, kill, killpg},
+    unistd::{Pid, close, geteuid},
 };
 
 const KEPT: [&str; 6] =
@@ -102,6 +102,45 @@ pub fn close_inherited() -> io::Result<()> {
 pub fn adopt_orphans() {
     #[cfg(target_os = "linux")]
     let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
+}
+
+pub fn current_uid() -> u32 {
+    geteuid().as_raw()
+}
+
+pub fn is_alive(pid: i32) -> bool {
+    pid > 0 && kill(Pid::from_raw(pid), None).is_ok()
+}
+
+pub fn terminate_group_and_pids(leader: Option<i32>, extra_pids: &[i32]) {
+    let mut targets: Vec<i32> = extra_pids.iter().copied().filter(|&p| p > 0).collect();
+    if let Some(p) = leader
+        && p > 0
+    {
+        let _ = killpg(Pid::from_raw(p), Signal::SIGTERM);
+        if !targets.contains(&p) {
+            targets.push(p);
+        }
+    }
+    for &p in &targets {
+        let _ = kill(Pid::from_raw(p), Signal::SIGTERM);
+    }
+    if targets.iter().any(|&p| is_alive(p)) {
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(50));
+            if !targets.iter().any(|&p| is_alive(p)) {
+                break;
+            }
+        }
+    }
+    if let Some(p) = leader
+        && p > 0
+    {
+        let _ = killpg(Pid::from_raw(p), Signal::SIGKILL);
+    }
+    for &p in &targets {
+        let _ = kill(Pid::from_raw(p), Signal::SIGKILL);
+    }
 }
 
 #[cfg(feature = "tokio")]

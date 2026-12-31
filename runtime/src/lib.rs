@@ -22,5 +22,9 @@ mod text;
 mod tool;
 pub mod usage;
 
-pub use sandbox::{Enforcement, ISOLATES, ISOLATION, Isolation, Program, Tools, cleanup_stale};
+pub use engines::mode_support;
+pub use sandbox::{
+    CheckResult, Enforcement, ISOLATES, ISOLATION, Isolation, Program, Tools, cleanup_stale,
+    run_self_check,
+};
 pub use tool::tool_kind;

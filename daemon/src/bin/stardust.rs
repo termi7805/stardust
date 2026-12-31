@@ -270,6 +270,7 @@ async fn run_job(flags: Flags<'_>) -> Result<()> {
         base_branch: flags.base.into(),
         task: task.context(t!(cli_run.no_task))?,
         delivery: flags.delivery,
+        permission_mode: None,
         workflow: Workflow::standard(flags.setup.unwrap_or(&defaults.setup), check, &engines),
     };
     match client.request(Command::Create { spec }).await? {
@@ -901,6 +902,7 @@ mod tests {
             base_branch: "main".into(),
             task,
             delivery: DeliveryKind::Merge,
+            permission_mode: None,
             workflow: Workflow::standard("", "true", &Engines::recommended()),
         }
     }

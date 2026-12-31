@@ -66,6 +66,7 @@ impl Fixture {
         let request = RunRequest {
             name: format!("test-{}", id.trim_start_matches('.')),
             job,
+            mode: stardust_core::PermissionMode::Sandbox,
             worktree,
             repo,
             log_path: base.join("log/salida.log"),
@@ -200,6 +201,7 @@ pub fn task(f: &Fixture, command: &str, port: Option<u16>) -> TaskRequest {
     TaskRequest {
         name: format!("{}-tarea", f.request.name),
         command: command.into(),
+        mode: stardust_core::PermissionMode::Sandbox,
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
         trees: None,

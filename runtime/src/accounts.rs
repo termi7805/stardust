@@ -426,7 +426,8 @@ pub(crate) async fn expired(tools: &Tools, backend: Backend) -> Option<Problem> 
     }
     let engine = Engine::new(backend, None);
     let args = layout.status.iter().map(|&arg| arg.into()).collect();
-    let launch = engines::launch(tools, &engine, "", "").ok()?;
+    let launch =
+        engines::launch(tools, &engine, stardust_core::PermissionMode::Sandbox, "", "").ok()?;
     let launch = Launch { args, input: String::new(), acp: None, ..launch };
     let asked = query::run(tools, backend, launch, STATUS_LIMIT, |_| query::Next::Wait).await;
     let Answer { output, errors, code } = asked.ok()?;

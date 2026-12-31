@@ -488,7 +488,12 @@ pub fn resolve_cmd_shim(
         let node = std::iter::once(&local_node)
             .chain(node_candidates.iter())
             .find(|p| p.is_file())?;
-        return Some(vec![node.as_os_str().to_owned(), target.into_os_string()]);
+        return Some(vec![
+            node.as_os_str().to_owned(),
+            OsString::from("--preserve-symlinks"),
+            OsString::from("--preserve-symlinks-main"),
+            target.into_os_string(),
+        ]);
     }
     None
 }
@@ -689,7 +694,15 @@ mod tests {
         )
         .unwrap();
         let resolved = resolve_cmd_shim(&shim, std::slice::from_ref(&node), None).unwrap();
-        assert_eq!(resolved, [node.into_os_string(), cli.into_os_string()]);
+        assert_eq!(
+            resolved,
+            [
+                node.into_os_string(),
+                OsString::from("--preserve-symlinks"),
+                OsString::from("--preserve-symlinks-main"),
+                cli.into_os_string(),
+            ]
+        );
 
         let bin = npm.join("bin/tool.exe");
         fs::create_dir_all(bin.parent().unwrap()).unwrap();

@@ -569,6 +569,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
+        mode: stardust_core::PermissionMode::Sandbox,
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
         trees: None,
@@ -666,6 +667,7 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"x"
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
+        mode: stardust_core::PermissionMode::Sandbox,
         repo: repo.clone(),
         worktree: repo.clone(),
         trees: Some(trees.clone()),
@@ -722,6 +724,7 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"x"
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
+        mode: stardust_core::PermissionMode::Sandbox,
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
         trees: Some(f.own("arboles")),
@@ -808,4 +811,74 @@ async fn a_task_tells_its_output_and_how_it_ended_from_inside_the_sandbox() {
     assert_eq!(result.unwrap(), Some(3));
     assert_eq!(lines, ["[]"]);
     assert!(f.request.worktree.join("creado").exists());
+}
+
+fn sddl_of(path: &std::path::Path) -> String {
+    let ps = format!("(Get-Acl -LiteralPath '{}').Sddl", path.display());
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test]
+async fn acls_and_deny_entries_are_fully_reverted_to_original_sddl() {
+    let f = Fixture::agent_ps(
+        "Write-Output '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'",
+    )
+    .await;
+    let repo = f.request.repo.clone();
+    let targets = [
+        repo.clone(),
+        repo.join(".git"),
+        repo.join(r".git\config"),
+        repo.join(r".git\hooks"),
+    ];
+    let before: Vec<String> = targets.iter().map(|p| sddl_of(p)).collect();
+    let request = SessionRequest {
+        name: f.request.name.clone(),
+        engine: Engine::default(),
+        mode: stardust_core::PermissionMode::Sandbox,
+        repo: repo.clone(),
+        worktree: repo.clone(),
+        trees: Some(f.own("arboles")),
+        state: f.own("sesion"),
+        attachments: f.own("adjuntos"),
+        resume: None,
+        history: String::new(),
+        commands: None,
+        limits: f.request.limits,
+    };
+    let (input, inputs) = mpsc::channel(4);
+    let (events, mut heard) = mpsc::channel(4);
+    input.send(Input::Message("hola".into())).await.unwrap();
+    drop(input);
+    let run = session::run_with(&f.tools, request, inputs, events, CancellationToken::new());
+    let listen = async { while heard.recv().await.is_some() {} };
+    let _ = tokio::join!(run, listen);
+    let after: Vec<String> = targets.iter().map(|p| sddl_of(p)).collect();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn node_runs_script_inside_appcontainer_when_installed() {
+    let found = Command::new("where.exe")
+        .arg("node.exe")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(str::to_owned));
+    let Some(node) = found else {
+        return;
+    };
+    let f = Fixture::command(&format!(
+        "Set-Content -LiteralPath 'app.js' -Value 'const fs = require(\"fs\"); console.log(\"node:\" + fs.readFileSync(\"data.txt\", \"utf8\").trim());'\n\
+         Set-Content -LiteralPath 'data.txt' -Value 'ok'\n\
+         & '{}' app.js",
+        node.trim()
+    ))
+    .await;
+    assert_eq!(f.run().await.0.unwrap().trim(), "node:ok");
 }

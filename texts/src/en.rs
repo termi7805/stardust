@@ -2005,6 +2005,11 @@ The agents work with it: if you do not want them to have access to your account,
         no_systemctl = "could not run systemctl";
         still_alive(unit) = "could not confirm that {unit} has ended";
         opencode_account_only(provider) = "OpenCode is connected to {provider} with an account. Stardust only uses it with API keys: choose another provider or add a key with `opencode auth login`";
+        mode_unsupported(tool, mode, reason) = "{tool} does not support {mode} mode: {reason}";
+        opencode_no_automatic = "OpenCode has no built-in automatic permission classifier";
+        codex_needs_app_server = "this Codex installation does not support `codex app-server` for interactive permissions";
+        permission_denied = "permission was denied";
+        permission_timed_out = "permission request timed out without an answer";
         command_ended(exit, tail) = "the command ended {exit}\n{tail}";
         command_ended_after(exit, fixes, tail) = "the command ended {exit} after {fixes} fixes\n{tail}";
         tool_ended(tool, exit, tail) = "{tool} ended {exit}\n{tail}";
@@ -2016,6 +2021,13 @@ The agents work with it: if you do not want them to have access to your account,
         exit_code(code) = "with code {code}";
         exit_killed(code) = "forcibly (code {code}): it probably exceeded the memory limit";
         exit_gone = "forcibly: it probably exceeded the memory limit";
+    }
+
+    permission {
+        sandbox = "Sandbox";
+        ask = "Ask";
+        automatic = "Automatic";
+        full_access = "Full access";
     }
 
     spec {

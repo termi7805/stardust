@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Failure, JobId, Problem, ProjectId, SessionId};
+use crate::{Failure, JobId, PermissionMode, Problem, ProjectId, SessionId, is_deceptive};
 
 mod pen;
 #[cfg(test)]
@@ -34,6 +34,7 @@ const MAX_ATTEMPTS: usize = 1000;
 const MAX_NEEDS: usize = 20;
 const MAX_QUESTIONS: usize = 10;
 const MAX_NAME_CHARS: usize = 200;
+const MAX_PERMISSION_DETAIL_BYTES: usize = 4 * 1024;
 pub const UNNAMED: &str = "…";
 const MAX_TEXTS_BYTES: usize = 256 * 1024;
 
@@ -76,6 +77,8 @@ pub struct Run {
     title: String,
     project: Option<ProjectId>,
     archived: bool,
+    #[serde(default)]
+    mode: PermissionMode,
     can: Abilities,
     connected: bool,
     created_at: u64,
@@ -103,6 +106,7 @@ impl Run {
             title,
             project: None,
             archived: false,
+            mode: PermissionMode::Sandbox,
             can,
             connected: true,
             created_at: now,
@@ -130,6 +134,10 @@ impl Run {
 
     pub fn archived(&self) -> bool {
         self.archived
+    }
+
+    pub fn mode(&self) -> PermissionMode {
+        self.mode
     }
 
     pub fn can(&self) -> Abilities {
@@ -255,6 +263,7 @@ impl Run {
             Order::Interrupt { step } => (can.interrupt, Some(step)),
             Order::Answer { step, .. } => (can.answer, Some(step)),
             Order::Approve { step, .. } | Order::Reject { step, .. } => (can.approve, Some(step)),
+            Order::Decide { step, .. } => (can.decide, Some(step)),
             Order::Retry { step } => (can.retry, Some(step)),
             Order::Cancel => (can.cancel, None),
         };
@@ -288,16 +297,20 @@ impl Run {
             Order::Retry { .. } => Err(Refused::StillWorking),
             Order::Answer { need, .. } => match asked(need)? {
                 Ask::Questions { .. } => Ok(()),
-                Ask::Approve { .. } => Err(Refused::NotWaiting),
+                Ask::Approve { .. } | Ask::Permission { .. } => Err(Refused::NotWaiting),
             },
             Order::Approve { need, commit, .. } => match asked(need)? {
                 Ask::Approve { commit: shown } if shown == commit => Ok(()),
                 Ask::Approve { .. } => Err(Refused::CommitChanged),
-                Ask::Questions { .. } => Err(Refused::NotWaiting),
+                Ask::Questions { .. } | Ask::Permission { .. } => Err(Refused::NotWaiting),
             },
             Order::Reject { need, .. } => match asked(need)? {
                 Ask::Approve { .. } => Ok(()),
-                Ask::Questions { .. } => Err(Refused::NotWaiting),
+                Ask::Questions { .. } | Ask::Permission { .. } => Err(Refused::NotWaiting),
+            },
+            Order::Decide { need, .. } => match asked(need)? {
+                Ask::Permission { .. } => Ok(()),
+                Ask::Questions { .. } | Ask::Approve { .. } => Err(Refused::NotWaiting),
             },
         }
     }
@@ -310,6 +323,12 @@ impl Run {
             }
             Report::Project { project } => Ok(set(&mut self.project, project)),
             Report::Archived { archived } => Ok(set(&mut self.archived, archived)),
+            Report::Mode { mode } => {
+                if self.is_external() {
+                    return Err(Rejected::NotAllowed);
+                }
+                Ok(set(&mut self.mode, mode))
+            }
             Report::Connected { can } => {
                 let outline = (self.connected, self.can) != (true, can);
                 (self.connected, self.can) = (true, can);
@@ -570,6 +589,18 @@ impl Run {
                 check_commit(commit)?;
             }
             Ask::Approve { commit: None } => {}
+            Ask::Permission { tool, detail, .. } => {
+                if self.is_external() {
+                    return Err(Rejected::NotAllowed);
+                }
+                check_name(tool)?;
+                if detail.len() > MAX_PERMISSION_DETAIL_BYTES {
+                    return Err(Rejected::TooLong { max: MAX_PERMISSION_DETAIL_BYTES as u32 });
+                }
+                if detail.chars().any(|c| c != '\n' && c != '\t' && is_deceptive(c)) {
+                    return Err(Rejected::BadText);
+                }
+            }
         }
         let at = self.current(step, attempt)?;
         for past in &self.steps[at].attempts {
@@ -767,6 +798,7 @@ impl Need {
         match &self.ask {
             Ask::Questions { questions } => questions.iter().map(String::len).sum(),
             Ask::Approve { .. } => 0,
+            Ask::Permission { tool, detail, .. } => tool.len() + detail.len(),
         }
     }
 }

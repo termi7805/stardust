@@ -101,6 +101,7 @@ fn a_new_worktree_is_prepared_once_before_the_agent_starts() {
             engine: Engine::default(),
             text: "yo también".into(),
             files: vec![],
+            mode: None,
         };
         assert!(c.call(other).await.unwrap_err().contains("se está creando"));
 

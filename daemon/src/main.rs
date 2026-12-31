@@ -14,6 +14,20 @@ fn main() {
 
 fn run() -> Result<()> {
     close_inherited()?;
+    if std::env::args().nth(1).as_deref() == Some("sandbox-check") {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let results = runtime.block_on(stardust_runtime::run_self_check())?;
+        let mut all_ok = true;
+        for item in &results {
+            let status = if item.ok { "OK" } else { "FAIL" };
+            println!("{status} {}: {}", item.name, item.detail);
+            all_ok &= item.ok;
+        }
+        if !all_ok {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let config = Config::from_env()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

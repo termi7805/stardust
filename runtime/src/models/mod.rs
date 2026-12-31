@@ -53,10 +53,24 @@ fn prepare(tools: &Tools, backend: Backend) -> Result<Option<Launch>> {
     Ok(Some(match backend {
         Backend::Claude => return Ok(None),
         Backend::Codex => {
-            Launch { args: args(&["debug", "models"]), ..engines::launch(tools, &engine, "", "")? }
+            let launch = engines::launch(
+                tools,
+                &engine,
+                stardust_core::PermissionMode::Sandbox,
+                "",
+                "",
+            )?;
+            Launch { args: args(&["debug", "models"]), ..launch }
         }
         Backend::Antigravity => {
-            Launch { args: args(&["models"]), ..engines::launch(tools, &engine, "", "")? }
+            let launch = engines::launch(
+                tools,
+                &engine,
+                stardust_core::PermissionMode::Sandbox,
+                "",
+                "",
+            )?;
+            Launch { args: args(&["models"]), ..launch }
         }
         Backend::Opencode => {
             engines::check_session(tools, backend)?;

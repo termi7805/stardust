@@ -720,6 +720,7 @@ mod tests {
             base_branch: "main".into(),
             task: "x".into(),
             delivery: Default::default(),
+            permission_mode: None,
             workflow: Workflow::standard("a", "b", &Default::default()),
         };
         let mut job = Job::new(JobId(1), spec, 0).unwrap();

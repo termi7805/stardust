@@ -1,6 +1,6 @@
 use stardust_core::{
-    Action, Engine, Failure, NodeStatus, Notice, Problem, SpecError, TransitionError, Verb,
-    WorktreeError,
+    Action, Engine, Failure, NodeStatus, Notice, PermissionMode, Problem, SpecError,
+    TransitionError, Verb, WorktreeError,
     external::Denied,
     run::{Refused, Rejected},
 };
@@ -317,6 +317,27 @@ fn problem(problem: &Problem) -> String {
         Problem::OpencodeAccountOnly { provider } => {
             t!(problem.opencode_account_only, provider = provider)
         }
+        Problem::ModeUnsupported { tool, mode, reason } => {
+            t!(
+                problem.mode_unsupported,
+                tool = tool.label(),
+                mode = permission_mode(*mode),
+                reason = reason
+            )
+        }
+        Problem::OpencodeNoAutomatic => t!(problem.opencode_no_automatic).into(),
+        Problem::CodexNeedsAppServer => t!(problem.codex_needs_app_server).into(),
+        Problem::PermissionDenied => t!(problem.permission_denied).into(),
+        Problem::PermissionTimedOut => t!(problem.permission_timed_out).into(),
+    }
+}
+
+pub fn permission_mode(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Sandbox => t!(permission.sandbox),
+        PermissionMode::Ask => t!(permission.ask),
+        PermissionMode::Automatic => t!(permission.automatic),
+        PermissionMode::FullAccess => t!(permission.full_access),
     }
 }
 

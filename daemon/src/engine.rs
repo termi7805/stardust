@@ -13,15 +13,15 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use stardust_core::{
     Action, Backend as Tool, Capacity, Delivery, DeliveryKind, Event, EventKind, Failure, Job,
-    JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, Problem, Project,
-    ProjectId, SecurityDefault, SessionId, SpecError, Spent, Subject, ToolCall, ToolEnd, Usage,
-    UsageRead, is_deceptive,
+    JobId, JobSpec, JobStatus, Node, NodeId, NodeKind, NodeStatus, Notice, PermissionDecision,
+    PermissionMode, Problem, Project, ProjectId, SecurityDefault, SessionId, SpecError, Spent,
+    Subject, ToolCall, ToolEnd, Usage, UsageRead, is_deceptive,
     protocol::{
         AgentCommands, BackendInfo, Command, MAX_LINE_BYTES, MAX_LOG_LINES, ModelInfo, Reply,
         ServerMessage, System,
     },
     ready_nodes,
-    run::{self, Change, Content, Id, Outline, Report, Write},
+    run::{self, Ask, Change, Content, Id, Need, Outline, Refused, Report, RunId, Write},
 };
 use stardust_review::Author;
 use stardust_runtime::{
@@ -109,6 +109,19 @@ pub enum Msg {
     Checked { respond: Responder, spec: JobSpec, result: Result<PathBuf> },
     Pinned { job: JobId, result: Result<String> },
     Progress { key: Key, attempt: u32, batch: Batch },
+    PermissionRequest {
+        key: Key,
+        attempt: u32,
+        id: String,
+        tool: String,
+        detail: String,
+        allow_session: bool,
+    },
+    PermissionSettled {
+        key: Key,
+        attempt: u32,
+        id: String,
+    },
     Finished { key: Key, attempt: u32, result: Result<Finish> },
     Delivered { key: Key, respond: Responder, result: Result<String> },
     Backends { result: Result<Vec<BackendInfo>> },
@@ -128,6 +141,9 @@ pub enum Msg {
 struct Run {
     attempt: u32,
     cancel: CancellationToken,
+    decisions: mpsc::Sender<(String, PermissionDecision)>,
+    pending_perms: Vec<(Need, String)>,
+    perm_seq: u64,
     path: PathBuf,
     tool_events: u32,
     spent: BTreeMap<Id, Spent>,
@@ -159,6 +175,7 @@ pub struct Engine<B> {
     watched: Watched,
     commands: Vec<AgentCommands>,
     security: SecurityDefault,
+    permission_mode: PermissionMode,
     next_job: u32,
     next_event: u64,
     recent: VecDeque<Event>,
@@ -205,6 +222,7 @@ impl<B: Backend> Engine<B> {
             watched,
             commands,
             security,
+            permission_mode,
             next_job,
             next_session,
             next_worktree,
@@ -238,6 +256,7 @@ impl<B: Backend> Engine<B> {
             watched: Watched::new(watched),
             commands,
             security,
+            permission_mode,
             next_job,
             next_event,
             recent: events.into(),
@@ -352,6 +371,9 @@ impl<B: Backend> Engine<B> {
         if due(self.tick_at) {
             self.tick_at = None;
             self.subscribers.retain(Outbox::is_open);
+            if self.subscribers.is_empty() {
+                self.deny_all_open_permissions();
+            }
             self.follow_deliveries();
             self.look_at_watched();
             self.urgent |= self.waiting_memory;
@@ -377,6 +399,12 @@ impl<B: Backend> Engine<B> {
             }
             Msg::Pinned { job, result } => self.pinned(job, result),
             Msg::Progress { key, attempt, batch } => self.progress(&key, attempt, batch),
+            Msg::PermissionRequest { key, attempt, id, tool, detail, allow_session } => {
+                self.workflow_permission_request(key, attempt, id, tool, detail, allow_session);
+            }
+            Msg::PermissionSettled { key, attempt, id } => {
+                self.workflow_permission_settled(key, attempt, id);
+            }
             Msg::Finished { key, attempt, result } => self.finished(key, attempt, result),
             Msg::Delivered { key, respond, result } => self.delivered(key, respond, result),
             Msg::Backends { result } => {
@@ -452,9 +480,9 @@ impl<B: Backend> Engine<B> {
                 return self.clone_project(respond, name, &source, dest);
             }
             Command::Branches { place } => return self.read_branches(respond, place),
-            Command::Open { place, base, new_worktree, engine, text, files } => {
+            Command::Open { place, base, new_worktree, engine, text, files, mode } => {
                 let start = (place, base, new_worktree);
-                return self.open_session(respond, start, engine, (text, files));
+                return self.open_session(respond, start, engine, mode, (text, files));
             }
             Command::ReadWorktreeDiff { worktree } => return self.worktree_diff(respond, worktree),
             Command::Deliver { worktree, commit, kind } => {
@@ -484,6 +512,8 @@ impl<B: Backend> Engine<B> {
                 self.update_project(project, &name, defaults)
             }
             Command::SetSecurityDefault { security } => self.set_security_default(security),
+            Command::SetPermissionDefault { mode } => self.set_permission_default(mode),
+            Command::SetMode { run, mode } => self.set_mode(run, mode),
             Command::RemoveProject { project } => self.remove_project(project),
             Command::StartTask { session, kind, command } => {
                 self.start_task(session, kind, command)
@@ -506,8 +536,22 @@ impl<B: Backend> Engine<B> {
     }
 
     fn check(&self, respond: Responder, spec: JobSpec) {
-        let isolated = self.backend.isolates().then_some(()).because(Problem::NoIsolation);
-        if let Err(e) = isolated.and_then(|()| check_limits(&spec)) {
+        let mode = self.permission_mode_of(spec.permission_mode, &spec.repo);
+        let mode_ok = (|| -> Result<()> {
+            if mode.uses_sandbox() && !self.backend.isolates() {
+                bail!(Problem::NoIsolation);
+            }
+            for node in &spec.workflow.nodes {
+                match &node.kind {
+                    NodeKind::Agent { engine, .. } => self.check_mode(engine.backend, mode)?,
+                    NodeKind::Command { fix: Some(fix), .. }
+                    | NodeKind::Security { fix, .. } => self.check_mode(fix.engine.backend, mode)?,
+                    _ => {}
+                }
+            }
+            check_limits(&spec)
+        })();
+        if let Err(e) = mode_ok {
             return respond.send(Err(failure(e)));
         }
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
@@ -1068,9 +1112,132 @@ impl<B: Backend> Engine<B> {
         self.touch(id);
     }
 
+    fn set_mode(&mut self, run: RunId, mode: Option<PermissionMode>) -> Result<()> {
+        match run {
+            RunId::Session(id) => self.set_session_mode(id, mode),
+            RunId::Workflow(id) => {
+                self.ensure_free(id)?;
+                if self.has_runs(id) {
+                    bail!(Problem::StillWorking);
+                }
+                let (repo, backends) = {
+                    let wf = &self.record(id)?.job;
+                    let mut backends = vec![];
+                    for node in &wf.nodes {
+                        match &node.spec.kind {
+                            NodeKind::Agent { engine, .. } => backends.push(engine.backend),
+                            NodeKind::Command { fix: Some(fix), .. }
+                            | NodeKind::Security { fix, .. } => backends.push(fix.engine.backend),
+                            _ => {}
+                        }
+                    }
+                    (wf.spec.repo.clone(), backends)
+                };
+                let resolved = self.permission_mode_of(mode, &repo);
+                if resolved.uses_sandbox() && !self.backend.isolates() {
+                    bail!(Problem::NoIsolation);
+                }
+                for backend in backends {
+                    self.check_mode(backend, resolved)?;
+                }
+                self.record(id)?.job.spec.permission_mode = mode;
+                self.touch(id);
+                Ok(())
+            }
+            RunId::External(_) => bail!(Problem::CannotDo { run }),
+        }
+    }
+
+    fn workflow_permission_request(
+        &mut self,
+        key: Key,
+        attempt: u32,
+        id: String,
+        tool: String,
+        detail: String,
+        allow_session: bool,
+    ) {
+        let Some(run) = self.runs.get_mut(&key).filter(|r| r.attempt == attempt) else { return };
+        self.subscribers.retain(Outbox::is_open);
+        if self.subscribers.is_empty() {
+            let _ = run.decisions.try_send((id, PermissionDecision::Deny));
+            return;
+        }
+        run.perm_seq += 1;
+        let need_id: Id = format!("perm-{}", run.perm_seq)
+            .try_into()
+            .expect("permission need id is ascii");
+        let need = Need {
+            id: need_id,
+            at: now_ms(),
+            ask: Ask::Permission {
+                tool: clip(&visible_line(&tool), 100),
+                detail: clip(&crate::text::reveal(&detail), 2000),
+                allow_session,
+            },
+            settled: false,
+        };
+        run.pending_perms.push((need, id));
+        self.changed.insert(key.0);
+        self.notify_at.get_or_insert_with(Instant::now);
+    }
+
+    fn workflow_permission_settled(&mut self, key: Key, attempt: u32, id: String) {
+        let Some(run) = self.runs.get_mut(&key).filter(|r| r.attempt == attempt) else { return };
+        let before = run.pending_perms.len();
+        run.pending_perms.retain(|(_, perm_id)| perm_id != &id);
+        if run.pending_perms.len() != before {
+            self.changed.insert(key.0);
+            self.notify_at.get_or_insert_with(Instant::now);
+        }
+    }
+
+    pub(super) fn decide_workflow(
+        &mut self,
+        id: JobId,
+        node: NodeId,
+        need: &Id,
+        decision: PermissionDecision,
+    ) -> Result<()> {
+        let key = (id, node);
+        let run = self.runs.get_mut(&key).because(Problem::Refused(Refused::NotWaiting))?;
+        let pos = run
+            .pending_perms
+            .iter()
+            .position(|(n, _)| &n.id == need)
+            .because(Problem::Refused(Refused::NotWaiting))?;
+        let (_, perm_id) = run.pending_perms.remove(pos);
+        let _ = run.decisions.try_send((perm_id, decision));
+        self.changed.insert(id);
+        self.notify_at.get_or_insert_with(Instant::now);
+        Ok(())
+    }
+
+    fn deny_all_open_permissions(&mut self) {
+        self.deny_all_session_permissions();
+        let mut touched = vec![];
+        for ((job_id, _), run) in &mut self.runs {
+            if !run.pending_perms.is_empty() {
+                for (_, perm_id) in run.pending_perms.drain(..) {
+                    let _ = run.decisions.try_send((perm_id, PermissionDecision::Deny));
+                }
+                touched.push(*job_id);
+            }
+        }
+        for id in touched {
+            self.changed.insert(id);
+            self.notify_at.get_or_insert_with(Instant::now);
+        }
+    }
+
     fn launch(&mut self, key: Key, path: PathBuf) -> bool {
         let (id, node) = &key;
         let (logs, own_path) = (self.logs(), self.worktrees(*id).join(node.as_str()));
+        let (wf_mode_override, wf_repo) = {
+            let record = &self.records[id];
+            (record.job.spec.permission_mode, record.job.spec.repo.clone())
+        };
+        let mode = self.permission_mode_of(wf_mode_override, &wf_repo);
         let record = self.records.get_mut(id).expect("ready_nodes solo da jobs existentes");
         let wf = &mut record.job;
         let Ok(attempt) = wf.start(node, now_ms()) else { return false };
@@ -1129,6 +1296,7 @@ impl<B: Backend> Engine<B> {
             name: n.spec.name.clone(),
             message: format!("{id} {node}: {}", visible_line(&n.spec.name)),
             work,
+            mode,
             run_name: run_name(*id, node, attempt),
             logs,
             limits: self.config.limits,
@@ -1139,12 +1307,21 @@ impl<B: Backend> Engine<B> {
         self.touch(*id);
 
         let cancel = CancellationToken::new();
-        let run =
-            Run { attempt, cancel: cancel.clone(), path, tool_events: 0, spent: BTreeMap::new() };
+        let (decisions_tx, decisions_rx) = mpsc::channel(8);
+        let run = Run {
+            attempt,
+            cancel: cancel.clone(),
+            decisions: decisions_tx,
+            pending_perms: vec![],
+            perm_seq: 0,
+            path,
+            tool_events: 0,
+            spent: BTreeMap::new(),
+        };
         self.runs.insert(key.clone(), run);
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
-            let work = execute(backend, task, attempt, key.clone(), tx.clone(), cancel);
+            let work = execute(backend, task, attempt, key.clone(), tx.clone(), decisions_rx, cancel);
             let result = guard(work).await;
             let _ = tx.send(Msg::Finished { key, attempt, result }).await;
         });
@@ -1353,7 +1530,30 @@ impl<B: Backend> Engine<B> {
         if !self.subscribers.is_empty() {
             let line: Arc<str> = encode(&message());
             self.subscribers.retain(|s| s.send_line(&line));
+            if self.subscribers.is_empty() {
+                self.deny_all_open_permissions();
+            }
         }
+    }
+
+    fn fit_job(&self, wf: &Job) -> (Outline, usize) {
+        let mode = self.permission_mode_of(wf.spec.permission_mode, &wf.spec.repo);
+        let (mut outline, _) = fit(wf);
+        let _ = outline.run.apply(Report::Mode { mode });
+        for ((job_id, node_id), run) in &self.runs {
+            if *job_id == wf.id && !run.pending_perms.is_empty() {
+                let step = Id::from(node_id);
+                for (need, _) in &run.pending_perms {
+                    let _ = outline.run.apply(Report::Need {
+                        step: step.clone(),
+                        attempt: run.attempt,
+                        need: need.clone(),
+                    });
+                }
+            }
+        }
+        let len = json_len(&outline);
+        (outline, len)
     }
 
     fn notify(&mut self) {
@@ -1366,7 +1566,7 @@ impl<B: Backend> Engine<B> {
         }
         changed.sort_unstable();
         for id in changed {
-            let outline = fit(&self.records[&id].job).0;
+            let outline = self.fit_job(&self.records[&id].job).0;
             self.broadcast(|| ServerMessage::Run(outline));
         }
         let system = self.system();
@@ -1459,7 +1659,7 @@ impl<B: Backend> Engine<B> {
         let mut left = MAX_STATE_BYTES.saturating_sub(fixed);
         let mut jobs = vec![];
         for (sent, wf) in order.iter().enumerate() {
-            let (mut wf, mut len) = fit(wf);
+            let (mut wf, mut len) = self.fit_job(wf);
             if len > left / (order.len() - sent) {
                 wf.trim();
                 len = json_len(&wf);
@@ -1489,6 +1689,7 @@ impl<B: Backend> Engine<B> {
         }
         let system = self.system();
         let security = self.security;
+        let permission_mode = self.permission_mode;
         Reply::State {
             events,
             system,
@@ -1498,6 +1699,7 @@ impl<B: Backend> Engine<B> {
             commands,
             tasks,
             security,
+            permission_mode,
             watched,
         }
     }

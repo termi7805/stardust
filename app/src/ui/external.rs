@@ -60,7 +60,9 @@ pub fn origin(run: &Run) -> Div {
 pub fn asks(run: &Run, step: &Step, need: &Need) -> String {
     let (program, step) = (program(run), clean(&step.info.name, NAME_CHARS));
     match need.ask {
-        Ask::Approve { .. } => t!(external.asks_approval, program = program, step = step),
+        Ask::Approve { .. } | Ask::Permission { .. } => {
+            t!(external.asks_approval, program = program, step = step)
+        }
         Ask::Questions { .. } => t!(external.asks_answer, program = program, step = step),
     }
 }
@@ -95,7 +97,7 @@ impl ExternalFoot {
             for (step, need) in run.needs() {
                 let count = match &need.ask {
                     Ask::Questions { questions } => (questions.len(), false),
-                    Ask::Approve { .. } => (1, true),
+                    Ask::Approve { .. } | Ask::Permission { .. } => (1, true),
                 };
                 open.insert((id, step.info.id.clone(), need.id.clone()), count);
             }
@@ -152,6 +154,15 @@ impl ExternalFoot {
             }
             Ask::Approve { commit } if yes => Order::Approve { step, need, commit: commit.clone() },
             Ask::Approve { .. } => Order::Reject { step, need, reason: texts.join("") },
+            Ask::Permission { .. } => Order::Decide {
+                step,
+                need,
+                decision: if yes {
+                    stardust_core::PermissionDecision::AllowOnce
+                } else {
+                    stardust_core::PermissionDecision::Deny
+                },
+            },
         };
         act(&self.model, cx, |m| m.decide_outside(decision.clone(), order));
     }
@@ -183,7 +194,7 @@ impl ExternalFoot {
         let fields = self.fields.get(&decision).filter(|_| able && !sent);
         let questions = match &need.ask {
             Ask::Questions { questions } => questions.as_slice(),
-            Ask::Approve { .. } => &[],
+            Ask::Approve { .. } | Ask::Permission { .. } => &[],
         };
         let card = card.children(questions.iter().enumerate().map(|(ix, question)| {
             let field = fields.and_then(|fields| fields.get(ix));
