@@ -129,12 +129,13 @@ pub fn watched_program(group: &Group) -> String {
 pub fn watched_sample(batches: &[(usize, usize)]) -> Group {
     use stardust_core::watch::{Heard, Moment, Origin, Process};
     let process = |pid| Process { pid, born: "1".into() };
+    let launcher = Origin { program: Some("factory.sh".into()), process: process(1) };
     let heard = |pid: u32, at, moment| Heard {
         at,
         backend: Backend::Claude,
         session: format!("s{pid}"),
         process: process(pid),
-        origin: Origin { program: Some("factory.sh".into()), process: process(1) },
+        origin: Some(launcher.clone()),
         headless: true,
         folder: "/r/shop".into(),
         branch: Some(format!("feat/n{pid}")),
@@ -142,7 +143,7 @@ pub fn watched_sample(batches: &[(usize, usize)]) -> Group {
         agent: Some("reviewer".into()),
         moment,
     };
-    let mut group = Group::new(1, &heard(2, 1000, Moment::Started));
+    let mut group = Group::new(1, launcher.clone(), &heard(2, 1000, Moment::Started));
     let mut pid = 2;
     for (batch, (open, done)) in batches.iter().enumerate() {
         let at = 1000 + batch as u64 * 100_000;

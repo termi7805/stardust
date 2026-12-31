@@ -83,13 +83,13 @@ impl Place for Hooks {
         }
     }
 
-    fn turned(&self, text: Option<&str>, program: &Path, on: bool) -> Result<String, Live> {
+    fn turned(&self, text: Option<&str>, program: &Path, on: bool) -> Result<Option<String>, Live> {
         let mut text = self.cleared(or_empty(text));
         if on {
             text = self.filled(text, program);
         }
         self.understood(&text)?;
-        Ok(text)
+        Ok(Some(text))
     }
 }
 

@@ -1,4 +1,4 @@
-use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*};
+use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*};
 use stardust_core::Backend;
 use stardust_texts::t;
 
@@ -11,6 +11,8 @@ use crate::{
     ui::{act, widgets::*},
     watching::{Found, PLACES, Place, Watching, find},
 };
+
+const WHOLE_H: f32 = 340.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Asking {
@@ -48,7 +50,7 @@ fn warned(text: Div) -> Div {
     div().px_4().py_3().flex().items_center().gap_3().child(text.flex_1().min_w_0())
 }
 
-fn preview(added: Vec<String>) -> Div {
+fn preview(added: Vec<String>, whole: bool) -> Stateful<Div> {
     let line = |line: String| {
         let depth = line.len() - line.trim_start().len();
         div()
@@ -64,6 +66,8 @@ fn preview(added: Vec<String>) -> Div {
             )
     };
     div()
+        .id("added")
+        .when(whole, |d| d.max_h(px(WHOLE_H)).overflow_y_scroll())
         .font_family(mono())
         .text_size(SMALL)
         .p_3()
@@ -107,11 +111,20 @@ impl SettingsView {
         let path = found.shown_path();
         let on = asking == Asking::On;
         let (text, foot) = match on {
-            true => (t!(watching.adds, path = path), t!(watching.removable).to_owned()),
-            false => (
-                t!(watching.removes, path = path),
-                t!(watching.forgets, agent = found.agent().label()),
-            ),
+            true => {
+                let text = match found.whole() {
+                    true => t!(watching.creates, path = path),
+                    false => t!(watching.adds, path = path),
+                };
+                (text, t!(watching.removable).to_owned())
+            }
+            false => {
+                let text = match found.whole() {
+                    true => t!(watching.deletes, path = path),
+                    false => t!(watching.removes, path = path),
+                };
+                (text, t!(watching.forgets, agent = found.agent().label()))
+            }
         };
         let cancel = button("keep-watching", t!(common.cancel), Look::Ghost, true).on_click(
             cx.listener(|this, _, _, cx| {
@@ -136,7 +149,7 @@ impl SettingsView {
             .when(on, |d| {
                 let note =
                     found.note().map(|text| note(text.to_string(), COLOR_SEMANTIC_CHECKPOINT));
-                d.child(preview(found.added())).children(note)
+                d.child(preview(found.added(), found.whole())).children(note)
             })
             .child(
                 div()

@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fs, path::PathBuf};
 
 use stardust_core::watch::Process;
 
@@ -22,6 +22,16 @@ pub fn reader() -> impl Fn(u32) -> Option<Ancestor> {
         let name = named(&args, &thread);
         Some(Ancestor { process: Process { pid, born }, parent, name, args: Some(args) })
     }
+}
+
+pub fn pids() -> Vec<u32> {
+    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
+    let all = all.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+    all.filter(|pid| stat(*pid).is_some_and(|(.., alive)| alive)).collect()
+}
+
+pub fn folders(pids: &[u32]) -> Vec<Option<PathBuf>> {
+    pids.iter().map(|pid| fs::read_link(format!("/proc/{pid}/cwd")).ok()).collect()
 }
 
 pub fn alive(processes: &[Process]) -> Vec<bool> {
