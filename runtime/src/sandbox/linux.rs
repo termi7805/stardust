@@ -127,6 +127,10 @@ fn parse_local(table: &str) -> Vec<String> {
     found
 }
 
+fn systemd_runs(run: &Path, runtime: Option<&Path>) -> bool {
+    run.join("systemd/system").is_dir() && runtime.is_some_and(|r| r.join("systemd").is_dir())
+}
+
 fn unit(name: &str) -> String {
     format!("stardust-{name}.scope")
 }
@@ -188,6 +192,8 @@ impl Sandbox {
                 package: "systemd".into()
             }
         );
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        ensure!(systemd_runs(Path::new("/run"), runtime.as_deref()), Problem::NoSystemd);
         for (path, package) in
             [("/usr/bin/setpriv", "util-linux"), ("/usr/bin/unshare", "util-linux")]
         {
@@ -691,4 +697,21 @@ fn own_public_addresses_are_found() {
         /32 host LOCAL\n     |-- 203.0.113.5\n        /32 host LOCAL\n     |-- 203.0.113.9\n        \
         /32 link BROADCAST\n";
     assert_eq!(parse_local(table), ["203.0.113.5"]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn systemd_has_to_run_for_the_system_and_for_the_person() {
+        let run = tempfile::tempdir().unwrap();
+        let own = run.path().join("user/1000");
+        std::fs::create_dir_all(own.join("systemd")).unwrap();
+        assert!(!systemd_runs(run.path(), Some(&own)));
+        std::fs::create_dir_all(run.path().join("systemd/system")).unwrap();
+        assert!(systemd_runs(run.path(), Some(&own)));
+        assert!(!systemd_runs(run.path(), None));
+        assert!(!systemd_runs(run.path(), Some(run.path().join("wslg").as_path())));
+    }
 }

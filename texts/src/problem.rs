@@ -293,6 +293,7 @@ fn problem(problem: &Problem) -> String {
         Problem::MissingProgram { program, package } => {
             t!(problem.missing_program, program = program, package = package)
         }
+        Problem::NoSystemd => t!(problem.no_systemd).into(),
         Problem::NoNetworks => t!(problem.no_networks).into(),
         Problem::BadRunName { name } => t!(problem.bad_run_name, name = name),
         Problem::SandboxFiles => t!(problem.sandbox_files).into(),

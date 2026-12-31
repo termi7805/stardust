@@ -2,10 +2,12 @@ use std::os::fd::AsFd;
 
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 
+use stardust_core::Problem;
+
 use crate::{Folder, home, variable};
 
 pub fn runtime() -> Folder {
-    variable("XDG_RUNTIME_DIR")
+    variable("XDG_RUNTIME_DIR").map_err(|_| Problem::NoSystemd)
 }
 
 pub fn data() -> Folder {

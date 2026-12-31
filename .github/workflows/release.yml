@@ -109,8 +109,7 @@ jobs:
           retention-days: 7
 
   draft:
-    needs: [version, linux-package, preview]
-    if: ${{ !cancelled() && needs.version.result == 'success' && needs.linux-package.result == 'success' }}
+    needs: [linux-package, preview]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

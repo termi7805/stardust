@@ -7,12 +7,14 @@ A `v*` tag starts [`release.yml`](../.github/workflows/release.yml). It ends in 
 | `version` | The tag matches `Cargo.toml`, has notes and, unless it is a rehearsal, is in `main` | Nothing is built |
 | `linux` | Clippy and tests, on x86_64 and arm64 | There is no draft |
 | `linux-package` | The `.deb`, built on Ubuntu 24.04 so that it works with older libraries, and installed in clean Debian 13 and Ubuntu 26.04 containers | There is no draft |
-| `preview` | Tests and installers of macOS and Windows | That system is left out, and the notes say so |
+| `preview` | Tests and installers of macOS and Windows | There is no draft |
 | `draft` | `SHA256SUMS`, the notes with the table of files, and the draft | The draft is deleted |
 
-Linux holds back the release because it is the only one that runs agents. The previews do not hold back Linux.
+A version has the files of every system or it is not a version: if one fails, there is no draft.
 
 ## Before the first one
+
+**0.1.0 is not published until agents can run on Linux, macOS and Windows:** [#63](https://github.com/termi7805/stardust/issues/63) and [#64](https://github.com/termi7805/stardust/issues/64) have to be closed. Then, change what its notes, the names of the macOS and Windows files (`preview`) and `packaging/release.py` say about them. While the notes have a line with `PENDING:`, only rehearsals are accepted.
 
 The repository has to be public: only then are these runners free, and the links of the notes work. In Settings > Actions > General, the actions of `actions/*` must be allowed.
 
@@ -34,19 +36,27 @@ The repository has to be public: only then are these runners free, and the links
    gh release download v0.1.0-rc.1 --dir /tmp/rc && cd /tmp/rc && sha256sum --check SHA256SUMS
    ```
 
-4. Delete the rehearsal, draft and tag, and correct what was wrong. Each new rehearsal uses the next number.
+4. Install the `.deb` in WSL 2, following [the steps for WSL](wsl.md), on Ubuntu 26.04 and on Debian 13. No job does it: GitHub [does not support](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners) the nested virtualization that WSL 2 needs in its runners, and there are [jobs that freeze](https://github.com/actions/runner-images/issues/14938). Check that:
+   - the window opens from the terminal and from the Start menu;
+   - `stardust list` answers, and a session of an agent starts, edits a file and stops;
+   - signing in to an agent opens the browser or shows the address;
+   - with `systemd=false` in `/etc/wsl.conf`, starting an agent says that systemd is missing;
+   - the service and the sessions are still right after `wsl --shutdown`.
+
+   Until it is done, the notes have to say that WSL has not been tried.
+5. Delete the rehearsal, draft and tag, and correct what was wrong. Each new rehearsal uses the next number.
 
    ```sh
    gh release delete v0.1.0-rc.1 --cleanup-tag --yes
    ```
 
-5. Tag the version and wait for its draft:
+6. Tag the version and wait for its draft:
 
    ```sh
    git tag v0.1.0 && git push origin v0.1.0
    ```
 
-6. Read the draft, check its files as in step 3 and publish it:
+7. Read the draft, check its files as in step 3 and publish it:
 
    ```sh
    gh release edit v0.1.0 --draft=false --latest
