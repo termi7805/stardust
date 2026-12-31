@@ -5,8 +5,7 @@ use stardust_core::{
 use stardust_texts::t;
 
 use crate::{
-    agent::agent,
-    graph::{Batch, Graph, State, Step, Try},
+    graph::{Batch, Graph, Mark, State, Step, Try},
     model::{Model, hour, short_branch, watched_name, watched_title},
     text::{NAME_CHARS, clean, model_label},
     ui::watched::{state_label, subagent_name},
@@ -87,12 +86,12 @@ fn tried(run: &Execution) -> Try {
     }
 }
 
-fn blank(id: String, name: String, icon: &'static str, state: State) -> Step {
+fn blank(id: String, name: String, mark: Mark, state: State) -> Step {
     Step {
         id: id.into(),
         parent: None,
         name: name.into(),
-        icon,
+        mark,
         state,
         label: "".into(),
         engine: "".into(),
@@ -117,7 +116,7 @@ fn step(run: &Execution, compact: bool) -> Step {
         }
         .into(),
         tries: vec![tried(run)],
-        ..blank(run.id.to_string(), name, agent(run.backend).logo, state(run.state))
+        ..blank(run.id.to_string(), name, Mark::Logo(run.backend), state(run.state))
     }
 }
 
@@ -128,7 +127,7 @@ fn subagent(run: &Execution, subagent: &Subagent) -> Step {
     Step {
         parent: Some(run.id.to_string().into()),
         tries: vec![Try { name: name.clone().into(), from, to, state, cost: None }],
-        ..blank(format!("{}/{}", run.id, subagent.id), name, agent(run.backend).logo, state)
+        ..blank(format!("{}/{}", run.id, subagent.id), name, Mark::Logo(run.backend), state)
     }
 }
 
@@ -138,7 +137,11 @@ fn fold(batch: u32, done: &[&Execution], open: bool) -> Step {
         false => t!(watched.finished_more, n = done.len()),
     };
     let tries = if open { vec![] } else { done.iter().map(|run| tried(run)).collect() };
-    Step { folds: true, tries, ..blank(format!("{FOLD}{batch}"), name, "check", State::Done) }
+    Step {
+        folds: true,
+        tries,
+        ..blank(format!("{FOLD}{batch}"), name, Mark::Icon("check"), State::Done)
+    }
 }
 
 #[cfg(test)]

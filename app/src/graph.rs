@@ -1,5 +1,5 @@
 use gpui::SharedString;
-use stardust_core::DiffStat;
+use stardust_core::{Backend, DiffStat};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Graph {
@@ -16,12 +16,18 @@ pub struct Batch {
     pub steps: Vec<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mark {
+    Icon(&'static str),
+    Logo(Backend),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub id: SharedString,
     pub parent: Option<SharedString>,
     pub name: SharedString,
-    pub icon: &'static str,
+    pub mark: Mark,
     pub state: State,
     pub label: SharedString,
     pub engine: SharedString,
@@ -125,7 +131,7 @@ pub fn sample(steps: &[(&str, State, Option<&str>)], links: &[(&str, &str)]) -> 
         id: text(id),
         parent: parent.map(text),
         name: text(id),
-        icon: "tool",
+        mark: Mark::Icon("tool"),
         state,
         label: "".into(),
         engine: "".into(),

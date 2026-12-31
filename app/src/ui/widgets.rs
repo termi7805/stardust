@@ -161,14 +161,14 @@ pub fn logo(backend: Backend, size: f32) -> AnyElement {
 }
 
 pub fn faded_logo(backend: Backend, size: f32) -> Div {
-    let Agent { logo, tint, .. } = agent(backend);
-    div().flex_none().opacity(0.5).child(match tint {
-        Some(_) => glyph(logo, size, COLOR_TEXT_MUTED).into_any_element(),
-        None => drawn(move |_| logo, size).grayscale(true).into_any_element(),
-    })
+    div().flex_none().opacity(0.4).child(logo(backend, size))
 }
 
 pub fn sign(name: &'static str, color: Rgba) -> Div {
+    plate(color).child(glyph(name, 17., color))
+}
+
+pub fn plate(color: Rgba) -> Div {
     div()
         .flex_none()
         .size(px(32.))
@@ -177,7 +177,6 @@ pub fn sign(name: &'static str, color: Rgba) -> Div {
         .justify_center()
         .rounded(px(RADIUS_PANEL_CONTROL))
         .bg(fade(color, 0.14))
-        .child(glyph(name, 17., color))
 }
 
 pub fn fault(text: &str) -> Div {
