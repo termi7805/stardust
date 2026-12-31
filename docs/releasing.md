@@ -14,7 +14,7 @@ A version has the files of every system or it is not a version: if one fails, th
 
 ## Before the first one
 
-**0.1.0 is not published until agents can run on Linux, macOS and Windows:** [#63](https://github.com/termi7805/stardust/issues/63) and [#64](https://github.com/termi7805/stardust/issues/64) have to be closed. Then, change what its notes, the names of the macOS and Windows files (`preview`) and `packaging/release.py` say about them. While the notes have a line with `PENDING:`, only rehearsals are accepted.
+**0.1.0 is not published until agents can run on Linux, macOS and Windows, without needing WSL:** [#64](https://github.com/termi7805/stardust/issues/64) and [#246](https://github.com/termi7805/stardust/issues/246) have to be closed. Then, change what its notes, the names of the macOS and Windows files (`preview`) and `packaging/release.py` say about them. While the notes have a line with `PENDING:`, only rehearsals are accepted.
 
 The repository has to be public: only then are these runners free, and the links of the notes work. In Settings > Actions > General, the actions of `actions/*` must be allowed.
 
