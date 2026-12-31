@@ -42,7 +42,7 @@ async fn hides_secrets_and_only_writes_the_worktree() {
     let canary =
         tempfile::Builder::new().prefix(".stardust-canario-").tempfile_in(&tools.home).unwrap();
     fs::write(canary.path(), "SECRETO").unwrap();
-    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let outside = tempfile::tempdir_in(common::scratch()).unwrap();
 
     let script = format!(
         "$err = @()\n\
@@ -368,7 +368,7 @@ async fn agent_failures_are_clear() {
 
 #[tokio::test]
 async fn read_log_is_bounded() {
-    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let dir = tempfile::tempdir_in(common::scratch()).unwrap();
     let path = dir.path().join("x.log");
     assert!(read_log(&path, 0, 10).await.unwrap().is_empty());
     let mut data = "cero\n".to_owned();

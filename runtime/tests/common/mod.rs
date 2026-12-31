@@ -23,6 +23,11 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+pub fn scratch() -> std::path::PathBuf {
+    let chosen = std::env::var_os("STARDUST_TEST_DIR");
+    chosen.map_or_else(|| env!("CARGO_TARGET_TMPDIR").into(), Into::into)
+}
+
 pub fn said(error: anyhow::Error) -> String {
     stardust_texts::set_lang(stardust_texts::Lang::Es);
     stardust_runtime::problem::explain(&error)
@@ -36,7 +41,7 @@ pub struct Fixture {
 
 impl Fixture {
     pub async fn new(job: Job) -> Self {
-        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let dir = tempfile::tempdir_in(scratch()).unwrap();
         let base = dir.path().canonicalize().unwrap();
         let repo = base.join("repo");
         fs::create_dir(&repo).unwrap();
