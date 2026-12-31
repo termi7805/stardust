@@ -1,23 +1,29 @@
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    App, Bounds, Context, CursorStyle, DispatchPhase, Div, ElementId, Entity, FocusHandle,
-    GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, LayoutId,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
-    SharedString, StyledText, Task, TextLayout, TransformationMatrix, Window, WrappedLineLayout,
-    canvas, div, fill, point, prelude::*, size,
+    AnyTooltip, App, Bounds, Context, CursorStyle, DispatchPhase, Div, ElementId, Entity,
+    FocusHandle, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId,
+    LayoutId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, Rgba, SharedString, StyledText, Task, TextLayout, TransformationMatrix, Window,
+    WrappedLineLayout, canvas, div, fill, point, prelude::*, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     finder::Finder,
-    inline::{Goal, SLOT},
+    inline::{Chip, Goal, PAD, SLOT},
+    markdown::Side,
+    widgets::{tip_view, veil},
 };
 use crate::{files::Root, snippets::Snippets, theme::*};
 
 const ICON: f32 = 14.;
 const AIM: f32 = 0.35;
 const EDGE: f32 = 24.;
+const TIP_AFTER: Duration = Duration::from_millis(500);
+const CHIP_SIDE: f32 = 3.;
+const CHIP_INSET: f32 = 0.08;
+const CHIP_ROUND: f32 = 5.;
 const PULL_EVERY: Duration = Duration::from_millis(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,9 +70,18 @@ struct Painted {
     block: usize,
     text: SharedString,
     layout: TextLayout,
+    side: Side,
+}
+
+struct Tip {
+    own: (u64, usize, usize),
+    at: Point<Pixels>,
+    shown: bool,
+    _wait: Task<()>,
 }
 
 pub struct Selection {
+    tip: Option<Tip>,
     list: ListState,
     focus: FocusHandle,
     ends: Option<(Place, Place)>,
@@ -83,6 +98,7 @@ pub struct Selection {
 impl Selection {
     pub fn new(list: ListState, cx: &mut Context<Self>) -> Self {
         Self {
+            tip: None,
             list,
             focus: cx.focus_handle(),
             ends: None,
@@ -95,6 +111,37 @@ impl Selection {
             sought: None,
             aiming: false,
         }
+    }
+
+    fn hover(
+        this: &Entity<Self>,
+        own: (u64, usize, usize),
+        over: bool,
+        at: Point<Pixels>,
+        cx: &mut App,
+    ) {
+        let known = this.read(cx).tip.as_ref().is_some_and(|tip| tip.own == own);
+        if known == over {
+            return;
+        }
+        this.update(cx, |this, cx| {
+            let shown = this.tip.take().is_some_and(|tip| tip.shown);
+            if over {
+                let wait = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(TIP_AFTER).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(tip) = &mut this.tip {
+                            tip.shown = true;
+                            cx.notify();
+                        }
+                    });
+                });
+                this.tip = Some(Tip { own, at, shown: false, _wait: wait });
+            }
+            if shown {
+                cx.notify();
+            }
+        });
     }
 
     pub fn focus(&self) -> &FocusHandle {
@@ -159,15 +206,19 @@ impl Selection {
         let view = self.list.viewport_bounds();
         position.y = position.y.min(view.bottom()).max(view.top());
         let near = self.nearest(position)?;
-        let at = near.text.floor_char_boundary(index_at(&near.layout, position));
+        let at = near.text.floor_char_boundary(index_at(&near.layout, near.side, position));
         Some(Place { entry: near.entry, block: near.block, at })
     }
 
     fn press(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.tip = None;
         if ev.click_count > 1 {
             self.dragging = false;
             let ends = self.nearest(ev.position).and_then(|near| {
-                let at = near.layout.index_for_position(ev.position).ok()?;
+                let at = near
+                    .layout
+                    .index_for_position(unshifted(&near.layout, near.side, ev.position))
+                    .ok()?;
                 let pick = if ev.click_count == 2 { word_at } else { line_at };
                 let range = pick(&near.text, at);
                 let place = |at| Place { entry: near.entry, block: near.block, at };
@@ -281,11 +332,17 @@ pub struct Pieces {
     selection: Entity<Selection>,
     entry: u64,
     blocks: usize,
+    told: bool,
 }
 
 impl Pieces {
     pub fn new(selection: Entity<Selection>, entry: u64) -> Self {
-        Self { selection, entry, blocks: 0 }
+        Self { selection, entry, blocks: 0, told: false }
+    }
+
+    pub fn telling(mut self) -> Self {
+        self.told = true;
+        self
     }
 
     pub fn after(mut self, blocks: usize) -> Self {
@@ -315,6 +372,9 @@ impl Pieces {
             links: vec![],
             root: None,
             label: None,
+            side: Side::Left,
+            chips: vec![],
+            told: self.told,
         }
     }
 }
@@ -329,11 +389,26 @@ pub struct Selectable {
     links: Vec<(Range<usize>, Goal)>,
     root: Option<Root>,
     label: Option<String>,
+    side: Side,
+    chips: Vec<(Range<usize>, Chip)>,
+    told: bool,
 }
 
 impl Selectable {
     pub fn code(mut self, label: &str) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub fn chips(mut self, chips: Vec<(Range<usize>, Chip)>) -> Self {
+        let mono = chips.iter().map(|(range, _)| (range.clone(), mono()));
+        self.styled = self.styled.with_font_family_overrides(mono);
+        self.chips = chips;
+        self
+    }
+
+    pub fn side(mut self, side: Side) -> Self {
+        self.side = side;
         self
     }
 
@@ -390,9 +465,22 @@ impl Element for Selectable {
         let whole = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut links = vec![];
         for (ix, (range, ..)) in self.links.iter().enumerate() {
-            for quad in quads(self.styled.layout(), range) {
+            for quad in quads(self.styled.layout(), self.side, range) {
                 links.push((window.insert_hitbox(quad, HitboxBehavior::Normal), ix));
             }
+        }
+        let shown = self.selection.read(cx).tip.as_ref().filter(|tip| tip.shown);
+        let own = shown.filter(|tip| (tip.own.0, tip.own.1) == (self.entry, self.block));
+        if self.told
+            && let Some((ix, at)) = own.map(|tip| (tip.own.2, tip.at))
+            && let Some((_, goal)) = self.links.get(ix)
+        {
+            let view = tip_view(goal.told(self.root.as_ref()).into(), cx);
+            window.set_tooltip(AnyTooltip {
+                view,
+                mouse_position: at,
+                check_visible_and_update: Rc::new(|_, _, _| true),
+            });
         }
         (whole, links)
     }
@@ -408,9 +496,24 @@ impl Element for Selectable {
         cx: &mut App,
     ) {
         window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        for (range, chip) in &self.chips {
+            for quad in quads(self.styled.layout(), self.side, range) {
+                window.paint_quad(chip_quad(quad, *chip));
+            }
+        }
         for (hitbox, ix) in links.drain(..) {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
             let ((_, goal), root) = (self.links[ix].clone(), self.root.clone());
+            if self.told {
+                let (own, hitbox) = ((self.entry, self.block, ix), hitbox.clone());
+                let selection = self.selection.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let over = hitbox.is_hovered(window) && ev.pressed_button.is_none();
+                        Selection::hover(&selection, own, over, ev.position, cx);
+                    }
+                });
+            }
             let (selection, entry, block) = (self.selection.clone(), self.entry, self.block);
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                 let left = phase == DispatchPhase::Bubble && ev.button == MouseButton::Left;
@@ -440,7 +543,7 @@ impl Element for Selectable {
         } else {
             let _ = layout.paint_background(window, cx);
             for (range, color, own) in covers {
-                let quads = quads(&layout, &range);
+                let quads = quads(&layout, self.side, &range);
                 if let Some(quad) = quads.first().filter(|_| own) {
                     aim(&self.selection, *quad, cx);
                 }
@@ -449,7 +552,10 @@ impl Element for Selectable {
             let _ = layout.paint_foreground(window, cx);
         }
         for (at, icon) in &self.icons {
-            let Some(from) = layout.position_for_index(*at) else { continue };
+            let Some(from) = quads(&layout, self.side, &(*at..at + 1)).first().map(|q| q.origin)
+            else {
+                continue;
+            };
             let side = px(ICON);
             let top = from.y + (layout.line_height() - side) / 2.;
             let spot = Bounds::new(point(from.x, top), size(side, side));
@@ -457,8 +563,22 @@ impl Element for Selectable {
             let _ = window.paint_svg(spot, (*icon).into(), None, still, blue, cx);
         }
         let text = self.text.clone();
-        let painted = Painted { entry: self.entry, block: self.block, text, layout };
+        let painted =
+            Painted { entry: self.entry, block: self.block, text, layout, side: self.side };
         self.selection.update(cx, |s, _| s.painted.push(painted));
+    }
+}
+
+fn chip_quad(mut quad: Bounds<Pixels>, chip: Chip) -> PaintQuad {
+    let inset = quad.size.height * CHIP_INSET;
+    quad.origin.y += inset;
+    quad.size.height -= inset * 2.;
+    quad.origin.x -= px(CHIP_SIDE);
+    quad.size.width += px(CHIP_SIDE * 2.);
+    let fill = fill(quad, veil(0.09)).corner_radii(px(CHIP_ROUND));
+    match chip {
+        Chip::Code => fill,
+        Chip::Key => fill.border_widths(px(1.)).border_color(COLOR_BORDER_ACTIVE),
     }
 }
 
@@ -469,7 +589,44 @@ pub fn found_color(own: bool) -> Rgba {
     }
 }
 
-fn index_at(layout: &TextLayout, position: Point<Pixels>) -> usize {
+fn shift(side: Side, room: Pixels, used: Pixels) -> Pixels {
+    match side {
+        Side::Left => px(0.),
+        Side::Center => (room - used) / 2.,
+        Side::Right => room - used,
+    }
+}
+
+fn unshifted(layout: &TextLayout, side: Side, mut position: Point<Pixels>) -> Point<Pixels> {
+    if side == Side::Left {
+        return position;
+    }
+    let (bounds, line_height) = (layout.bounds(), layout.line_height());
+    let mut top = bounds.top();
+    for line in layout.line_layouts() {
+        let bottom = top + line.size(line_height).height;
+        if position.y < bottom {
+            let row = ((position.y - top) / line_height).max(0.) as usize;
+            let width = row_ends(&line).nth(row).map_or(px(0.), |(from, to)| to - from);
+            position.x -= shift(side, bounds.size.width, width);
+            break;
+        }
+        top = bottom;
+    }
+    position
+}
+
+fn row_ends(line: &WrappedLineLayout) -> impl Iterator<Item = (Pixels, Pixels)> {
+    let x = |i: usize| line.unwrapped_layout.x_for_index(i);
+    let wraps = line.wrap_boundaries().iter();
+    let ends = wraps
+        .map(move |b| x(line.runs()[b.run_ix].glyphs[b.glyph_ix].index))
+        .chain([line.unwrapped_layout.width]);
+    ends.scan(px(0.), |from, to| Some((std::mem::replace(from, to), to)))
+}
+
+fn index_at(layout: &TextLayout, side: Side, position: Point<Pixels>) -> usize {
+    let position = unshifted(layout, side, position);
     let line_height = layout.line_height();
     let mut at = position - layout.bounds().origin;
     at = point(at.x.max(px(0.)), at.y.max(px(0.)));
@@ -486,12 +643,24 @@ fn index_at(layout: &TextLayout, position: Point<Pixels>) -> usize {
     start.saturating_sub(1)
 }
 
-fn quads(layout: &TextLayout, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
+fn quads(layout: &TextLayout, side: Side, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
     let line_height = layout.line_height();
     let (mut start, mut origin) = (0, layout.bounds().origin);
     let mut quads = vec![];
     for line in layout.line_layouts() {
-        quads.extend(line_quads(&line, start, range, origin, line_height));
+        let own = line_quads(&line, start, range, origin, line_height);
+        let widths: Vec<_> = match side {
+            Side::Left => vec![],
+            _ if own.is_empty() => vec![],
+            _ => row_ends(&line).map(|(from, to)| to - from).collect(),
+        };
+        quads.extend(own.into_iter().map(|mut quad| {
+            let row = ((quad.top() - origin.y) / line_height).round() as usize;
+            if let Some(width) = widths.get(row) {
+                quad.origin.x += shift(side, layout.bounds().size.width, *width);
+            }
+            quad
+        }));
         origin.y += line.size(line_height).height;
         start += line.len() + 1;
     }
@@ -566,7 +735,7 @@ pub fn copied(
             first = false;
         }
     }
-    out.replace(SLOT, "")
+    out.replace([SLOT, PAD], "")
 }
 
 fn word_at(text: &str, at: usize) -> Range<usize> {
@@ -625,6 +794,13 @@ mod tests {
         assert_eq!(copied(&all, talk()), "Hola\n\nTítulo\n\nUn párrafo\n- uno\n- dos");
         let middle = place(6, 1, 3)..place(6, 2, 2);
         assert_eq!(copied(&middle, talk()), "párrafo\n- un");
+    }
+
+    #[test]
+    fn copying_leaves_out_what_only_gives_room() {
+        let text = format!("{SLOT}{SLOT}a {PAD}b{PAD} c");
+        let all = place(1, 0, 0)..place(1, 0, text.len());
+        assert_eq!(copied(&all, [(1, vec![piece("", &text, false)])]), "a b c");
     }
 
     #[test]

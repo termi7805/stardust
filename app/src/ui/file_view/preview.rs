@@ -5,8 +5,9 @@ use std::{
 };
 
 use gpui::{
-    Action, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    ListAlignment, ListOffset, ListState, Task, Window, canvas, div, img, list, prelude::*,
+    Action, AnyElement, App, BorderStyle, ClipboardItem, Context, Corners, Div, ElementId, Entity,
+    FocusHandle, Focusable, ListAlignment, ListOffset, ListState, Role, Task, Window, canvas, div,
+    fill, list, outline, prelude::*, relative,
 };
 use stardust_texts::t;
 
@@ -24,20 +25,22 @@ use crate::{
         act,
         input::{Copy, SelectAll},
         markdown::{
-            Kind,
+            Gauge, Kind, Length, Shot, Side,
             document::{Document, MAX_BYTES, Place},
-            pictures::{Look, Pictures},
+            pictures::{self, Look, Pictures},
             within, wrap,
         },
         select::{Join, Pieces, Selection, copied, surface},
-        widgets::*,
+        widgets::{self, *},
     },
 };
 
 const PAUSE: Duration = Duration::from_millis(120);
-const TEXT_W: f32 = 860.;
+const TEXT_W: f32 = 780.;
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 const SPLIT_W: f32 = 760.;
 const EDGE: f32 = 24.;
+const SHOT_GAP: f32 = 4.;
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = stardust, no_json)]
@@ -66,6 +69,7 @@ pub struct Preview {
     selection: Entity<Selection>,
     pictures: Entity<Pictures>,
     reading: Option<Task<()>>,
+    copied: Option<(usize, Task<()>)>,
 }
 
 impl Focusable for Preview {
@@ -95,6 +99,7 @@ impl Preview {
             selection,
             pictures,
             reading: None,
+            copied: None,
         }
     }
 
@@ -116,22 +121,28 @@ impl Preview {
                 if !std::mem::take(&mut hurry) {
                     cx.background_executor().timer(PAUSE).await;
                 }
-                let asked = this.update(cx, |this, _| {
+                let asked = this.update(cx, |this, cx| {
                     let old = this.document.clone();
-                    Some((this.wanted.clone()?, this.root.clone(), this.path.clone(), old))
+                    let sizes = this.pictures.read(cx).sizes().clone();
+                    Some((this.wanted.clone()?, this.root.clone(), this.path.clone(), old, sizes))
                 });
-                let Ok(Some((page, root, path, old))) = asked else { return };
+                let Ok(Some((page, root, path, old, sizes))) = asked else { return };
+                let text = cx.update(|cx| cx.text_system().clone());
                 let read = cx.background_spawn(async move {
-                    let place = Place::new(&root, &path);
+                    let place = Place::new(&root, &path).measuring(Gauge::new(text));
                     let document = Document::read(&page.text, &place).ok_or_else(|| {
                         let big = page.text.len() > MAX_BYTES;
                         if big { Refused::TooBig } else { Refused::TooMuch }
                     });
                     let same = document.as_ref().ok().zip(old).map(|(new, old)| new.same(&old));
-                    (page, document, same)
+                    let new = document.as_ref().ok();
+                    let sizes = new.map(|new| pictures::measured(new, &root, &sizes));
+                    let sizes = sizes.unwrap_or_default();
+                    (page, document, same, sizes)
                 });
-                let (page, document, same) = read.await;
+                let (page, document, same, sizes) = read.await;
                 let more = this.update(cx, |this, cx| {
+                    this.pictures.update(cx, |pictures, _| pictures.learn(sizes));
                     this.stale = !this.wanted.as_ref().is_some_and(|now| Arc::ptr_eq(now, &page));
                     this.receive(document, same.unwrap_or_default(), cx);
                     if !this.stale {
@@ -276,6 +287,31 @@ impl Preview {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
+    fn copy_code(&mut self, first: usize, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else { return };
+        let mut code = String::new();
+        for block in document.blocks.iter().skip(first) {
+            let Kind::Code { ends, .. } = &block.kind else { break };
+            if !ends.first && block.join != Join::Same {
+                code.push('\n');
+            }
+            code.push_str(&block.inline.text);
+            if ends.last {
+                break;
+            }
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(code));
+        let wait = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((first, wait));
+        cx.notify();
+    }
+
     fn select_all(&mut self, cx: &mut Context<Self>) {
         let pieces = self.document.as_ref().map_or(0, |document| document.pieces);
         self.selection.update(cx, |selection, cx| selection.cover(pieces, cx));
@@ -308,6 +344,8 @@ fn paper(preview: &Entity<Preview>) -> Div {
 }
 
 struct Sheaf {
+    view: Entity<Preview>,
+    copied: Option<usize>,
     document: Arc<Document>,
     root: Root,
     selection: Entity<Selection>,
@@ -315,26 +353,93 @@ struct Sheaf {
 }
 
 impl Sheaf {
+    fn copyable(&self, ix: usize, inside: Div, _: &mut App) -> Div {
+        let (view, done) = (self.view.clone(), self.copied == Some(ix));
+        let icon = if done { "check" } else { "copy" };
+        let copy =
+            icon_button(("copy-code", ix), icon, t!(viewer.copy_code), widgets::Look::Soft, true)
+                .absolute()
+                .top(px(6.))
+                .right(px(6.))
+                .when(!done, |d| d.opacity(0.).group_hover("code", |s| s.opacity(1.)))
+                .focus_visible(|s| s.opacity(1.))
+                .on_click(move |_, _, cx| view.update(cx, |this, cx| this.copy_code(ix, cx)));
+        div().group("code").relative().child(inside).child(copy)
+    }
+
+    fn shot(&self, (ix, n): (usize, usize), shot: &Shot, cx: &mut App) -> AnyElement {
+        let known = self.pictures.read(cx).sizes().get(&shot.path).copied();
+        let Some(known) = known else {
+            Pictures::find_out(&self.pictures, &shot.path, &self.root, cx);
+            return muted().text_size(SMALL).child(shot.alt.clone()).into_any_element();
+        };
+        let Some(natural) = known.size else { return failed(&shot.alt).into_any_element() };
+        let (pictures, root, path) = (self.pictures.clone(), self.root.clone(), shot.path.clone());
+        let image = canvas(
+            move |bounds, window, cx| {
+                let shown = bounds.size.map(|side| f32::from(side) * window.scale_factor());
+                let dots = pictures::dots(&path, natural, (shown.width, shown.height));
+                Pictures::look(&pictures, &path, dots, &root, cx)
+            },
+            |bounds, look, window, _| match look {
+                Look::Ready(image) => {
+                    let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+                }
+                Look::Reading => window.paint_quad(fill(bounds, veil(0.03))),
+                Look::Failed => window.paint_quad(outline(bounds, veil(0.12), BorderStyle::Dashed)),
+            },
+        );
+        let frame = frame(natural, shot.size)
+            .id(ElementId::Name(format!("shot-{ix}-{n}").into()))
+            .role(Role::Image)
+            .aria_label(shot.alt.clone())
+            .child(image.size_full());
+        let Some(goal) = shot.goal.clone() else { return frame.into_any_element() };
+        let (root, told) = (self.root.clone(), goal.told(Some(&self.root)));
+        frame
+            .cursor_pointer()
+            .tooltip(move |_, cx| tip_view(told.clone().into(), cx))
+            .on_click(move |_, window, cx| goal.open(Some(&root), window, cx))
+            .into_any_element()
+    }
+
     fn row(&self, ix: usize, cx: &mut App) -> AnyElement {
         let Some(block) = self.document.blocks.get(ix) else { return div().into_any_element() };
         let (spot, shared) = (&self.document.spots[ix], self.document.shared[ix]);
         let inside = match &block.kind {
-            Kind::Picture(path) => {
-                let look = Pictures::look(&self.pictures, path, &self.root, cx);
-                picture(look, &block.inline.text)
+            Kind::Pictures(shots) => {
+                let shots = shots.iter().enumerate().map(|(n, shot)| self.shot((ix, n), shot, cx));
+                let shots: Vec<_> = shots.collect();
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(px(SHOT_GAP))
+                    .map(|d| match block.side {
+                        Side::Left => d,
+                        Side::Center => d.justify_center(),
+                        Side::Right => d.justify_end(),
+                    })
+                    .children(shots)
             }
             _ => {
-                let mut pieces = Pieces::new(self.selection.clone(), 0).after(spot.piece);
+                let mut pieces = Pieces::new(self.selection.clone(), 0).telling().after(spot.piece);
                 let inside = within(block, &mut pieces, Some(&self.root));
-                let code = matches!(block.kind, Kind::Code { .. });
-                inside.when(code, |d| d.bg(veil(0.05)))
+                match &block.kind {
+                    Kind::Code { ends, .. } => {
+                        let inside = inside.bg(veil(0.05));
+                        if ends.first { self.copyable(ix, inside, cx) } else { inside }
+                    }
+                    _ => inside,
+                }
             }
         };
         let follows = matches!(block.kind, Kind::Row(_) | Kind::Code { .. });
         let gap = match (block.join, &block.kind) {
-            _ if ix == 0 => px(EDGE / 2.),
-            (Join::Break, Kind::Title(1 | 2)) => px(20.),
-            (Join::Break, _) => px(12.),
+            _ if ix == 0 => px(EDGE),
+            (Join::Break, Kind::Title(_) | Kind::Rule) => px(24.),
+            (Join::Break, _) => px(14.),
             (Join::Line, _) if !follows => px(4.),
             _ => px(0.),
         };
@@ -353,18 +458,23 @@ impl Sheaf {
     }
 }
 
-fn picture(look: Look, name: &str) -> Div {
-    match look {
-        Look::Ready(picture) => {
-            let image = img(picture.image).size_full().aria_label(name.to_owned());
-            let frame = div().w_full().max_w(px(picture.width));
-            div().flex().child(frame.aspect_ratio(picture.width / picture.height).child(image))
+fn failed(name: &str) -> Div {
+    muted().text_size(SMALL).child(t!(viewer.no_picture, name = clean(name, 200)))
+}
+
+fn frame(natural: (f32, f32), size: [Option<Length>; 2]) -> Div {
+    let ratio = natural.0 / natural.1;
+    let frame = div().flex_none().max_w_full();
+    let (width, ratio) = match size {
+        [Some(Length::Pixels(width)), Some(Length::Pixels(height))] => (width, width / height),
+        [Some(Length::Pixels(width)), _] => (width, ratio),
+        [Some(Length::Share(share)), _] => {
+            return frame.w(relative(share)).aspect_ratio(ratio);
         }
-        Look::Reading => muted().text_size(SMALL).child(name.to_owned()),
-        Look::Failed => {
-            muted().text_size(SMALL).child(t!(viewer.no_picture, name = clean(name, 200)))
-        }
-    }
+        [None, Some(Length::Pixels(height))] => (height * ratio, ratio),
+        [None, _] => (natural.0, ratio),
+    };
+    frame.w(px(width)).aspect_ratio(ratio)
 }
 
 impl Render for Preview {
@@ -375,6 +485,8 @@ impl Render for Preview {
         };
         self.pictures.update(cx, |pictures, cx| pictures.sweep(cx));
         let sheaf = Sheaf {
+            view: cx.entity(),
+            copied: self.copied.as_ref().map(|(ix, _)| *ix),
             document,
             root: self.root.clone(),
             selection: self.selection.clone(),

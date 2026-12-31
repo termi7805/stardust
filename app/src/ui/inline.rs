@@ -13,11 +13,12 @@ use crate::{
     file_icon,
     files::Root,
     page::{Lines, split_lines},
-    text::unescaped,
+    text::{clean, unescaped},
     theme::*,
 };
 
 pub const SLOT: char = '\u{2007}';
+pub const PAD: char = '\u{2006}';
 
 #[derive(Debug, PartialEq)]
 pub enum Span<'a> {
@@ -29,12 +30,19 @@ pub enum Span<'a> {
 
 pub type Highlights = Vec<(Range<usize>, HighlightStyle)>;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Chip {
+    Code,
+    Key,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Inline {
     pub text: String,
     pub styles: Highlights,
     pub icons: Vec<(usize, &'static str)>,
     pub links: Vec<(Range<usize>, Goal)>,
+    pub chips: Vec<(Range<usize>, Chip)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +61,18 @@ impl Goal {
         let path = path.unwrap_or_else(|| file.into());
         let folder = target.ends_with('/') || path.is_dir();
         Self::Path { path, folder, lines: split_lines(target).1 }
+    }
+
+    pub fn told(&self, root: Option<&Root>) -> String {
+        match self {
+            Self::Web(url) => clean(url, 300),
+            Self::Path { path, .. } | Self::Section { path: Some(path), .. } => {
+                let inside = root.and_then(|root| path.strip_prefix(root.path()).ok());
+                let path = inside.unwrap_or(path);
+                clean(&path.to_string_lossy(), 200)
+            }
+            Self::Section { path: None, name } => format!("#{}", clean(name, 200)),
+        }
     }
 
     pub fn open(&self, root: Option<&Root>, window: &mut Window, cx: &mut App) {
@@ -196,6 +216,15 @@ pub fn resolve(root: &Path, from: &Path, target: &str) -> Option<PathBuf> {
     full.starts_with(root).then_some(full)
 }
 
+pub fn poses(text: &str, target: &str) -> bool {
+    let text = text.trim();
+    let host = web(text).unwrap_or(text).split(['/', '?', '#', ':']).next().unwrap_or_default();
+    let ending = host.rsplit_once('.').map_or("", |(_, ending)| ending);
+    let named = ending.len() > 1 && ending.chars().all(char::is_alphabetic);
+    let address = named && !host.contains(char::is_whitespace);
+    (address || text.contains("://")) && hides(web(text).unwrap_or(text), target)
+}
+
 fn hides(text: &str, target: &str) -> bool {
     web(target).is_some_and(|address| {
         let text = text.trim();
@@ -252,8 +281,9 @@ impl Inline {
         if text.is_empty() || style == HighlightStyle::default() {
             return;
         }
+        let after_chip = self.chips.last().is_some_and(|(range, _)| range.end == start);
         match self.styles.last_mut() {
-            Some((range, last)) if range.end == start && *last == style => {
+            Some((range, last)) if range.end == start && *last == style && !after_chip => {
                 range.end = self.text.len();
             }
             _ => self.styles.push((start..self.text.len(), style)),
@@ -267,6 +297,19 @@ impl Inline {
             ..base
         };
         self.push(code, style);
+    }
+
+    pub fn chip(&mut self, text: &str, base: HighlightStyle, chip: Chip) {
+        if !text.is_empty() {
+            self.text.push(PAD);
+            let start = self.text.len();
+            self.text.push_str(text);
+            let color = base.color.or(Some(COLOR_TEXT_PRIMARY.into()));
+            let style = HighlightStyle { color, underline: None, ..base };
+            self.styles.push((start..self.text.len(), style));
+            self.chips.push((start..self.text.len(), chip));
+            self.text.push(PAD);
+        }
     }
 
     pub fn begin_link(&mut self, goal: &Goal) -> Range<usize> {
@@ -476,6 +519,16 @@ mod tests {
         );
         assert_eq!(shown("[https://a.example/x](https://a.example/x)"), "https://a.example/x");
         assert_eq!(shown("[a.example](https://a.example/)"), "a.example");
+    }
+
+    #[test]
+    fn a_text_that_poses_as_another_address_is_told() {
+        for text in ["https://b.example", "b.example", "www.b.example/x", " b.example ", "x://b"] {
+            assert!(poses(text, "https://a.example/"), "{text}");
+        }
+        for text in ["a", "a.example", "https://a.example", "see b.example", "1.0.2", "#2", ""] {
+            assert!(!poses(text, "https://a.example/"), "{text}");
+        }
     }
 
     #[test]

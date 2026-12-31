@@ -971,6 +971,12 @@ The agents work with it: if you do not want them to have access to your account,
         previewing = "Preparing the preview…";
         preview_too_big(max) = "Shown as code: the preview is for files of up to {max} MB.";
         preview_too_much = "Shown as code: it has too many parts for the preview.";
+        copy_code = "Copy the code";
+        note = "Note";
+        tip = "Tip";
+        important = "Important";
+        warning = "Warning";
+        caution = "Caution";
         no_picture(name) = "The image {name} cannot be shown";
         reopen = "Reopen the last closed";
         nothing_closed = "There is no closed file left to reopen.";
