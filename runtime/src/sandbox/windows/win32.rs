@@ -27,6 +27,10 @@ use windows::{
             HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation,
             WAIT_OBJECT_0,
         },
+        Security::Isolation::{
+            CreateAppContainerProfile, DeleteAppContainerProfile,
+            DeriveAppContainerSidFromAppContainerName,
+        },
         Security::{
             ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_FLAGS, ACE_HEADER, ACL,
             ACL_SIZE_INFORMATION, AclSizeInformation,
@@ -41,10 +45,6 @@ use windows::{
             OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
             SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
             WinCapabilityInternetClientServerSid, WinCapabilityInternetClientSid,
-        },
-        Security::Isolation::{
-            CreateAppContainerProfile, DeleteAppContainerProfile,
-            DeriveAppContainerSidFromAppContainerName,
         },
         Storage::FileSystem::{
             CreateFileW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD,
@@ -199,13 +199,7 @@ pub fn is_owned_by_current_user(path: &Path) -> Result<bool> {
     }
     let mut buf = vec![0u8; needed as usize];
     let ok = unsafe {
-        GetTokenInformation(
-            token,
-            TokenUser,
-            Some(buf.as_mut_ptr().cast()),
-            needed,
-            &mut needed,
-        )
+        GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), needed, &mut needed)
     };
     unsafe {
         let _ = CloseHandle(token);
@@ -362,11 +356,8 @@ pub fn apply_acl(path: &Path, sid: PSID, access: AclAccess, inherit: bool) -> Re
         AclAccess::DenyDeleteRename => (DENY_ACCESS, DELETE.0),
         AclAccess::DenyDeleteChild => (DENY_ACCESS, FILE_DELETE_CHILD.0),
     };
-    let inheritance = if inherit {
-        CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
-    } else {
-        ACE_FLAGS(0)
-    };
+    let inheritance =
+        if inherit { CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE } else { ACE_FLAGS(0) };
     let ea = EXPLICIT_ACCESS_W {
         grfAccessPermissions: mask,
         grfAccessMode: mode,
@@ -737,8 +728,8 @@ unsafe impl Sync for JobObject {}
 
 impl JobObject {
     pub fn create(quota: Quota, extra_tasks: u32) -> Result<Self> {
-        let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
-            .because(Problem::SandboxJob)?;
+        let handle =
+            unsafe { CreateJobObjectW(None, PCWSTR::null()) }.because(Problem::SandboxJob)?;
         let memory_limit = (quota.memory_mb as usize).saturating_mul(1024 * 1024);
         let mut ext = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         ext.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -939,11 +930,8 @@ pub struct Spawned {
 }
 
 fn open_nul(write: bool) -> Result<OwnedHandle> {
-    let file = OpenOptions::new()
-        .read(!write)
-        .write(write)
-        .open("NUL")
-        .because(Problem::SandboxFailed)?;
+    let file =
+        OpenOptions::new().read(!write).write(write).open("NUL").because(Problem::SandboxFailed)?;
     Ok(OwnedHandle::from(file))
 }
 

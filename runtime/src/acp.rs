@@ -239,9 +239,9 @@ impl Client {
             .unwrap_or("tool");
         let tool = text::one_line(tool_raw, 100);
         let detail = if !tool_call["rawInput"].is_null() {
-            engines::detail(&tool_call["rawInput"])
+            engines::asked(&tool_call["rawInput"])
         } else {
-            text::one_line(tool_call["title"].as_str().unwrap_or_default(), 200)
+            engines::whole(tool_call["title"].as_str().unwrap_or_default())
         };
         self.pending_permissions.insert(perm_id.clone(), PendingPermission { rpc_id: id, options });
         vec![Update::PermissionRequest { id: perm_id, tool, detail, allow_session }]

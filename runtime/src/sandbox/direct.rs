@@ -307,9 +307,8 @@ impl DirectSandbox {
             win_plan::{build_command_line, build_env_block, resolve_cmd_shim, strip_verbatim},
         };
 
-        let mut merged: BTreeMap<String, OsString> = std::env::vars_os()
-            .filter_map(|(k, v)| k.into_string().ok().map(|k| (k, v)))
-            .collect();
+        let mut merged: BTreeMap<String, OsString> =
+            std::env::vars_os().filter_map(|(k, v)| k.into_string().ok().map(|k| (k, v))).collect();
         if self.strip_keys {
             for key in STRIPPED_KEYS {
                 merged.retain(|k, _| !k.eq_ignore_ascii_case(key));
@@ -324,15 +323,17 @@ impl DirectSandbox {
         let node_candidates: Vec<PathBuf> = std::env::var_os("PATH")
             .map(|p| std::env::split_paths(&p).map(|d| d.join("node.exe")).collect())
             .unwrap_or_default();
-        let resolved: Vec<OsString> =
-            match resolve_cmd_shim(Path::new(&program[0]), &node_candidates, Some(&self.tools.shell))
-            {
-                Some(mut head) => {
-                    head.extend(program[1..].iter().cloned());
-                    head
-                }
-                None => program.to_vec(),
-            };
+        let resolved: Vec<OsString> = match resolve_cmd_shim(
+            Path::new(&program[0]),
+            &node_candidates,
+            Some(&self.tools.shell),
+        ) {
+            Some(mut head) => {
+                head.extend(program[1..].iter().cloned());
+                head
+            }
+            None => program.to_vec(),
+        };
         let sys_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         let comspec = PathBuf::from(sys_root).join(r"System32\cmd.exe");
         let (exe, command_line) = build_command_line(&resolved, &comspec)?;

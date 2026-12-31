@@ -367,7 +367,9 @@ impl Backend for Fake {
                         .await?;
                     let decision = loop {
                         match inputs.recv().await {
-                            Some(Input::Decide { id, decision }) if id == "req-1" => break decision,
+                            Some(Input::Decide { id, decision }) if id == "req-1" => {
+                                break decision;
+                            }
                             Some(_) => continue,
                             None => break stardust_core::PermissionDecision::Deny,
                         }

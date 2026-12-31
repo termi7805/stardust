@@ -45,22 +45,23 @@ pub async fn read(tools: &Tools) -> Result<Usage> {
             })
         },
         |line| {
-        let Ok(message) = serde_json::from_str::<Value>(line) else { return Next::Wait };
-        if message["id"] == 3 || !message["error"].is_null() {
-            return Next::Done;
-        }
-        let params = &message["params"];
-        let commands = params["update"]["availableCommands"].as_array();
-        let Some(commands) = commands.filter(|_| !asked) else { return Next::Wait };
-        let understood = commands.iter().any(|command| command["name"] == "usage");
-        if !understood {
-            return Next::Done;
-        }
-        asked = true;
-        let prompt = json!([{ "type": "text", "text": "/usage" }]);
-        let params = json!({ "sessionId": params["sessionId"], "prompt": prompt });
-        Next::Say(request(3, "session/prompt", params))
-    })
+            let Ok(message) = serde_json::from_str::<Value>(line) else { return Next::Wait };
+            if message["id"] == 3 || !message["error"].is_null() {
+                return Next::Done;
+            }
+            let params = &message["params"];
+            let commands = params["update"]["availableCommands"].as_array();
+            let Some(commands) = commands.filter(|_| !asked) else { return Next::Wait };
+            let understood = commands.iter().any(|command| command["name"] == "usage");
+            if !understood {
+                return Next::Done;
+            }
+            asked = true;
+            let prompt = json!([{ "type": "text", "text": "/usage" }]);
+            let params = json!({ "sessionId": params["sessionId"], "prompt": prompt });
+            Next::Say(request(3, "session/prompt", params))
+        },
+    )
     .await?;
     Ok(report(&answer(&output)?))
 }

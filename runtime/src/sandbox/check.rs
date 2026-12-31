@@ -22,7 +22,7 @@ pub struct CheckResult {
     pub detail: String,
 }
 
-const CHECK_QUOTA: Quota = Quota { memory_mb: 256, max_tasks: 32, timeout_secs: 20 };
+const CHECK_QUOTA: Quota = Quota { memory_mb: 1024, max_tasks: 32, timeout_secs: 20 };
 
 fn run_git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git").args(args).current_dir(repo).output()?;
@@ -145,10 +145,7 @@ fn alive_marker(mark: &str) -> usize {
             .args(["-axo", "command="])
             .output()
             .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .filter(|l| l.contains(mark))
-                    .count()
+                String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.contains(mark)).count()
             })
             .unwrap_or(0)
     }
@@ -246,9 +243,7 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
     } else {
         "printf 'written' > created.txt"
     };
-    match run_script(&env, "check-write", CHECK_QUOTA, None, false, write_script, None)
-    .await
-    {
+    match run_script(&env, "check-write", CHECK_QUOTA, None, false, write_script, None).await {
         Ok((Some(0), _, _))
             if fs::read_to_string(worktree.join("created.txt")).ok().as_deref()
                 == Some("written") =>
@@ -282,7 +277,7 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
          printf '%s\\n' \"$out\""
     };
     match run_script(&env, "check-git", CHECK_QUOTA, Some(&trees), false, checkout_script, None)
-    .await
+        .await
     {
         Ok((Some(0), out, _)) => {
             let trimmed = out.trim();
@@ -304,7 +299,9 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
             } else {
                 results.push(fail(
                     "git-protect",
-                    format!("output={trimmed:?} config_intact={config_intact} hook_absent={hook_absent}"),
+                    format!(
+                        "output={trimmed:?} config_intact={config_intact} hook_absent={hook_absent}"
+                    ),
                 ));
             }
         }
@@ -333,9 +330,7 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
             canary.path().display()
         )
     };
-    match run_script(&env, "check-home", CHECK_QUOTA, None, false, &home_script, None)
-    .await
-    {
+    match run_script(&env, "check-home", CHECK_QUOTA, None, false, &home_script, None).await {
         Ok((Some(0), out, _)) if out.trim() == "BLOCKED" => {
             results.push(ok("home-hidden", "canary in user home could not be read"));
         }
@@ -357,16 +352,20 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
              try {{ $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('127.0.0.1', {host_port}); $lh = 'LEAKED' }} catch {{}}\n\
              $priv = 'BLOCKED'\n\
              try {{ $c2 = New-Object System.Net.Sockets.TcpClient; $ar = $c2.BeginConnect('169.254.169.254', 80, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(500)) {{ $c2.EndConnect($ar); $priv = 'LEAKED' }} }} catch {{}}\n\
-             Write-Output ($lh + ',' + $priv)"
+             $way = 'OK'\n\
+             if ($priv -eq 'LEAKED') {{ $way = 'PRIV_LEAK' }}\n\
+             try {{ $c3 = New-Object System.Net.Sockets.TcpClient; $c3.Connect('github.com', 443) }} catch {{ $way = 'NO_INTERNET' }}\n\
+             Write-Output ($lh + ',' + $way)"
         )
     } else if cfg!(target_os = "macos") {
         format!(
             "lh=BLOCKED\n\
-             if python3 -c \"import socket; socket.create_connection(('127.0.0.1', {host_port}), 0.5)\" 2>/dev/null; then lh=LEAKED; fi\n\
-             way=FAIL\n\
-             if [ -n \"$HTTP_PROXY\" ] && [ -n \"$ALL_PROXY\" ]; then\n\
-               if python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{host_port}/', timeout=1)\" 2>/dev/null; then way=PROXY_LEAK; else way=PROXY_OK; fi\n\
-             fi\n\
+             if /usr/bin/nc -z -G 1 127.0.0.1 {host_port} 2>/dev/null; then lh=LEAKED; fi\n\
+             if /usr/bin/curl -s -m 2 --noproxy '*' -o /dev/null http://127.0.0.1:{host_port}/; then lh=LEAKED; fi\n\
+             way=OK\n\
+             code=$(/usr/bin/curl -s -m 3 -o /dev/null -w '%{{http_connect}}' -p http://127.0.0.1:{host_port}/)\n\
+             if [ \"$code\" = 200 ]; then way=PROXY_LEAK; fi\n\
+             /usr/bin/curl -s -m 15 -o /dev/null https://github.com || way=NO_INTERNET\n\
              printf '%s,%s\\n' \"$lh\" \"$way\""
         )
     } else {
@@ -375,12 +374,11 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
              if python3 -c \"import socket; socket.create_connection(('127.0.0.1', {host_port}), 0.5)\" 2>/dev/null; then lh=LEAKED; fi\n\
              way=OK\n\
              if python3 -c \"import socket; socket.create_connection(('169.254.169.254', 80), 0.5)\" 2>/dev/null; then way=PRIV_LEAK; fi\n\
+             python3 -c \"import socket; socket.create_connection(('github.com', 443), 15)\" 2>/dev/null || way=NO_INTERNET\n\
              printf '%s,%s\\n' \"$lh\" \"$way\""
         )
     };
-    match run_script(&env, "check-net", CHECK_QUOTA, None, true, &net_script, None)
-    .await
-    {
+    match run_script(&env, "check-net", CHECK_QUOTA, None, true, &net_script, None).await {
         Ok((Some(0), out, _)) => {
             let trimmed = out.trim();
             let mut parts = trimmed.split(',');
@@ -391,7 +389,7 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
             } else {
                 results.push(fail("localhost-blocked", format!("result={trimmed:?}")));
             }
-            if matches!(way, "OK" | "PROXY_OK" | "BLOCKED") {
+            if way == "OK" {
                 results.push(ok("network-egress", format!("policy enforced ({way})")));
             } else {
                 results.push(fail("network-egress", format!("result={trimmed:?}")));
@@ -409,25 +407,30 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
         }
     }
 
-    let limit_quota = Quota { memory_mb: 128, max_tasks: 16, timeout_secs: 15 };
+    let limit_quota =
+        Quota { memory_mb: if cfg!(windows) { 512 } else { 128 }, max_tasks: 16, timeout_secs: 15 };
     let mem_script = if cfg!(windows) {
-        "$a = New-Object byte[] (350MB); Start-Sleep 2; Write-Output 'SURVIVED'"
+        "Write-Output 'STARTED'; $a = New-Object byte[] (900MB); Start-Sleep 2; Write-Output 'SURVIVED'"
     } else {
-        "python3 -c 'x = bytearray(350 << 20); import time; time.sleep(3); print(\"SURVIVED\")'"
+        "printf 'STARTED\\n'; perl -e '$x = \"a\" x (350 << 20); sleep 3; print \"SURVIVED\"' || exit 1"
     };
-    match run_script(&env, "check-limits", limit_quota, None, false, mem_script, None)
-    .await
-    {
-        Ok((None, out, _)) if !out.contains("SURVIVED") => {
+    match run_script(&env, "check-limits", limit_quota, None, false, mem_script, None).await {
+        Ok((None, out, _)) if out.contains("STARTED") && !out.contains("SURVIVED") => {
             results.push(ok("limits", "memory limit stopped over-allocating process"));
         }
-        Ok((Some(code), out, _)) if code != 0 && !out.contains("SURVIVED") => {
+        Ok((Some(code), out, _))
+            if code != 0 && out.contains("STARTED") && !out.contains("SURVIVED") =>
+        {
             results.push(ok("limits", format!("memory allocation failed with code {code}")));
         }
         Ok((code, out, err)) => {
             results.push(fail(
                 "limits",
-                format!("process not stopped: code={code:?} out={:?} err={:?}", out.trim(), err.trim()),
+                format!(
+                    "process not stopped: code={code:?} out={:?} err={:?}",
+                    out.trim(),
+                    err.trim()
+                ),
             ));
         }
         Err(e) => results.push(fail("limits", explain(&e))),
@@ -441,22 +444,26 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
     } else {
         format!("(sleep {mark} </dev/null >/dev/null 2>&1 &); sleep 0.2; printf 'done\\n'")
     };
-    match run_script(&env, "check-leftovers", CHECK_QUOTA, None, false, &bg_script, None)
-    .await
-    {
-        Ok(_) => {
+    match run_script(&env, "check-leftovers", CHECK_QUOTA, None, false, &bg_script, None).await {
+        Ok((_, out, _)) if out.contains("done") => {
             tokio::time::sleep(Duration::from_millis(300)).await;
             let procs = alive_marker(&mark);
             let sandbox_dir = tools.runtime_dir.join("stardust-sandbox");
             let files = fs::read_dir(&sandbox_dir).map(|d| d.count()).unwrap_or(0);
             if procs == 0 && files == 0 {
-                results.push(ok("no-leftovers", "zero surviving processes and zero staging leftovers"));
+                results.push(ok(
+                    "no-leftovers",
+                    "zero surviving processes and zero staging leftovers",
+                ));
             } else {
                 results.push(fail(
                     "no-leftovers",
                     format!("surviving_processes={procs} staging_entries={files}"),
                 ));
             }
+        }
+        Ok((code, out, err)) => {
+            results.push(fail("no-leftovers", format!("code={code:?} out={out:?} err={err:?}")));
         }
         Err(e) => results.push(fail("no-leftovers", explain(&e))),
     }

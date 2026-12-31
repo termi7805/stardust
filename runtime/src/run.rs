@@ -194,8 +194,7 @@ async fn execute(
         }
     };
     runner.worktree(&request.repo, &request.worktree, !request.read_only).await?;
-    let mut running =
-        runner.spawn(&program, stdin, stdout, SandboxStream::Writer(writer)).await?;
+    let mut running = runner.spawn(&program, stdin, stdout, SandboxStream::Writer(writer)).await?;
     let result = drive(
         &mut running,
         plain,
@@ -239,8 +238,7 @@ async fn drive(
     let stdin = running.take_stdin();
     let (say, mut said) = mpsc::unbounded_channel::<String>();
     let _ = say.send(input.unwrap_or_default());
-    let mut say =
-        (keep_stdin_open || agent.as_ref().is_some_and(Stream::listening)).then_some(say);
+    let mut say = (keep_stdin_open || agent.as_ref().is_some_and(Stream::listening)).then_some(say);
     let send_input = async {
         let Some(mut stdin) = stdin else { return };
         while let Some(text) = said.recv().await {

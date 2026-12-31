@@ -63,12 +63,7 @@ impl Sandbox {
         match self.0 {}
     }
 
-    pub fn shell_script(
-        &mut self,
-        _: &str,
-        _: &Path,
-        _: &[String],
-    ) -> Result<Vec<OsString>> {
+    pub fn shell_script(&mut self, _: &str, _: &Path, _: &[String]) -> Result<Vec<OsString>> {
         match self.0 {}
     }
 

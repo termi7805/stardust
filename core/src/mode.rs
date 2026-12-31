@@ -82,10 +82,7 @@ mod tests {
             PermissionMode::resolve(None, None, PermissionMode::Sandbox),
             PermissionMode::Sandbox
         );
-        assert_eq!(
-            PermissionMode::resolve(None, None, PermissionMode::Ask),
-            PermissionMode::Ask
-        );
+        assert_eq!(PermissionMode::resolve(None, None, PermissionMode::Ask), PermissionMode::Ask);
         assert_eq!(
             PermissionMode::resolve(None, Some(PermissionMode::Automatic), PermissionMode::Ask),
             PermissionMode::Automatic
@@ -126,7 +123,8 @@ mod tests {
             assert_eq!(text, expected);
             assert_eq!(serde_json::from_str::<PermissionDecision>(&text).unwrap(), decision);
         }
-        let support = ModeSupport::unsupported(PermissionMode::Automatic, Problem::OpencodeNoAutomatic);
+        let support =
+            ModeSupport::unsupported(PermissionMode::Automatic, Problem::OpencodeNoAutomatic);
         let round: ModeSupport =
             serde_json::from_str(&serde_json::to_string(&support).unwrap()).unwrap();
         assert_eq!(round, support);

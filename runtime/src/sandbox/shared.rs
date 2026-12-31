@@ -45,8 +45,7 @@ pub fn protect_git(common: &Path, git_dir: &Path) -> Result<Vec<PathBuf>> {
     for dir in [common, git_dir] {
         let config = dir.join("config.worktree");
         if config.symlink_metadata().is_err() {
-            fs::write(&config, "")
-                .because(Problem::CannotCreate { path: (&config).into() })?;
+            fs::write(&config, "").because(Problem::CannotCreate { path: (&config).into() })?;
         }
     }
     for name in ["commondir", "hooks", "modules", "config", "config.worktree", "worktrees"] {
@@ -147,24 +146,17 @@ impl LiveAccount {
                             let mut opts = OpenOptions::new();
                             opts.write(true).create(true).truncate(true);
                             files::private_file(&mut opts);
-                            let mut file = opts.open(&staged_path).because(Problem::SandboxFiles)?;
+                            let mut file =
+                                opts.open(&staged_path).because(Problem::SandboxFiles)?;
                             file.write_all(&initial_bytes).because(Problem::SandboxFiles)?;
                         }
                         initial_map.insert(rel.clone(), initial_bytes);
                         live_rw_files.push(live_path.clone());
-                        sessions.push(SessionFile {
-                            rel,
-                            live: live_path,
-                            staged: staged_path,
-                        });
+                        sessions.push(SessionFile { rel, live: live_path, staged: staged_path });
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => {
-                    sessions.push(SessionFile {
-                        rel,
-                        live: live_path,
-                        staged: staged_path,
-                    });
+                    sessions.push(SessionFile { rel, live: live_path, staged: staged_path });
                 }
                 Err(e) => return Err(e).because(Problem::SandboxFiles),
             }
@@ -200,9 +192,8 @@ impl LiveAccount {
                 let (lock, cvar) = &shared.stop;
                 let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
                 while !*stopped {
-                    let (guard, _) = cvar
-                        .wait_timeout(stopped, interval)
-                        .unwrap_or_else(|e| e.into_inner());
+                    let (guard, _) =
+                        cvar.wait_timeout(stopped, interval).unwrap_or_else(|e| e.into_inner());
                     stopped = guard;
                     if *stopped {
                         break;
@@ -270,11 +261,10 @@ fn sync_once(shared: &LiveShared) -> Result<()> {
         ".{}.sync.lock",
         shared.source.file_name().and_then(|n| n.to_str()).unwrap_or("account")
     ));
-    let lock_file = files::private_file(
-        OpenOptions::new().write(true).create(true).truncate(false),
-    )
-    .open(&lock_path)
-    .because(Problem::SandboxFiles)?;
+    let lock_file =
+        files::private_file(OpenOptions::new().write(true).create(true).truncate(false))
+            .open(&lock_path)
+            .because(Problem::SandboxFiles)?;
     let started = Instant::now();
     while lock_file.try_lock().is_err() {
         ensure!(started.elapsed() < SYNC_LOCK_WAIT, Problem::SandboxFiles);
@@ -490,11 +480,8 @@ pub fn discover_program(
 ) -> PathBuf {
     for dir in places {
         for ext in extensions {
-            let candidate = if ext.is_empty() {
-                dir.join(name)
-            } else {
-                dir.join(format!("{name}{ext}"))
-            };
+            let candidate =
+                if ext.is_empty() { dir.join(name) } else { dir.join(format!("{name}{ext}")) };
             if candidate.is_file() {
                 return candidate;
             }
@@ -554,7 +541,10 @@ mod tests {
         assert_eq!(staged.live_rw_files, [source.join(".claude/.credentials.json")]);
 
         fs::write(home.join(".stardust/.claude/.credentials.json"), "INPLACE").unwrap();
-        assert_eq!(fs::read_to_string(source.join(".claude/.credentials.json")).unwrap(), "INPLACE");
+        assert_eq!(
+            fs::read_to_string(source.join(".claude/.credentials.json")).unwrap(),
+            "INPLACE"
+        );
 
         fs::write(home.join(".stardust/.claude/new"), "ROTATED").unwrap();
         fs::rename(
@@ -569,7 +559,10 @@ mod tests {
         fs::write(home.join(".stardust/.claude/extra"), "ignored").unwrap();
 
         staged.live.sync_sessions().unwrap();
-        assert_eq!(fs::read_to_string(source.join(".claude/.credentials.json")).unwrap(), "ROTATED");
+        assert_eq!(
+            fs::read_to_string(source.join(".claude/.credentials.json")).unwrap(),
+            "ROTATED"
+        );
         assert!(!source.join(".claude/hooks/evil").exists());
         assert!(!source.join(".claude/Hooks").exists());
         assert!(!source.join(".claude/extra").exists());
@@ -577,7 +570,8 @@ mod tests {
     }
 
     #[test]
-    fn live_account_two_sessions_pull_renewed_tokens_avoid_rollback_resolve_conflicts_and_join_watcher() {
+    fn live_account_two_sessions_pull_renewed_tokens_avoid_rollback_resolve_conflicts_and_join_watcher()
+     {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("cuentas/claude");
         let home_a = dir.path().join("run-a/home");
@@ -675,7 +669,10 @@ mod tests {
 
         let scoped = Path::new("/Users/ada/.npm/node_modules/@anthropic-ai/claude-code/cli.js");
         let grants = agent_read_grants(scoped, &protected);
-        assert_eq!(grants.dirs, [PathBuf::from("/Users/ada/.npm/node_modules/@anthropic-ai/claude-code")]);
+        assert_eq!(
+            grants.dirs,
+            [PathBuf::from("/Users/ada/.npm/node_modules/@anthropic-ai/claude-code")]
+        );
 
         let ver = Path::new("/Users/ada/.local/share/claude/versions/2.1.0/claude");
         let grants = agent_read_grants(ver, &protected);
@@ -701,7 +698,10 @@ mod tests {
         let exts = [".exe", ".cmd", ".bat", ""];
         assert_eq!(discover_program("codex", &places, &exts, &second), first.join("codex.exe"));
         assert_eq!(discover_program("claude", &places, &exts, &first), second.join("claude.cmd"));
-        assert_eq!(discover_program("missing", &places, &exts, &second), second.join("missing.exe"));
+        assert_eq!(
+            discover_program("missing", &places, &exts, &second),
+            second.join("missing.exe")
+        );
         assert_eq!(
             discover_program("missing", &places, &[""], Path::new("/usr/bin")),
             Path::new("/usr/bin/missing")

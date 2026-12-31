@@ -324,8 +324,10 @@ fn default_shell() -> PathBuf {
 }
 
 fn detect_opencode_keys(home: &Path) -> PathBuf {
-    let xdg = stardust_system::xdg("XDG_DATA_HOME", home, ".local/share").join("opencode/auth.json");
-    if cfg!(windows) && !xdg.exists()
+    let xdg =
+        stardust_system::xdg("XDG_DATA_HOME", home, ".local/share").join("opencode/auth.json");
+    if cfg!(windows)
+        && !xdg.exists()
         && let Some(local) = std::env::var_os("LOCALAPPDATA")
     {
         let alt = PathBuf::from(local).join(r"opencode\auth.json");

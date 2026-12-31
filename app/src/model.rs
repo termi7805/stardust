@@ -1928,8 +1928,7 @@ impl Model {
             return;
         }
         let (files, text) = (message.files.paths(), message.text);
-        let command =
-            Command::Open { place, base, new_worktree, engine, text, files, mode: None };
+        let command = Command::Open { place, base, new_worktree, engine, text, files, mode: None };
         self.starting = match self.request(command, Pending::OpenSession) {
             Ok(()) => Create::Sending,
             Err(e) => Create::Failed(e),

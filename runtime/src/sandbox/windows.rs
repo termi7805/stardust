@@ -21,9 +21,7 @@ use stardust_core::Problem;
 use super::{
     Enforcement, Isolation, Quota, Stream, Tools,
     paths::PathMap,
-    shared::{
-        GIT_PARTS, LiveAccount, agent_read_grants, protect_git, tree_of, validate_run_name,
-    },
+    shared::{GIT_PARTS, LiveAccount, agent_read_grants, protect_git, tree_of, validate_run_name},
     win_plan::{
         AclAccess, AclJournal, AclPlan, RELAY_SCRIPT, build_command_line, build_env_block,
         build_powershell_file_args, container_name, reject_unc_or_device, relay_pipe_sddl,
@@ -124,7 +122,8 @@ pub fn cleanup_stale(tools: &Tools) -> Result<()> {
             }
             Err(_) => {
                 if first_err.is_none() {
-                    first_err = Some(Problem::SandboxAclRevert { path: path.clone().into() }.into());
+                    first_err =
+                        Some(Problem::SandboxAclRevert { path: path.clone().into() }.into());
                 }
             }
         }
@@ -240,8 +239,7 @@ impl PublishRelay {
 
         let mut relay_env = spec.base_env.clone();
         relay_env.insert("STARDUST_RELAY_PREFIX".into(), OsString::from(spec.prefix));
-        relay_env
-            .insert("STARDUST_RELAY_PORT".into(), OsString::from(spec.inner_port.to_string()));
+        relay_env.insert("STARDUST_RELAY_PORT".into(), OsString::from(spec.inner_port.to_string()));
         let env_block = build_env_block(&relay_env)?;
         let relay_args = build_powershell_file_args(spec.powershell, &relay_path);
         let (app, cmd_line) = build_command_line(&relay_args, spec.comspec)?;
@@ -591,8 +589,7 @@ impl Sandbox {
         if let Some(parent) = script_path.parent() {
             fs::create_dir_all(parent).because(Problem::SandboxFiles)?;
         }
-        fs::write(&script_path, with_utf8_bom(script.as_bytes()))
-            .because(Problem::SandboxFiles)?;
+        fs::write(&script_path, with_utf8_bom(script.as_bytes())).because(Problem::SandboxFiles)?;
         self.acl.deny_write(script_path.clone(), false);
         let mut cmd = build_powershell_file_args(&self.tools.shell, &script_path);
         cmd.push(program.as_os_str().to_owned());
@@ -651,8 +648,7 @@ impl Sandbox {
 
         let mut grant_targets = vec![program.clone()];
         let nodes = node_candidates(self.env.get("PATH").map(OsString::as_os_str));
-        if let Some(resolved) =
-            resolve_cmd_shim(&program, &nodes, Some(self.tools.shell.as_path()))
+        if let Some(resolved) = resolve_cmd_shim(&program, &nodes, Some(self.tools.shell.as_path()))
         {
             for item in resolved {
                 let candidate = Path::new(&item);
@@ -818,7 +814,8 @@ impl Sandbox {
         if trees.is_some() {
             check_no_reparse_point(&link)?;
             linked = protect_git(&common, &git_dir)?;
-            for name in ["commondir", "hooks", "modules", "config", "config.worktree", "worktrees"] {
+            for name in ["commondir", "hooks", "modules", "config", "config.worktree", "worktrees"]
+            {
                 check_no_reparse_point(&common.join(name))?;
             }
         }

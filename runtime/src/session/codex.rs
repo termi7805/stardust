@@ -116,12 +116,8 @@ impl Provider for Codex {
                 PermissionMode::Automatic => Reviewer::Guardian,
                 _ => Reviewer::User,
             };
-            let mut server = AppServer::new(
-                engine.model.as_deref(),
-                engine.effort.as_deref(),
-                resume,
-                reviewer,
-            );
+            let mut server =
+                AppServer::new(engine.model.as_deref(), engine.effort.as_deref(), resume, reviewer);
             server.cwd = place.path.clone();
             self.app_server.replace(Some(server));
             self.project.replace(Some(place.path.clone()));
@@ -240,7 +236,11 @@ impl Provider for Codex {
                         }
                     }
                     AppUpdate::Text { text, new } => {
-                        out.push(SessionEvent::Text(if new { format!("\n\n{text}") } else { text }));
+                        out.push(SessionEvent::Text(if new {
+                            format!("\n\n{text}")
+                        } else {
+                            text
+                        }));
                     }
                     AppUpdate::ToolStarted { id, tool, detail } => {
                         out.push(SessionEvent::Step { id, tool, detail });

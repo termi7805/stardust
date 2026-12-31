@@ -53,23 +53,13 @@ fn prepare(tools: &Tools, backend: Backend) -> Result<Option<Launch>> {
     Ok(Some(match backend {
         Backend::Claude => return Ok(None),
         Backend::Codex => {
-            let launch = engines::launch(
-                tools,
-                &engine,
-                stardust_core::PermissionMode::Sandbox,
-                "",
-                "",
-            )?;
+            let launch =
+                engines::launch(tools, &engine, stardust_core::PermissionMode::Sandbox, "", "")?;
             Launch { args: args(&["debug", "models"]), ..launch }
         }
         Backend::Antigravity => {
-            let launch = engines::launch(
-                tools,
-                &engine,
-                stardust_core::PermissionMode::Sandbox,
-                "",
-                "",
-            )?;
+            let launch =
+                engines::launch(tools, &engine, stardust_core::PermissionMode::Sandbox, "", "")?;
             Launch { args: args(&["models"]), ..launch }
         }
         Backend::Opencode => {

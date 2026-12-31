@@ -247,7 +247,7 @@ impl<B: Backend> Runner<'_, B> {
                 attempt: self.reporter.attempt,
                 id: id.to_owned(),
                 tool: "Command".into(),
-                detail: clip(command, 200),
+                detail: clip(command, 2000),
                 allow_session: false,
             })
             .await;

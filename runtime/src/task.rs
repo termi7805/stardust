@@ -1,8 +1,4 @@
-use std::{
-    collections::VecDeque,
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
 use anyhow::{Result, bail};
 use stardust_core::{PermissionMode, Problem, ProjectTask};
@@ -91,8 +87,7 @@ pub async fn run_with(
     let pipe = process::pipe(reader)?;
     let program = runner.shell_file(&script);
     let stdout = Stream::Writer(writer.try_clone()?);
-    let mut running =
-        runner.spawn(&program, Stream::Null, stdout, Stream::Writer(writer)).await?;
+    let mut running = runner.spawn(&program, Stream::Null, stdout, Stream::Writer(writer)).await?;
     let mut reader = Reader::new(pipe, output);
     let result = tokio::select! {
         biased;

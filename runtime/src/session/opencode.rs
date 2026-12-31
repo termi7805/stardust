@@ -218,7 +218,9 @@ impl Provider for Opencode {
         let mut launch = engines::launch(tools, chosen_engine, mode, &place.told, "")?;
         let (_, keys) = launch.files.pop().context("faltan las claves de OpenCode")?;
         launch.files.retain(|(name, _)| *name != ".config/opencode/opencode.json");
-        launch.files.push((".config/opencode/opencode.json", engines::opencode_config(&keys, mode)?));
+        launch
+            .files
+            .push((".config/opencode/opencode.json", engines::opencode_config(&keys, mode)?));
         launch.env.push(("OPENCODE_DB", "stardust/opencode.db".into()));
         *self.resume.borrow_mut() = resume.map(Into::into);
         *self.offered.borrow_mut() = Some(commands::offer(&place.path, engine));
@@ -388,9 +390,9 @@ impl Provider for Opencode {
                         }
                         Update::Usage(n) => *tokens = Some(n),
                         Update::Ended(outcome) => {
-                            let error = outcome
-                                .err()
-                                .map(|e| Failure::other(text::truncate(text::clean(&e), MAX_ERROR)));
+                            let error = outcome.err().map(|e| {
+                                Failure::other(text::truncate(text::clean(&e), MAX_ERROR))
+                            });
                             let spent = Spent { tokens: tokens.take(), cost_usd: None };
                             events.push(SessionEvent::TurnEnded { spent, error });
                         }
@@ -760,9 +762,11 @@ mod tests {
 
     #[test]
     fn only_api_keys_enter_the_configuration() {
-        let key =
-            engines::opencode_config(br#"{"uno":{"type":"api","key":"CLAVE"}}"#, PermissionMode::Sandbox)
-                .unwrap();
+        let key = engines::opencode_config(
+            br#"{"uno":{"type":"api","key":"CLAVE"}}"#,
+            PermissionMode::Sandbox,
+        )
+        .unwrap();
         let expected = json!({"providers": {"uno": {"settings": {"apiKey": "CLAVE"}}}});
         assert_eq!(serde_json::from_slice::<Value>(&key).unwrap(), expected);
         let oauth = engines::opencode_config(

@@ -11,14 +11,8 @@ pub const EXCLUDES_NAME: &str = "excludes";
 #[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PathMap {
-    Mounted {
-        home: PathBuf,
-    },
-    Direct {
-        staging: PathBuf,
-        home: PathBuf,
-        temp: PathBuf,
-    },
+    Mounted { home: PathBuf },
+    Direct { staging: PathBuf, home: PathBuf, temp: PathBuf },
 }
 
 #[allow(dead_code)]
@@ -115,16 +109,14 @@ mod tests {
             map.map_env(&home, "CLAUDE_CONFIG_DIR", OsStr::new("/home/alice/.stardust/.claude")),
             OsStr::new("/home/alice/.stardust/.claude")
         );
-        assert_eq!(
-            map.map_env(&home, "CODEX_SQLITE_HOME", OsStr::new("/tmp")),
-            OsStr::new("/tmp")
-        );
+        assert_eq!(map.map_env(&home, "CODEX_SQLITE_HOME", OsStr::new("/tmp")), OsStr::new("/tmp"));
     }
 
     #[test]
     fn direct_mode_maps_virtual_paths_to_staging_and_real_paths() {
         let real_home = PathBuf::from("/Users/alice");
-        let staging = PathBuf::from("/Users/alice/Library/Application Support/stardust-sandbox/run-1");
+        let staging =
+            PathBuf::from("/Users/alice/Library/Application Support/stardust-sandbox/run-1");
         let map = PathMap::direct(staging.clone());
         assert!(!map.is_mounted());
         assert_eq!(map.home(), staging.join("home"));

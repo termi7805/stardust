@@ -265,7 +265,8 @@ async fn memory_and_task_limits_hold() {
     let error = f.run().await.0.unwrap_err();
     assert!(error.contains("memoria"), "{error}");
 
-    let forks = "import os, time\nfor _ in range(30):\n if os.fork() == 0: time.sleep(30)\ntime.sleep(5)";
+    let forks =
+        "import os, time\nfor _ in range(30):\n if os.fork() == 0: time.sleep(30)\ntime.sleep(5)";
     let mut f = Fixture::command(&format!("python3 -c '{forks}'")).await;
     f.request.limits.max_tasks = 10;
     f.request.limits.timeout_secs = 15;
@@ -771,7 +772,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x","total_
     let listen = async { while heard.recv().await.is_some() {} };
     let _ = tokio::join!(run, listen);
     let done = fs::read_to_string(f.request.worktree.join("resultado")).unwrap();
-    for expected in ["no rename git_dir", "no rename worktrees", "no commondir", "no config.worktree"]
+    for expected in
+        ["no rename git_dir", "no rename worktrees", "no commondir", "no config.worktree"]
     {
         assert!(done.lines().any(|l| l == expected), "falta {expected} en:\n{done}");
     }
@@ -792,8 +794,11 @@ async fn a_started_project_is_reached_at_its_port_and_leaves_nothing_behind() {
         wait_for("respuesta", || answer_http(free)).await;
         cancel.cancel();
     };
-    let (res, lines, ()) =
-        tokio::join!(run_task(&f.tools, task(&f, &server, Some(free)), tx, cancel.clone()), follow(output), check);
+    let (res, lines, ()) = tokio::join!(
+        run_task(&f.tools, task(&f, &server, Some(free)), tx, cancel.clone()),
+        follow(output),
+        check
+    );
     assert_eq!(said(res.unwrap_err()), "cancelado");
     assert!(lines.iter().any(|l| l == "listo"), "{lines:?}");
     wait_for("limpieza", || alive(&mark) == 0).await;
@@ -812,8 +817,11 @@ async fn what_was_written_just_before_the_end_is_not_lost() {
         wait_for("escritura", || written.exists()).await;
         cancel.cancel();
     };
-    let (result, lines, ()) =
-        tokio::join!(run_task(&f.tools, task(&f, script, None), tx, cancel.clone()), follow(output), stop);
+    let (result, lines, ()) = tokio::join!(
+        run_task(&f.tools, task(&f, script, None), tx, cancel.clone()),
+        follow(output),
+        stop
+    );
     assert!(result.is_err());
     let count = fs::read_to_string(&written).unwrap().lines().count();
     assert!(lines.len() >= count, "{} de {count}", lines.len());

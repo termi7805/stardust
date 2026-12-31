@@ -7,7 +7,9 @@ use std::{
 
 use anyhow::Result;
 use serde_json::Value;
-use stardust_core::{Attachment, Engine, Failure, PermissionDecision, PermissionMode, Spent, ToolKind};
+use stardust_core::{
+    Attachment, Engine, Failure, PermissionDecision, PermissionMode, Spent, ToolKind,
+};
 
 use super::{
     MAX_ERROR, Message, Place, Provider, SessionEvent, offered,

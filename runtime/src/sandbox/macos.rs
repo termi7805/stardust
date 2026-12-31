@@ -40,9 +40,7 @@ use super::{
         INNER_BOOT, MacRunRecord, SeatbeltPolicy, TrackedPid, WATCHDOG_SCRIPT, format_env_script,
         format_runfile, parse_boottime_sec, parse_runfile, plan_kills, render,
     },
-    shared::{
-        GIT_PARTS, LiveAccount, agent_read_grants, protect_git, tree_of, validate_run_name,
-    },
+    shared::{GIT_PARTS, LiveAccount, agent_read_grants, protect_git, tree_of, validate_run_name},
 };
 use crate::{engines::Launch, problem::Because};
 
@@ -101,10 +99,8 @@ fn process_lstart(pid: i32) -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text =
+        String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() { None } else { Some(text) }
 }
 
@@ -480,8 +476,7 @@ impl Sandbox {
             .open(&target)
             .because(Problem::SandboxFiles)?;
         file.write_all(content).because(Problem::SandboxFiles)?;
-        file.set_permissions(fs::Permissions::from_mode(0o400))
-            .because(Problem::SandboxFiles)?;
+        file.set_permissions(fs::Permissions::from_mode(0o400)).because(Problem::SandboxFiles)?;
         self.policy.read_literals.push(target.clone());
         self.policy.protected_no_write_literals.push(target.clone());
         Ok(target)
@@ -858,11 +853,8 @@ impl Sandbox {
         let boot_time = current_boottime().unwrap_or_default();
         let daemon_pid = std::process::id() as i32;
         let daemon_lstart = process_lstart(daemon_pid).unwrap_or_default();
-        let temp_root_arg = self
-            .temp_root
-            .as_ref()
-            .map(|p| p.as_os_str().to_owned())
-            .unwrap_or_default();
+        let temp_root_arg =
+            self.temp_root.as_ref().map(|p| p.as_os_str().to_owned()).unwrap_or_default();
 
         let mut command = Command::new("/bin/sh");
         command.env_clear();

@@ -66,8 +66,7 @@ pub(crate) async fn converse_in(
     make_launch: impl FnOnce(&Path) -> Result<Launch>,
     next: impl FnMut(&str) -> Next,
 ) -> Result<String> {
-    let Answer { output, errors, code } =
-        run_in(tools, backend, make_launch, LIMIT, next).await?;
+    let Answer { output, errors, code } = run_in(tools, backend, make_launch, LIMIT, next).await?;
     if code != Some(0) {
         bail!(Problem::ToolFailed { tool: backend, code, reason: errors });
     }
@@ -105,8 +104,7 @@ pub(crate) async fn run_in(
         Some(script) => sandbox.shell_script(script, &path, &launch.args)?,
         None => [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect(),
     };
-    let mut running =
-        sandbox.spawn(&program, Stream::Piped, Stream::Piped, Stream::Piped).await?;
+    let mut running = sandbox.spawn(&program, Stream::Piped, Stream::Piped, Stream::Piped).await?;
     let stdout = running.child.stdout.take().expect("stdout es una tubería");
     let stderr = running.child.stderr.take().expect("stderr es una tubería");
     let mut stdin = running.child.stdin.take().filter(|_| !launch.input.is_empty());

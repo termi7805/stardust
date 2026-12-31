@@ -45,10 +45,11 @@ async fn state(tools: &Tools, backend: Backend) -> BackendInfo {
         }
     });
     let late = || Some(Problem::CheckTimedOut.into());
-    let ([mut problem, mut session_problem], modes) = match timeout(Duration::from_secs(2), check).await {
-        Ok(Ok(result)) => result,
-        _ => ([late(), late()], vec![]),
-    };
+    let ([mut problem, mut session_problem], modes) =
+        match timeout(Duration::from_secs(2), check).await {
+            Ok(Ok(result)) => result,
+            _ => ([late(), late()], vec![]),
+        };
     if problem.is_none()
         && let Some(expired) = accounts::expired(tools, backend).await
     {

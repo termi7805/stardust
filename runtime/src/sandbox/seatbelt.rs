@@ -307,13 +307,13 @@ pub fn render(policy: &SeatbeltPolicy) -> Result<String> {
         let escaped = escape_sbpl(sock_dir)?;
         out.push_str(&format!("(allow network-bind (local unix-socket (subpath {escaped})))\n"));
         out.push_str(&format!("(allow network-inbound (local unix-socket (subpath {escaped})))\n"));
-        out.push_str(&format!("(allow network-outbound (remote unix-socket (subpath {escaped})))\n"));
+        out.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (subpath {escaped})))\n"
+        ));
     }
     if let Some((http_port, socks_port)) = policy.proxy_ports {
         for port in [http_port, socks_port] {
-            out.push_str(&format!(
-                "(allow network-outbound (remote tcp \"localhost:{port}\"))\n"
-            ));
+            out.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n"));
         }
     }
     if let Some(port) = policy.publish_port {
@@ -856,7 +856,9 @@ mod tests {
                 }
                 _ => false,
             },
-            "extension" => matches!(items.get(1), Some(Sexp::Str(e)) if e == "com.apple.sandbox.pty" && has_pty_ext),
+            "extension" => {
+                matches!(items.get(1), Some(Sexp::Str(e)) if e == "com.apple.sandbox.pty" && has_pty_ext)
+            }
             "require-all" => items[1..].iter().all(|f| filter_matches_fs(f, path, has_pty_ext)),
             _ => false,
         }
@@ -912,10 +914,7 @@ mod tests {
             && (proto == "tcp" || proto == "udp" || proto == "ip")
         {
             let host = addr.split(':').next().unwrap_or("");
-            assert!(
-                host == "localhost" || host == "*",
-                "invalid SBPL network host in {addr:?}"
-            );
+            assert!(host == "localhost" || host == "*", "invalid SBPL network host in {addr:?}");
         }
         for item in items {
             validate_sexp_net(item);
@@ -1082,7 +1081,12 @@ mod tests {
             Decision::Deny
         );
         assert_eq!(
-            eval_fs(&profile, FsOp::ReadData, "/Users/ada/projects/app/.git/HOOKS/pre-commit", false),
+            eval_fs(
+                &profile,
+                FsOp::ReadData,
+                "/Users/ada/projects/app/.git/HOOKS/pre-commit",
+                false
+            ),
             Decision::Deny
         );
 
@@ -1153,7 +1157,12 @@ mod tests {
             Decision::Deny
         );
         assert_eq!(
-            eval_fs(&profile, FsOp::WriteData, "/Users/ada/projects/app/.git/HOOKS/pre-commit", false),
+            eval_fs(
+                &profile,
+                FsOp::WriteData,
+                "/Users/ada/projects/app/.git/HOOKS/pre-commit",
+                false
+            ),
             Decision::Deny
         );
     }
@@ -1190,9 +1199,8 @@ mod tests {
         let parsed = parse_runfile(&encoded);
         assert_eq!(parsed, record);
 
-        let rebooted = plan_kills(&parsed, Some("1799999999"), |_| {
-            Some("Mon Dec 31 10:00:01 2026".into())
-        });
+        let rebooted =
+            plan_kills(&parsed, Some("1799999999"), |_| Some("Mon Dec 31 10:00:01 2026".into()));
         assert_eq!(rebooted, KillPlan::default());
 
         let partial = plan_kills(&parsed, Some("1712345678"), |pid| match pid {
@@ -1305,7 +1313,9 @@ mod tests {
             env.insert("AGENT_ONLY".into(), OsString::from("yes-secret"));
             fs::write(&agent_env, format_env_script(&env).unwrap()).unwrap();
 
-            assert!(Command::new("mkfifo").args(["-m", "600"]).arg(&fifo).status().unwrap().success());
+            assert!(
+                Command::new("mkfifo").args(["-m", "600"]).arg(&fifo).status().unwrap().success()
+            );
             let r_dummy = fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NONBLOCK)
@@ -1404,7 +1414,9 @@ mod tests {
                 10,
                 None,
                 None,
-                &format!("(setsid sleep {mark_det} </dev/null >/dev/null 2>&1 &); sleep 0.2; echo ok"),
+                &format!(
+                    "(setsid sleep {mark_det} </dev/null >/dev/null 2>&1 &); sleep 0.2; echo ok"
+                ),
             );
             assert_eq!(code, Some(0), "{shell:?}");
             assert_eq!(stdout, "ok\n", "{shell:?}");
@@ -1455,7 +1467,9 @@ mod tests {
                 15,
                 None,
                 Some(200),
-                &format!("(setsid sleep {mark_dead} </dev/null >/dev/null 2>&1 &); sleep {mark_dead}"),
+                &format!(
+                    "(setsid sleep {mark_dead} </dev/null >/dev/null 2>&1 &); sleep {mark_dead}"
+                ),
             );
             assert!(!stderr.contains("Killed"), "{shell:?}: {stderr:?}");
             assert!(!staging_exists && !runfile_exists && !tmp_exists, "{shell:?}: leftovers");

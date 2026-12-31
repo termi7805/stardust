@@ -16,7 +16,9 @@ pub fn launch(
 ) -> Result<Launch> {
     let model = engine.model.as_deref();
     let perm_flag = match mode {
-        PermissionMode::Sandbox | PermissionMode::FullAccess => "--permission-mode=bypassPermissions",
+        PermissionMode::Sandbox | PermissionMode::FullAccess => {
+            "--permission-mode=bypassPermissions"
+        }
         PermissionMode::Ask => "--permission-mode=default",
         PermissionMode::Automatic => "--permission-mode=auto",
     };
@@ -64,10 +66,21 @@ pub fn launch(
     enter(tools, Backend::Claude, launch)
 }
 
+fn allowance(tool: &str, input: &Value) -> String {
+    if matches!(tool, "Edit" | "MultiEdit" | "NotebookEdit" | "Write") {
+        return tool.to_owned();
+    }
+    let mut input = input.clone();
+    if let Some(fields) = input.as_object_mut() {
+        fields.remove("description");
+    }
+    format!("{tool}\n{input}")
+}
+
 #[derive(Default)]
 pub(crate) struct ClaudePermissions {
     pending: HashMap<String, (String, Value)>,
-    allowed_tools: HashSet<String>,
+    allowed: HashSet<String>,
     output: String,
 }
 
@@ -93,12 +106,12 @@ impl ClaudePermissions {
         }
         let tool_name = req["tool_name"].as_str().unwrap_or("tool").to_owned();
         let input = req["input"].clone();
-        if self.allowed_tools.contains(&tool_name) {
+        if self.allowed.contains(&allowance(&tool_name, &input)) {
             self.send_allow(req_id, input);
             return None;
         }
         let tool = text::one_line(&tool_name, 100);
-        let detail = super::detail(&input);
+        let detail = super::asked(&input);
         self.pending.insert(req_id.to_owned(), (tool_name, input));
         Some((req_id.to_owned(), tool, detail, true))
     }
@@ -110,7 +123,7 @@ impl ClaudePermissions {
         match decision {
             PermissionDecision::AllowOnce => self.send_allow(id, input),
             PermissionDecision::AllowSession => {
-                self.allowed_tools.insert(tool_name);
+                self.allowed.insert(allowance(&tool_name, &input));
                 self.send_allow(id, input);
             }
             PermissionDecision::Deny => self.send_deny(id),
@@ -308,9 +321,8 @@ mod tests {
         let mut tools = Tools::detect().unwrap();
         tools.accounts = dir.path().join("cuentas");
         crate::accounts::save_key(&tools, Backend::Claude, "sk-de-prueba").unwrap();
-        let args = |engine: Engine| {
-            launch(&tools, &engine, PermissionMode::Sandbox, "", "").unwrap().args
-        };
+        let args =
+            |engine: Engine| launch(&tools, &engine, PermissionMode::Sandbox, "", "").unwrap().args;
         let engine = Engine::new(Backend::Claude, Some("claude-opus-5-6"));
         let plain = args(engine.clone());
         assert!(!plain.iter().any(|arg| arg.contains("effort")), "{plain:?}");
@@ -440,10 +452,19 @@ mod tests {
         let out: Value = serde_json::from_str(perms.output().trim()).unwrap();
         assert_eq!(out["response"]["response"]["behavior"], "allow");
 
-        assert!(perms.handle(&req("r2", "Bash", "pwd")).is_none());
+        assert!(perms.handle(&req("r5", "Bash", "ls -a")).is_some());
+        perms.deny_all();
+        perms.output();
+        assert!(perms.handle(&req("r2", "Bash", "ls")).is_none());
         let out: Value = serde_json::from_str(perms.output().trim()).unwrap();
         assert_eq!(out["response"]["request_id"], "r2");
         assert_eq!(out["response"]["response"]["behavior"], "allow");
+
+        let long = format!("ls\nrm -rf x\n{}", "é".repeat(2000));
+        let (_, _, detail, _) = perms.handle(&req("r6", "Bash", &long)).unwrap();
+        assert!(detail.starts_with("ls\nrm -rf x\n") && detail.ends_with(']'));
+        perms.deny_all();
+        perms.output();
 
         assert!(perms.handle(&req("r3", "Edit", "a.rs")).is_some());
         perms.deny_all();

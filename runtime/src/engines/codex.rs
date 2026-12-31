@@ -94,7 +94,8 @@ impl Parser for Events {
             let updates = server.receive(event);
             let final_text = server.last_text().to_owned();
             for update in updates {
-                let same = matches!(update, AppUpdate::Text { new: false, .. } | AppUpdate::Usage(_));
+                let same =
+                    matches!(update, AppUpdate::Text { new: false, .. } | AppUpdate::Usage(_));
                 if !same {
                     self.flush_pending(progress);
                 }

@@ -105,10 +105,24 @@ const MAX_STATE_BYTES: usize = MAX_LINE_BYTES * 3 / 4;
 pub type Key = (JobId, NodeId);
 
 pub enum Msg {
-    Request { respond: Responder, command: Command },
-    Checked { respond: Responder, spec: JobSpec, result: Result<PathBuf> },
-    Pinned { job: JobId, result: Result<String> },
-    Progress { key: Key, attempt: u32, batch: Batch },
+    Request {
+        respond: Responder,
+        command: Command,
+    },
+    Checked {
+        respond: Responder,
+        spec: JobSpec,
+        result: Result<PathBuf>,
+    },
+    Pinned {
+        job: JobId,
+        result: Result<String>,
+    },
+    Progress {
+        key: Key,
+        attempt: u32,
+        batch: Batch,
+    },
     PermissionRequest {
         key: Key,
         attempt: u32,
@@ -122,12 +136,32 @@ pub enum Msg {
         attempt: u32,
         id: String,
     },
-    Finished { key: Key, attempt: u32, result: Result<Finish> },
-    Delivered { key: Key, respond: Responder, result: Result<String> },
-    Backends { result: Result<Vec<BackendInfo>> },
-    Models { backend: Tool, result: Result<Vec<ModelInfo>> },
-    Usage { backend: Tool, result: Result<Usage> },
-    ProjectChecked { respond: Responder, name: String, result: Result<PathBuf> },
+    Finished {
+        key: Key,
+        attempt: u32,
+        result: Result<Finish>,
+    },
+    Delivered {
+        key: Key,
+        respond: Responder,
+        result: Result<String>,
+    },
+    Backends {
+        result: Result<Vec<BackendInfo>>,
+    },
+    Models {
+        backend: Tool,
+        result: Result<Vec<ModelInfo>>,
+    },
+    Usage {
+        backend: Tool,
+        result: Result<Usage>,
+    },
+    ProjectChecked {
+        respond: Responder,
+        name: String,
+        result: Result<PathBuf>,
+    },
     Clone(CloneMsg),
     Session(SessionMsg),
     Task(TaskMsg),
@@ -135,7 +169,10 @@ pub enum Msg {
     External(ExternalMsg),
     Heard(Box<Heard>),
     Lost(Vec<bool>),
-    Wiped { job: JobId, left: Vec<Failure> },
+    Wiped {
+        job: JobId,
+        left: Vec<Failure>,
+    },
 }
 
 struct Run {
@@ -544,8 +581,9 @@ impl<B: Backend> Engine<B> {
             for node in &spec.workflow.nodes {
                 match &node.kind {
                     NodeKind::Agent { engine, .. } => self.check_mode(engine.backend, mode)?,
-                    NodeKind::Command { fix: Some(fix), .. }
-                    | NodeKind::Security { fix, .. } => self.check_mode(fix.engine.backend, mode)?,
+                    NodeKind::Command { fix: Some(fix), .. } | NodeKind::Security { fix, .. } => {
+                        self.check_mode(fix.engine.backend, mode)?
+                    }
                     _ => {}
                 }
             }
@@ -1164,9 +1202,8 @@ impl<B: Backend> Engine<B> {
             return;
         }
         run.perm_seq += 1;
-        let need_id: Id = format!("perm-{}", run.perm_seq)
-            .try_into()
-            .expect("permission need id is ascii");
+        let need_id: Id =
+            format!("perm-{}", run.perm_seq).try_into().expect("permission need id is ascii");
         let need = Need {
             id: need_id,
             at: now_ms(),
@@ -1321,7 +1358,8 @@ impl<B: Backend> Engine<B> {
         self.runs.insert(key.clone(), run);
         let (backend, tx) = (self.backend.clone(), self.tx.clone());
         spawn_local(async move {
-            let work = execute(backend, task, attempt, key.clone(), tx.clone(), decisions_rx, cancel);
+            let work =
+                execute(backend, task, attempt, key.clone(), tx.clone(), decisions_rx, cancel);
             let result = guard(work).await;
             let _ = tx.send(Msg::Finished { key, attempt, result }).await;
         });

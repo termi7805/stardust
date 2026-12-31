@@ -583,10 +583,9 @@ impl Talk<'_> {
         }
         let program: Vec<_> = match launch.script {
             Some(script) => runner.shell_script(script, &path, &launch.args)?,
-            None => [path.into()]
-                .into_iter()
-                .chain(launch.args.into_iter().map(Into::into))
-                .collect(),
+            None => {
+                [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect()
+            }
         };
         runner.spawn(&program, Stream::Piped, Stream::Piped, Stream::Piped).await
     }
@@ -858,7 +857,9 @@ impl Talk<'_> {
                     self.relay.answered(&event);
                     if self.events.send(event).await.is_err() {
                         let deny = self.provider.deny_pending();
-                        if !deny.is_empty() && let Some(open) = &say {
+                        if !deny.is_empty()
+                            && let Some(open) = &say
+                        {
                             let _ = open.send(deny);
                         }
                         return Ok(End::Closed);

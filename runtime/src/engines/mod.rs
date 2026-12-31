@@ -264,7 +264,13 @@ impl Progress {
         self.finish(Err(error));
     }
 
-    fn permission_request(&mut self, id: String, tool: String, detail: String, allow_session: bool) {
+    fn permission_request(
+        &mut self,
+        id: String,
+        tool: String,
+        detail: String,
+        allow_session: bool,
+    ) {
         self.events.push(RunEvent::PermissionRequest { id, tool, detail, allow_session });
     }
 
@@ -428,24 +434,45 @@ fn explain(tool: Backend, error: &str) -> Option<Problem> {
     }
 }
 
+const MAX_ASKED: usize = 1900;
+const MAIN_KEYS: [&str; 11] = [
+    "command",
+    "CommandLine",
+    "file_path",
+    "filePath",
+    "path",
+    "Path",
+    "pattern",
+    "url",
+    "query",
+    "description",
+    "prompt",
+];
+
+pub(crate) fn asked(input: &Value) -> String {
+    whole(main_text(input).map_or_else(|| input.to_string(), str::to_owned).as_str())
+}
+
+pub(crate) fn whole(text: &str) -> String {
+    let mut text = text::clean(text.trim_end());
+    if text.len() > MAX_ASKED {
+        let cut = text.floor_char_boundary(MAX_ASKED);
+        let rest = text[cut..].chars().count();
+        text.truncate(cut);
+        text.push_str(&format!("… [+{rest}]"));
+    }
+    text
+}
+
+fn main_text(input: &Value) -> Option<&str> {
+    MAIN_KEYS.iter().find_map(|key| input[key].as_str()).or(input.as_str())
+}
+
 pub(crate) fn detail(input: &Value) -> String {
     if let (Some(role), Some(prompt)) = (input["Role"].as_str(), input["Prompt"].as_str()) {
         return text::one_line(&format!("{role}: {prompt}"), 200);
     }
-    let keys = [
-        "command",
-        "CommandLine",
-        "file_path",
-        "filePath",
-        "path",
-        "Path",
-        "pattern",
-        "url",
-        "query",
-        "description",
-        "prompt",
-    ];
-    match keys.iter().find_map(|key| input[key].as_str()).or(input.as_str()) {
+    match main_text(input) {
         Some(text) => text::one_line(text, 200),
         None => text::one_line(&input.to_string(), 200),
     }

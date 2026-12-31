@@ -173,19 +173,11 @@ impl AclPlan {
     }
 
     pub fn deny_delete_rename(&mut self, path: PathBuf) {
-        self.entries.push(AclEntry {
-            path,
-            access: AclAccess::DenyDeleteRename,
-            inherit: false,
-        });
+        self.entries.push(AclEntry { path, access: AclAccess::DenyDeleteRename, inherit: false });
     }
 
     pub fn deny_delete_child(&mut self, path: PathBuf) {
-        self.entries.push(AclEntry {
-            path,
-            access: AclAccess::DenyDeleteChild,
-            inherit: false,
-        });
+        self.entries.push(AclEntry { path, access: AclAccess::DenyDeleteChild, inherit: false });
     }
 
     pub fn add_traverse_ancestors(&mut self, path: &Path, user_home: &Path) {
@@ -283,11 +275,8 @@ pub fn container_name(run_name: &str, pid: u32, seq: u64) -> String {
     let suffix = format!(".{pid}.{seq}");
     let prefix = "stardust.";
     let max_run = 64usize.saturating_sub(prefix.len() + suffix.len());
-    let clean: String = run_name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(max_run)
-        .collect();
+    let clean: String =
+        run_name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(max_run).collect();
     format!("{prefix}{clean}{suffix}")
 }
 
@@ -309,8 +298,10 @@ pub fn build_junction_reparse_buffer(target: &Path) -> Result<Vec<u8>> {
 
     let sub_u16: Vec<u16> = sub_str.encode_utf16().collect();
     let print_u16: Vec<u16> = print_str.encode_utf16().collect();
-    let sub_bytes = sub_u16.len().checked_mul(2).because(Problem::BadSandboxPath { path: target.into() })?;
-    let print_bytes = print_u16.len().checked_mul(2).because(Problem::BadSandboxPath { path: target.into() })?;
+    let sub_bytes =
+        sub_u16.len().checked_mul(2).because(Problem::BadSandboxPath { path: target.into() })?;
+    let print_bytes =
+        print_u16.len().checked_mul(2).because(Problem::BadSandboxPath { path: target.into() })?;
     let path_buf_bytes = sub_bytes + 2 + print_bytes + 2;
     let reparse_data_len = 8 + path_buf_bytes;
     ensure!(reparse_data_len <= 16 * 1024, Problem::BadSandboxPath { path: target.into() });
@@ -344,9 +335,7 @@ pub fn relay_pipe_sddl(container_sid: &str) -> Result<String> {
 
 pub fn quote_win_arg(arg: &str) -> Result<String> {
     ensure!(!arg.bytes().any(|b| b == 0), Problem::SandboxFailed);
-    if !arg.is_empty()
-        && !arg.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"' | b'\r' | b'\n'))
-    {
+    if !arg.is_empty() && !arg.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"' | b'\r' | b'\n')) {
         return Ok(arg.to_owned());
     }
     let mut out = String::with_capacity(arg.len() + 2);
@@ -389,18 +378,7 @@ fn validate_cmd_arg_safe(arg: &str) -> Result<()> {
     let unsafe_char = arg.bytes().any(|b| {
         matches!(
             b,
-            0 | b'\r'
-                | b'\n'
-                | b'&'
-                | b'|'
-                | b'<'
-                | b'>'
-                | b'^'
-                | b'%'
-                | b'!'
-                | b'('
-                | b')'
-                | b'"'
+            0 | b'\r' | b'\n' | b'&' | b'|' | b'<' | b'>' | b'^' | b'%' | b'!' | b'(' | b')' | b'"'
         )
     });
     ensure!(!unsafe_char, Problem::SandboxFailed);
@@ -485,9 +463,8 @@ pub fn resolve_cmd_shim(
             return Some(build_powershell_file_args(ps, &target));
         }
         let local_node = base.join("node.exe");
-        let node = std::iter::once(&local_node)
-            .chain(node_candidates.iter())
-            .find(|p| p.is_file())?;
+        let node =
+            std::iter::once(&local_node).chain(node_candidates.iter()).find(|p| p.is_file())?;
         return Some(vec![
             node.as_os_str().to_owned(),
             OsString::from("--preserve-symlinks"),
@@ -541,7 +518,10 @@ pub fn build_env_block(env: &BTreeMap<String, OsString>) -> Result<Vec<u16>> {
     let mut pairs: Vec<(&str, String)> = Vec::with_capacity(env.len());
     for (k, v) in env {
         let val = v.to_str().because(Problem::SandboxFailed)?;
-        ensure!(!k.contains('\0') && !k.contains('=') && !val.contains('\0'), Problem::SandboxFailed);
+        ensure!(
+            !k.contains('\0') && !k.contains('=') && !val.contains('\0'),
+            Problem::SandboxFailed
+        );
         pairs.push((k.as_str(), val.to_owned()));
     }
     pairs.sort_by_key(|(a, _)| a.to_ascii_uppercase());
@@ -659,21 +639,27 @@ mod tests {
         assert_eq!(app, PathBuf::from(r"C:\tools\claude.exe"));
         assert!(line.contains("hello\nworld & %PATH%"));
 
-        assert!(build_command_line(
-            &[OsString::from(r"C:\tools\shim.cmd"), OsString::from("a&calc")],
-            comspec,
-        )
-        .is_err());
-        assert!(build_command_line(
-            &[OsString::from(r"C:\tools\shim.cmd"), OsString::from("line1\nline2")],
-            comspec,
-        )
-        .is_err());
-        assert!(build_command_line(
-            &[OsString::from(r"C:\tools\shim.cmd"), OsString::from("--version")],
-            comspec,
-        )
-        .is_ok());
+        assert!(
+            build_command_line(
+                &[OsString::from(r"C:\tools\shim.cmd"), OsString::from("a&calc")],
+                comspec,
+            )
+            .is_err()
+        );
+        assert!(
+            build_command_line(
+                &[OsString::from(r"C:\tools\shim.cmd"), OsString::from("line1\nline2")],
+                comspec,
+            )
+            .is_err()
+        );
+        assert!(
+            build_command_line(
+                &[OsString::from(r"C:\tools\shim.cmd"), OsString::from("--version")],
+                comspec,
+            )
+            .is_ok()
+        );
     }
 
     #[test]

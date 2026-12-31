@@ -2,11 +2,7 @@
 
 mod common;
 
-use std::{
-    fs,
-    net::TcpListener,
-    process::Command,
-};
+use std::{fs, net::TcpListener, process::Command};
 
 use common::{Fixture, answer_http, follow, said, task, wait_for, write_win_agent};
 use stardust_core::{Backend, Engine, Spent};
@@ -77,7 +73,10 @@ async fn hides_secrets_and_only_writes_the_worktree() {
         ),
     };
     assert_eq!(f.run().await.0.unwrap(), "fin");
-    assert_eq!(fs::read_to_string(f.request.worktree.join("resultado.txt")).unwrap().trim(), "hecho");
+    assert_eq!(
+        fs::read_to_string(f.request.worktree.join("resultado.txt")).unwrap().trim(),
+        "hecho"
+    );
     assert!(!tools.home.join("x.txt").exists());
 }
 
@@ -617,7 +616,10 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"ya
     .await;
     accounts::save_key(&f.tools, Backend::Claude, "sk-de-prueba").unwrap();
     assert_eq!(f.run().await.0.unwrap(), "ya");
-    assert_eq!(fs::read_to_string(f.request.worktree.join("clave")).unwrap().trim(), "sk-de-prueba");
+    assert_eq!(
+        fs::read_to_string(f.request.worktree.join("clave")).unwrap().trim(),
+        "sk-de-prueba"
+    );
     assert!(f.log().contains("clave de API") && !f.log().contains("sk-de-prueba"));
 }
 
@@ -742,7 +744,8 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"x"
     let listen = async { while heard.recv().await.is_some() {} };
     let _ = tokio::join!(run, listen);
     let done = fs::read_to_string(f.request.worktree.join("resultado")).unwrap();
-    for expected in ["no rename git_dir", "no rename worktrees", "no commondir", "no config.worktree"]
+    for expected in
+        ["no rename git_dir", "no rename worktrees", "no commondir", "no config.worktree"]
     {
         assert!(done.lines().any(|l| l.trim() == expected), "falta {expected} en:\n{done}");
     }
@@ -793,8 +796,11 @@ async fn what_was_written_just_before_the_end_is_not_lost() {
         wait_for("escritura", || written.exists()).await;
         cancel.cancel();
     };
-    let (result, lines, ()) =
-        tokio::join!(run_task(&f.tools, task(&f, script, None), tx, cancel.clone()), follow(output), stop);
+    let (result, lines, ()) = tokio::join!(
+        run_task(&f.tools, task(&f, script, None), tx, cancel.clone()),
+        follow(output),
+        stop
+    );
     assert!(result.is_err());
     let count = fs::read_to_string(&written).unwrap().lines().count();
     assert!(lines.len() >= count, "{} de {count}", lines.len());
@@ -804,7 +810,8 @@ async fn what_was_written_just_before_the_end_is_not_lost() {
 async fn a_task_tells_its_output_and_how_it_ended_from_inside_the_sandbox() {
     let mut f = Fixture::command("").await;
     f.request.limits.timeout_secs = 20;
-    let script = "Set-Content -LiteralPath 'creado' -Value 'hecho'; Write-Output \"[$env:PORT]\"; exit 3";
+    let script =
+        "Set-Content -LiteralPath 'creado' -Value 'hecho'; Write-Output \"[$env:PORT]\"; exit 3";
     let (tx, output) = mpsc::channel(4);
     let run = run_task(&f.tools, task(&f, script, None), tx, CancellationToken::new());
     let (result, lines) = tokio::join!(run, follow(output));
@@ -830,12 +837,8 @@ async fn acls_and_deny_entries_are_fully_reverted_to_original_sddl() {
     )
     .await;
     let repo = f.request.repo.clone();
-    let targets = [
-        repo.clone(),
-        repo.join(".git"),
-        repo.join(r".git\config"),
-        repo.join(r".git\hooks"),
-    ];
+    let targets =
+        [repo.clone(), repo.join(".git"), repo.join(r".git\config"), repo.join(r".git\hooks")];
     let before: Vec<String> = targets.iter().map(|p| sddl_of(p)).collect();
     let request = SessionRequest {
         name: f.request.name.clone(),

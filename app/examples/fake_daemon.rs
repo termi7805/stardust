@@ -13,10 +13,9 @@ use std::{
 use stardust_core::{
     Attachment, Backend, Billing, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
     Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, Level, Node, NodeId, NodeKind,
-    NodeSpec, NodeStatus, Notice, PermissionMode, Problem, Project, ProjectId, Role, SecurityDefault,
-    SessionId,
-    Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Usage, UsageRead, UsageWindow, Verdict, Warning,
-    Workflow, Worktree, WorktreeId, WorktreeStatus,
+    NodeSpec, NodeStatus, Notice, PermissionMode, Problem, Project, ProjectId, Role,
+    SecurityDefault, SessionId, Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Usage, UsageRead,
+    UsageWindow, Verdict, Warning, Workflow, Worktree, WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,

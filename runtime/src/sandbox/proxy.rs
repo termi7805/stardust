@@ -35,10 +35,7 @@ impl NetworkPolicy {
 
     pub fn is_blocked_host(&self, host: &str) -> bool {
         let host = host.trim();
-        if host.is_empty()
-            || host.len() > 253
-            || host.bytes().any(|b| b <= 0x20 || b == 0x7f)
-        {
+        if host.is_empty() || host.len() > 253 || host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
             return true;
         }
         let lower = host.trim_end_matches('.').to_ascii_lowercase();
@@ -49,10 +46,8 @@ impl NetworkPolicy {
         {
             return true;
         }
-        let unbracketed = lower
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(&lower);
+        let unbracketed =
+            lower.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(&lower);
         if let Ok(ip) = unbracketed.parse::<IpAddr>() {
             return self.is_blocked_ip(ip);
         }
@@ -63,11 +58,8 @@ impl NetworkPolicy {
         if port == 0 || self.is_blocked_host(host) {
             return None;
         }
-        let unbracketed = host
-            .trim()
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(host.trim());
+        let unbracketed =
+            host.trim().strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host.trim());
         if let Ok(ip) = unbracketed.parse::<IpAddr>() {
             return (!self.is_blocked_ip(ip)).then_some(SocketAddr::new(ip, port));
         }
@@ -97,13 +89,15 @@ fn is_blocked_v6(ip: Ipv6Addr, host_ips: &[IpAddr]) -> bool {
         return host_ips.contains(&IpAddr::V4(v4)) || is_blocked_v4(v4);
     }
     let segs = ip.segments();
-    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
-        let v4 = Ipv4Addr::new(
-            (segs[6] >> 8) as u8,
-            segs[6] as u8,
-            (segs[7] >> 8) as u8,
-            segs[7] as u8,
-        );
+    if segs[0] == 0x0064
+        && segs[1] == 0xff9b
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0
+    {
+        let v4 =
+            Ipv4Addr::new((segs[6] >> 8) as u8, segs[6] as u8, (segs[7] >> 8) as u8, segs[7] as u8);
         if host_ips.contains(&IpAddr::V4(v4)) || is_blocked_v4(v4) {
             return true;
         }
@@ -125,12 +119,10 @@ pub struct FilteringProxy {
 
 impl FilteringProxy {
     pub async fn start(policy: NetworkPolicy) -> Result<Self> {
-        let http_listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .because(Problem::SandboxProxy)?;
-        let socks_listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .because(Problem::SandboxProxy)?;
+        let http_listener =
+            TcpListener::bind("127.0.0.1:0").await.because(Problem::SandboxProxy)?;
+        let socks_listener =
+            TcpListener::bind("127.0.0.1:0").await.because(Problem::SandboxProxy)?;
         let http_port = http_listener.local_addr().because(Problem::SandboxProxy)?.port();
         let socks_port = socks_listener.local_addr().because(Problem::SandboxProxy)?.port();
         let policy = Arc::new(policy);
@@ -139,12 +131,7 @@ impl FilteringProxy {
         let http_task = tokio::spawn(serve_http(http_listener, policy.clone(), cancel.clone()));
         let socks_task = tokio::spawn(serve_socks(socks_listener, policy, cancel.clone()));
 
-        Ok(Self {
-            http_port,
-            socks_port,
-            cancel,
-            tasks: vec![http_task, socks_task],
-        })
+        Ok(Self { http_port, socks_port, cancel, tasks: vec![http_task, socks_task] })
     }
 
     pub fn http_port(&self) -> u16 {
@@ -206,7 +193,8 @@ async fn handle_http(stream: TcpStream, policy: Arc<NetworkPolicy>) {
     let mut headers = Vec::new();
     for _ in 0..MAX_HEADER_LINES {
         let mut line = String::new();
-        let Ok(read) = (&mut reader).take((MAX_HEADER_BYTES - total) as u64).read_line(&mut line).await
+        let Ok(read) =
+            (&mut reader).take((MAX_HEADER_BYTES - total) as u64).read_line(&mut line).await
         else {
             return;
         };
@@ -223,7 +211,8 @@ async fn handle_http(stream: TcpStream, policy: Arc<NetworkPolicy>) {
     }
 
     let mut parts = first.trim_end_matches(['\r', '\n']).split_whitespace();
-    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next()) else {
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
         let mut s = reader.into_inner();
         let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return;
@@ -246,11 +235,7 @@ async fn handle_http(stream: TcpStream, policy: Arc<NetworkPolicy>) {
             return;
         };
         let mut client = reader.into_inner();
-        if client
-            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            .await
-            .is_err()
-        {
+        if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err() {
             return;
         }
         let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
@@ -474,7 +459,15 @@ mod tests {
             assert!(!policy.is_blocked_ip(ip), "expected allowed: {allowed}");
         }
 
-        for host in ["localhost", "foo.localhost", "printer.local", "meta.internal", "127.0.0.1", "[::1]", ""] {
+        for host in [
+            "localhost",
+            "foo.localhost",
+            "printer.local",
+            "meta.internal",
+            "127.0.0.1",
+            "[::1]",
+            "",
+        ] {
             assert!(policy.is_blocked_host(host), "expected blocked host: {host}");
         }
         assert!(!policy.is_blocked_host("api.anthropic.com"));

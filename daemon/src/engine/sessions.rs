@@ -335,7 +335,13 @@ impl<B: Backend> Engine<B> {
         });
     }
 
-    fn can_open(&self, engine: &Tool, mode: PermissionMode, text: &str, files: usize) -> Result<()> {
+    fn can_open(
+        &self,
+        engine: &Tool,
+        mode: PermissionMode,
+        text: &str,
+        files: usize,
+    ) -> Result<()> {
         check_message(text, files)?;
         self.check_mode(engine.backend, mode)?;
         self.room_for_agent(mode.uses_sandbox())?;
@@ -485,8 +491,12 @@ impl<B: Backend> Engine<B> {
         check_message(&text, attached.files().len())?;
         let record = &self.chat(id)?.record;
         record.idle()?;
-        let (worktree, archived, mode_override, backend_tool) =
-            (record.worktree(), record.run.archived(), record.mode_override, record.engine().backend);
+        let (worktree, archived, mode_override, backend_tool) = (
+            record.worktree(),
+            record.run.archived(),
+            record.mode_override,
+            record.engine().backend,
+        );
         self.find_folder(worktree);
         let place = self.worktree(worktree)?;
         place.can_enter()?;
@@ -511,7 +521,8 @@ impl<B: Backend> Engine<B> {
         if running && same_mode && !sent {
             bail!(Problem::AgentClosing);
         }
-        if running && !same_mode
+        if running
+            && !same_mode
             && let Some(old) = chat.live.take()
         {
             old.cancel.cancel();
@@ -1205,7 +1216,7 @@ impl Agent {
             let req = SessionEvent::PermissionRequest {
                 id: SETUP_PERM_ID.into(),
                 tool: "Setup".into(),
-                detail: clip(&request.command, 200),
+                detail: clip(&request.command, 2000),
                 allow_session: false,
             };
             self.tell(SessionMsg::Events { session, run: self.run, events: vec![req] }).await;

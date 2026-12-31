@@ -317,17 +317,18 @@ impl AppServer {
             "item/commandExecution/requestApproval" | "execCommandApproval" => {
                 let detail = command_detail(&params["command"])
                     .or_else(|| params["reason"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                ("Bash", text::one_line(&detail, 200))
+                    .unwrap_or_else(|| params.to_string());
+                ("Bash", engines::whole(&detail))
             }
             "item/fileChange/requestApproval" | "applyPatchApproval" => {
-                let detail = params["reason"]
-                    .as_str()
-                    .or(params["grantRoot"].as_str())
-                    .map(str::to_owned)
-                    .or_else(|| file_change_detail(params))
-                    .unwrap_or_default();
-                ("Edit", text::one_line(&detail, 200))
+                let told = [
+                    file_change_detail(params),
+                    params["grantRoot"].as_str().map(str::to_owned),
+                    params["reason"].as_str().map(str::to_owned),
+                ];
+                let told: Vec<_> = told.into_iter().flatten().collect();
+                let detail = if told.is_empty() { params.to_string() } else { told.join("\n") };
+                ("Edit", engines::whole(&detail))
             }
             _ => {
                 self.send(&json!({
@@ -422,10 +423,7 @@ impl AppServer {
                         Some(Failure::other(text::truncate(text::clean(msg), MAX_ERROR)))
                     }
                 };
-                let spent = Spent {
-                    tokens: Some(self.tokens).filter(|n| *n > 0),
-                    cost_usd: None,
-                };
+                let spent = Spent { tokens: Some(self.tokens).filter(|n| *n > 0), cost_usd: None };
                 self.tokens = 0;
                 let mut updates: Vec<_> = self
                     .open_items
@@ -501,14 +499,13 @@ fn command_detail(val: &Value) -> Option<String> {
 
 fn file_change_detail(params: &Value) -> Option<String> {
     if let Some(changes) = params["changes"].as_array() {
-        let paths: Vec<_> =
-            changes.iter().filter_map(|c| c["path"].as_str()).take(3).collect();
+        let paths: Vec<_> = changes.iter().filter_map(|c| c["path"].as_str()).collect();
         if !paths.is_empty() {
             return Some(paths.join(", "));
         }
     }
     if let Some(obj) = params["fileChanges"].as_object() {
-        let paths: Vec<_> = obj.keys().take(3).map(String::as_str).collect();
+        let paths: Vec<_> = obj.keys().map(String::as_str).collect();
         if !paths.is_empty() {
             return Some(paths.join(", "));
         }
@@ -518,10 +515,8 @@ fn file_change_detail(params: &Value) -> Option<String> {
 
 fn token_count(usage: &Value) -> Option<u64> {
     let input = usage["inputTokens"].as_u64().or(usage["input_tokens"].as_u64()).unwrap_or(0);
-    let cached = usage["cachedInputTokens"]
-        .as_u64()
-        .or(usage["cached_input_tokens"].as_u64())
-        .unwrap_or(0);
+    let cached =
+        usage["cachedInputTokens"].as_u64().or(usage["cached_input_tokens"].as_u64()).unwrap_or(0);
     let output = usage["outputTokens"].as_u64().or(usage["output_tokens"].as_u64()).unwrap_or(0);
     let sum = input.saturating_sub(cached).saturating_add(output);
     (sum > 0).then_some(sum)
@@ -555,7 +550,8 @@ mod tests {
         assert_eq!(out[1]["params"]["sandbox"], "workspace-write");
         assert_eq!(out[1]["params"]["model"], "gpt-5");
 
-        let updates = server.receive(&json!({ "id": 2, "result": { "thread": { "id": "thr_1" } } }));
+        let updates =
+            server.receive(&json!({ "id": 2, "result": { "thread": { "id": "thr_1" } } }));
         assert_eq!(updates, [AppUpdate::Started("thr_1".into())]);
         let out = sent(&mut server);
         assert_eq!(out[0]["method"], "turn/start");
@@ -593,9 +589,11 @@ mod tests {
         assert_eq!(out[0]["id"], 100);
         assert_eq!(out[0]["result"]["decision"], "decline");
 
-        assert!(server
-            .receive(&json!({ "id": 101, "method": "unknown/request", "params": {} }))
-            .is_empty());
+        assert!(
+            server
+                .receive(&json!({ "id": 101, "method": "unknown/request", "params": {} }))
+                .is_empty()
+        );
         let out = sent(&mut server);
         assert_eq!(out[0]["id"], 101);
         assert_eq!(out[0]["error"]["code"], -32601);
@@ -610,17 +608,13 @@ mod tests {
             "method": "turn/completed",
             "params": { "turn": { "id": "turn_1", "status": "completed" } }
         }));
-        assert_eq!(
-            updates,
-            [AppUpdate::TurnEnded { spent: Spent::default(), error: None }]
-        );
+        assert_eq!(updates, [AppUpdate::TurnEnded { spent: Spent::default(), error: None }]);
         assert!(!server.busy());
     }
 
     #[test]
     fn automatic_mode_uses_guardian_subagent_and_resume_uses_thread_resume() {
-        let mut server =
-            AppServer::new(None, None, Some("thr_old"), Reviewer::Guardian);
+        let mut server = AppServer::new(None, None, Some("thr_old"), Reviewer::Guardian);
         server.cwd = "/repo".into();
         server.prompt("continue", &[]);
         sent(&mut server);

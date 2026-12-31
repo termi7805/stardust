@@ -1,7 +1,4 @@
-use stardust_core::{
-    PermissionDecision, PermissionMode,
-    run::Ask,
-};
+use stardust_core::{PermissionDecision, PermissionMode, run::Ask};
 
 use super::*;
 
@@ -18,9 +15,8 @@ async fn permission_modes_resolve_persist_and_reject_unsupported() {
             assert_eq!(permission_mode, PermissionMode::Sandbox);
 
             let repo = d.dir.path().join("repo");
-            let Ok(Reply::ProjectCreated { project }) = c
-                .call(Command::CreateProject { name: "Demo".into(), repo: repo.clone() })
-                .await
+            let Ok(Reply::ProjectCreated { project }) =
+                c.call(Command::CreateProject { name: "Demo".into(), repo: repo.clone() }).await
             else {
                 panic!()
             };
@@ -138,8 +134,7 @@ async fn ask_mode_prompts_and_settles_and_closed_app_denies() {
                 files: vec![],
                 mode: Some(PermissionMode::Ask),
             };
-            let Ok(Reply::Created { run: RunId::Session(id) }) =
-                c.call(open("pide permiso")).await
+            let Ok(Reply::Created { run: RunId::Session(id) }) = c.call(open("pide permiso")).await
             else {
                 panic!()
             };
