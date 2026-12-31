@@ -1,4 +1,5 @@
 pub mod document;
+mod html;
 pub mod pictures;
 
 use std::{
@@ -9,7 +10,7 @@ use std::{
 use gpui::{Div, FontWeight, div, prelude::*, relative};
 
 use super::{
-    inline::{Inline, paint, parse},
+    inline::{Goal, Inline, paint, parse},
     select::{Join, Piece, Pieces, Selectable},
     widgets::*,
 };
@@ -45,6 +46,33 @@ pub enum Side {
     Right,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Length {
+    Pixels(f32),
+    Share(f32),
+}
+
+impl Length {
+    fn read(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (number, share) = match text.strip_suffix('%') {
+            Some(number) => (number, true),
+            None => (text.strip_suffix("px").unwrap_or(text), false),
+        };
+        let number: f32 = number.trim_end().parse().ok()?;
+        let number = Some(number).filter(|n| (0.1..=16_384.).contains(n))?;
+        Some(if share { Self::Share(number.min(100.) / 100.) } else { Self::Pixels(number) })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shot {
+    pub path: PathBuf,
+    pub alt: String,
+    pub size: [Option<Length>; 2],
+    pub goal: Option<Goal>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub head: bool,
@@ -57,10 +85,11 @@ pub struct Row {
 pub enum Kind {
     Title(u8),
     Text,
+    Small,
     Html,
     Code { label: Option<String>, ends: Ends },
     Rule,
-    Picture(PathBuf),
+    Pictures(Vec<Shot>),
     Row(Row),
 }
 
@@ -70,6 +99,7 @@ pub struct Block {
     pub inline: Inline,
     pub layers: Vec<Layer>,
     pub join: Join,
+    pub side: Side,
 }
 
 impl Ends {
@@ -112,9 +142,9 @@ impl Layer {
 impl Block {
     pub fn pieces(&self) -> usize {
         match &self.kind {
-            Kind::Rule | Kind::Picture(_) => 0,
+            Kind::Rule | Kind::Pictures(_) => 0,
             Kind::Row(row) => row.cells.len(),
-            Kind::Title(_) | Kind::Text | Kind::Html | Kind::Code { .. } => 1,
+            _ => 1,
         }
     }
 
@@ -132,11 +162,9 @@ impl Block {
             join: std::mem::replace(&mut join, Join::Cell),
         };
         match self.kind {
-            Kind::Rule | Kind::Picture(_) => vec![],
+            Kind::Rule | Kind::Pictures(_) => vec![],
             Kind::Row(row) => row.cells.into_iter().map(piece).collect(),
-            Kind::Title(_) | Kind::Text | Kind::Html | Kind::Code { .. } => {
-                vec![piece(self.inline)]
-            }
+            _ => vec![piece(self.inline)],
         }
     }
 }
@@ -148,7 +176,7 @@ pub fn said(text: &str, root: Option<&Path>) -> Vec<Block> {
     let fence = |(label, code, join): (&str, String, Join)| {
         let inline = Inline { text: code.trim_end().to_owned(), ..Inline::default() };
         let kind = Kind::Code { label: Some(label.to_owned()), ends: Ends::BOTH };
-        Block { kind, inline, layers: vec![], join }
+        Block { kind, inline, layers: vec![], join, side: Side::Left }
     };
     for line in text.trim().lines() {
         let start = line.trim_start();
@@ -179,7 +207,8 @@ pub fn said(text: &str, root: Option<&Path>) -> Vec<Block> {
                 (None, None) => (Kind::Text, vec![], line),
             };
             let join = std::mem::replace(&mut gap, Join::Line);
-            blocks.push(Block { kind, inline: paint(&parse(text, root)), layers, join });
+            let inline = paint(&parse(text, root));
+            blocks.push(Block { kind, inline, layers, join, side: Side::Left });
         }
     }
     blocks.extend(code.map(fence));
@@ -228,13 +257,21 @@ fn tick(done: bool) -> Div {
         .when(done, |d| d.child(glyph("check", 11., COLOR_TEXT_ON_ACCENT)))
 }
 
-fn written(inline: &Inline, pieces: &mut Pieces, root: Option<&Root>) -> Selectable {
+fn written(inline: &Inline, side: Side, pieces: &mut Pieces, root: Option<&Root>) -> Selectable {
     let text = pieces.add(inline.text.clone(), inline.styles.clone()).icons(inline.icons.clone());
-    text.links(inline.links.clone(), root)
+    text.links(inline.links.clone(), root).side(side)
+}
+
+fn aligned(side: Side) -> Div {
+    match side {
+        Side::Left => div(),
+        Side::Center => div().w_full().text_center(),
+        Side::Right => div().w_full().text_right(),
+    }
 }
 
 pub fn within(block: &Block, pieces: &mut Pieces, root: Option<&Root>) -> Div {
-    let inline = &block.inline;
+    let (inline, side) = (&block.inline, block.side);
     match &block.kind {
         Kind::Code { label, ends } => {
             let text = pieces.add(inline.text.clone(), inline.styles.clone());
@@ -258,18 +295,24 @@ pub fn within(block: &Block, pieces: &mut Pieces, root: Option<&Root>) -> Div {
                 2 => (20., 28.),
                 _ => (16., 22.),
             };
-            let title = div().pt_1().font_weight(FontWeight::SEMIBOLD).text_size(px(size));
-            title.when(size > 16., |d| d.line_height(px(line))).child(written(inline, pieces, root))
+            let title = aligned(side).pt_1().font_weight(FontWeight::SEMIBOLD).text_size(px(size));
+            let title = title.when(size > 16., |d| d.line_height(px(line)));
+            title.child(written(inline, side, pieces, root))
         }
-        Kind::Text => div().child(written(inline, pieces, root)),
+        Kind::Text => aligned(side).child(written(inline, side, pieces, root)),
+        Kind::Small => aligned(side)
+            .text_size(SMALL)
+            .line_height(px(18.))
+            .text_color(COLOR_TEXT_MUTED)
+            .child(written(inline, side, pieces, root)),
         Kind::Html => muted()
             .font_family(mono())
             .text_size(code_small())
             .line_height(code_row())
-            .child(written(inline, pieces, root)),
+            .child(written(inline, Side::Left, pieces, root)),
         Kind::Rule => div().py_2().child(div().h(px(1.)).bg(COLOR_BORDER_STRONG)),
         Kind::Row(row) => table_row(row, pieces, root),
-        Kind::Picture(_) => div(),
+        Kind::Pictures(_) => div(),
     }
 }
 
@@ -277,20 +320,14 @@ fn table_row(row: &Row, pieces: &mut Pieces, root: Option<&Root>) -> Div {
     let round = px(RADIUS_PANEL_CONTROL);
     let cells = row.cells.iter().zip(row.columns.iter()).enumerate();
     let cells = cells.map(|(ix, (cell, (share, side)))| {
-        let cell = div()
+        div()
             .w(relative(*share))
             .min_w_0()
             .overflow_hidden()
             .px_2p5()
             .py_1p5()
             .when(ix > 0, |d| d.border_l_1().border_color(COLOR_BORDER_SUBTLE))
-            .flex()
-            .child(div().min_w_0().child(written(cell, pieces, root)));
-        match side {
-            Side::Left => cell,
-            Side::Center => cell.justify_center(),
-            Side::Right => cell.justify_end(),
-        }
+            .child(aligned(*side).child(written(cell, *side, pieces, root)))
     });
     div()
         .flex()

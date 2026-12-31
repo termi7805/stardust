@@ -13,7 +13,7 @@ use crate::{
     file_icon,
     files::Root,
     page::{Lines, split_lines},
-    text::unescaped,
+    text::{clean, unescaped},
     theme::*,
 };
 
@@ -53,6 +53,17 @@ impl Goal {
         let path = path.unwrap_or_else(|| file.into());
         let folder = target.ends_with('/') || path.is_dir();
         Self::Path { path, folder, lines: split_lines(target).1 }
+    }
+
+    pub fn told(&self, root: &Root) -> String {
+        match self {
+            Self::Web(url) => url.clone(),
+            Self::Path { path, .. } | Self::Section { path: Some(path), .. } => {
+                let path = path.strip_prefix(root.path()).unwrap_or(path);
+                clean(&path.to_string_lossy(), 200)
+            }
+            Self::Section { path: None, name } => format!("#{}", clean(name, 200)),
+        }
     }
 
     pub fn open(&self, root: Option<&Root>, window: &mut Window, cx: &mut App) {

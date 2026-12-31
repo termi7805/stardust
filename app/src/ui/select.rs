@@ -12,6 +12,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{
     finder::Finder,
     inline::{Goal, SLOT},
+    markdown::Side,
 };
 use crate::{files::Root, snippets::Snippets, theme::*};
 
@@ -64,6 +65,7 @@ struct Painted {
     block: usize,
     text: SharedString,
     layout: TextLayout,
+    side: Side,
 }
 
 pub struct Selection {
@@ -159,7 +161,7 @@ impl Selection {
         let view = self.list.viewport_bounds();
         position.y = position.y.min(view.bottom()).max(view.top());
         let near = self.nearest(position)?;
-        let at = near.text.floor_char_boundary(index_at(&near.layout, position));
+        let at = near.text.floor_char_boundary(index_at(&near.layout, near.side, position));
         Some(Place { entry: near.entry, block: near.block, at })
     }
 
@@ -167,7 +169,10 @@ impl Selection {
         if ev.click_count > 1 {
             self.dragging = false;
             let ends = self.nearest(ev.position).and_then(|near| {
-                let at = near.layout.index_for_position(ev.position).ok()?;
+                let at = near
+                    .layout
+                    .index_for_position(unshifted(&near.layout, near.side, ev.position))
+                    .ok()?;
                 let pick = if ev.click_count == 2 { word_at } else { line_at };
                 let range = pick(&near.text, at);
                 let place = |at| Place { entry: near.entry, block: near.block, at };
@@ -315,6 +320,7 @@ impl Pieces {
             links: vec![],
             root: None,
             label: None,
+            side: Side::Left,
         }
     }
 }
@@ -329,11 +335,17 @@ pub struct Selectable {
     links: Vec<(Range<usize>, Goal)>,
     root: Option<Root>,
     label: Option<String>,
+    side: Side,
 }
 
 impl Selectable {
     pub fn code(mut self, label: &str) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub fn side(mut self, side: Side) -> Self {
+        self.side = side;
         self
     }
 
@@ -390,7 +402,7 @@ impl Element for Selectable {
         let whole = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut links = vec![];
         for (ix, (range, ..)) in self.links.iter().enumerate() {
-            for quad in quads(self.styled.layout(), range) {
+            for quad in quads(self.styled.layout(), self.side, range) {
                 links.push((window.insert_hitbox(quad, HitboxBehavior::Normal), ix));
             }
         }
@@ -440,7 +452,7 @@ impl Element for Selectable {
         } else {
             let _ = layout.paint_background(window, cx);
             for (range, color, own) in covers {
-                let quads = quads(&layout, &range);
+                let quads = quads(&layout, self.side, &range);
                 if let Some(quad) = quads.first().filter(|_| own) {
                     aim(&self.selection, *quad, cx);
                 }
@@ -449,7 +461,10 @@ impl Element for Selectable {
             let _ = layout.paint_foreground(window, cx);
         }
         for (at, icon) in &self.icons {
-            let Some(from) = layout.position_for_index(*at) else { continue };
+            let Some(from) = quads(&layout, self.side, &(*at..at + 1)).first().map(|q| q.origin)
+            else {
+                continue;
+            };
             let side = px(ICON);
             let top = from.y + (layout.line_height() - side) / 2.;
             let spot = Bounds::new(point(from.x, top), size(side, side));
@@ -457,7 +472,8 @@ impl Element for Selectable {
             let _ = window.paint_svg(spot, (*icon).into(), None, still, blue, cx);
         }
         let text = self.text.clone();
-        let painted = Painted { entry: self.entry, block: self.block, text, layout };
+        let painted =
+            Painted { entry: self.entry, block: self.block, text, layout, side: self.side };
         self.selection.update(cx, |s, _| s.painted.push(painted));
     }
 }
@@ -469,7 +485,44 @@ pub fn found_color(own: bool) -> Rgba {
     }
 }
 
-fn index_at(layout: &TextLayout, position: Point<Pixels>) -> usize {
+fn shift(side: Side, room: Pixels, used: Pixels) -> Pixels {
+    match side {
+        Side::Left => px(0.),
+        Side::Center => (room - used) / 2.,
+        Side::Right => room - used,
+    }
+}
+
+fn unshifted(layout: &TextLayout, side: Side, mut position: Point<Pixels>) -> Point<Pixels> {
+    if side == Side::Left {
+        return position;
+    }
+    let (bounds, line_height) = (layout.bounds(), layout.line_height());
+    let mut top = bounds.top();
+    for line in layout.line_layouts() {
+        let bottom = top + line.size(line_height).height;
+        if position.y < bottom {
+            let row = ((position.y - top) / line_height).max(0.) as usize;
+            let width = row_ends(&line).nth(row).map_or(px(0.), |(from, to)| to - from);
+            position.x -= shift(side, bounds.size.width, width);
+            break;
+        }
+        top = bottom;
+    }
+    position
+}
+
+fn row_ends(line: &WrappedLineLayout) -> impl Iterator<Item = (Pixels, Pixels)> {
+    let x = |i: usize| line.unwrapped_layout.x_for_index(i);
+    let wraps = line.wrap_boundaries().iter();
+    let ends = wraps
+        .map(move |b| x(line.runs()[b.run_ix].glyphs[b.glyph_ix].index))
+        .chain([line.unwrapped_layout.width]);
+    ends.scan(px(0.), |from, to| Some((std::mem::replace(from, to), to)))
+}
+
+fn index_at(layout: &TextLayout, side: Side, position: Point<Pixels>) -> usize {
+    let position = unshifted(layout, side, position);
     let line_height = layout.line_height();
     let mut at = position - layout.bounds().origin;
     at = point(at.x.max(px(0.)), at.y.max(px(0.)));
@@ -486,12 +539,24 @@ fn index_at(layout: &TextLayout, position: Point<Pixels>) -> usize {
     start.saturating_sub(1)
 }
 
-fn quads(layout: &TextLayout, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
+fn quads(layout: &TextLayout, side: Side, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
     let line_height = layout.line_height();
     let (mut start, mut origin) = (0, layout.bounds().origin);
     let mut quads = vec![];
     for line in layout.line_layouts() {
-        quads.extend(line_quads(&line, start, range, origin, line_height));
+        let own = line_quads(&line, start, range, origin, line_height);
+        let widths: Vec<_> = match side {
+            Side::Left => vec![],
+            _ if own.is_empty() => vec![],
+            _ => row_ends(&line).map(|(from, to)| to - from).collect(),
+        };
+        quads.extend(own.into_iter().map(|mut quad| {
+            let row = ((quad.top() - origin.y) / line_height).round() as usize;
+            if let Some(width) = widths.get(row) {
+                quad.origin.x += shift(side, layout.bounds().size.width, *width);
+            }
+            quad
+        }));
         origin.y += line.size(line_height).height;
         start += line.len() + 1;
     }

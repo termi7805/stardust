@@ -373,6 +373,16 @@ impl Root {
         Ok(self.open_whole(file, reach, max)?.0)
     }
 
+    pub fn head(&self, file: &Path, reach: Reach, max: u64) -> Result<Vec<u8>, Trouble> {
+        let found = self.open(file, reach)?;
+        if !found.metadata()?.is_file() {
+            return Err(Trouble::Special);
+        }
+        let mut bytes = vec![];
+        found.file()?.take(max).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     fn open_whole(
         &self,
         file: &Path,

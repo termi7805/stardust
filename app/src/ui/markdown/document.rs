@@ -16,7 +16,8 @@ use super::{
         inline::{Goal, Inline, blue, bold, gray, is_web, resolve},
         select::Join,
     },
-    Block, Ends, Kind, Layer, Mark, Row, Side,
+    Block, Ends, Kind, Layer, Length, Mark, Row, Shot, Side,
+    html::{self, Part},
 };
 use crate::{files::Root, ink::style, syntax, text::unescaped};
 
@@ -30,6 +31,9 @@ const LONG_CELL: usize = 1024;
 const LEAST_CHARS: usize = 10;
 const MOST_CHARS: usize = 40;
 const CODE_LINES: usize = 40;
+const MAX_SHOTS: usize = 24;
+const MAX_OPEN: usize = 64;
+const SHOWN_TARGET: usize = 200;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spot {
@@ -119,6 +123,7 @@ fn exists(goal: &Goal) -> bool {
 struct Held {
     layer: Layer,
     fresh: bool,
+    open: usize,
 }
 
 struct List {
@@ -130,11 +135,20 @@ struct Link {
     begun: Range<usize>,
     goal: Option<Goal>,
     target: String,
+    tag: bool,
+    drawn: bool,
 }
 
 struct Picture {
     target: String,
     alt: String,
+    from: Range<usize>,
+}
+
+struct Html {
+    text: String,
+    from: Range<usize>,
+    parts: Vec<(usize, usize)>,
 }
 
 struct Code {
@@ -158,7 +172,12 @@ struct Reader<'a> {
     slugs: HashMap<String, usize>,
     held: Vec<Held>,
     lists: Vec<List>,
-    styles: Vec<HighlightStyle>,
+    styles: Vec<(&'static str, HighlightStyle)>,
+    open: Vec<(&'static str, Side)>,
+    small: usize,
+    sizes: [bool; 2],
+    shots: Option<usize>,
+    files: HashMap<PathBuf, bool>,
     line: Inline,
     from: Option<Range<usize>>,
     kind: Kind,
@@ -166,7 +185,7 @@ struct Reader<'a> {
     link: Option<Link>,
     picture: Option<Picture>,
     code: Option<Code>,
-    html: Option<(String, Range<usize>)>,
+    html: Option<Html>,
     table: Option<Table>,
 }
 
@@ -189,7 +208,7 @@ impl Document {
             reader.take(event, range);
         }
         reader.flush();
-        Some(reader.out)
+        (reader.out.blocks.len() < MAX_BLOCKS).then_some(reader.out)
     }
 
     pub fn block_at(&self, at: usize) -> usize {
@@ -220,6 +239,11 @@ impl<'a> Reader<'a> {
             held: vec![],
             lists: vec![],
             styles: vec![],
+            open: vec![],
+            small: 0,
+            sizes: [false; 2],
+            shots: None,
+            files: HashMap::new(),
             line: Inline::default(),
             from: None,
             kind: Kind::Text,
@@ -233,11 +257,25 @@ impl<'a> Reader<'a> {
     }
 
     fn style(&self) -> HighlightStyle {
-        self.styles.last().copied().unwrap_or_default()
+        self.styles.last().map_or_else(HighlightStyle::default, |(_, style)| *style)
     }
 
     fn lean(&mut self, change: impl FnOnce(HighlightStyle) -> HighlightStyle) {
-        self.styles.push(change(self.style()));
+        self.styles.push(("", change(self.style())));
+    }
+
+    fn upright(&mut self) {
+        let own = self.styles.iter().rposition(|(name, _)| name.is_empty());
+        self.styles.truncate(own.unwrap_or_default());
+    }
+
+    fn is_file(&mut self, path: &Path) -> bool {
+        if let Some(is) = self.files.get(path) {
+            return *is;
+        }
+        let is = path.is_file();
+        self.files.insert(path.to_owned(), is);
+        is
     }
 
     fn goal(&mut self, target: &str) -> Option<Goal> {
@@ -259,11 +297,13 @@ impl<'a> Reader<'a> {
                 None => {
                     self.here(&range);
                     self.line.code(&plain(&code), self.style());
+                    self.sizes[usize::from(self.small > 0)] = true;
                 }
             },
             Event::Html(html) => {
-                if let Some((all, _)) = &mut self.html {
-                    all.push_str(&html);
+                if let Some(all) = &mut self.html {
+                    all.parts.push((all.text.len(), range.start));
+                    all.text.push_str(&html);
                 }
             }
             Event::InlineHtml(tag) => self.tag(&tag, &range),
@@ -300,9 +340,15 @@ impl<'a> Reader<'a> {
         if let Some(picture) = &mut self.picture {
             return picture.alt.push_str(text);
         }
+        let text = plain(text);
+        let text = if self.line.text.is_empty() { text.trim_start() } else { &text };
+        if text.is_empty() {
+            return;
+        }
         self.here(range);
         let style = if dim { gray(self.style()) } else { self.style() };
-        self.line.push(&plain(text), style);
+        self.line.push(text, style);
+        self.sizes[usize::from(self.small > 0)] |= !text.trim().is_empty();
     }
 
     fn text(&mut self, text: &str, range: Range<usize>) {
@@ -314,19 +360,145 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn tag(&mut self, tag: &str, range: &Range<usize>) {
-        let name = tag.trim_matches(['<', '>', '/', ' ']).to_ascii_lowercase();
-        match name.as_str() {
-            "br" => self.pause("\n", range),
-            _ if tag.starts_with("<!--") => {}
-            _ => self.words(tag, range, true),
+    fn tag(&mut self, text: &str, range: &Range<usize>) {
+        match html::Tag::read(text) {
+            Some(tag) => self.mark(&tag, range),
+            None if text.starts_with("<!--") => {}
+            None => self.words(text, range, true),
         }
+    }
+
+    fn mark(&mut self, tag: &html::Tag, range: &Range<usize>) {
+        if self.picture.is_some() {
+            return;
+        }
+        if let Some(name) = tag.get("id").or(tag.get("name")).filter(|name| !name.is_empty()) {
+            let at = self.out.blocks.len();
+            self.out.titles.entry(name.to_lowercase()).or_insert(at);
+        }
+        match (tag.name, tag.closes) {
+            ("br", _) => {
+                self.shots = None;
+                self.pause("\n", range);
+            }
+            ("img", false) => {
+                let length = |name| tag.get(name).and_then(Length::read);
+                let size = [length("width"), length("height")];
+                let alt = tag.get("alt").unwrap_or_default();
+                self.shoot(tag.get("src").unwrap_or_default(), alt, size, range);
+            }
+            ("sub" | "sup", false) => self.small += 1,
+            ("sub" | "sup", true) => self.small = self.small.saturating_sub(1),
+            ("a", false) => {
+                if let Some(target) = tag.get("href").filter(|_| self.link.is_none()) {
+                    self.begin_link(target, true, range);
+                }
+            }
+            ("a", true) if self.link.as_ref().is_some_and(|link| link.tag) => self.end_link(),
+            ("div" | "p" | "center", closes) => self.place(tag, closes, range),
+            _ => {}
+        }
+    }
+
+    fn place(&mut self, tag: &html::Tag, closes: bool, range: &Range<usize>) {
+        if self.table.is_some() {
+            return self.pause("\n", range);
+        }
+        self.split_line();
+        self.shots = None;
+        let base = self.held.last().map_or(0, |held| held.open);
+        if closes {
+            let own = self.open[base..].iter().rposition(|(name, _)| *name == tag.name);
+            if let Some(at) = own {
+                self.open.truncate(base + at);
+            }
+            return;
+        }
+        self.end_paragraph();
+        let side = match tag.get("align").map(str::to_ascii_lowercase).as_deref() {
+            Some("center") => Side::Center,
+            Some("right") => Side::Right,
+            Some("left") => Side::Left,
+            _ if tag.name == "center" => Side::Center,
+            _ => self.side(),
+        };
+        if self.open.len() < MAX_OPEN {
+            self.open.push((tag.name, side));
+        }
+    }
+
+    fn side(&self) -> Side {
+        self.open.last().map_or(Side::Left, |(_, side)| *side)
+    }
+
+    fn end_paragraph(&mut self) {
+        let base = self.held.last().map_or(0, |held| held.open);
+        if self.open.len() > base {
+            self.open.pop_if(|(name, _)| *name == "p");
+        }
+    }
+
+    fn write_html(&mut self, Html { text, from, parts }: &Html) {
+        let source = |at: usize| {
+            let part = parts.partition_point(|(start, _)| *start <= at).checked_sub(1);
+            part.map_or(from.start, |part| parts[part].1 + at - parts[part].0).min(from.end)
+        };
+        let mut raw: Option<usize> = None;
+        for (range, part) in html::parts(text) {
+            if self.out.blocks.len() >= MAX_BLOCKS {
+                return;
+            }
+            let place = source(range.start)..source(range.end);
+            match part {
+                Part::Text | Part::Note if raw.is_some() => {}
+                Part::Note => {}
+                Part::Text => {
+                    let shown = &text[range];
+                    let words: Vec<_> = shown.split_ascii_whitespace().collect();
+                    let gap = |at: bool| if at { " " } else { "" };
+                    let is_space = |c: char| c.is_ascii_whitespace();
+                    let before = gap(shown.starts_with(is_space));
+                    let after = gap(shown.ends_with(is_space) && !words.is_empty());
+                    let whole = format!("{before}{}{after}", words.join(" "));
+                    let double = self.line.text.ends_with([' ', '\n']);
+                    let whole = if double { whole.trim_start() } else { &whole };
+                    self.words(&html::decoded(whole), &place, false);
+                }
+                Part::Other if raw.is_none() && !self.line.text.is_empty() => {
+                    self.words(&text[range], &place, true);
+                }
+                Part::Other | Part::Raw => {
+                    raw.get_or_insert(range.start);
+                }
+                Part::Tag(tag) => {
+                    if let Some(start) = raw.take() {
+                        self.literal(&text[start..range.start], source(start)..place.start);
+                    }
+                    self.mark(&tag, &place);
+                }
+            }
+        }
+        if let Some(start) = raw {
+            self.literal(&text[start..], source(start)..from.end);
+        }
+        self.flush();
+    }
+
+    fn literal(&mut self, text: &str, from: Range<usize>) {
+        self.flush();
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let mut line = Inline::default();
+        line.push(&plain(text), HighlightStyle::default());
+        self.write(Kind::Html, line, Join::Break, &from);
     }
 
     fn start(&mut self, tag: Tag, range: Range<usize>) {
         match tag {
-            Tag::Paragraph => self.open(Kind::Text, range),
-            Tag::Heading { level, .. } => self.open(Kind::Title(depth(level)), range),
+            Tag::Paragraph => self.begin(Kind::Text, range),
+            Tag::Heading { level, .. } => self.begin(Kind::Title(depth(level)), range),
             Tag::BlockQuote(_) => self.hold(Layer::Quote),
             Tag::CodeBlock(kind) => {
                 let label = match kind {
@@ -338,7 +510,7 @@ impl<'a> Reader<'a> {
             Tag::MetadataBlock(_) => self.begin_code("yaml", range),
             Tag::HtmlBlock => {
                 self.flush();
-                self.html = Some((String::new(), range));
+                self.html = Some(Html { text: String::new(), from: range, parts: vec![] });
             }
             Tag::List(next) => {
                 self.flush();
@@ -383,23 +555,16 @@ impl<'a> Reader<'a> {
                 ..style
             }),
             Tag::Link { link_type, dest_url, .. } => {
-                self.here(&range);
-                let mail = link_type == LinkType::Email;
-                let goal = if mail { None } else { self.goal(&dest_url) };
-                let begun = match &goal {
-                    Some(goal) => self.line.begin_link(goal),
-                    None => self.line.text.len()..self.line.text.len(),
-                };
-                if goal.is_some() {
-                    self.lean(blue);
-                } else {
-                    self.lean(|style| style);
+                let target = if link_type == LinkType::Email { "" } else { &*dest_url };
+                self.begin_link(target, false, &range);
+                if let Some(link) = &mut self.link {
+                    link.target = plain(&dest_url);
                 }
-                self.link = Some(Link { begun, goal, target: plain(&dest_url) });
             }
             Tag::Image { dest_url, .. } => {
                 self.here(&range);
-                self.picture = Some(Picture { target: dest_url.into(), alt: String::new() });
+                let target = dest_url.into();
+                self.picture = Some(Picture { target, alt: String::new(), from: range });
             }
             Tag::Superscript
             | Tag::Subscript
@@ -414,7 +579,7 @@ impl<'a> Reader<'a> {
             TagEnd::Paragraph | TagEnd::Heading(_) => self.flush(),
             TagEnd::BlockQuote(_) | TagEnd::FootnoteDefinition => {
                 self.flush();
-                self.held.pop();
+                self.release();
             }
             TagEnd::Item => {
                 self.flush();
@@ -423,7 +588,7 @@ impl<'a> Reader<'a> {
                     let at = self.out.spots.last().map_or(0, |spot| spot.from.start);
                     self.emit(Kind::Text, Inline::default(), Join::Line, at..at);
                 }
-                self.held.pop();
+                self.release();
                 if let Some(list) = self.lists.last_mut() {
                     list.begun = true;
                 }
@@ -438,16 +603,12 @@ impl<'a> Reader<'a> {
                 }
             }
             TagEnd::HtmlBlock => {
-                let Some((html, range)) = self.html.take() else { return };
-                let html = html.trim();
-                let note = html.strip_prefix("<!--").and_then(|rest| rest.strip_suffix("-->"));
-                if !html.is_empty() && note.is_none_or(|note| note.contains("-->")) {
-                    let mut line = Inline::default();
-                    line.push(&plain(html), HighlightStyle::default());
-                    self.emit(Kind::Html, line, Join::Break, range);
+                if let Some(html) = self.html.take() {
+                    self.write_html(&html);
                 }
             }
             TagEnd::TableCell => {
+                self.settle();
                 let line = cut(std::mem::take(&mut self.line));
                 self.from = None;
                 if let Some((_, cells, _)) =
@@ -462,7 +623,7 @@ impl<'a> Reader<'a> {
                     self.write_table(table);
                 }
             }
-            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => drop(self.styles.pop()),
+            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => self.upright(),
             TagEnd::Link => self.end_link(),
             TagEnd::Image => self.end_picture(),
             TagEnd::TableHead
@@ -475,14 +636,23 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn open(&mut self, kind: Kind, range: Range<usize>) {
+    fn begin(&mut self, kind: Kind, range: Range<usize>) {
         self.flush();
+        self.end_paragraph();
+        self.shots = None;
         (self.kind, self.from, self.tight) = (kind, Some(range), false);
     }
 
     fn hold(&mut self, layer: Layer) {
         self.flush();
-        self.held.push(Held { layer, fresh: true });
+        let open = self.open.len();
+        self.held.push(Held { layer, fresh: true, open });
+    }
+
+    fn release(&mut self) {
+        if let Some(held) = self.held.pop() {
+            self.open.truncate(held.open);
+        }
     }
 
     fn begin_code(&mut self, label: &str, from: Range<usize>) {
@@ -491,41 +661,69 @@ impl<'a> Reader<'a> {
         self.code = Some(Code { label, text: String::new(), from, parts: vec![] });
     }
 
+    fn begin_link(&mut self, target: &str, tag: bool, range: &Range<usize>) {
+        self.here(range);
+        let goal = if target.is_empty() { None } else { self.goal(target) };
+        let begun = match &goal {
+            Some(goal) => self.line.begin_link(goal),
+            None => self.line.text.len()..self.line.text.len(),
+        };
+        let style = if goal.is_some() { blue(self.style()) } else { self.style() };
+        self.styles.push((if tag { "a" } else { "" }, style));
+        self.link = Some(Link { begun, goal, target: plain(target), tag, drawn: false });
+    }
+
     fn end_link(&mut self) {
-        let Some(link) = self.link.take() else { return };
-        self.styles.pop();
-        if self.line.text.len() == link.begun.end && self.picture.is_none() {
+        let Some(mut link) = self.link.take() else { return };
+        if link.tag {
+            let own = self.styles.iter().rposition(|(name, _)| name.is_empty());
+            let from = own.map_or(0, |own| own + 1);
+            let found = self.styles[from..].iter().rposition(|(name, _)| *name == "a");
+            self.styles.truncate(found.map_or(self.styles.len(), |at| from + at));
+        } else {
+            self.upright();
+        }
+        if self.line.text.len() == link.begun.end {
+            if link.drawn || link.tag {
+                let slots = link.begun.start;
+                return self.line.trim(slots);
+            }
             let shown = if link.goal.is_some() { blue(self.style()) } else { self.style() };
-            self.line.push(&link.target, shown);
+            self.line.push(&brief(&link.target), shown);
         }
         let style = self.style();
-        match link.goal {
+        match link.goal.take() {
             Some(goal) => self.line.end_link(link.begun, goal, &link.target, style),
             None if self.line.text[link.begun.end..] != link.target => {
-                self.line.push(&format!(" ({})", link.target), gray(style));
+                self.line.push(&format!(" ({})", brief(&link.target)), gray(style));
             }
             None => {}
         }
     }
 
     fn end_picture(&mut self) {
-        let Some(Picture { target, alt }) = self.picture.take() else { return };
-        let (alt, shown) = (plain(alt.trim()), plain(&target));
-        let goal = self.goal(&target);
+        let Some(Picture { target, alt, from }) = self.picture.take() else { return };
+        self.shoot(&target, &alt, [None; 2], &from);
+    }
+
+    fn shoot(&mut self, target: &str, alt: &str, size: [Option<Length>; 2], range: &Range<usize>) {
+        self.here(range);
+        let (alt, shown) = (plain(alt.trim()), brief(&plain(target)));
+        let goal = self.goal(target);
         let alt = if alt.is_empty() { shown.clone() } else { alt };
         let style = self.style();
         match goal {
             Some(Goal::Path { path, folder: false, .. })
-                if self.table.is_none() && self.kind == Kind::Text && path.is_file() =>
+                if self.table.is_none() && self.is_file(&path) =>
             {
-                let from = self.from.clone().unwrap_or_default();
+                if let Some(from) = &mut self.from {
+                    from.end = range.start.max(from.start);
+                }
                 self.split_line();
-                let mut line = Inline::default();
-                line.push(&alt, HighlightStyle::default());
-                self.emit(Kind::Picture(path), line, Join::Break, from.clone());
-                self.from = Some(from);
+                let goal = self.link.as_ref().and_then(|link| link.goal.clone());
+                self.draw(Shot { path, alt, size, goal }, range.clone());
                 if let Some(link) = &mut self.link {
-                    link.begun = 0..0;
+                    link.drawn = true;
                 }
             }
             Some(_) if self.link.is_some() => self.line.push(&alt, style),
@@ -534,38 +732,76 @@ impl<'a> Reader<'a> {
                 self.line.push(&alt, blue(style));
                 self.line.end_link(begun, goal, &shown, style);
             }
+            None if shown.is_empty() => self.line.push(&alt, style),
             None => self.line.push(&format!("{alt} ({shown})"), gray(style)),
         }
     }
 
-    fn split_line(&mut self) {
-        if let Some(link) = &mut self.link
-            && let Some(goal) = &link.goal
-            && link.begun.end < self.line.text.len()
+    fn draw(&mut self, shot: Shot, from: Range<usize>) {
+        let last = self.out.blocks.len().checked_sub(1).filter(|last| self.shots == Some(*last));
+        if let Some(last) = last
+            && let Kind::Pictures(shots) = &mut self.out.blocks[last].kind
+            && shots.len() < MAX_SHOTS
         {
-            self.line.links.push((link.begun.start..self.line.text.len(), goal.clone()));
+            let spot = &mut self.out.spots[last].from;
+            spot.end = spot.end.max(from.end);
+            return shots.push(shot);
+        }
+        self.shots = Some(self.out.blocks.len());
+        self.emit(Kind::Pictures(vec![shot]), Inline::default(), Join::Break, from);
+    }
+
+    fn split_line(&mut self) {
+        if let Some(link) = &mut self.link {
+            if let Some(goal) = &link.goal
+                && link.begun.end < self.line.text.len()
+            {
+                self.line.links.push((link.begun.start..self.line.text.len(), goal.clone()));
+            } else if link.goal.is_some() {
+                self.line.trim(link.begun.start);
+            }
+            link.begun = 0..0;
         }
         let (kind, tight) = (self.kind.clone(), self.tight);
-        self.flush();
+        self.put();
         (self.kind, self.tight) = (kind, tight);
     }
 
+    fn settle(&mut self) {
+        if self.link.as_ref().is_some_and(|link| link.tag) {
+            self.end_link();
+        }
+        self.styles.retain(|(name, _)| name.is_empty());
+        self.small = 0;
+    }
+
     fn flush(&mut self) {
+        self.settle();
+        self.put();
+    }
+
+    fn put(&mut self) {
         let mut line = std::mem::take(&mut self.line);
         let from = self.from.take().unwrap_or_default();
         let kind = std::mem::replace(&mut self.kind, Kind::Text);
         let tight = std::mem::replace(&mut self.tight, true);
+        let sizes = std::mem::take(&mut self.sizes);
         let shown = line.text.trim_end().len();
         line.trim(shown);
         if line.text.is_empty() {
             return;
         }
+        let kind = if (&kind, sizes) == (&Kind::Text, [false, true]) { Kind::Small } else { kind };
         let nested = self.lists.len() > 1 || self.lists.last().is_some_and(|list| list.begun);
         let join = if tight && nested { Join::Line } else { Join::Break };
         if let Kind::Title(_) = kind {
             let name = self.slug(&line.text);
             self.out.titles.insert(name, self.out.blocks.len());
         }
+        self.write(kind, line, join, &from);
+    }
+
+    fn write(&mut self, kind: Kind, line: Inline, join: Join, from: &Range<usize>) {
         let (whole, mut at) = (line.text.len(), 0);
         for (ix, part) in split(line, LONG_TEXT).into_iter().enumerate() {
             let source = |at: usize| from.start + from.len() * at / whole;
@@ -586,6 +822,7 @@ impl<'a> Reader<'a> {
     }
 
     fn emit(&mut self, kind: Kind, inline: Inline, join: Join, from: Range<usize>) {
+        let side = self.side();
         let held = &mut self.held[..];
         let shown = held.len().min(MAX_LAYERS);
         let shared = held[..shown].iter().position(|held| held.fresh).unwrap_or(shown);
@@ -595,7 +832,7 @@ impl<'a> Reader<'a> {
                 Layer::Item { mark: mark.clone(), depth: *depth, first: held.fresh }
             }
         });
-        let block = Block { kind, inline, layers: layers.collect(), join };
+        let block = Block { kind, inline, layers: layers.collect(), join, side };
         for held in held.iter_mut().rev().take_while(|held| held.fresh) {
             held.fresh = false;
         }
@@ -751,6 +988,11 @@ fn depth(level: HeadingLevel) -> u8 {
     }
 }
 
+fn brief(target: &str) -> String {
+    let cut = target.floor_char_boundary(SHOWN_TARGET);
+    if cut < target.len() { format!("{}…", &target[..cut]) } else { target.into() }
+}
+
 fn plain(text: &str) -> String {
     let joins = |c: char| matches!(c, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}');
     let shown = text.chars().filter(|c| !is_deceptive(*c) || joins(*c));
@@ -791,6 +1033,18 @@ mod tests {
 
     fn line(text: &str) -> Inline {
         read(text).blocks.remove(0).inline
+    }
+
+    fn shots(document: &Document) -> Vec<&Shot> {
+        let shots = document.blocks.iter().filter_map(|block| match &block.kind {
+            Kind::Pictures(shots) => Some(shots),
+            _ => None,
+        });
+        shots.flatten().collect()
+    }
+
+    fn texts(document: &Document) -> Vec<&str> {
+        document.blocks.iter().map(|block| block.inline.text.trim_matches(SLOT)).collect()
     }
 
     fn sound(document: &Document) {
@@ -969,7 +1223,12 @@ mod tests {
         let blocks = read_in(&root, text).blocks;
         assert_eq!((blocks.len(), blocks[0].inline.links.len()), (1, 0));
         let blocks = read_in(&root, "![d](otra.png)").blocks;
-        assert_eq!(blocks[0].kind, Kind::Picture(root.path().join("docs/otra.png")));
+        let Kind::Pictures(shots) = &blocks[0].kind else { panic!() };
+        assert_eq!(shots[0].path, root.path().join("docs/otra.png"));
+        let text = "<img src=fuera/clave.png alt=c> <img src=clave.png alt=d>";
+        let document = read_in(&root, text);
+        assert_eq!(texts(&document), ["c (fuera/clave.png) d (clave.png)"]);
+        assert!(document.blocks[0].inline.links.is_empty());
     }
 
     #[test]
@@ -977,8 +1236,9 @@ mod tests {
         let (_dir, root) = folder();
         let text = "antes ![una foto](foto.png) después ![web](https://a.example/x.png)";
         let blocks = read_in(&root, text).blocks;
-        assert_eq!(blocks[1].kind, Kind::Picture(root.path().join("docs/foto.png")));
-        assert_eq!(blocks[1].inline.text, "una foto");
+        let Kind::Pictures(shots) = &blocks[1].kind else { panic!() };
+        assert_eq!(shots[0].path, root.path().join("docs/foto.png"));
+        assert_eq!((shots[0].alt.as_str(), &shots[0].goal), ("una foto", &None));
         assert_eq!(blocks[2].inline.text.trim(), "después web (https://a.example/x.png)");
         assert_eq!(blocks[2].inline.links[0].1, Goal::Web("https://a.example/x.png".into()));
         let badge = read_in(&root, "[![ci](https://a.example/b.svg)](https://a.example/ci)").blocks;
@@ -987,6 +1247,187 @@ mod tests {
         let linked = read_in(&root, "[ver ![x](foto.png) más](x.rs)").blocks;
         assert_eq!((linked[0].inline.links.len(), linked[2].inline.links.len()), (1, 1));
         assert_eq!(read_in(&root, "![x](no.png)").blocks[0].inline.text.trim_matches(SLOT), "x");
+    }
+
+    #[test]
+    fn pictures_written_as_html_are_shown() {
+        let (_dir, root) = folder();
+        let photo = root.path().join("docs/foto.png");
+        for text in [
+            r#"<img src="foto.png" alt="x">"#,
+            "<IMG SRC='foto.png' ALT='x'/>",
+            "<img alt=x src=foto.png>",
+            "<img\n  alt=\"&#120;\"\n  src=\"fo&#116;o.png\"\n/>",
+            "<p align=\"center\">\n  <img src=\"foto.png\" alt=\"x\">\n</p>",
+            "<div>\n\n<img src=\"foto.png\" alt=\"x\">\n\n<br>\n\n</div>",
+            "<picture>\n<source srcset=\"no.png\">\n<img src=\"foto.png\" alt=\"x\">\n</picture>",
+            "<!-- a --><img src=\"/docs/foto.png\" alt=\"x\">",
+        ] {
+            let document = read_in(&root, text);
+            assert_eq!(document.blocks.len(), 1, "{text}");
+            let [Shot { path, alt, size: [None, None], goal: None }] = shots(&document)[..] else {
+                panic!("{text} {:?}", document.blocks)
+            };
+            assert_eq!((path, alt.as_str()), (&photo, "x"), "{text}");
+        }
+        let document = read_in(&root, "uno <img src=foto.png> dos\n\n> - <img src=foto.png>");
+        assert_eq!(texts(&document), ["uno", "", "dos", ""]);
+        assert_eq!((shots(&document).len(), document.blocks[3].layers.len()), (2, 2));
+        assert_eq!(document.blocks[1].pieces(), 0);
+        let document = read_in(&root, "# <img src=foto.png> Título");
+        assert_eq!((shots(&document).len(), document.section("título")), (1, Some(1)));
+    }
+
+    #[test]
+    fn pictures_in_a_row_stay_together() {
+        let (_dir, root) = folder();
+        let count = |text: &str| {
+            let document = read_in(&root, text);
+            let counts = document.blocks.iter().map(|block| match &block.kind {
+                Kind::Pictures(shots) => shots.len(),
+                _ => 0,
+            });
+            counts.collect::<Vec<_>>()
+        };
+        assert_eq!(count("![x](foto.png)\n<img src=foto.png> <img src=foto.png>"), [3]);
+        assert_eq!(count("<p>\n<img src=foto.png>\n<img src=foto.png></p>"), [2]);
+        assert_eq!(count("<p><img src=foto.png><br><img src=foto.png></p>"), [1, 1]);
+        assert_eq!(count("<img src=foto.png> a <img src=foto.png>"), [1, 0, 1]);
+        assert_eq!(count("![x](foto.png)\n\n![x](foto.png)"), [1, 1]);
+        assert_eq!(count(&"<img src=foto.png> ".repeat(MAX_SHOTS + 1)), [MAX_SHOTS, 1]);
+    }
+
+    #[test]
+    fn a_picture_takes_the_size_it_asks_for() {
+        let (_dir, root) = folder();
+        let size = |attributes: &str| {
+            let document = read_in(&root, &format!("<img src=foto.png {attributes}>"));
+            shots(&document)[0].size
+        };
+        let (pixels, share) = (|n| Some(Length::Pixels(n)), |n| Some(Length::Share(n)));
+        assert_eq!(size("width=\"100%\""), [share(1.), None]);
+        assert_eq!(size("width=250 height='80px'"), [pixels(250.), pixels(80.)]);
+        assert_eq!(size("height=80.5"), [None, pixels(80.5)]);
+        assert_eq!(size("width=900%"), [share(1.), None]);
+        for odd in ["width=0", "width=-5", "width=nan", "width=inf", "width=9e9", "width=10em"] {
+            assert_eq!(size(odd), [None, None], "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_picture_inside_a_link_leads_where_the_link_does() {
+        let (_dir, root) = folder();
+        let web = Goal::Web("https://a.example".into());
+        for text in [
+            "[![x](foto.png)](https://a.example)",
+            "<a href=\"https://a.example\"><img src=\"foto.png\"></a>",
+            "<p>\n<a href='https://a.example'>\n<img src=foto.png>\n</a>\n</p>",
+        ] {
+            let document = read_in(&root, text);
+            assert_eq!(document.blocks.len(), 1, "{text}");
+            assert_eq!(shots(&document)[0].goal, Some(web.clone()), "{text}");
+        }
+        let document = read_in(&root, "[![x](foto.png)](x.rs)");
+        assert_eq!(document.blocks.len(), 1);
+        let document = read_in(&root, "<a href=\"javascript:x\"><img src=\"foto.png\"></a>");
+        assert_eq!(shots(&document)[0].goal, None);
+    }
+
+    #[test]
+    fn html_pictures_follow_the_rules_of_the_rest() {
+        let (_dir, root) = folder();
+        for bad in [
+            "../../clave.png",
+            "/../clave.png",
+            "%2e%2e/%2e%2e/clave.png",
+            "..&#47;../clave.png",
+            "file:///etc/passwd",
+            "data:image/png;base64,AAAA",
+            "javascript:alert(1)",
+            "//a.example/x.png",
+            "",
+        ] {
+            let document = read_in(&root, &format!("<img src=\"{bad}\" alt=\"nada\">"));
+            assert!(shots(&document).is_empty(), "{bad}");
+            assert!(document.blocks[0].inline.links.is_empty(), "{bad}");
+            assert!(document.blocks[0].inline.text.starts_with("nada"), "{bad}");
+        }
+        let document = read_in(&root, "<img src=\"https://a.example/x.png\" alt=\"web\">");
+        assert_eq!(texts(&document), ["web (https://a.example/x.png)"]);
+        let goal = &document.blocks[0].inline.links[0].1;
+        assert_eq!(goal, &Goal::Web("https://a.example/x.png".into()));
+        assert_eq!(texts(&read_in(&root, "<img src=\"no.png\" alt=\"un gato\">")), ["un gato"]);
+        let long = format!("<img src=\"data:{}\">", "A".repeat(90_000));
+        assert!(read(&long).blocks[0].inline.text.len() < 3 * SHOWN_TARGET);
+        let cell = read_in(&root, "| a |\n|---|\n| <img src=foto.png alt=x> |");
+        let Kind::Row(row) = &cell.blocks[1].kind else { panic!() };
+        assert_eq!((cell.blocks.len(), row.cells[0].links.len()), (2, 1));
+    }
+
+    #[test]
+    fn html_that_only_places_is_not_seen() {
+        let text = "<div align=\"center\">\n\n**a** [b](#b)\n\n</div>\n\nc\n\n\
+            <p align=right>d &amp; <a href=\"https://a.example/\">a.example</a><br>\n e</p>\n\n\
+            <center>\n\n- f\n\n</center>\n\n<sub>g</sub>\n\nh<sub>2</sub>\n\n<a name=\"i\"></a>\n\nj";
+        let document = read(text);
+        assert_eq!(texts(&document), ["a b", "c", "d & a.example\ne", "f", "g", "h2", "j"]);
+        let sides: Vec<_> = document.blocks.iter().map(|block| block.side).collect();
+        use Side::*;
+        assert_eq!(sides, [Center, Left, Right, Center, Left, Left, Left]);
+        assert_eq!(
+            (&document.blocks[4].kind, &document.blocks[5].kind),
+            (&Kind::Small, &Kind::Text)
+        );
+        assert_eq!(document.blocks[2].inline.links.len(), 1);
+        assert_eq!(document.section("i"), Some(6));
+        let nested = "> <div align=center>\n>\n> a\n\nb\n\n</div>\n\n<p align=center>\n\nc";
+        let document = read(nested);
+        let sides: Vec<_> = document.blocks.iter().map(|block| block.side).collect();
+        assert_eq!(sides, [Center, Left, Left]);
+    }
+
+    #[test]
+    fn html_left_open_ends_with_its_block() {
+        let document = read("<a href=\"https://a.example\">uno\n\ndos **tres <b**\n\n<sub>a\n\nb");
+        assert_eq!(document.blocks[0].inline.links.len(), 1);
+        assert!(document.blocks[1].inline.links.is_empty());
+        assert_eq!(document.blocks.last().unwrap().kind, Kind::Text);
+        let mixed = read("**a <a href=\"https://a.example\">b** c</a> d");
+        let Inline { text, styles, .. } = &mixed.blocks[0].inline;
+        assert!(text.starts_with("a b c") && text.ends_with(" d"));
+        assert!(styles.iter().all(|(range, style)| range.end < 4 || style.font_weight.is_none()));
+    }
+
+    #[test]
+    fn what_could_run_stays_as_text() {
+        let (_dir, root) = folder();
+        for text in [
+            "<script>\nlet a = '<img src=foto.png>';\n</script>",
+            "<style>\n<img src=foto.png>\n</style>",
+            "<iframe src=\"foto.png\"></iframe>",
+            "<form action=\"https://a.example\">\n<input name=\"a\">\n</form>",
+            "<object data=\"foto.png\">\n</object>",
+        ] {
+            let document = read_in(&root, text);
+            assert_eq!(document.blocks.len(), 1, "{text}");
+            assert_eq!(document.blocks[0].kind, Kind::Html, "{text}");
+            assert_eq!(document.blocks[0].inline.text, text);
+        }
+        let mixed = "<div>\n<script>\na\n</script>\n<img src=foto.png onerror=b()>\n</div>";
+        let document = read_in(&root, mixed);
+        assert_eq!(texts(&document), ["<script>\na\n</script>", ""]);
+        assert_eq!(shots(&document).len(), 1);
+    }
+
+    #[test]
+    fn a_picture_keeps_its_place_in_the_source() {
+        let (_dir, root) = folder();
+        let text = "a\n\n> <p>\n> <img src=foto.png>\n> b\n> </p>\n\n<div>\n\n![c](foto.png)\n\n</div>\n\nd";
+        let document = read_in(&root, text);
+        sound(&document);
+        let block = |word: &str| document.block_at(text.find(word).unwrap());
+        assert_eq!([block("a"), block("<img"), block("b\n"), block("![c")], [0, 1, 2, 3]);
+        assert_eq!(document.block_at(text.len()), 4);
     }
 
     #[test]
@@ -1056,6 +1497,21 @@ mod tests {
             "<b>",
             "<!--",
             "-->",
+            "<img src=a.png alt='x'>",
+            "<IMG src=\"",
+            "<img",
+            "<div align=center>",
+            "</div>",
+            "<p>",
+            "</p>",
+            "<a href=\"https://x.example\">",
+            "</a>",
+            "<sub>",
+            "</sub>",
+            "<script>",
+            "</script>",
+            "'",
+            "\"",
             "<br>",
             "    ",
             "\t",
@@ -1105,6 +1561,16 @@ mod tests {
             format!("```rust\n{}\n```", "ñ".repeat(500_000)),
             "[a](https://a.example) ".repeat(20_000),
             "<a ".repeat(50_000),
+            "<img ".repeat(50_000),
+            "<img src=a.png>".repeat(20_000),
+            "<p>".to_owned() + &"<img src='a".repeat(50_000),
+            "<p>".to_owned() + &"<img src=a.png>\n".repeat(20_000),
+            "<div>".repeat(50_000) + &"</p>".repeat(50_000),
+            "<p>\n".to_owned() + &"<script>".repeat(50_000),
+            "<p>\n".to_owned() + &"<b ".repeat(50_000),
+            "<p>\n".to_owned() + &"<a href=b><sub>c".repeat(30_000),
+            format!("<img src=\"{}\">", "a".repeat(500_000)),
+            format!("<p>\n<img {}>", "a=b ".repeat(200_000)),
         ] {
             let start = Instant::now();
             let document = read(&text);
