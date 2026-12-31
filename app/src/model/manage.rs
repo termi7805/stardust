@@ -6,6 +6,7 @@ use super::*;
 pub enum Deed {
     Open,
     Files,
+    Editor,
     Terminal,
     Again,
     Review,
@@ -48,9 +49,9 @@ impl Model {
         end.push(Deed::Delete);
         let terminal = self.terminal_folder(Owner::Session(id)).map(|_| Deed::Terminal);
         let review = self.reviewed.then_some(Deed::Review);
-        let go =
-            [Some(Deed::Open), Some(Deed::Files), terminal, Some(Deed::Again), project, review];
-        [go.into_iter().flatten().collect(), change, end]
+        let go = [Some(Deed::Open), Some(Deed::Files), Some(Deed::Editor), terminal];
+        let go = go.into_iter().chain([Some(Deed::Again), project, review]);
+        [go.flatten().collect(), change, end]
     }
 
     pub fn allows(&self, id: SessionId, deed: Deed) -> bool {
@@ -59,7 +60,7 @@ impl Model {
         let (online, idle) = (self.online(), session.status.waiting());
         match deed {
             Deed::Open => true,
-            Deed::Files => worktree.is_some_and(|w| w.ready),
+            Deed::Files | Deed::Editor => worktree.is_some_and(|w| w.ready),
             Deed::Terminal => self.terminal_folder(Owner::Session(id)).is_some(),
             Deed::Again => worktree.is_some_and(|w| self.enters(w)),
             Deed::Review => self.reviewed && idle && worktree.is_some_and(|w| w.ready),
@@ -128,7 +129,12 @@ impl Model {
             Deed::Retire => self.retire_worktree(worktree),
             Deed::Discard => self.discard_worktree(worktree),
             Deed::Delete => self.delete_session(id),
-            Deed::Files | Deed::Terminal | Deed::Again | Deed::Review | Deed::Rename => {}
+            Deed::Files
+            | Deed::Editor
+            | Deed::Terminal
+            | Deed::Again
+            | Deed::Review
+            | Deed::Rename => {}
         }
     }
 
@@ -255,7 +261,7 @@ mod tests {
         let (mut model, _rx) = two();
         assert_eq!(
             ready(&model),
-            [Open, Files, Terminal, Again, Rename, Archive, Retire, Discard, Delete]
+            [Open, Files, Editor, Terminal, Again, Rename, Archive, Retire, Discard, Delete]
         );
 
         put(&mut model, &Session { archived: true, ..pressed() });
@@ -266,7 +272,7 @@ mod tests {
         put(&mut model, &Session { status: SessionStatus::Working, ..pressed() });
         let busy = Worktree { status: WorktreeStatus::Busy, ..worktree(9, "/r", Some("c1")) };
         send(&mut model, ServerMessage::Worktree { worktree: busy });
-        assert_eq!(ready(&model), [Open, Files, Terminal, Again, Rename, Stop]);
+        assert_eq!(ready(&model), [Open, Files, Editor, Terminal, Again, Rename, Stop]);
         assert!(model.deeds(PRESSED).concat().contains(&Delete), "se ve, pero apagada");
 
         put(&mut model, &pressed());
@@ -281,7 +287,7 @@ mod tests {
         assert!(!shown.contains(&Retire) && !shown.contains(&Discard), "no tiene uno propio");
 
         model.receive(Incoming::Status(Status::Offline("corte".into())));
-        assert_eq!(ready(&model), [Open, Files, Terminal]);
+        assert_eq!(ready(&model), [Open, Files, Editor, Terminal]);
     }
 
     #[test]

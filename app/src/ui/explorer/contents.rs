@@ -15,6 +15,7 @@ use stardust_texts::t;
 
 use super::{NAME_CHARS, PAGE, PageDown, PageUp, agent_in, line, name};
 use crate::{
+    editors,
     files::Root,
     replace::{Change, Order, Outcome, Progress, Rewrite, Why, undo as undo_all},
     scale::{Part, keep},
@@ -22,8 +23,9 @@ use crate::{
     text::{clean, count},
     theme::*,
     ui::{
-        Confirm, Dismiss, ReplaceText, SelectDown, SelectUp,
+        Confirm, Dismiss, OpenInEditor, ReplaceText, SelectDown, SelectUp,
         desk::{self, Desk},
+        editor,
         file_view::OpenFile,
         input::{Changed, SelectAll, TextInput},
         shortcuts::shortcut,
@@ -496,6 +498,20 @@ impl Contents {
                 window.dispatch_action(Box::new(open), cx);
             }
         }
+    }
+
+    fn edit_outside(&self, cx: &mut Context<Self>) {
+        let (Some(row), Some(root)) = (self.picked(), self.root.clone()) else {
+            return cx.propagate();
+        };
+        let (Row::File(file) | Row::Line(file, _) | Row::New(file, _)) = row;
+        let matches = &self.results.files[file];
+        let line = match row {
+            Row::File(_) => None,
+            Row::Line(_, hit) | Row::New(_, hit) => Some(matches.hits[hit].line),
+        };
+        let ask = editors::Ask::new(root, matches.path.clone(), line);
+        editor::open(ask, &self.desk.model, cx);
     }
 
     fn can_replace(&self) -> bool {
@@ -1166,6 +1182,7 @@ impl Render for Contents {
             .on_action(
                 cx.listener(|this, _: &UseExpression, _, cx| this.turn(|t| &mut t.expression, cx)),
             )
+            .on_action(cx.listener(|this, _: &OpenInEditor, _, cx| this.edit_outside(cx)))
             .on_action(cx.listener(|this, _: &ReplacePicked, _, cx| this.replace_picked(cx)))
             .on_action(cx.listener(|this, _: &LeaveOut, _, cx| {
                 if let Some(row) = this.picked() {

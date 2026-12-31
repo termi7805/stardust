@@ -966,6 +966,39 @@ The agents work with it: if you do not want them to have access to your account,
         way_out(keys) = "{keys} to leave the text";
     }
 
+    editor {
+        open = "Open in another editor";
+        open_file = "Open this file in another editor";
+        open_folder = "Open the folder in another editor";
+        title = "Another editor";
+        note(keys) = "Opens a file at its line, a folder or the worktree of a session, from their menus, the palette or with {keys}.";
+        looking = "Looking for the editors on this computer…";
+        none = "No known editor has been found on this computer. You can write your own command.";
+        own = "Own command";
+        program = "Program";
+        program_hint = "Its name or its whole path";
+        args = "Arguments, one per line";
+        args_note = "{path} is replaced with the file or folder, and {line} with the line. If {path} is missing, it goes at the end. Nothing goes through a shell, so do not add quotes.";
+        save = "Use this command";
+        saved = "The command has been saved.";
+        chosen_gone(editor) = "{editor}, the one you chose, is no longer found on this computer.";
+        choose_first = "Choose the editor to use, and open it again.";
+        nothing = "Open a session, a project or a file first.";
+        not_opened(name, why) = "“{name}” could not be opened in another editor. {why}";
+        gone(editor) = "{editor} is no longer found on this computer. Choose another one in Settings.";
+        unknown = "This version of Stardust does not know the chosen editor. Choose another one in Settings.";
+        missing(program) = "The program “{program}” cannot be found or cannot be run.";
+        relative = "Write only the name of the program or its whole path.";
+        script(program) = "“{program}” is a script that Windows runs through its command line, where a file name could be taken for an order. Choose the .exe of the editor.";
+        fenced(program) = "“{program}” is inside one of your projects, so it is not run.";
+        only_files(editor) = "{editor} opens files, not folders.";
+        bad_name = "Windows programs cannot receive that name.";
+        not_started(program, error) = "“{program}” could not be started: {error}";
+        code(code) = "code {code}";
+        closed(status) = "The editor closed at once ({status}).";
+        closed_because(status, reason) = "The editor closed at once ({status}): {reason}";
+    }
+
     home {
         greeting_1 = "What shall we build today?";
         greeting_2 = "Where do we start?";

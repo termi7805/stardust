@@ -235,6 +235,15 @@ impl Root {
         Ok(found)
     }
 
+    pub fn place(&self, path: &Path, reach: Reach) -> Result<(PathBuf, bool), Trouble> {
+        let found = self.open(path, reach)?;
+        let meta = found.metadata()?;
+        match meta.is_dir() || meta.is_file() {
+            true => Ok((found.real, meta.is_dir())),
+            false => Err(Trouble::Special),
+        }
+    }
+
     pub fn is_direct(&self, file: &Path) -> Result<bool, Trouble> {
         Ok(self.open(file, Reach::Project)?.real == files::real(&self.0)?.join(file))
     }

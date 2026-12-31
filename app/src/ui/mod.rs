@@ -15,6 +15,7 @@ mod discard;
 mod dismissal;
 mod dock;
 mod drag;
+mod editor;
 mod effort;
 mod engine;
 mod explorer;
@@ -116,6 +117,8 @@ actions!(
         FindInTalk,
         ReplaceText,
         OpenWindow,
+        OpenInEditor,
+        OpenFolderInEditor,
         ReopenFile,
         ToggleEvents,
         ToggleProject,

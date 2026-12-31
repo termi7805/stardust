@@ -9,13 +9,14 @@ use stardust_texts::t;
 
 use super::{
     ChooseSecurity, CloseWindow, Dismiss, FindFile, FindInTalk, FindText, FixFindings, FocusNext,
-    FocusPrevious, NewProject, NewSession, OpenPalette, OpenSignIn, OpenWindow, ReopenFile,
-    ReplaceText, ReviewSession, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowStardome,
-    ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel, ToggleProject,
-    ToggleTerminal, act,
+    FocusPrevious, NewProject, NewSession, OpenFolderInEditor, OpenInEditor, OpenPalette,
+    OpenSignIn, OpenWindow, ReopenFile, ReplaceText, ReviewSession, ShowFiles, ShowGraph, ShowHome,
+    ShowSettings, ShowStardome, ShowWork, StartProject, StopProject, ToggleChanges, ToggleEvents,
+    TogglePanel, ToggleProject, ToggleTerminal, act,
     answer::Answers,
     desk::{self, Desk, Post},
     dock::Dock,
+    editor,
     explorer::{Explorer, OpenFolder, Restaged, ShowInTree, session_in},
     farewell::Farewell,
     file_view::{FileView, OpenFile, findings::AskAgent, folder, is_for_text},
@@ -187,6 +188,8 @@ impl Root {
         let shown = model.viewing || model.file_beside().is_some();
         let talk = self.run.read(cx).talks(window, cx);
         let (text, closed) = (shown && files.is_editable(), files.has_closed());
+        let file = shown && !files.is_empty();
+        let folder = self.place(cx).is_some();
         let open = match model.view {
             View::Session(id) => model.session(id).filter(|session| !session.archived),
             _ => None,
@@ -195,7 +198,7 @@ impl Root {
         let all = reviews(&self.model, cx);
         let fixes = open.is_some_and(|id| all.read(cx).to_fix(id).is_some());
         let security = self.run.read(cx).offers_security(cx);
-        let offer = Offer { text, closed, talk, fixes, security };
+        let offer = Offer { text, file, folder, closed, talk, fixes, security };
         let palette = cx.new(|cx| Palette::new(self.model.clone(), root, offer, window, cx));
         let picked = cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
             this.close_palette(window, cx);
@@ -208,6 +211,34 @@ impl Root {
         });
         self.palette = Some((palette, picked));
         cx.notify();
+    }
+
+    fn place(&self, cx: &App) -> Option<files::Root> {
+        let model = self.model.read(cx);
+        match model.viewing {
+            true => self.explorer.read(cx).here(cx),
+            false => folder(model),
+        }
+    }
+
+    fn open_in_editor(&mut self, _: &OpenInEditor, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        let model = self.model.read(cx);
+        let shown = model.viewing || model.file_beside().is_some();
+        let file = self.files.read(cx).in_editor().filter(|_| shown);
+        editor::open_place(file, self.place(cx), &self.model, cx);
+    }
+
+    pub fn choose_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        self.show_settings(window, cx);
+        self.settings.update(cx, |settings, cx| settings.show_editors(cx));
+    }
+
+    fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        self.show(View::Settings, cx);
+        self.settings.update(cx, |settings, cx| settings.enter(cx));
     }
 
     fn open_sign_in(&mut self, ask: &OpenSignIn, window: &mut Window, cx: &mut Context<Self>) {
@@ -695,10 +726,12 @@ impl Render for Root {
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &ShowHome, _, cx| this.show(View::Home, cx)))
             .on_action(cx.listener(|this, _: &ShowWork, _, cx| this.show(View::Work, cx)))
-            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
-                this.close_palette(window, cx);
-                this.show(View::Settings, cx);
-                this.settings.update(cx, |settings, cx| settings.enter(cx));
+            .on_action(
+                cx.listener(|this, _: &ShowSettings, window, cx| this.show_settings(window, cx)),
+            )
+            .on_action(cx.listener(Self::open_in_editor))
+            .on_action(cx.listener(|this, _: &OpenFolderInEditor, _, cx| {
+                editor::open_place(None, this.place(cx), &this.model, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowStardome, _, cx| {
                 this.show(View::Stardome, cx);

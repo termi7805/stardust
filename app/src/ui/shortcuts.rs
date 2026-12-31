@@ -6,10 +6,10 @@ use stardust_texts::t;
 use super::terminals::{self, ScrollBy, ScrollTo};
 use super::{
     CloseWindow, Confirm, Dismiss, FindFile, FindInTalk, FindText, FocusNext, FocusPrevious, Hide,
-    HideOthers, LargerText, Minimize, NewSession, OpenPalette, Quit, ReopenFile, ReplaceText,
-    SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, SmallerText,
-    ToggleChanges, ToggleEvents, ToggleFullScreen, ToggleProject, ToggleTerminal, UsualText,
-    composer,
+    HideOthers, LargerText, Minimize, NewSession, OpenInEditor, OpenPalette, Quit, ReopenFile,
+    ReplaceText, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork,
+    SmallerText, ToggleChanges, ToggleEvents, ToggleFullScreen, ToggleProject, ToggleTerminal,
+    UsualText, composer,
     context_menu::OpenMenu,
     diff_list::{Annotate, ExtendDown, ExtendUp, NextFinding, PreviousFinding},
     explorer::{
@@ -57,6 +57,7 @@ fn common() -> Vec<Shortcut> {
             "secondary-f" => FindInTalk,
             "secondary-shift-f" => FindText,
             "secondary-shift-t" => ReopenFile,
+            "secondary-shift-o" => OpenInEditor,
             "secondary-j" => ToggleEvents,
             "secondary-r" => ToggleProject,
             "secondary-shift-j" => ToggleTerminal,
@@ -597,6 +598,7 @@ mod tests {
         assert_eq!([Mac, Linux].map(|os| on(os, &ToggleTerminal)), ["⇧⌘J", "Ctrl Shift J"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Redo)), ["⇧⌘Z", "Ctrl Shift Z"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &ReopenFile)), ["⇧⌘T", "Ctrl Shift T"]);
+        assert_eq!([Mac, Linux].map(|os| on(os, &OpenInEditor)), ["⇧⌘O", "Ctrl Shift O"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &ToggleComment)), ["⌘/", "Ctrl /"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Up)), ["⌥↑", "Alt ↑"]);
         assert_eq!([Mac, Linux].map(|os| on(os, &Duplicate)), ["⌥⇧↓", "Alt Shift ↓"]);

@@ -1,9 +1,10 @@
 use gpui::{Context, Entity, FocusHandle, Subscription, Window, div, prelude::*};
 
 use super::{
-    CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, ReopenFile, ReplaceText,
-    ShowFiles, act,
+    CloseWindow, Dismiss, FindFile, FindText, FocusNext, FocusPrevious, OpenInEditor, ReopenFile,
+    ReplaceText, ShowFiles, act,
     desk::{self, Desk, Post},
+    editor,
     explorer::{Explorer, OpenFolder, Restaged, ShowInTree},
     farewell::Farewell,
     file_view::{FileView, Moving, OpenFile, findings::AskAgent},
@@ -188,6 +189,10 @@ impl Render for FilesWindow {
             })
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::reopen))
+            .on_action(cx.listener(|this, _: &OpenInEditor, _, cx| {
+                let file = this.files.read(cx).in_editor();
+                editor::open_place(file, Some(this.root.clone()), &this.model, cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
                 this.explorer.update(cx, |explorer, cx| explorer.enter(window, cx))

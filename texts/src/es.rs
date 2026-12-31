@@ -966,6 +966,39 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         way_out(keys) = "{keys} para salir del texto";
     }
 
+    editor {
+        open = "Abrir en otro editor";
+        open_file = "Abrir este fichero en otro editor";
+        open_folder = "Abrir la carpeta en otro editor";
+        title = "Otro editor";
+        note(keys) = "Abre un fichero en su línea, una carpeta o el worktree de una sesión, desde sus menús, la paleta o con {keys}.";
+        looking = "Buscando los editores de este equipo…";
+        none = "No se ha encontrado ningún editor conocido en este equipo. Puedes escribir una orden propia.";
+        own = "Orden propia";
+        program = "Programa";
+        program_hint = "Su nombre o su ruta completa";
+        args = "Argumentos, uno por línea";
+        args_note = "{path} se cambia por el fichero o la carpeta, y {line} por la línea. Si falta {path}, va al final. Nada pasa por una shell, así que no pongas comillas.";
+        save = "Usar esta orden";
+        saved = "La orden se ha guardado.";
+        chosen_gone(editor) = "{editor}, el que elegiste, ya no se encuentra en este equipo.";
+        choose_first = "Elige el editor que quieres usar y vuelve a abrirlo.";
+        nothing = "Abre antes una sesión, un proyecto o un fichero.";
+        not_opened(name, why) = "No se ha podido abrir «{name}» en otro editor. {why}";
+        gone(editor) = "{editor} ya no se encuentra en este equipo. Elige otro en Ajustes.";
+        unknown = "Esta versión de Stardust no conoce el editor elegido. Elige otro en Ajustes.";
+        missing(program) = "El programa «{program}» no se encuentra o no se puede ejecutar.";
+        relative = "Escribe solo el nombre del programa o su ruta completa.";
+        script(program) = "«{program}» es un guion que Windows ejecuta con su línea de órdenes, donde el nombre de un fichero podría tomarse por una orden. Elige el .exe del editor.";
+        fenced(program) = "«{program}» está dentro de uno de tus proyectos, así que no se ejecuta.";
+        only_files(editor) = "{editor} abre ficheros, no carpetas.";
+        bad_name = "Los programas de Windows no pueden recibir ese nombre.";
+        not_started(program, error) = "No se ha podido arrancar «{program}»: {error}";
+        code(code) = "código {code}";
+        closed(status) = "El editor se ha cerrado nada más empezar ({status}).";
+        closed_because(status, reason) = "El editor se ha cerrado nada más empezar ({status}): {reason}";
+    }
+
     home {
         greeting_1 = "¿Qué construimos hoy?";
         greeting_2 = "¿Por dónde empezamos?";

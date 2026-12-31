@@ -9,9 +9,10 @@ use stardust_texts::t;
 
 use super::{
     ChooseSecurity, Confirm, FindFile, FindInTalk, FindText, FixFindings, LargerText, NewProject,
-    NewSession, OpenWindow, ReopenFile, ReplaceText, ReviewSession, SelectDown, SelectUp,
-    ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork, SmallerText, StartProject, StopProject,
-    ToggleChanges, ToggleEvents, TogglePanel, ToggleProject, ToggleTerminal, UsualText, act,
+    NewSession, OpenFolderInEditor, OpenInEditor, OpenWindow, ReopenFile, ReplaceText,
+    ReviewSession, SelectDown, SelectUp, ShowFiles, ShowGraph, ShowHome, ShowSettings, ShowWork,
+    SmallerText, StartProject, StopProject, ToggleChanges, ToggleEvents, TogglePanel,
+    ToggleProject, ToggleTerminal, UsualText, act,
     explorer::OpenFolder,
     file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
     input::{Changed, TextInput},
@@ -66,6 +67,8 @@ pub struct Palette {
 #[derive(Clone, Copy)]
 pub struct Offer {
     pub text: bool,
+    pub file: bool,
+    pub folder: bool,
     pub closed: bool,
     pub talk: bool,
     pub fixes: bool,
@@ -171,6 +174,16 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
         action("text", t!(palette.usual_text), Box::new(UsualText)),
         action("activity", t!(palette.events), Box::new(ToggleEvents)),
     ];
+    if offer.file {
+        items.push(action("code", t!(editor.open_file), Box::new(OpenInEditor)));
+    }
+    if offer.folder {
+        let mut folder = action("folder", t!(editor.open_folder), Box::new(OpenFolderInEditor));
+        if !offer.file {
+            folder.hint = shortcut(&OpenInEditor, cx);
+        }
+        items.push(folder);
+    }
     if offer.talk {
         items.push(action("search", t!(finding.open), Box::new(FindInTalk)));
     }

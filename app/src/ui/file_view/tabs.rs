@@ -5,8 +5,9 @@ use super::{CloseFile, Doc, FileView};
 use crate::{
     text::live,
     ui::{
-        ReopenFile, act,
+        OpenInEditor, ReopenFile, act,
         context_menu::{Choice, Closed, ContextMenu},
+        editor,
         explorer::ShowInTree,
         shortcuts::shortcut,
     },
@@ -63,6 +64,12 @@ impl FileView {
                         window.dispatch_action(Box::new(ShowInTree { root, path }), cx);
                     }
                 }),
+                choice("code", t!(editor.open), |this, id, _, cx| {
+                    if let Some(doc) = this.docs.iter().find(|doc| doc.id == id) {
+                        editor::open(doc.in_editor(), &this.desk.model, cx);
+                    }
+                })
+                .keys(shortcut(&OpenInEditor, cx)),
             ],
         ];
         let menu = ContextMenu::open(at, groups, window, cx);

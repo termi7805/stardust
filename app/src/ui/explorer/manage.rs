@@ -13,16 +13,18 @@ use super::{
     name, worktree,
 };
 use crate::{
+    editors,
     files::{Clash, Kind, Order, Root, Trouble, check_name},
     git::Change,
     text::{Live, clean, live},
     theme::*,
     tree::{Row, What},
     ui::{
-        Confirm, FocusNext, FocusPrevious, act,
+        Confirm, FocusNext, FocusPrevious, OpenInEditor, act,
         context_menu::{Choice, Closed, ContextMenu},
         desk,
         drag::{Dragged, draggable},
+        editor,
         file_changes::{self, FileChanges},
         input::{Changed, Copy, Cut, Paste, TextInput},
         shortcuts::shortcut,
@@ -208,10 +210,15 @@ impl Explorer {
         let paste = choice("paste", t!(explorer.paste), Self::paste)
             .keys(shortcut(&Paste, cx))
             .enabled(pastes);
+        let outside =
+            choice("code", t!(editor.open), |this, path, _, cx| this.edit_outside(path, cx))
+                .keys(shortcut(&OpenInEditor, cx))
+                .enabled(!gone);
         let make = || vec![new(false).enabled(ready), new(true).enabled(ready)];
         if path == Path::new("") {
             let refresh = choice("refresh", t!(explorer.reread), |this, _, _, cx| this.refresh(cx));
-            return vec![make(), vec![paste], vec![refresh.keys(shortcut(&Refresh, cx))]];
+            let refresh = refresh.keys(shortcut(&Refresh, cx));
+            return vec![make(), vec![paste], vec![outside, refresh]];
         }
         let open = choice("link", t!(explorer.open), Self::open_it).enabled(file || folder);
         let (this, attached) = (cx.weak_entity(), path.to_owned());
@@ -266,6 +273,7 @@ impl Explorer {
                 }
             })
             .enabled(!gone),
+            outside,
         ];
         let last = vec![
             choice("edit", t!(explorer.rename), Self::rename)
@@ -283,6 +291,16 @@ impl Explorer {
             Some(ix) => self.press(ix, window, cx),
             None => self.open(path.to_owned(), window, cx),
         }
+    }
+
+    fn edit_outside(&self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(root) = self.root.clone() {
+            editor::open(editors::Ask::new(root, path.into(), None), &self.desk.model, cx);
+        }
+    }
+
+    pub(super) fn edit_target_outside(&self, cx: &mut Context<Self>) {
+        self.edit_outside(&self.target(cx).unwrap_or_default(), cx);
     }
 
     fn tell_path(&self, path: &Path, cx: &mut Context<Self>) {

@@ -47,8 +47,7 @@ fn windows(system: &str, folder: &str) -> Launch {
     }
 }
 
-#[cfg(any(windows, test))]
-fn in_wsl(folder: &str) -> Option<(String, String)> {
+pub(crate) fn in_wsl(folder: &str) -> Option<(String, String)> {
     let rest = folder.strip_prefix(r"\\?\UNC\").or_else(|| folder.strip_prefix(r"\\"))?;
     let (server, rest) = rest.split_once('\\')?;
     if !["wsl.localhost", "wsl$"].iter().any(|name| name.eq_ignore_ascii_case(server)) {

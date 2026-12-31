@@ -13,10 +13,11 @@ use stardust_texts::t;
 
 use self::findings::{Dismissed, Found, Laid};
 use super::{
-    Confirm, Dismiss, SelectDown, SelectUp, act,
+    Confirm, Dismiss, OpenInEditor, SelectDown, SelectUp, act,
     composer::Send,
     context_menu::{Choice, Closed, ContextMenu},
     dismissal::Dismissal,
+    editor,
     explorer::{First, Last, PageDown, PageUp},
     file_view::{OpenFile, findings::color_of},
     input::TextInput,
@@ -26,10 +27,11 @@ use super::{
 use crate::{
     comments::{Anchor, Comment, MAX_LINES},
     diff::{DiffText, LineKind, Row},
+    editors::Ask,
     files::Root,
     model::{Model, NodeKey},
     scale::Sizes,
-    text::live,
+    text::{Live, live},
     theme::*,
 };
 
@@ -331,22 +333,26 @@ impl DiffList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.block(line).is_none() {
-            return;
-        }
+        let Some(target) = self.target(line) else { return };
         if !self.picked().is_some_and(|picked| picked.contains(&line)) {
             (self.cursor, self.mark) = (line, None);
         }
         window.focus(&self.focus, cx);
-        let (this, that) = (cx.weak_entity(), cx.weak_entity());
+        let (this, that, other) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         let comment = Choice::new("edit", t!(comments.add), move |window, cx| {
             let _ = this.update(cx, |this, cx| this.annotate(window, cx));
         });
         let open = Choice::new("file", t!(explorer.open), move |window, cx| {
             let _ = that.update(cx, |that, cx| that.open(line, window, cx));
         });
-        let groups =
-            vec![vec![comment.keys(shortcut(&Annotate, cx)), open.keys(shortcut(&Confirm, cx))]];
+        let outside = Choice::new("code", t!(editor.open), move |_, cx| {
+            let _ = other.update(cx, |other, cx| other.edit_outside(line, cx));
+        });
+        let comment = comment.keys(shortcut(&Annotate, cx)).enabled(self.block(line).is_some());
+        let open = open.keys(shortcut(&Confirm, cx));
+        let outside = outside.keys(shortcut(&OpenInEditor, cx)).enabled(target.is_ok());
+        let comment = self.session().map(|_| comment);
+        let groups = vec![comment.into_iter().chain([open, outside]).collect()];
         let menu = ContextMenu::open(at, groups, window, cx);
         let closed = cx.subscribe(&menu, |this, _, _: &Closed, cx| {
             this.menu = None;
@@ -555,23 +561,39 @@ impl DiffList {
     }
 
     fn open(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(shown) = &self.shown else { return };
-        let Some(target) = shown.text.borrow().target(line) else { return };
+        let Some(target) = self.target(line) else { return };
         self.cursor = line;
         cx.notify();
+        match target {
+            Ok(Ask { root, path, line, .. }) => {
+                let open = OpenFile { root, path, lines: line.map(|line| line..=line) };
+                window.dispatch_action(Box::new(open), cx);
+            }
+            Err(trouble) => act(&self.model, cx, |m| m.fail(trouble)),
+        }
+    }
+
+    fn edit_outside(&mut self, line: usize, cx: &mut Context<Self>) {
+        match self.target(line) {
+            Some(Ok(ask)) => editor::open(ask, &self.model, cx),
+            Some(Err(trouble)) => act(&self.model, cx, |m| m.fail(trouble)),
+            None => cx.propagate(),
+        }
+    }
+
+    fn target(&self, line: usize) -> Option<Result<Ask, Live>> {
+        let shown = self.shown.as_ref()?;
+        let target = shown.text.borrow().target(line)?;
         let name = crate::text::clean(&target.path.to_string_lossy(), 200);
         let root = shown.root.clone().filter(|root| root.path().is_dir());
-        let trouble = match root {
-            None => live!(changes.folder_gone),
+        Some(match root {
+            None => Err(live!(changes.folder_gone)),
             Some(root) if root.join(&target.path).symlink_metadata().is_ok() => {
-                let lines = target.line.map(|line| line..=line);
-                let open = OpenFile { root, path: target.path, lines };
-                return window.dispatch_action(Box::new(open), cx);
+                Ok(Ask::new(root, target.path, target.line))
             }
-            Some(_) if target.deleted => live!(changes.file_deleted, file = name),
-            Some(_) => live!(changes.file_gone, file = name),
-        };
-        act(&self.model, cx, |m| m.fail(trouble));
+            Some(_) if target.deleted => Err(live!(changes.file_deleted, file = name)),
+            Some(_) => Err(live!(changes.file_gone, file = name)),
+        })
     }
 
     fn row(&self, ix: usize, line: usize, row: Row, on: bool, cx: &mut Context<Self>) -> Line {
@@ -611,13 +633,13 @@ impl DiffList {
                         cx.notify();
                     }
                 }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                        this.offer(line, ev.position, window, cx);
-                    }),
-                )
             })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.offer(line, ev.position, window, cx);
+                }),
+            )
     }
 }
 
@@ -744,6 +766,9 @@ impl Render for DiffList {
             .on_action(
                 cx.listener(|this, _: &Confirm, window, cx| this.open(this.cursor, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &OpenInEditor, _, cx| {
+                this.edit_outside(this.cursor, cx);
+            }))
             .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend(-1, cx)))
             .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend(1, cx)))
             .on_action(cx.listener(|this, _: &Annotate, window, cx| this.annotate(window, cx)))
