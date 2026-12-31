@@ -22,20 +22,33 @@ SYSTEMS = [
     ("macos-x86_64", "macOS, Intel", "Stardust-{}-macos-x86_64-preview-unsigned.dmg", False),
     ("windows-x64", "Windows x64", "Stardust-{}-windows-x64-preview-unsigned.exe", False),
 ]
-VERIFY = """## Check the download
+CHECKING = """## Checking the sum
+Download `SHA256SUMS` to the same folder as the file. The sum shows that the file arrived whole and is the one listed here. The files are not signed.
 
-Compare the SHA-256 of the file with the one in the table, or with `SHA256SUMS`:
+Linux:
 
 ```sh
-sha256sum --check --ignore-missing SHA256SUMS                  # Linux
-shasum -a 256 --check --ignore-missing SHA256SUMS              # macOS
+sha256sum --check --ignore-missing SHA256SUMS
 ```
+
+macOS, with the name of your file:
+
+```sh
+file={mac}
+grep "  $file\\$" SHA256SUMS | shasum -a 256 --check
+```
+
+Each file you have downloaded has to say `OK`.
+
+PowerShell, with the name of your file:
 
 ```powershell
-(Get-FileHash .\\{windows} -Algorithm SHA256).Hash.ToLower()   # Windows
+$file = "{windows}"
+$sum = (Get-FileHash $file -Algorithm SHA256).Hash
+Select-String -Quiet -SimpleMatch "$sum  $file" "SHA256SUMS"
 ```
 
-The files are not signed. The sum tells that the download is complete and is the one listed here, not who made it.
+It has to say `True`.
 """
 
 
@@ -50,11 +63,6 @@ def version_of(tag):
 
 def notes_of(version):
     return ROOT / f"docs/releases/{version}.md"
-
-
-def size(path):
-    count = path.stat().st_size
-    return f"{count / 1_000_000:.1f} MB" if count >= 1_000_000 else f"{count / 1000:.0f} kB"
 
 
 def notes(tag, commit, dist, destination):
@@ -78,15 +86,16 @@ def notes(tag, commit, dist, destination):
     sums = {name: hashlib.sha256((dist / name).read_bytes()).hexdigest() for name, _ in files}
     (dist / SUMS).write_text("".join(f"{sums[n]}  {n}\n" for n in sorted(sums)), encoding="utf-8", newline="\n")
 
-    rows = "".join(f"| `{n}` | {text} | {size(dist / n)} | `{sums[n]}` |\n" for n, text in files)
+    rows = "".join(f"| `{n}` | {text} | {(dist / n).stat().st_size:,} bytes | `{sums[n]}` |\n" for n, text in files)
     parts = [notes_of(version).read_text(encoding="utf-8").strip(),
-             f"## Files\n\n| File | System | Size | SHA-256 |\n|---|---|---|---|\n{rows}"]
+             f"## Files\n| File | System | Size | SHA-256 |\n|---|---|---:|---|\n{rows}"]
     if tag != f"v{version}":
         parts.insert(0, f"> Rehearsal of {version}. Do not use it: it will be deleted.")
+    parts.append(f"`{SUMS}` has these same sums, one per file.")
     if missing:
         parts.append(f"Not in this version, because its tests or its package failed: {'; '.join(missing)}.")
-    parts.append(f"Built from commit [`{commit}`]({REPOSITORY}/commit/{commit}).")
-    parts.append(VERIFY.format(windows=SYSTEMS[-1][2].format(version)))
+    parts.append(f"Built by GitHub Actions from the commit [`{commit}`]({REPOSITORY}/commit/{commit}).")
+    parts.append(CHECKING.format(mac=SYSTEMS[2][2].format(version), windows=SYSTEMS[-1][2].format(version)))
     Path(destination).write_text("\n\n".join(p.strip() for p in parts) + "\n", encoding="utf-8", newline="\n")
 
 

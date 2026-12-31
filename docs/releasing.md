@@ -4,7 +4,7 @@ A `v*` tag starts [`release.yml`](../.github/workflows/release.yml). It ends in 
 
 | Job | What it does | If it fails |
 |---|---|---|
-| `version` | The tag matches `Cargo.toml`, has notes and is in `main` | Nothing is built |
+| `version` | The tag matches `Cargo.toml`, has notes and, unless it is a rehearsal, is in `main` | Nothing is built |
 | `linux` | Clippy and tests, on x86_64 and arm64 | There is no draft |
 | `linux-package` | The `.deb`, built on Ubuntu 24.04 so that it works with older libraries, and installed in clean Debian 13 and Ubuntu 26.04 containers | There is no draft |
 | `preview` | Tests and installers of macOS and Windows | That system is left out, and the notes say so |

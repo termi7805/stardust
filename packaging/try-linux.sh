@@ -15,8 +15,6 @@ for image in "$@"; do
         done
         stardust --help >/dev/null
         bwrap --help | grep -q -- --overlay-src
-        for option in --map-host-loopback --map-guest-addr --host-lo-to-ns-lo; do
-            pasta --help 2>&1 | grep -q -- "$option"
-        done
+        pasta --map-host-loopback=none --map-guest-addr=none --host-lo-to-ns-lo --help >/dev/null
         ls -l /usr/share/doc/stardust'
 done
