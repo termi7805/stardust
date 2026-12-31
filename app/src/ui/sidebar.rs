@@ -18,6 +18,7 @@ use super::{
     external,
     input::TextInput,
     manager::{Manager, Renaming},
+    modes,
     phases::{dots, elapsed},
     shortcuts::shortcut,
     tray::{BringFiles, To},
@@ -280,6 +281,7 @@ impl Sidebar {
     fn session(&self, session: &Session, active: bool, cx: &Context<Self>) -> Div {
         let (model, id) = (self.model.clone(), session.id);
         let (count, folded) = (session.subagents.len(), self.quiet.contains(&id));
+        let mode = self.model.read(cx).held(id).map(|held| held.mode);
         let row = row(("session", id.0), active).child(dot(look(self.model.read(cx), session).1));
         let row = match self.field(id, cx) {
             Some(field) => row.child(field),
@@ -312,6 +314,7 @@ impl Sidebar {
                             })),
                     )
                 })
+                .children(mode.and_then(|mode| modes::sign(("mode-sign", id.0), mode)))
                 .child(logo(session.engine.backend, 13.)),
         };
         div()

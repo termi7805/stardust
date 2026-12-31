@@ -20,6 +20,8 @@ Context and Review can only read. If the review finds nothing critical, Fixes an
 
 The agents can be Claude Code, Codex, OpenCode or Antigravity (`agy`). On approval, the work is merged locally or a draft pull request is opened.
 
+Agents work in a sandbox. You can also let them ask you before acting, decide on their own or have full access, for one session, a project or everything: [`docs/permission-modes.md`](./docs/permission-modes.md).
+
 ```sh
 scripts/setup-toolchain.sh                      # Rust, inside the repository
 scripts/cargo build --release -p stardustd -p stardust-app

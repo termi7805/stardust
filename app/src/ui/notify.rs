@@ -39,6 +39,7 @@ fn body(reason: Reason) -> &'static str {
         Reason::Decide => t!(notify.decide),
         Reason::Review => t!(notify.review),
         Reason::Finished => t!(notify.finished),
+        Reason::Permission => t!(notify.permission),
     }
 }
 

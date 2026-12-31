@@ -53,7 +53,10 @@ impl EventEmitter<Renaming> for Manager {}
 
 pub fn start_again(model: &Entity<Model>, session: &Session, window: &mut Window, cx: &mut App) {
     let place = (session.worktree, Some(session.engine.clone()));
-    act(model, cx, |m| m.place = Some(place));
+    act(model, cx, |m| {
+        m.place = Some(place);
+        m.carried = m.held(session.id).filter(|held| held.own).map(|held| held.mode);
+    });
     window.dispatch_action(Box::new(NewSession), cx);
 }
 

@@ -25,7 +25,9 @@ use super::{
     file_view::{FileView, Touched},
     input::Hint,
     manager::Manager,
+    modes::{self, ModePicker, Side},
     pane::{self, Resizing, fitted, roomy, side},
+    permits::{Permits, Shows},
     phases::*,
     queue::{Left, QueuePanel},
     reviews::{Reviews, reviews, told},
@@ -51,6 +53,7 @@ mod watched;
 
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 const ONE_LINE: f32 = 900.;
+const NARROW: f32 = 640.;
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = stardust, no_json)]
@@ -65,6 +68,8 @@ pub struct RunView {
     composer: Entity<Composer>,
     queue: Entity<QueuePanel>,
     setup: Entity<SetupPanel>,
+    permits: Entity<Permits>,
+    mode: Entity<ModePicker>,
     changes: Entity<ChangesPanel>,
     activity: Entity<Activity>,
     dag: Entity<Dag>,
@@ -116,6 +121,9 @@ impl RunView {
         })
         .detach();
         let setup = cx.new(|cx| SetupPanel::new(model.clone(), cx));
+        let permits = cx.new(|cx| Permits::new(model.clone(), Shows::Here, window, cx));
+        let mode = cx.new(|cx| ModePicker::new(model.clone(), Side::BelowLeft, cx));
+        cx.observe(&mode, |_, _, cx| cx.notify()).detach();
         let reviews = reviews(&model, cx);
         cx.observe(&reviews, |_, _, cx| cx.notify()).detach();
         let settings = Settings::load();
@@ -131,6 +139,8 @@ impl RunView {
             composer,
             queue,
             setup,
+            permits,
+            mode,
             answers,
             model,
             files,
@@ -149,6 +159,10 @@ impl RunView {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let moved = self.conversation.update(cx, |talk, cx| talk.sync(cx));
         self.composer.update(cx, |composer, cx| composer.sync(cx));
+        let model = self.model.read(cx);
+        if let Some(id) = model.active.filter(|_| model.view == View::Workflow) {
+            self.mode.update(cx, |mode, cx| mode.follow(id.into(), cx));
+        }
         let model = self.model.read(cx);
         let expanded = model.expanded();
         let was = std::mem::replace(&mut self.expanded, expanded);
@@ -175,6 +189,27 @@ impl RunView {
         if !matches!(model.view, View::External(_)) {
             self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         }
+    }
+
+    #[cfg(test)]
+    pub fn permits(&self) -> &Entity<Permits> {
+        &self.permits
+    }
+
+    pub fn mode(&self, cx: &App) -> Entity<ModePicker> {
+        match self.model.read(cx).view {
+            View::Workflow => self.mode.clone(),
+            _ => self.composer.read(cx).mode().clone(),
+        }
+    }
+
+    fn composes(&self, window: &Window, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        let alone = model.file_beside().is_some() && self.room_beside(window).is_none();
+        let says = model
+            .open_one()
+            .is_some_and(|(session, open)| open.inside.is_empty() && model.can(session.id).say);
+        says && matches!(model.view, View::Session(_)) && model.tab() == Tab::Talk && !alone
     }
 
     pub fn attach(&self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -436,7 +471,9 @@ impl RunView {
                         })
                 });
                 let state = div().flex_none().flex().items_center().gap_1();
+                let mode = model.held(session.id).filter(|_| !self.composes(window, cx));
                 let state = state
+                    .children(mode.map(|held| modes::mark(held.mode).mr_1()))
                     .children(on)
                     .child(badge(label, color).text_size(SMALL))
                     .into_any_element();
@@ -608,7 +645,8 @@ impl RunView {
         let (online, id, can) = (model.online(), wf.id, model.can(wf.id));
         let asks = wf.attentions();
         let waiting = asks.iter().filter(|a| a.kind != AttentionKind::Repair).count();
-        let mut found = vec![discard_button(&self.model, wf, cx)];
+        let mut found =
+            vec![self.mode.clone().into_any_element(), discard_button(&self.model, wf, cx)];
         if waiting > 0 {
             let model = self.model.clone();
             let look = Look::Solid(COLOR_SEMANTIC_CHECKPOINT);
@@ -882,7 +920,11 @@ impl RunView {
         let tray = self.composer.read(cx).tray().clone();
         let composer = div().flex_none().child(self.composer.clone());
         let comments = self.composer.update(cx, |composer, cx| composer.comments(cx));
-        let column = column.child(self.setup.clone()).child(self.queue.clone()).children(comments);
+        let column = column
+            .child(self.permits.clone())
+            .child(self.setup.clone())
+            .child(self.queue.clone())
+            .children(comments);
         drops(&tray, repo, column.child(composer)).into_any_element()
     }
 }
@@ -899,6 +941,7 @@ pub fn tab_name(tab: Tab) -> String {
 
 impl Render for RunView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.mode.update(cx, |mode, _| mode.fit(center_width(window) < NARROW));
         let Some(header) = self.header(window, cx) else {
             return div().size_full().child(placeholder(t!(session.reading)));
         };
@@ -952,8 +995,11 @@ impl Render for RunView {
         });
         let beside = beside.map(|side| side.when(room, |d| d.child(self.handle(cx))));
         let engine = self.composer.read(cx).engine().clone();
-        engine::closing(&engine, div(), cx)
-            .size_full()
+        let modes = [self.mode.clone(), self.composer.read(cx).mode().clone()];
+        let page = engine::closing(&engine, div(), cx);
+        let page = modes.iter().fold(page, |page, mode| modes::closing(mode, page, cx));
+        let below = !self.composes(window, cx);
+        page.size_full()
             .flex()
             .flex_col()
             .text_size(TEXT)
@@ -972,5 +1018,6 @@ impl Render for RunView {
                     .children(main.map(|main| div().flex_1().min_w_0().h_full().child(main)))
                     .children(beside),
             )
+            .when(below, |d| d.child(self.permits.clone()))
     }
 }

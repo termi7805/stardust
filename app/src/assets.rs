@@ -82,6 +82,8 @@ impl AssetSource for Assets {
             "bulb" => include_bytes!("../icons/bulb.svg"),
             "report" => include_bytes!("../icons/report.svg"),
             "caution" => include_bytes!("../icons/caution.svg"),
+            "lock" => include_bytes!("../icons/lock.svg"),
+            "unlock" => include_bytes!("../icons/unlock.svg"),
             "gate" => include_bytes!("../icons/gate.svg"),
             "logo-claude" => include_bytes!("../icons/logo-claude.svg"),
             "logo-codex" => include_bytes!("../icons/logo-codex.svg"),

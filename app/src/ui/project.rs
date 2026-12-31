@@ -1,14 +1,17 @@
 use gpui::{
     ClickEvent, Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*,
 };
-use stardust_core::{Backend, Engine, Project, ProjectDefaults, ProjectId, Worktree, WorktreeId};
-use stardust_texts::t;
+use stardust_core::{
+    Backend, Engine, PermissionMode, Project, ProjectDefaults, ProjectId, Worktree, WorktreeId,
+};
+use stardust_texts::{permission_mode, t};
 
 use super::{
     Confirm, NewSession, ShowFiles, act,
     clone_form::{CloneForm, column, field},
     folder_picker::FolderPicker,
     input::{Hint, TextInput},
+    modes::{self, Question, Scope},
     session_start::{expand_home, repo_error},
     terminals::Terminals,
     watch,
@@ -45,6 +48,7 @@ struct Editing {
     model: Entity<TextInput>,
     effort: Entity<TextInput>,
     backend: Option<Backend>,
+    mode: Option<PermissionMode>,
     error: Option<Hint>,
 }
 
@@ -171,6 +175,7 @@ impl ProjectView {
             model: input(|| t!(project.model_hint), model),
             effort: input(|| t!(project.effort_hint), effort),
             backend: engine.as_ref().map(|e| e.backend),
+            mode: project.defaults.permission_mode,
             error: None,
         };
         window.focus(&editing.name.focus_handle(cx), cx);
@@ -192,11 +197,7 @@ impl ProjectView {
             start: text(&editing.start),
             engine: editing.backend.map(|b| Engine::new(b, model).with_effort(effort)),
             security: self.model.read(cx).project(id).and_then(|p| p.defaults.security),
-            permission_mode: self
-                .model
-                .read(cx)
-                .project(id)
-                .and_then(|p| p.defaults.permission_mode),
+            permission_mode: editing.mode,
         };
         if name.is_empty() {
             editing.error = Some(|| t!(project.needs_name));
@@ -211,6 +212,70 @@ impl ProjectView {
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
         if self.model.read(cx).view == View::NewProject { self.create(cx) } else { self.save(cx) }
+    }
+
+    fn choose_mode(
+        &mut self,
+        mode: Option<PermissionMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editing) = &self.editing else { return };
+        let system = self.model.read(cx).default_mode;
+        let (wanted, now) = (mode.unwrap_or(system), editing.mode.unwrap_or(system));
+        let (this, id) = (cx.weak_entity(), editing.project);
+        let change = move |_: &mut Window, cx: &mut gpui::App| {
+            let _ = this.update(cx, |this, cx| {
+                if let Some(editing) = this.editing.as_mut().filter(|e| e.project == id) {
+                    editing.mode = mode;
+                }
+                cx.notify();
+            });
+        };
+        let model = self.model.clone();
+        modes::warner(&model, cx).update(cx, |warner, cx| {
+            let question = Question::new(wanted, now, Some(Scope::Project));
+            warner.ask(question, change, window, cx);
+        });
+    }
+
+    fn modes(&self, editing: &Editing, cx: &mut Context<Self>) -> Div {
+        let model = self.model.read(cx);
+        let system = model.default_mode;
+        let options = [None].into_iter().chain(PermissionMode::ALL.map(Some)).map(|mode| {
+            let active = editing.mode == mode;
+            let refused = mode
+                .zip(editing.backend)
+                .and_then(|(mode, backend)| model.refusal(backend, mode))
+                .map(|why| text::sentence(&why));
+            let ready = refused.is_none();
+            let label = mode.map_or_else(
+                || modes::inherited(system, false),
+                |mode| permission_mode(mode).to_owned(),
+            );
+            button(("mode", mode.map_or(0, |m| m as usize + 1)), "", Look::Ghost, ready)
+                .aria_label(label.clone())
+                .when(active, |b| b.bg(veil(0.11)).text_color(COLOR_TEXT_PRIMARY))
+                .children(mode.map(|m| glyph(modes::icon(m), 15., modes::color(m))))
+                .child(label)
+                .when_some(refused, |b, why| {
+                    b.tooltip(move |_, cx| tip_view(why.clone().into(), cx))
+                })
+                .when(ready, |b| {
+                    b.on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose_mode(mode, window, cx);
+                    }))
+                })
+        });
+        let options = options.collect::<Vec<_>>();
+        let about = editing.mode.map_or(t!(modes.project_note), modes::note);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(heading(t!(modes.title)))
+            .child(div().flex().flex_wrap().gap_1().children(options))
+            .child(muted().text_size(SMALL).child(about))
     }
 
     fn preferences(&self, editing: &Editing, cx: &mut Context<Self>) -> Div {
@@ -248,6 +313,7 @@ impl ProjectView {
                         d.child(editing.model.clone()).child(editing.effort.clone())
                     }),
             )
+            .child(self.modes(editing, cx))
             .child(field(t!(project.setup), &editing.setup).child(note(t!(project.setup_note))))
             .child(field(t!(project.check), &editing.check).child(note(t!(project.check_note))))
             .child(field(t!(project.start), &editing.start).child(note(t!(project.start_note))))
@@ -569,6 +635,7 @@ pub fn session_row(target: &Entity<Model>, model: &Model, session: &Session) -> 
                 .child(glyph("branch", 13., COLOR_TEXT_MUTED))
                 .children(worktree.map(|w| w.base_branch.clone())),
         )
+        .children(model.held(id).and_then(|held| modes::sign(("mode-sign", id.0), held.mode)))
         .children(changes.map(|c| muted().flex_none().text_size(SMALL).child(c)))
         .when(!quiet, |d| d.child(badge(state, color).text_size(SMALL)))
         .child(muted().flex_none().text_size(SMALL).child(text::ago(session.created_at)))

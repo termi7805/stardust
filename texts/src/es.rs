@@ -1345,6 +1345,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         decide = "Necesita que decidas algo";
         review = "Está listo para que lo revises";
         finished = "Ha terminado";
+        permission = "Te pide permiso";
     }
 
     settings {
@@ -1984,23 +1985,23 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         missing_program(program, package) = "falta {program}: instala el paquete `{package}`";
         no_networks = "no se ven las redes";
         bad_run_name(name) = "nombre de intento no válido: «{name}»";
-        sandbox_files = "no se pudieron preparar los ficheros privados del sandbox";
-        sandbox_proxy = "no se pudo iniciar el proxy local de red del sandbox";
-        sandbox_profile = "no se pudo preparar el perfil del sandbox";
-        bad_sandbox_path(path) = "la ruta {path} no se puede usar dentro del sandbox";
+        sandbox_files = "no se pudieron preparar los ficheros privados de la jaula";
+        sandbox_proxy = "no se pudo iniciar el proxy local de red de la jaula";
+        sandbox_profile = "no se pudo preparar el perfil de la jaula";
+        bad_sandbox_path(path) = "la ruta {path} no se puede usar dentro de la jaula";
         sandbox_container = "no se pudo preparar el AppContainer de Windows";
         sandbox_job = "no se pudo preparar el objeto de trabajo de Windows";
-        sandbox_acl(path) = "no se pudieron aplicar los permisos del sandbox en {path}";
-        sandbox_acl_revert(path) = "no se pudieron restaurar los permisos del sandbox en {path}";
+        sandbox_acl(path) = "no se pudieron aplicar los permisos de la jaula en {path}";
+        sandbox_acl_revert(path) = "no se pudieron restaurar los permisos de la jaula en {path}";
         publish_unavailable = "publicar un puerto local no está disponible en Windows sin desactivar el aislamiento de loopback";
         sandbox_watchdog_limits = "⚠ en macOS, los límites de memoria y de procesos los aplica un vigilante y no el núcleo, así que un pico rápido puede superarlos brevemente";
         cannot_open_worktree = "no se puede abrir el worktree";
         bad_git_file = "el archivo .git del worktree no es válido";
-        linked_git_file(path) = "{path} no es un archivo propio del repositorio, y así un agente podría hacer que git ejecutara algo fuera del sandbox. Usa un worktree nuevo";
+        linked_git_file(path) = "{path} no es un archivo propio del repositorio, y así un agente podría hacer que git ejecutara algo fuera de la jaula. Usa un worktree nuevo";
         holds_home = "ni el repositorio ni el worktree pueden contener la carpeta personal";
         holds_runtime_dir = "ni el repositorio ni el worktree pueden contener XDG_RUNTIME_DIR";
-        sandbox_failed = "no se pudo arrancar el sandbox";
-        sandbox_died = "el hilo del sandbox terminó de forma inesperada";
+        sandbox_failed = "no se pudo arrancar la jaula";
+        sandbox_died = "el hilo de la jaula terminó de forma inesperada";
         cannot_stop = "no se pudo detener el proceso";
         no_systemctl = "no se pudo ejecutar systemctl";
         still_alive(unit) = "no se pudo confirmar que {unit} haya terminado";
@@ -2024,10 +2025,84 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
     }
 
     permission {
-        sandbox = "Sandbox";
+        sandbox = "Jaula";
         ask = "Preguntar";
         automatic = "Automático";
         full_access = "Acceso total";
+    }
+
+    modes {
+        pick = "Permisos del agente";
+        chip(mode) = "Permisos: {mode}";
+        sandbox_note = "Trabaja encerrado en tu proyecto. No pregunta.";
+        ask_note = "Te pide permiso antes de actuar.";
+        automatic_note = "El agente revisa sus acciones y te pregunta si duda.";
+        full_access_note = "Sin jaula y sin preguntas.";
+        from_project(mode) = "Por defecto del proyecto ({mode})";
+        from_default(mode) = "Por defecto ({mode})";
+        project_origin = "Por defecto del proyecto";
+        default_origin = "Por defecto";
+        own_origin = "Elegido aquí";
+        busy = "Se puede cambiar cuando el agente termine";
+        offline = "Se puede cambiar cuando vuelva la conexión";
+        choose = "Cambiar los permisos del agente…";
+        stay = "Seguir en la jaula";
+        ask_question = "¿Trabajar fuera de la jaula?";
+        ask_warning = "Te pedirá permiso antes de actuar. Lo que permitas se hará con tus permisos: podrá tocar archivos de fuera del proyecto y usar tu red.";
+        ask_confirm = "Usar Preguntar";
+        automatic_question = "¿Dejar que el agente decida?";
+        automatic_warning = "Trabajará fuera de la jaula. Hará sin preguntarte lo que él mismo considere seguro y puede equivocarse. Podrá tocar archivos de fuera del proyecto y usar tu red.";
+        automatic_confirm = "Usar Automático";
+        full_access_question = "¿Dar acceso total al agente?";
+        full_access_warning = "Podrá leer, cambiar y borrar cualquier archivo tuyo, usar tu red y ejecutar programas, sin preguntarte. Un texto malicioso del proyecto o de una web podría aprovecharlo.";
+        full_access_confirm = "Dar acceso total";
+        everywhere = "Se usará en todas las sesiones y workflows que no tengan otra cosa elegida, también en los que ya existen.";
+        in_project = "Se usará en todas las sesiones y workflows del proyecto que no tengan otra cosa elegida, también en los que ya existen.";
+        title = "Permisos de los agentes";
+        note = "Qué pueden hacer sin preguntarte. Puedes cambiarlo en cada proyecto o sesión.";
+        default_saved = "Permisos por defecto guardados";
+        offers = "Qué ofrece cada agente en este equipo";
+        all_four = "Los cuatro modos";
+        and(first, last) = "{first} y {last}";
+        no_modes = "Ningún modo disponible";
+        reading = "Mirando qué ofrece…";
+        no_automatic = "No tiene modo automático";
+        project_note = "Vale para lo que no tenga otra cosa elegida.";
+        jailed = "El agente no ha empezado: la jaula no funciona en este equipo";
+        jailed_note = "Nunca se cambia de modo por su cuenta.";
+        how_to_fix = "Ver cómo arreglarlo";
+        other = "Elegir otro modo";
+    }
+
+    permit {
+        asks = "Pide permiso";
+        run(agent) = "{agent} quiere ejecutar un comando";
+        change(agent) = "{agent} quiere cambiar un archivo";
+        read(agent) = "{agent} quiere leer un archivo";
+        browse(agent) = "{agent} quiere abrir una página web";
+        search(agent) = "{agent} quiere buscar en la web";
+        prepare = "Stardust quiere ejecutar la preparación del proyecto";
+        phase = "El workflow quiere ejecutar un comando";
+        other(agent, tool) = "{agent} quiere usar {tool}";
+        someone = "El agente";
+        left(time) = "quedan {time}";
+        request = "Lo que pide";
+        scroll = "Desliza el texto para leerlo entero.";
+        cut = "El texto es más largo y no cabe entero. Si no sabes qué falta, no lo permitas.";
+        will_run = "Se ejecutará en tu proyecto, sin jaula. Si no contestas o cierras la app, no se ejecuta.";
+        will_do = "Se hará sin jaula. Si no contestas o cierras la app, no se hace.";
+        agent_decides = "En «lo parecido» manda el agente: decide qué se parece y puede recordarlo más allá de esta sesión.";
+        once = "Permitir una vez";
+        same_command = "Permitir este comando en la sesión";
+        any_file = "Permitir cambiar cualquier archivo en la sesión";
+        these_files = "Permitir cambiar estos archivos en la sesión";
+        same_request = "Permitir esto mismo en la sesión";
+        alike = "Permitir esto y lo parecido en la sesión";
+        deny = "No permitir";
+        sent = "Enviado";
+        more(n) = match n { 1 => "y 1 petición más", _ => "y {n} peticiones más" };
+        not_sent(error) = "No se ha enviado tu respuesta: {error}";
+        open = "Abrir";
     }
 
     spec {

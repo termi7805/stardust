@@ -10,13 +10,15 @@ use super::{
     answer::Answers,
     discard::discard_button,
     external::{self, origin},
+    modes,
+    permits::{Permits, Shows},
     phases::*,
     project::session_row,
     watch,
     widgets::*,
 };
 use crate::{
-    model::{Changes, Model, Tab, current, github_url, rejected, stopped},
+    model::{Changes, Held, Model, Tab, current, github_url, rejected, stopped},
     scale,
     talk::Session,
     text::{self, explain, first_line, short_commit},
@@ -26,14 +28,22 @@ use crate::{
 pub struct Work {
     model: Entity<Model>,
     answers: Answers,
+    permits: Entity<Permits>,
 }
 
 impl Work {
-    pub fn new(model: Entity<Model>, answers: Answers, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        answers: Answers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mask =
             Changes::JOBS | Changes::SESSIONS | Changes::STATUS | Changes::SYSTEM | Changes::CLOCK;
         watch(&model, mask, cx);
-        Self { model, answers }
+        let permits = cx.new(|cx| Permits::new(model.clone(), Shows::All, window, cx));
+        cx.observe(&permits, |_, _, cx| cx.notify()).detach();
+        Self { model, answers, permits }
     }
 
     fn open(
@@ -159,7 +169,8 @@ impl Work {
             .children(form)
     }
 
-    fn running(&self, wf: &Job) -> Stateful<Div> {
+    fn running(&self, wf: &Job, held: Option<Held>) -> Stateful<Div> {
+        let mode = held.and_then(|held| modes::sign(("mode-sign", wf.id.0), held.mode));
         let now = current(wf);
         let done = wf.nodes.iter().filter(|n| n.status == NodeStatus::Verified).count();
         let doing = match now.status {
@@ -180,6 +191,7 @@ impl Work {
                     .items_center()
                     .gap_3()
                     .child(title(wf))
+                    .children(mode)
                     .child(muted().flex_none().child(target(wf)))
                     .child(numbers().child(elapsed(wf))),
             )
@@ -363,13 +375,15 @@ impl Render for Work {
             return page(self.first_time());
         }
         let count = model.pending();
+        let asked = !model.permits().is_empty();
         let waiting: Vec<_> = model.pending_sessions().map(|s| self.waiting(model, s)).collect();
-        let talking =
-            model.sessions.iter().rev().filter(|s| !s.status.waiting() && !model.setup_waits(s.id));
+        let asks = |s: &Session| model.setup_waits(s.id) || model.wants_permit(s.id);
+        let talking = model.sessions.iter().rev().filter(|s| !s.status.waiting() && !asks(s));
         let talking: Vec<_> = talking.map(|s| session_row(&self.model, model, s)).collect();
         let outside = self.outside(model);
         let groups = model.groups();
-        let running: Vec<_> = groups.running.iter().map(|w| self.running(w)).collect();
+        let running: Vec<_> =
+            groups.running.iter().map(|w| self.running(w, model.held(w.id))).collect();
         let needs: Vec<_> = groups.needs.into_iter().map(|(w, a)| (w.clone(), a)).collect();
         let mut cards = vec![];
         for (ix, (wf, attention)) in needs.iter().enumerate() {
@@ -389,6 +403,7 @@ impl Render for Work {
                     block()
                         .child(section(t!(nav.needs_you), count, COLOR_SEMANTIC_CHECKPOINT))
                         .when(count == 0, |d| d.child(self.calm(cx)))
+                        .when(asked, |d| d.child(self.permits.clone()))
                         .children(cards)
                         .children(outside)
                         .children(list(waiting)),

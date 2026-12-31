@@ -4,7 +4,7 @@ use gpui::{
     Action, App, Context, Entity, EventEmitter, Focusable, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
-use stardust_core::{JobId, ProjectId, SessionId};
+use stardust_core::{JobId, PermissionMode, ProjectId, SessionId};
 use stardust_texts::t;
 
 use super::{
@@ -16,6 +16,7 @@ use super::{
     explorer::OpenFolder,
     file_view::{Down, Duplicate, LeaveText, OpenFile, ToggleComment, Up},
     input::{Changed, TextInput},
+    modes::{ChooseMode, SwitchMode},
     phases::phase_name,
     shortcuts::shortcut,
     terminals,
@@ -64,7 +65,6 @@ pub struct Palette {
     scroll: UniformListScrollHandle,
 }
 
-#[derive(Clone, Copy)]
 pub struct Offer {
     pub text: bool,
     pub file: bool,
@@ -73,6 +73,7 @@ pub struct Offer {
     pub talk: bool,
     pub fixes: bool,
     pub security: bool,
+    pub modes: Vec<(&'static str, String, Option<PermissionMode>)>,
 }
 
 impl EventEmitter<Picked> for Palette {}
@@ -224,6 +225,12 @@ fn items(model: &Model, offer: Offer, cx: &App) -> Vec<Item> {
     }
     if offer.security {
         items.push(action("dome", t!(security.menu), Box::new(ChooseSecurity)));
+    }
+    if !offer.modes.is_empty() {
+        items.push(action("lock", t!(modes.choose), Box::new(ChooseMode)));
+    }
+    for (icon, label, mode) in offer.modes {
+        items.push(action(icon, &label, Box::new(SwitchMode(mode))));
     }
     if model.owner_here().is_some() {
         items.push(action("terminal", t!(palette.terminal), Box::new(ToggleTerminal)));

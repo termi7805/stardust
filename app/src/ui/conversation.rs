@@ -20,6 +20,7 @@ use super::{
     finder::Finder,
     input::Copy,
     markdown::{self, Block, draw},
+    modes,
     select::{self, Join, Piece, Pieces, Selection, aim, copied, found_color, surface},
     tray, watch,
     widgets::*,
@@ -634,6 +635,9 @@ fn entry(
                     .on_click(move |_, _, cx| cx.open_url(&url))
                     .into_any_element(),
             })
+        }
+        Content::Problem { failure } if failure.is_sandbox_error() => {
+            body.child(modes::jailed(failure))
         }
         Content::Problem { failure } => body.child(accounts::failed(failure)),
     };
