@@ -24,7 +24,7 @@ use self::{
     manage::Manage,
 };
 use super::{
-    Confirm, Dismiss, FindFile, FindText, OpenInEditor, OpenWindow, SelectDown, SelectUp, act,
+    Confirm, Dismiss, FindFile, FindText, OpenInEditor, OpenWindow, SelectDown, SelectUp,
     context_menu::OpenMenu,
     desk::Desk,
     file_view::{
@@ -46,7 +46,7 @@ use crate::{
     settings::Settings,
     supplies::megabytes,
     talk::Session,
-    text::{clean, live},
+    text::clean,
     theme::*,
     tree::{Tree, What, search},
 };
@@ -55,6 +55,8 @@ const WIDTH: f32 = 284.;
 const SHARE: f32 = 0.42;
 const BESIDE: f32 = 120.;
 const SHORT: f32 = 400.;
+const HEADER: f32 = 138.;
+const SMALLER: f32 = TYPOGRAPHY_BASE_SIZE_PX / TYPOGRAPHY_TITLE_SIZE_PX;
 const ROW_H: f32 = 26.;
 const INDENT: f32 = 14.;
 const PAGE: isize = 20;
@@ -289,13 +291,8 @@ impl Explorer {
     }
 
     pub fn here(&self, cx: &App) -> Option<Root> {
-        let (root, here) = (self.root.clone(), self.desk.folder(cx));
-        if self.desk.shown(cx) { root.or(here) } else { here.or(root) }
-    }
-
-    pub fn somewhere(&self, cx: &App) -> Option<Root> {
-        let first = || self.desk.model.read(cx).projects.first();
-        self.here(cx).or_else(|| first().map(|project| Root::new(&project.repo)))
+        let root = self.root.clone().filter(|_| self.desk.shown(cx));
+        root.or_else(|| self.desk.at_hand(cx))
     }
 
     pub fn title(&self, cx: &App) -> Option<String> {
@@ -325,18 +322,26 @@ impl Explorer {
                 false => self.files.update(cx, |files, cx| files.focus(window, cx)),
             };
         }
-        let Some(root) = self.somewhere(cx) else {
-            return act(&self.desk.model, cx, |m| m.inform(live!(explorer.no_projects)));
-        };
-        self.go(&root, cx);
+        if let Some(root) = self.here(cx) {
+            self.arrive(&root, window, cx);
+        }
+    }
+
+    pub fn arrive(&mut self, root: &Root, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.desk.shown(cx) {
+            return false;
+        }
+        self.leave_session(cx);
+        self.go(root, cx);
         self.show(window, cx);
+        true
     }
 
     pub fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.desk.shown(cx) {
             self.enter(window, cx);
         }
-        if self.root.is_some() {
+        if self.desk.shown(cx) && self.root.is_some() {
             self.in_text = false;
             window.focus(&self.query.focus_handle(cx), cx);
             self.query.update(cx, |query, cx| query.select_all(&SelectAll, window, cx));
@@ -348,7 +353,7 @@ impl Explorer {
         if !self.desk.shown(cx) {
             self.enter(window, cx);
         }
-        if self.root.is_some() {
+        if self.desk.shown(cx) && self.root.is_some() {
             self.in_text = true;
             self.contents.update(cx, |contents, cx| contents.enter(window, cx));
             cx.notify();
@@ -357,7 +362,7 @@ impl Explorer {
 
     pub fn replace_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find_text(window, cx);
-        if self.root.is_some() {
+        if self.desk.shown(cx) && self.root.is_some() {
             self.contents.update(cx, |contents, cx| contents.show_replace(window, cx));
         }
     }
@@ -375,6 +380,12 @@ impl Explorer {
     #[cfg(test)]
     pub fn in_tree_focus(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
+    }
+
+    #[cfg(test)]
+    pub fn seeking(&self, window: &Window, cx: &App) -> (bool, bool) {
+        let names = self.query.focus_handle(cx).is_focused(window);
+        (names, self.in_text && self.contents.read(cx).has_focus(window, cx))
     }
 
     fn show_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -947,7 +958,7 @@ impl Explorer {
         }
     }
 
-    fn header(&self, short: bool, cx: &mut Context<Self>) -> Option<Div> {
+    fn header(&self, short: bool, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let place = place(self.desk.model.read(cx), self.root.as_ref()?);
         let color = if place.apart { COLOR_ACCENT_CERENKOV } else { COLOR_TEXT_MUTED };
         let back = icon_button("back", "back", t!(viewer.back), Look::Ghost, true)
@@ -955,6 +966,11 @@ impl Explorer {
         let apart = icon_button("apart", "window", t!(viewer.other_window), Look::Ghost, true)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWindow), cx));
         let own = self.desk.is_own();
+        let all = SharedString::from(format!("{} /", t!(nav.projects)));
+        let taken = text_width(&all, window) + text_width(&place.name, window);
+        let chosen = !own && self.desk.model.read(cx).has_chosen();
+        let fits = HEADER + taken * SMALLER <= self.width(window);
+        let all = (chosen && fits).then_some(all);
         let refresh = icon_button("refresh", "refresh", t!(explorer.refresh), Look::Ghost, true)
             .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
         let line = |icon, text: String| {
@@ -973,12 +989,17 @@ impl Explorer {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(place.name),
+                    .flex()
+                    .children(all.map(|all| muted().flex_none().mr_1().child(all)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(place.name),
+                    ),
             )
-            .child(refresh)
-            .when(!own, |d| d.child(apart));
+            .child(div().flex_none().flex().child(refresh).when(!own, |d| d.child(apart)));
         let about = muted()
             .px_4()
             .pb_2()
@@ -1259,7 +1280,7 @@ impl Render for Explorer {
                 .key_context("Contents")
                 .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.show_names(window, cx)))
-                .children(self.header(short, cx))
+                .children(self.header(short, window, cx))
                 .child(self.kinds(cx))
                 .child(self.contents.clone())
                 .children(self.verdict(cx))
@@ -1320,7 +1341,7 @@ impl Render for Explorer {
                     false => cx.propagate(),
                 }
             }))
-            .children(self.header(short, cx))
+            .children(self.header(short, window, cx))
             .child(self.kinds(cx))
             .child(self.finder(window, cx))
             .children(self.scope(cx))

@@ -169,6 +169,14 @@ fn common() -> Vec<Shortcut> {
             "menu" => OpenMenu,
             "f2" => Rename,
         }
+        "Projects" {
+            "up" => SelectUp,
+            "down" => SelectDown,
+            "pageup" => explorer::PageUp,
+            "pagedown" => explorer::PageDown,
+            "enter" => Confirm,
+            "f5" => Refresh,
+        }
         "Contents" {
             "up" => SelectUp,
             "down" => SelectDown,

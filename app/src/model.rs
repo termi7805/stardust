@@ -121,6 +121,13 @@ pub enum View {
     Stardome,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    None,
+    Open,
+    Made,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Talk,
@@ -375,6 +382,7 @@ pub struct Model {
     pub arrived: Vec<(SessionId, Message)>,
     pub view: View,
     pub viewing: bool,
+    choice: Choice,
     pub reviewed: bool,
     tab: Tab,
     aside: Option<Tab>,
@@ -438,6 +446,7 @@ impl Model {
             arrived: vec![],
             view: View::Welcome,
             viewing: false,
+            choice: Choice::None,
             reviewed: false,
             tab: Tab::Talk,
             aside: None,
@@ -1562,7 +1571,7 @@ impl Model {
         self.diff = None;
         self.confirming = None;
         self.leave_session();
-        self.viewing = false;
+        self.leave_files();
         self.view = view;
         self.tab = if view == View::Workflow { Tab::Graph } else { Tab::Talk };
         self.aside = None;
@@ -1602,8 +1611,32 @@ impl Model {
     }
 
     pub fn view_files(&mut self) {
+        if self.is_choosing() {
+            self.choice = Choice::Made;
+        }
         self.viewing = true;
         self.changes |= Changes::VIEW;
+    }
+
+    pub fn choose_project(&mut self) {
+        (self.viewing, self.choice) = (true, Choice::Open);
+        self.changes |= Changes::VIEW;
+    }
+
+    pub fn shows_files(&self) -> bool {
+        self.viewing && !self.is_choosing()
+    }
+
+    pub fn is_choosing(&self) -> bool {
+        self.viewing && self.choice == Choice::Open
+    }
+
+    pub fn has_chosen(&self) -> bool {
+        self.viewing && self.choice == Choice::Made
+    }
+
+    fn leave_files(&mut self) {
+        (self.viewing, self.choice) = (false, Choice::None);
     }
 
     pub fn file_beside(&self) -> Option<SessionId> {
@@ -1615,7 +1648,7 @@ impl Model {
 
     pub fn open_beside(&mut self) {
         if let View::Session(id) = self.view {
-            self.viewing = false;
+            self.leave_files();
             self.tab = Tab::Talk;
             self.beside.insert(id);
             self.changes |= Changes::VIEW;
@@ -1632,7 +1665,9 @@ impl Model {
 
     pub fn open_session(&mut self, id: SessionId) {
         if self.viewing && self.view == View::Session(id) {
-            return self.back();
+            self.leave_files();
+            self.changes |= Changes::VIEW;
+            return;
         }
         self.show(View::Session(id));
         self.open = Some(Open {
@@ -1708,7 +1743,7 @@ impl Model {
         if let View::Session(id) = self.view {
             match self.session(id) {
                 Some(_) => {
-                    let viewing = std::mem::take(&mut self.viewing);
+                    let viewing = (std::mem::take(&mut self.viewing), self.choice);
                     let open = self.open.as_mut();
                     let inside = open.map(|open| std::mem::take(&mut open.inside));
                     self.open_session(id);
@@ -1716,7 +1751,7 @@ impl Model {
                         open.inside = inside.unwrap_or_default();
                     }
                     self.watch_subagent();
-                    self.viewing = viewing;
+                    (self.viewing, self.choice) = viewing;
                 }
                 None => self.show(View::NewSession),
             }
@@ -2038,7 +2073,10 @@ impl Model {
 
     pub fn back(&mut self) {
         if self.viewing {
-            self.viewing = false;
+            match self.choice {
+                Choice::Made => self.choice = Choice::Open,
+                Choice::None | Choice::Open => self.leave_files(),
+            }
             self.changes |= Changes::VIEW;
             return;
         }
@@ -2602,6 +2640,29 @@ pub mod tests {
         assert!(model.expanded());
         model.read_session_diff();
         assert_eq!((model.compared(), model.tab()), (false, Tab::Talk), "ya no hay cambios");
+    }
+
+    #[test]
+    fn files_go_back_to_the_list_only_if_it_was_shown() {
+        let (mut model, _rx) = model(at_gate("aaa1"));
+        model.show(View::Home);
+        model.choose_project();
+        assert!(model.is_choosing() && !model.on(View::Home));
+        model.view_files();
+        assert!(model.viewing && !model.is_choosing());
+        model.back();
+        assert!(model.is_choosing());
+        model.back();
+        assert!(model.on(View::Home));
+        model.view_files();
+        model.back();
+        assert!(model.on(View::Home));
+        model.choose_project();
+        model.view_files();
+        model.show(View::Work);
+        model.view_files();
+        model.back();
+        assert!(model.on(View::Work));
     }
 
     #[test]

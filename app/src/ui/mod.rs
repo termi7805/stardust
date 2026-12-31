@@ -45,6 +45,7 @@ mod palette;
 mod pane;
 mod phases;
 mod project;
+mod project_list;
 mod queue;
 mod reviews;
 mod run;
