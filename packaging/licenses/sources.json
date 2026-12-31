@@ -1,0 +1,20 @@
+{
+  "accesskit": ["MIT OR Apache-2.0", ["accesskit.txt", "accesskit-chromium.txt"], "https://github.com/AccessKit/accesskit/tree/c88605b96d04431f9c3c792464a0f2f253480e94"],
+  "accesskit_*": ["MIT OR Apache-2.0", ["accesskit.txt", "accesskit-chromium.txt"], "https://github.com/AccessKit/accesskit/tree/c88605b96d04431f9c3c792464a0f2f253480e94"],
+  "agent-client-protocol-schema": ["Apache-2.0", ["agent-client-protocol.txt"], "https://github.com/agentclientprotocol/agent-client-protocol/tree/5ae7a2a51d74f0856c2d4264db21bd23ef3c93fd"],
+  "block2": ["MIT", ["objc2.txt", "objc2-0.5.txt"], "https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"],
+  "dispatch2": ["Zlib OR Apache-2.0 OR MIT", ["objc2.txt", "objc2-0.5.txt"], "https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"],
+  "harfrust": ["MIT", ["harfrust.txt"], "https://github.com/harfbuzz/harfrust/tree/efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca"],
+  "lyon_*": ["MIT OR Apache-2.0", ["lyon.txt"], "https://github.com/nical/lyon/tree/db98d26a1a90076a7a894262dcb51117eef643c8"],
+  "objc-sys": ["MIT", ["objc2-0.5.txt"], "https://github.com/madsmtm/objc2/tree/5237cbf081d04ef75a1f6a207b4018e7c1ae7438"],
+  "objc2": ["MIT", ["objc2.txt", "objc2-0.5.txt"], "https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"],
+  "objc2-*": ["MIT|Zlib OR Apache-2.0 OR MIT", ["objc2.txt", "objc2-0.5.txt"], "https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"],
+  "pathfinder_*": ["MIT/Apache-2.0|MIT OR Apache-2.0", ["pathfinder.txt"], "https://github.com/servo/pathfinder/tree/c1baff34ca00e0fa77d9f5ca015dbbdc0b5268c0"],
+  "profiling": ["MIT OR Apache-2.0", ["profiling.txt"], "https://github.com/aclysma/profiling/tree/8271551172eb6fa4cba47369aedd93790c623df9"],
+  "profiling-procmacros": ["MIT OR Apache-2.0", ["profiling.txt"], "https://github.com/aclysma/profiling/tree/8271551172eb6fa4cba47369aedd93790c623df9"],
+  "seahash": ["MIT", ["seahash.txt"], "https://gitlab.redox-os.org/redox-os/seahash/-/blob/master/LICENSE"],
+  "spirv": ["Apache-2.0", ["spirv.txt"], "https://github.com/gfx-rs/rspirv/tree/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4"],
+  "svg_fmt": ["MIT/Apache-2.0", ["svg_fmt.txt"], "https://github.com/nical/rust_debug/tree/93f414cd572b5c2781df93dbdc068ed13443d05a"],
+  "taffy": ["MIT", ["taffy.txt"], "https://github.com/DioxusLabs/taffy/tree/d0ab9cf7344d702d2d24774d31e5237bde989c14"],
+  "zed-xim-*": ["MIT", ["xim.txt"], "https://github.com/Riey/xim-rs/tree/79288e8e39c58620da46eb2be632b304e81b05bb"]
+}

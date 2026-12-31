@@ -12,3 +12,10 @@ build() {
     (cd "$root" && "${CARGO:-$root/scripts/cargo}" build --locked --release -p stardust-app -p stardustd "$@")
     built=${CARGO_TARGET_DIR:-$root/target}/release
 }
+
+licenses() {
+    [ -f "$root/LICENSE" ] || { echo "LICENSE is missing" >&2; exit 1; }
+    mkdir -p "$dist"
+    third_party=$dist/THIRD_PARTY_LICENSES-$2.txt
+    python3 "$root/packaging/licenses.py" "$1" "$third_party"
+}
