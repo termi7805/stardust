@@ -5,8 +5,8 @@ There are no published versions yet. These scripts build the packages from the s
 | System | Script, on that system | Result in `dist/` | State |
 |---|---|---|---|
 | Linux with `.deb` packages | `packaging/linux.sh` | `stardust_<version>_<architecture>.deb` | Works on the [tested system](building.md#requirements) |
-| macOS | `packaging/macos.sh` | Unsigned `.dmg` | Not tested on a real machine; it cannot run agents yet |
-| Windows | `packaging/windows.ps1` | Unsigned `.exe` installer | Not tested on a real machine; it cannot run agents yet |
+| macOS | `packaging/macos.sh` | Unsigned `.dmg` | Not tested on a real machine |
+| Windows | `packaging/windows.ps1` | Unsigned `.exe` installer | Not tested on a real machine |
 
 They use the Rust of the repository (`CARGO` chooses another one) and the date of the last commit, so that the same code gives the same Linux package. The Windows one uses the `cargo` in the `PATH`. The macOS and Windows ones are not signed and their name says so: the system warns when they are opened.
 

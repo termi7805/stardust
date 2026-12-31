@@ -16,7 +16,7 @@ You ask a coding agent for something and then you wait. If you open a second one
 
 Stardust is a desktop app that puts them all in one window. Each one can work on its own copy of your project, and nothing reaches your code from those copies until you have seen it and said yes. It works with the agents you already use: Claude Code, Codex, OpenCode and Antigravity.
 
-It is a prototype, only for Linux for now, and there is no download yet: [you build it yourself](#try-it).
+It is for Linux, macOS and Windows. It is still a prototype: only Linux has been tried so far, and there is no download yet, so [you build it yourself](#try-it).
 
 <img src="docs/images/overview.png" alt="The Stardust window: on the left, the projects with several agents at work; in the middle, the conversation with one of them; on the right, the code it changed" width="100%">
 
@@ -48,6 +48,10 @@ For something bigger, split the task into steps. Agents plan it and write it, so
 
 <br>
 
+### Choose how much freedom they get
+
+By default, each agent works locked in a sandbox, inside your project, and does not interrupt you. If you prefer, it can ask you before acting, check its own actions or have full access. You choose for everything, for a project or for a single conversation. [The four modes](docs/permission-modes.md).
+
 ### Know who needs you
 
 Questions, approvals and problems come together in one place. You can do something else in the meantime: Stardust tells you when it is your turn.
@@ -70,9 +74,13 @@ Questions, approvals and problems come together in one place. You can do somethi
 
 With it, Stardust can review what each agent did when it finishes and show what it finds next to the line. You can ask the agent to fix it from there, and Stardome checks again. [How they work together](docs/stardome.md).
 
+<img src="docs/images/stardome.png" alt="A session with its changes open and a serious finding of Stardome under the line that stops checking a certificate" width="100%">
+
+<br>
+
 ## Try it
 
-You need Linux on an Intel or AMD computer (x86_64), Git and at least one of the agents installed. On Debian 13 or a system based on it:
+You need Git and at least one of the agents installed. On Debian 13 or a system based on it, with an Intel or AMD processor (x86_64):
 
 Agents work in a sandbox. You can also let them ask you before acting, decide on their own or have full access, for one session, a project or everything: [`docs/permission-modes.md`](./docs/permission-modes.md).
 
@@ -93,16 +101,16 @@ Then, in the window:
 2. Create a project from a folder on your computer or from GitHub.
 3. Press `Ctrl+N`, choose "In a new worktree" in the branch picker, which gives the agent its own copy, and write what you want.
 
-Another system, or something does not start? [Requirements and building](docs/building.md). Tasks with steps start from the terminal: [Workflows](docs/workflows.md).
+macOS, Windows, another Linux, or something does not start? [Requirements and building](docs/building.md). Tasks with steps start from the terminal: [Workflows](docs/workflows.md).
 
 ## Good to know before you start
 
-- **Agents do not ask for permission.** They read, write and run commands on their own. Stardust locks them in a closed space, without access to the rest of your personal files or to your local network.
+- **By default, agents do not ask for permission.** They read, write and run commands on their own, locked in a sandbox without access to the rest of your personal files or to your local network. The [other modes](docs/permission-modes.md) work without that sandbox.
 - **By default, an agent works in your real folder.** There it can change or delete what you have not saved in Git. Choose "In a new worktree" to give it a copy.
 - **They have access to the Internet.** They could send out what they can read: your project, its history and, in your real folder, files with secrets such as `.env`.
 - **They use your account** with Claude, OpenAI, Google or whoever you choose, and spend its quota or its money. You sign in only for Stardust, and the agents can reach that session.
 
-The closed space lowers the risk, but it is not perfect. Before using it with a project that matters, read [what is protected and what is not](docs/security.md).
+The sandbox lowers the risk, but it is not perfect. Before using it with a project that matters, read [what is protected and what is not](docs/security.md).
 
 ## Documentation
 
@@ -110,6 +118,7 @@ The closed space lowers the risk, but it is not perfect. Before using it with a 
 |---|---|
 | [Using Stardust](docs/guide.md) | Projects, sessions, files, the terminal, text size and shortcuts |
 | [Workflows](docs/workflows.md) | Tasks with steps: how to start them and how to decide from the terminal |
+| [Permission modes](docs/permission-modes.md) | What an agent may do, and how to answer its requests |
 | [Security](docs/security.md) | What is protected, how, and the accepted risks |
 | [Reviewing with Stardome](docs/stardome.md) | The optional security review |
 | [Another editor](docs/editors.md) | Opening files and folders in the editor you use |
