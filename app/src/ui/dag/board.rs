@@ -10,7 +10,7 @@ use stardust_texts::t;
 
 use super::{CHIP_PAD, Cable, Dag, Group, LABEL_W, LIST_PAD, STATE, Scene, seen, state_color};
 use crate::{
-    graph::{Asks, State, Step},
+    graph::{Asks, Mark, State, Step},
     layout::{CARD_H, Side},
     model::{Approval, Model, NodeKey, Tab},
     route::{Rect, along, around_path, length},
@@ -177,7 +177,17 @@ impl Board {
                     .justify_center()
                     .rounded(s(RADIUS_BADGE))
                     .bg(fade(color, if pending { 0.07 } else { 0.14 }))
-                    .child(glyph(step.icon, 14. * z, fade(color, if pending { 0.6 } else { 1. }))),
+                    .child(match step.mark {
+                        Mark::Icon(icon) => {
+                            glyph(icon, 14. * z, fade(color, if pending { 0.6 } else { 1. }))
+                                .into_any_element()
+                        }
+                        Mark::Logo(backend) => logo(backend, 14. * z),
+                    })
+                    .when(matches!(step.mark, Mark::Logo(_)), |d| {
+                        d.relative()
+                            .child(dot(color).size(s(8.)).absolute().right(s(-3.)).bottom(s(-3.)))
+                    }),
             )
             .child(
                 div()

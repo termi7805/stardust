@@ -6,7 +6,7 @@ use stardust_texts::t;
 
 use super::text;
 use crate::{
-    graph::{Graph, Link, State, Step, Try},
+    graph::{Graph, Link, Mark, State, Step, Try},
     text::{LINE_CHARS, clean},
     ui::external::status_label,
 };
@@ -49,7 +49,7 @@ fn step(step: &run::Step) -> Step {
         id: text(step.info.id.as_str()),
         parent: step.info.parent.as_ref().map(|parent| text(parent.step.as_str())),
         name: name.clone().into(),
-        icon: icon(step.info.kind),
+        mark: Mark::Icon(icon(step.info.kind)),
         state: state(step.status()),
         label: label.into(),
         engine: "".into(),

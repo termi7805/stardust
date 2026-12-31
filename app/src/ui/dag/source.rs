@@ -8,7 +8,7 @@ use stardust_core::{
 use stardust_texts::t;
 
 use crate::{
-    graph::{Asks, Graph, Link, State, Step, Try},
+    graph::{Asks, Graph, Link, Mark, State, Step, Try},
     model::{Model, Tab, View, stopped},
     text::{count, first_line},
     theme::{node_icon, node_label},
@@ -138,7 +138,7 @@ fn step(node: &Node) -> Step {
         id: text(node.spec.id.as_str()),
         parent: None,
         name: phase_name(node).into(),
-        icon: node_icon(node),
+        mark: Mark::Icon(node_icon(node)),
         state,
         label: node_label(node).into(),
         engine: engine.into(),
@@ -177,7 +177,7 @@ fn branch(node: &Node) -> impl Iterator<Item = Step> {
             id: text(&step.id),
             parent: Some(text(node.spec.id.as_str())),
             name: name.clone().into(),
-            icon: "subagent",
+            mark: Mark::Icon("subagent"),
             state,
             label: label.into(),
             engine: "".into(),

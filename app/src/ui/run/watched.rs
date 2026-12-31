@@ -4,7 +4,6 @@ use stardust_texts::t;
 
 use super::{RunView, Title};
 use crate::{
-    agent::agent,
     model::{hour, watched_name, watched_program},
     text::{
         BLOCK_CHARS, LINE_CHARS, ago, clean, clean_block, model_label, now_ms, short_path, so_far,
@@ -207,7 +206,7 @@ impl RunView {
             .flex()
             .items_center()
             .gap_3()
-            .child(sign(agent(run.backend).logo, state_color(run.state)))
+            .child(plate(state_color(run.state)).child(logo(run.backend, 17.)))
             .child(div().flex_1().min_w_0().child(name))
             .child(badge(state_label(run.state), state_color(run.state)).text_size(SMALL))
             .child(close);
