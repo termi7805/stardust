@@ -25,18 +25,19 @@ use crate::{
         act,
         input::{Copy, SelectAll},
         markdown::{
-            Kind, Length, Shot, Side,
+            Gauge, Kind, Length, Shot, Side,
             document::{Document, MAX_BYTES, Place},
             pictures::{self, Look, Pictures},
             within, wrap,
         },
         select::{Join, Pieces, Selection, copied, surface},
-        widgets::*,
+        widgets::{self, *},
     },
 };
 
 const PAUSE: Duration = Duration::from_millis(120);
-const TEXT_W: f32 = 860.;
+const TEXT_W: f32 = 780.;
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 const SPLIT_W: f32 = 760.;
 const EDGE: f32 = 24.;
 const SHOT_GAP: f32 = 4.;
@@ -68,6 +69,7 @@ pub struct Preview {
     selection: Entity<Selection>,
     pictures: Entity<Pictures>,
     reading: Option<Task<()>>,
+    copied: Option<(usize, Task<()>)>,
 }
 
 impl Focusable for Preview {
@@ -97,6 +99,7 @@ impl Preview {
             selection,
             pictures,
             reading: None,
+            copied: None,
         }
     }
 
@@ -124,8 +127,9 @@ impl Preview {
                     Some((this.wanted.clone()?, this.root.clone(), this.path.clone(), old, sizes))
                 });
                 let Ok(Some((page, root, path, old, sizes))) = asked else { return };
+                let text = cx.update(|cx| cx.text_system().clone());
                 let read = cx.background_spawn(async move {
-                    let place = Place::new(&root, &path);
+                    let place = Place::new(&root, &path).measuring(Gauge::new(text));
                     let document = Document::read(&page.text, &place).ok_or_else(|| {
                         let big = page.text.len() > MAX_BYTES;
                         if big { Refused::TooBig } else { Refused::TooMuch }
@@ -283,6 +287,31 @@ impl Preview {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
+    fn copy_code(&mut self, first: usize, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else { return };
+        let mut code = String::new();
+        for block in document.blocks.iter().skip(first) {
+            let Kind::Code { ends, .. } = &block.kind else { break };
+            if !ends.first && block.join != Join::Same {
+                code.push('\n');
+            }
+            code.push_str(&block.inline.text);
+            if ends.last {
+                break;
+            }
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(code));
+        let wait = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((first, wait));
+        cx.notify();
+    }
+
     fn select_all(&mut self, cx: &mut Context<Self>) {
         let pieces = self.document.as_ref().map_or(0, |document| document.pieces);
         self.selection.update(cx, |selection, cx| selection.cover(pieces, cx));
@@ -315,6 +344,8 @@ fn paper(preview: &Entity<Preview>) -> Div {
 }
 
 struct Sheaf {
+    view: Entity<Preview>,
+    copied: Option<usize>,
     document: Arc<Document>,
     root: Root,
     selection: Entity<Selection>,
@@ -322,6 +353,20 @@ struct Sheaf {
 }
 
 impl Sheaf {
+    fn copyable(&self, ix: usize, inside: Div, _: &mut App) -> Div {
+        let (view, done) = (self.view.clone(), self.copied == Some(ix));
+        let icon = if done { "check" } else { "copy" };
+        let copy =
+            icon_button(("copy-code", ix), icon, t!(viewer.copy_code), widgets::Look::Soft, true)
+                .absolute()
+                .top(px(6.))
+                .right(px(6.))
+                .when(!done, |d| d.opacity(0.).group_hover("code", |s| s.opacity(1.)))
+                .focus_visible(|s| s.opacity(1.))
+                .on_click(move |_, _, cx| view.update(cx, |this, cx| this.copy_code(ix, cx)));
+        div().group("code").relative().child(inside).child(copy)
+    }
+
     fn shot(&self, (ix, n): (usize, usize), shot: &Shot, cx: &mut App) -> AnyElement {
         let known = self.pictures.read(cx).sizes().get(&shot.path).copied();
         let Some(known) = known else {
@@ -350,7 +395,7 @@ impl Sheaf {
             .aria_label(shot.alt.clone())
             .child(image.size_full());
         let Some(goal) = shot.goal.clone() else { return frame.into_any_element() };
-        let (root, told) = (self.root.clone(), goal.told(&self.root));
+        let (root, told) = (self.root.clone(), goal.told(Some(&self.root)));
         frame
             .cursor_pointer()
             .tooltip(move |_, cx| tip_view(told.clone().into(), cx))
@@ -379,17 +424,22 @@ impl Sheaf {
                     .children(shots)
             }
             _ => {
-                let mut pieces = Pieces::new(self.selection.clone(), 0).after(spot.piece);
+                let mut pieces = Pieces::new(self.selection.clone(), 0).telling().after(spot.piece);
                 let inside = within(block, &mut pieces, Some(&self.root));
-                let code = matches!(block.kind, Kind::Code { .. });
-                inside.when(code, |d| d.bg(veil(0.05)))
+                match &block.kind {
+                    Kind::Code { ends, .. } => {
+                        let inside = inside.bg(veil(0.05));
+                        if ends.first { self.copyable(ix, inside, cx) } else { inside }
+                    }
+                    _ => inside,
+                }
             }
         };
         let follows = matches!(block.kind, Kind::Row(_) | Kind::Code { .. });
         let gap = match (block.join, &block.kind) {
-            _ if ix == 0 => px(EDGE / 2.),
-            (Join::Break, Kind::Title(1 | 2)) => px(20.),
-            (Join::Break, _) => px(12.),
+            _ if ix == 0 => px(EDGE),
+            (Join::Break, Kind::Title(_) | Kind::Rule) => px(24.),
+            (Join::Break, _) => px(14.),
             (Join::Line, _) if !follows => px(4.),
             _ => px(0.),
         };
@@ -435,6 +485,8 @@ impl Render for Preview {
         };
         self.pictures.update(cx, |pictures, cx| pictures.sweep(cx));
         let sheaf = Sheaf {
+            view: cx.entity(),
+            copied: self.copied.as_ref().map(|(ix, _)| *ix),
             document,
             root: self.root.clone(),
             selection: self.selection.clone(),

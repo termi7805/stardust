@@ -7,19 +7,21 @@ use std::{
 
 use gpui::{FontStyle, HighlightStyle, StrikethroughStyle};
 use pulldown_cmark::{
-    Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+    Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
+    Parser, Tag, TagEnd,
 };
 use stardust_core::is_deceptive;
 
 use super::{
     super::{
-        inline::{Goal, Inline, blue, bold, gray, is_web, resolve},
+        inline::{Chip, Goal, Inline, SLOT, blue, bold, gray, is_web, poses, resolve},
         select::Join,
     },
-    Block, Ends, Kind, Layer, Length, Mark, Row, Shot, Side,
+    Block, Column, Ends, Kind, Layer, Length, Mark, Notice, Row, Shot, Side,
+    gauge::Gauge,
     html::{self, Part},
 };
-use crate::{files::Root, ink::style, syntax, text::unescaped};
+use crate::{files::Root, ink::style, syntax, text::unescaped, theme::*};
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_EVENTS: usize = 1_000_000;
@@ -28,8 +30,8 @@ const MAX_LAYERS: usize = 8;
 const MAX_COLUMNS: usize = 24;
 const LONG_TEXT: usize = 4 * 1024;
 const LONG_CELL: usize = 1024;
-const LEAST_CHARS: usize = 10;
-const MOST_CHARS: usize = 40;
+const MOST_RAISED: usize = 3;
+pub const MOST_WIDE: f32 = 80.;
 const CODE_LINES: usize = 40;
 const MAX_SHOTS: usize = 24;
 const MAX_OPEN: usize = 64;
@@ -50,8 +52,9 @@ pub struct Document {
     titles: HashMap<String, usize>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Place {
+    gauge: Gauge,
     root: PathBuf,
     real: Option<PathBuf>,
     folder: PathBuf,
@@ -61,10 +64,15 @@ impl Place {
     pub fn new(root: &Root, file: &Path) -> Self {
         let whole = root.join(file);
         Self {
+            gauge: Gauge::default(),
             root: root.path().to_owned(),
             real: stardust_system::files::real(root.path()).ok(),
             folder: whole.parent().unwrap_or(root.path()).to_owned(),
         }
+    }
+
+    pub fn measuring(self, gauge: Gauge) -> Self {
+        Self { gauge, ..self }
     }
 
     fn goal(&self, target: &str) -> Option<Goal> {
@@ -175,6 +183,7 @@ struct Reader<'a> {
     styles: Vec<(&'static str, HighlightStyle)>,
     open: Vec<(&'static str, Side)>,
     small: usize,
+    raise: Option<bool>,
     sizes: [bool; 2],
     shots: Option<usize>,
     files: HashMap<PathBuf, bool>,
@@ -198,6 +207,7 @@ impl Document {
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_GFM
             | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
         let mut reader = Reader::new(place);
         let events = Parser::new_ext(text, options).into_offset_iter();
@@ -241,6 +251,7 @@ impl<'a> Reader<'a> {
             styles: vec![],
             open: vec![],
             small: 0,
+            raise: None,
             sizes: [false; 2],
             shots: None,
             files: HashMap::new(),
@@ -262,6 +273,31 @@ impl<'a> Reader<'a> {
 
     fn lean(&mut self, change: impl FnOnce(HighlightStyle) -> HighlightStyle) {
         self.styles.push(("", change(self.style())));
+    }
+
+    fn end_style(&mut self, name: &str) {
+        let own = self.styles.iter().rposition(|(name, _)| name.is_empty());
+        let from = own.map_or(0, |own| own + 1);
+        if let Some(at) = self.styles[from..].iter().rposition(|(own, _)| *own == name) {
+            self.styles.truncate(from + at);
+        }
+    }
+
+    fn note(&mut self, name: &str, range: &Range<usize>) {
+        if self.picture.is_some() {
+            return;
+        }
+        let raised = raised_text(name, true).unwrap_or_else(|| format!("[{name}]"));
+        if self.link.is_some() {
+            return self.words(&raised, range, true);
+        }
+        self.here(range);
+        let start = self.line.text.len();
+        let style = HighlightStyle { underline: None, ..blue(self.style()) };
+        self.line.push(&raised, style);
+        let goal = Goal::Section { path: None, name: note_name(name) };
+        self.line.links.push((start..self.line.text.len(), goal));
+        self.sizes[0] = true;
     }
 
     fn upright(&mut self) {
@@ -296,7 +332,7 @@ impl<'a> Reader<'a> {
                 Some(picture) => picture.alt.push_str(&code),
                 None => {
                     self.here(&range);
-                    self.line.code(&plain(&code), self.style());
+                    self.line.chip(&plain(&code), self.style(), Chip::Code);
                     self.sizes[usize::from(self.small > 0)] = true;
                 }
             },
@@ -307,7 +343,7 @@ impl<'a> Reader<'a> {
                 }
             }
             Event::InlineHtml(tag) => self.tag(&tag, &range),
-            Event::FootnoteReference(name) => self.words(&format!("[{name}]"), &range, true),
+            Event::FootnoteReference(name) => self.note(&plain(&name), &range),
             Event::InlineMath(text) | Event::DisplayMath(text) => self.words(&text, &range, false),
             Event::SoftBreak => self.pause(" ", &range),
             Event::HardBreak => self.pause("\n", &range),
@@ -347,7 +383,17 @@ impl<'a> Reader<'a> {
         }
         self.here(range);
         let style = if dim { gray(self.style()) } else { self.style() };
-        self.line.push(text, style);
+        let chip = self.styles.iter().rev().find_map(|(name, _)| match *name {
+            "code" | "samp" | "tt" => Some(Chip::Code),
+            "kbd" => Some(Chip::Key),
+            _ => None,
+        });
+        let raised = self.raise.filter(|_| self.small > 0 && !self.line.text.is_empty());
+        match (chip, raised.and_then(|up| raised_text(text, up))) {
+            (Some(chip), _) => self.line.chip(text, style, chip),
+            (None, Some(raised)) => self.line.push(&raised, style),
+            (None, None) => self.line.push(text, style),
+        }
         self.sizes[usize::from(self.small > 0)] |= !text.trim().is_empty();
     }
 
@@ -387,15 +433,49 @@ impl<'a> Reader<'a> {
                 let alt = tag.get("alt").unwrap_or_default();
                 self.shoot(tag.get("src").unwrap_or_default(), alt, size, range);
             }
-            ("sub" | "sup", false) => self.small += 1,
-            ("sub" | "sup", true) => self.small = self.small.saturating_sub(1),
+            ("sub" | "sup" | "small", false) => {
+                self.small += 1;
+                self.raise = (tag.name != "small").then_some(tag.name == "sup");
+            }
+            ("sub" | "sup" | "small", true) => {
+                self.small = self.small.saturating_sub(1);
+                self.raise = None;
+            }
+            ("code" | "samp" | "tt" | "kbd", false) => self.styles.push((tag.name, self.style())),
+            ("b" | "strong", false) => self.styles.push((tag.name, bold(self.style()))),
+            ("i" | "em" | "var", false) => self.styles.push((tag.name, italic(self.style()))),
+            ("s" | "del" | "strike", false) => self.styles.push((tag.name, struck(self.style()))),
+            (
+                "code" | "samp" | "tt" | "kbd" | "b" | "strong" | "i" | "em" | "var" | "s" | "del"
+                | "strike",
+                true,
+            ) => self.end_style(tag.name),
+            ("hr", _) if self.table.is_none() => {
+                self.split_line();
+                self.emit(Kind::Rule, Inline::default(), Join::Break, range.clone());
+            }
+            ("summary", closes) if self.table.is_none() => {
+                self.split_line();
+                self.end_style("summary");
+                if !closes {
+                    self.here(range);
+                    self.styles.push(("summary", bold(self.style())));
+                    self.line.icons.push((0, "chevron"));
+                    self.line.text.extend([SLOT; 2]);
+                }
+            }
+            ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", closes) if self.table.is_none() => {
+                self.place(tag, closes, range);
+                let level = tag.name.as_bytes()[1] - b'0';
+                self.kind = if closes { Kind::Text } else { Kind::Title(level) };
+            }
             ("a", false) => {
                 if let Some(target) = tag.get("href").filter(|_| self.link.is_none()) {
                     self.begin_link(target, true, range);
                 }
             }
             ("a", true) if self.link.as_ref().is_some_and(|link| link.tag) => self.end_link(),
-            ("div" | "p" | "center", closes) => self.place(tag, closes, range),
+            ("div" | "p" | "center" | "details", closes) => self.place(tag, closes, range),
             _ => {}
         }
     }
@@ -499,7 +579,17 @@ impl<'a> Reader<'a> {
         match tag {
             Tag::Paragraph => self.begin(Kind::Text, range),
             Tag::Heading { level, .. } => self.begin(Kind::Title(depth(level)), range),
-            Tag::BlockQuote(_) => self.hold(Layer::Quote),
+            Tag::BlockQuote(None) => self.hold(Layer::Quote),
+            Tag::BlockQuote(Some(kind)) => {
+                let notice = match kind {
+                    BlockQuoteKind::Note => Notice::Note,
+                    BlockQuoteKind::Tip => Notice::Tip,
+                    BlockQuoteKind::Important => Notice::Important,
+                    BlockQuoteKind::Warning => Notice::Warning,
+                    BlockQuoteKind::Caution => Notice::Caution,
+                };
+                self.hold(Layer::Notice { notice, first: true });
+            }
             Tag::CodeBlock(kind) => {
                 let label = match kind {
                     CodeBlockKind::Fenced(label) => label,
@@ -527,6 +617,9 @@ impl<'a> Reader<'a> {
                 self.hold(Layer::Item { mark, depth: 0, first: true });
             }
             Tag::FootnoteDefinition(name) => {
+                self.flush();
+                let at = self.out.blocks.len();
+                self.out.titles.entry(note_name(&name)).or_insert(at);
                 let mark = Mark::Note(plain(&name).chars().take(20).collect());
                 self.hold(Layer::Item { mark, depth: 0, first: true });
             }
@@ -546,14 +639,9 @@ impl<'a> Reader<'a> {
                 }
             }
             Tag::TableCell => self.line = Inline::default(),
-            Tag::Emphasis => {
-                self.lean(|style| HighlightStyle { font_style: Some(FontStyle::Italic), ..style })
-            }
+            Tag::Emphasis => self.lean(italic),
             Tag::Strong => self.lean(bold),
-            Tag::Strikethrough => self.lean(|style| HighlightStyle {
-                strikethrough: Some(StrikethroughStyle { thickness: gpui::px(1.), color: None }),
-                ..style
-            }),
+            Tag::Strikethrough => self.lean(struck),
             Tag::Link { link_type, dest_url, .. } => {
                 let target = if link_type == LinkType::Email { "" } else { &*dest_url };
                 self.begin_link(target, false, &range);
@@ -676,10 +764,7 @@ impl<'a> Reader<'a> {
     fn end_link(&mut self) {
         let Some(mut link) = self.link.take() else { return };
         if link.tag {
-            let own = self.styles.iter().rposition(|(name, _)| name.is_empty());
-            let from = own.map_or(0, |own| own + 1);
-            let found = self.styles[from..].iter().rposition(|(name, _)| *name == "a");
-            self.styles.truncate(found.map_or(self.styles.len(), |at| from + at));
+            self.end_style("a");
         } else {
             self.upright();
         }
@@ -693,11 +778,19 @@ impl<'a> Reader<'a> {
         }
         let style = self.style();
         match link.goal.take() {
-            Some(goal) => self.line.end_link(link.begun, goal, &link.target, style),
+            Some(goal) => self.join_link(link.begun, goal, &link.target, style),
             None if self.line.text[link.begun.end..] != link.target => {
                 self.line.push(&format!(" ({})", brief(&link.target)), gray(style));
             }
             None => {}
+        }
+    }
+
+    fn join_link(&mut self, begun: Range<usize>, goal: Goal, target: &str, style: HighlightStyle) {
+        if poses(&self.line.text[begun.end..], target) {
+            self.line.end_link(begun, goal, target, style);
+        } else {
+            self.line.links.push((begun.start..self.line.text.len(), goal));
         }
     }
 
@@ -730,7 +823,7 @@ impl<'a> Reader<'a> {
             Some(goal) => {
                 let begun = self.line.begin_link(&goal);
                 self.line.push(&alt, blue(style));
-                self.line.end_link(begun, goal, &shown, style);
+                self.join_link(begun, goal, &shown, style);
             }
             None if shown.is_empty() => self.line.push(&alt, style),
             None => self.line.push(&format!("{alt} ({shown})"), gray(style)),
@@ -772,7 +865,7 @@ impl<'a> Reader<'a> {
             self.end_link();
         }
         self.styles.retain(|(name, _)| name.is_empty());
-        self.small = 0;
+        (self.small, self.raise) = (0, None);
     }
 
     fn flush(&mut self) {
@@ -828,6 +921,7 @@ impl<'a> Reader<'a> {
         let shared = held[..shown].iter().position(|held| held.fresh).unwrap_or(shown);
         let layers = held[..shown].iter().map(|held| match &held.layer {
             Layer::Quote => Layer::Quote,
+            Layer::Notice { notice, .. } => Layer::Notice { notice: *notice, first: held.fresh },
             Layer::Item { mark, depth, .. } => {
                 Layer::Item { mark: mark.clone(), depth: *depth, first: held.fresh }
             }
@@ -849,6 +943,8 @@ impl<'a> Reader<'a> {
         let text = text.trim_end_matches('\n');
         let first = text.lines().next().unwrap_or_default();
         let mut state = syntax::Lang::labelled(label, first).map(syntax::State::new);
+        let word = label.split([' ', ',', '{', '}']).next().unwrap_or_default();
+        let changes = ["diff", "patch"].iter().any(|name| word.eq_ignore_ascii_case(name));
         let source = |at: usize| {
             let part = parts.partition_point(|(start, _)| *start <= at).checked_sub(1);
             part.map_or(from.start, |part| parts[part].1 + at - parts[part].0)
@@ -857,6 +953,7 @@ impl<'a> Reader<'a> {
         let (mut lines, mut at, mut begun, mut pushed) = (0, 0, 0, 0);
         let (mut join, mut next) = (Join::Break, Join::Line);
         for line in text.split('\n') {
+            let changed = if changes { change(line) } else { None };
             for part in split(Inline { text: line.into(), ..Inline::default() }, LONG_TEXT) {
                 if lines == CODE_LINES || chunk.text.len() + part.text.len() > 4 * LONG_TEXT {
                     let whole = std::mem::take(&mut chunk);
@@ -869,7 +966,9 @@ impl<'a> Reader<'a> {
                     chunk.text.push('\n');
                 }
                 spans.clear();
-                if let Some(state) = &mut state {
+                if let Some(state) = &mut state
+                    && !changes
+                {
                     state.paint(&part.text, &mut spans);
                 }
                 let start = chunk.text.len();
@@ -877,6 +976,10 @@ impl<'a> Reader<'a> {
                 chunk.styles.extend(spans.iter().map(|(range, tint)| {
                     (start + range.start as usize..start + range.end as usize, style(*tint))
                 }));
+                let whole = start..chunk.text.len();
+                chunk
+                    .styles
+                    .extend(changed.filter(|_| !whole.is_empty()).map(|style| (whole, style)));
                 (lines, at, next) = (lines + 1, at + part.text.len(), Join::Same);
             }
             (at, next) = (at + 1, Join::Line);
@@ -887,24 +990,26 @@ impl<'a> Reader<'a> {
 
     fn write_table(&mut self, Table { sides, mut rows }: Table) {
         let count = sides.len().clamp(1, MAX_COLUMNS);
-        let mut widths = vec![LEAST_CHARS; count];
-        for (_, cells, _) in &mut rows {
+        let mut widths = vec![(0_f32, 0_f32); count];
+        for (head, cells, _) in &mut rows {
             cells.resize_with(count, Inline::default);
-            for (width, cell) in widths.iter_mut().zip(&*cells) {
-                *width = cell.text.chars().take(MOST_CHARS).count().max(*width);
+            for ((least, most), cell) in widths.iter_mut().zip(&*cells) {
+                let (word, line) = self.place.gauge.widths(cell, *head);
+                (*least, *most) = (least.max(word), most.max(line));
             }
             if let Some(last) = cells.last_mut().filter(|_| sides.len() > MAX_COLUMNS) {
                 last.push(" …", gray(HighlightStyle::default()));
             }
         }
-        let whole: usize = widths.iter().sum();
         let sides = sides.into_iter().chain([Side::Left]);
-        let columns = widths.iter().zip(sides).map(|(w, side)| (*w as f32 / whole as f32, side));
+        let columns = widths.iter().zip(sides);
+        let columns =
+            columns.map(|((least, most), side)| Column { side, least: *least, most: *most });
         let columns: Arc<[_]> = columns.collect();
         let total = rows.len();
         for (ix, (head, cells, from)) in rows.into_iter().enumerate() {
             let ends = Ends { first: ix == 0, last: ix + 1 == total };
-            let row = Row { head, ends, columns: columns.clone(), cells };
+            let row = Row { head, odd: ix % 2 == 1, ends, columns: columns.clone(), cells };
             let join = if ix == 0 { Join::Break } else { Join::Line };
             self.emit(Kind::Row(row), Inline::default(), join, from);
         }
@@ -916,6 +1021,7 @@ impl Inline {
         self.text.truncate(len);
         clip(&mut self.styles, len);
         clip(&mut self.links, len);
+        clip(&mut self.chips, len);
         self.icons.retain(|(at, _)| *at < len);
     }
 }
@@ -939,7 +1045,7 @@ fn split(line: Inline, most: usize) -> Vec<Inline> {
     if line.text.len() <= most {
         return vec![line];
     }
-    let Inline { text, styles, icons, links } = line;
+    let Inline { text, styles, icons, links, chips } = line;
     let mut parts: Vec<Inline> = vec![];
     let mut starts = vec![];
     let mut at = 0;
@@ -971,6 +1077,9 @@ fn split(line: Inline, most: usize) -> Vec<Inline> {
     for (range, goal) in links {
         spread(range, &mut |ix, range| parts[ix].links.push((range, goal.clone())));
     }
+    for (range, chip) in chips {
+        spread(range, &mut |ix, range| parts[ix].chips.push((range, chip)));
+    }
     for (at, icon) in icons {
         spread(at..at + 1, &mut |ix, range| parts[ix].icons.push((range.start, icon)));
     }
@@ -986,6 +1095,44 @@ fn depth(level: HeadingLevel) -> u8 {
         HeadingLevel::H5 => 5,
         HeadingLevel::H6 => 6,
     }
+}
+
+fn italic(base: HighlightStyle) -> HighlightStyle {
+    HighlightStyle { font_style: Some(FontStyle::Italic), ..base }
+}
+
+fn struck(base: HighlightStyle) -> HighlightStyle {
+    let line = StrikethroughStyle { thickness: gpui::px(1.), color: None };
+    HighlightStyle { strikethrough: Some(line), ..base }
+}
+
+fn note_name(name: &str) -> String {
+    format!("user-content-fn-{}", name.to_lowercase())
+}
+
+fn raised_text(text: &str, up: bool) -> Option<String> {
+    let signs = if up {
+        "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾"
+    } else {
+        "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎"
+    };
+    let sign = |c| signs.chars().nth("0123456789+-=()".find(c)?);
+    let short = !text.is_empty() && text.len() <= MOST_RAISED;
+    text.chars().map(sign).collect::<Option<String>>().filter(|_| short)
+}
+
+fn change(line: &str) -> Option<HighlightStyle> {
+    let (color, back) = match line.as_bytes().first()? {
+        _ if line.starts_with("diff ") || line.starts_with("index ") => {
+            (COLOR_SYNTAX_COMMENT, None)
+        }
+        b'@' => (COLOR_SYNTAX_KEYWORD, None),
+        b'+' => (COLOR_SEMANTIC_VERIFIED, Some(fade(COLOR_SEMANTIC_VERIFIED, 0.12))),
+        b'-' => (COLOR_SEMANTIC_FAULT, Some(fade(COLOR_SEMANTIC_FAULT, 0.12))),
+        _ => return None,
+    };
+    let (color, background_color) = (Some(color.into()), back.map(Into::into));
+    Some(HighlightStyle { color, background_color, ..HighlightStyle::default() })
 }
 
 fn brief(target: &str) -> String {
@@ -1005,8 +1152,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{super::super::inline::SLOT, *};
-    use crate::theme::COLOR_SYNTAX_KEYWORD;
+    use super::{super::super::inline::PAD, *};
 
     fn folder() -> (TempDir, Root) {
         let dir = tempfile::tempdir().unwrap();
@@ -1058,7 +1204,7 @@ mod tests {
                 Kind::Row(row) => &row.cells,
                 _ => std::slice::from_ref(&block.inline),
             };
-            for Inline { text, styles, links, icons } in cells {
+            for Inline { text, styles, links, icons, chips } in cells {
                 assert!(text.len() <= 5 * LONG_TEXT);
                 let mut last = 0;
                 for (range, _) in styles {
@@ -1066,6 +1212,7 @@ mod tests {
                     assert!(text.get(range.clone()).is_some());
                     last = range.end;
                 }
+                assert!(chips.iter().all(|chip| styles.iter().any(|style| style.0 == chip.0)));
                 assert!(links.iter().all(|(range, _)| text.get(range.clone()).is_some()));
                 assert!(icons.iter().all(|(at, _)| text[*at..].starts_with(SLOT)));
             }
@@ -1086,7 +1233,7 @@ mod tests {
         let shown: Vec<_> = shown.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         let expected = [
             ("", "Uno"),
-            ("", "Un par de líneas\ny tres código"),
+            ("", "Un par de líneas\ny tres \u{2006}código"),
             ("> ", "cita"),
             ("> - ", "dentro"),
             ("1. ", "a"),
@@ -1102,14 +1249,16 @@ mod tests {
 
     #[test]
     fn words_keep_their_look() {
-        let Inline { text, styles, .. } = line("a **b *c*** ~~d~~ `e`");
-        assert_eq!(text, "a b c d e");
+        let Inline { text, styles, chips, .. } = line("a **b *c*** ~~d~~ `e`");
+        assert_eq!(text, format!("a b c d {PAD}e"));
+        let shown = &text;
         let looks: Vec<_> =
-            styles.iter().map(|(range, style)| (&text[range.clone()], style)).collect();
+            styles.iter().map(|(range, style)| (&shown[range.clone()], style)).collect();
         assert!(matches!(looks[0], ("b ", s) if s.font_weight.is_some() && s.font_style.is_none()));
         assert!(matches!(looks[1], ("c", s) if s.font_weight.is_some() && s.font_style.is_some()));
         assert!(matches!(looks[2], ("d", s) if s.strikethrough.is_some()));
-        assert!(matches!(looks[3], ("e", s) if s.background_color.is_some()));
+        assert!(matches!(looks[3], ("e", s) if s.color.is_some()));
+        assert_eq!(&shown[chips[0].0.clone()], "e");
     }
 
     #[test]
@@ -1148,7 +1297,7 @@ mod tests {
             .collect();
         assert_eq!(rows.iter().map(|row| row.head).collect::<Vec<_>>(), [true, false, false]);
         assert_eq!(
-            rows[0].columns.iter().map(|c| c.1).collect::<Vec<_>>(),
+            rows[0].columns.iter().map(|c| c.side).collect::<Vec<_>>(),
             [Side::Center, Side::Right]
         );
         assert_eq!((rows[1].cells[0].text.as_str(), rows[2].cells.len()), ("1", 2));
@@ -1161,12 +1310,11 @@ mod tests {
 
     #[test]
     fn html_is_only_text() {
-        let text =
-            "<!-- nota -->\n\n<script>\nalert(1)\n</script>\n\nuno<br>dos <b>tres</b><!-- x -->\n";
+        let text = "<!-- nota -->\n\n<script>\nalert(1)\n</script>\n\nuno<br>dos <b>tres</b> <x>y</x><!-- x -->\n";
         let blocks = read(text).blocks;
         assert_eq!(blocks[0].kind, Kind::Html);
         assert_eq!(blocks[0].inline.text, "<script>\nalert(1)\n</script>");
-        assert_eq!(blocks[1].inline.text, "uno\ndos <b>tres</b>");
+        assert_eq!(blocks[1].inline.text, "uno\ndos tres <x>y</x>");
         assert_eq!(blocks.len(), 2);
     }
 
@@ -1239,10 +1387,10 @@ mod tests {
         let Kind::Pictures(shots) = &blocks[1].kind else { panic!() };
         assert_eq!(shots[0].path, root.path().join("docs/foto.png"));
         assert_eq!((shots[0].alt.as_str(), &shots[0].goal), ("una foto", &None));
-        assert_eq!(blocks[2].inline.text.trim(), "después web (https://a.example/x.png)");
+        assert_eq!(blocks[2].inline.text, "después web");
         assert_eq!(blocks[2].inline.links[0].1, Goal::Web("https://a.example/x.png".into()));
         let badge = read_in(&root, "[![ci](https://a.example/b.svg)](https://a.example/ci)").blocks;
-        assert_eq!(badge[0].inline.text, "ci (https://a.example/ci)");
+        assert_eq!(badge[0].inline.text, "ci");
         assert_eq!(badge[0].inline.links.len(), 1);
         let linked = read_in(&root, "[ver ![x](foto.png) más](x.rs)").blocks;
         assert_eq!((linked[0].inline.links.len(), linked[2].inline.links.len()), (1, 1));
@@ -1353,7 +1501,7 @@ mod tests {
             assert!(document.blocks[0].inline.text.starts_with("nada"), "{bad}");
         }
         let document = read_in(&root, "<img src=\"https://a.example/x.png\" alt=\"web\">");
-        assert_eq!(texts(&document), ["web (https://a.example/x.png)"]);
+        assert_eq!(texts(&document), ["web"]);
         let goal = &document.blocks[0].inline.links[0].1;
         assert_eq!(goal, &Goal::Web("https://a.example/x.png".into()));
         assert_eq!(texts(&read_in(&root, "<img src=\"no.png\" alt=\"un gato\">")), ["un gato"]);
@@ -1370,7 +1518,7 @@ mod tests {
             <p align=right>d &amp; <a href=\"https://a.example/\">a.example</a><br>\n e</p>\n\n\
             <center>\n\n- f\n\n</center>\n\n<sub>g</sub>\n\nh<sub>2</sub>\n\n<a name=\"i\"></a>\n\nj";
         let document = read(text);
-        assert_eq!(texts(&document), ["a b", "c", "d & a.example\ne", "f", "g", "h2", "j"]);
+        assert_eq!(texts(&document), ["a b", "c", "d & a.example\ne", "f", "g", "h₂", "j"]);
         let sides: Vec<_> = document.blocks.iter().map(|block| block.side).collect();
         use Side::*;
         assert_eq!(sides, [Center, Left, Right, Center, Left, Left, Left]);
@@ -1428,6 +1576,79 @@ mod tests {
         let block = |word: &str| document.block_at(text.find(word).unwrap());
         assert_eq!([block("a"), block("<img"), block("b\n"), block("![c")], [0, 1, 2, 3]);
         assert_eq!(document.block_at(text.len()), 4);
+    }
+
+    #[test]
+    fn notices_are_told_by_their_kind() {
+        let text = "> [!WARNING]\n> uno\n>\n> dos\n\n> [!nota]\n> tres\n\n- > [!TIP]\n  > a";
+        let blocks = read(text).blocks;
+        let notice = |notice, first| Layer::Notice { notice, first };
+        assert_eq!(blocks[0].layers, [notice(Notice::Warning, true)]);
+        assert_eq!(blocks[1].layers, [notice(Notice::Warning, false)]);
+        assert_eq!(blocks[2].layers, [Layer::Quote]);
+        let leads: Vec<_> = shown(text).into_iter().map(|(lead, _)| lead).collect();
+        assert_eq!(leads, ["> [!WARNING]\n> ", "> ", "> ", "- > [!TIP]\n  > "]);
+    }
+
+    #[test]
+    fn a_note_leads_to_its_text() {
+        let document = read("a[^1] b[^Una]\n\n[^1]: uno\n\n[^Una]: dos\n");
+        let Inline { text, links, .. } = &document.blocks[0].inline;
+        assert_eq!(text, "a¹ b[Una]");
+        let found = links.iter().map(|(_, goal)| match goal {
+            Goal::Section { path: None, name } => document.section(name),
+            goal => panic!("{goal:?}"),
+        });
+        assert_eq!(found.collect::<Vec<_>>(), [Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn html_that_gives_a_look_is_followed() {
+        let text =
+            "<b>a</b> <i>b</i> <s>c</s> <kbd>Ctrl</kbd>+<code>d</code> e<sup>2</sup><sub>x</sub>";
+        let Inline { text, styles, chips, .. } = line(text);
+        assert_eq!(text.replace(PAD, ""), "a b c Ctrl+d e²x");
+        let shown: Vec<_> = chips.iter().map(|(at, chip)| (&text[at.clone()], *chip)).collect();
+        assert_eq!(shown, [("Ctrl", Chip::Key), ("d", Chip::Code)]);
+        assert_eq!(styles.len(), 5);
+        let text = "<details>\n<summary>Más <b>cosas</b></summary>\n\n**x**\n\n</details>\n\n\
+            <h1 align=\"center\">Título\n</h1>\n\n<hr>\n\ny";
+        let document = read(text);
+        assert_eq!(texts(&document), ["Más cosas", "x", "Título", "", "y"]);
+        assert_eq!(document.blocks[0].inline.icons, [(0, "chevron")]);
+        assert_eq!(
+            (&document.blocks[2].kind, document.blocks[2].side),
+            (&Kind::Title(1), Side::Center)
+        );
+        assert_eq!((document.section("título"), &document.blocks[3].kind), (Some(2), &Kind::Rule));
+    }
+
+    #[test]
+    fn an_address_is_only_written_when_the_text_poses_as_another() {
+        let text = |text: &str| line(text).text;
+        assert_eq!(text("[ver](https://a.example/x)"), "ver");
+        assert_eq!(text("[b.example](https://a.example/x)"), "b.example (https://a.example/x)");
+        assert_eq!(
+            text("<a href='https://a.example/x'>https://b.example</a>"),
+            "https://b.example (https://a.example/x)"
+        );
+    }
+
+    #[test]
+    fn a_change_is_told_by_its_color() {
+        let Inline { text, styles, .. } = line("```diff\n@@ -1 +1 @@\n a\n-b\n+c\n```");
+        let shown: Vec<_> = styles.iter().map(|(at, _)| &text[at.clone()]).collect();
+        assert_eq!(shown, ["@@ -1 +1 @@", "-b", "+c"]);
+        assert_ne!(styles[1].1.background_color, styles[2].1.background_color);
+        assert!(line("```\n-b\n```").styles.is_empty());
+    }
+
+    #[test]
+    fn a_column_is_as_wide_as_what_it_has() {
+        let blocks = read("| a | bb cc |\n|---|---|\n| ddd<br>e | f |").blocks;
+        let Kind::Row(row) = &blocks[0].kind else { panic!() };
+        let widths = row.columns.iter().map(|c| ((c.least * 10.).round(), (c.most * 10.).round()));
+        assert_eq!(widths.collect::<Vec<_>>(), [(18., 18.), (12., 30.)]);
     }
 
     #[test]
@@ -1507,6 +1728,18 @@ mod tests {
             "<a href=\"https://x.example\">",
             "</a>",
             "<sub>",
+            "<h2>",
+            "</h2>",
+            "<summary>",
+            "</summary>",
+            "<kbd>",
+            "</kbd>",
+            "<hr>",
+            "<b>",
+            "</b>",
+            "2",
+            "> [!TIP]\n",
+            "```diff\n+",
             "</sub>",
             "<script>",
             "</script>",

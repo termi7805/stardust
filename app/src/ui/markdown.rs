@@ -1,13 +1,17 @@
 pub mod document;
+mod gauge;
 mod html;
 pub mod pictures;
+
+pub use gauge::Gauge;
 
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use gpui::{Div, FontWeight, div, prelude::*, relative};
+use gpui::{Div, FontWeight, Rgba, div, prelude::*};
+use stardust_texts::t;
 
 use super::{
     inline::{Goal, Inline, paint, parse},
@@ -16,7 +20,10 @@ use super::{
 };
 use crate::{files::Root, theme::*};
 
-const SAID_TITLE: u8 = 3;
+const SAID_TITLE: u8 = 4;
+const CELL_SIDE: f32 = 12.;
+const SHRINK: f32 = 1000.;
+const CELLS_LEAST: f32 = 90.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
@@ -26,9 +33,19 @@ pub enum Mark {
     Note(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Notice {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Layer {
     Quote,
+    Notice { notice: Notice, first: bool },
     Item { mark: Mark, depth: usize, first: bool },
 }
 
@@ -73,11 +90,19 @@ pub struct Shot {
     pub goal: Option<Goal>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Column {
+    pub side: Side,
+    pub least: f32,
+    pub most: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub head: bool,
+    pub odd: bool,
     pub ends: Ends,
-    pub columns: Arc<[(f32, Side)]>,
+    pub columns: Arc<[Column]>,
     pub cells: Vec<Inline>,
 }
 
@@ -126,13 +151,57 @@ impl Mark {
     }
 }
 
+impl Notice {
+    fn look(self) -> (&'static str, &'static str, Rgba) {
+        match self {
+            Self::Note => ("info", t!(viewer.note), COLOR_ACCENT_CERENKOV),
+            Self::Tip => ("bulb", t!(viewer.tip), COLOR_SEMANTIC_VERIFIED),
+            Self::Important => ("report", t!(viewer.important), COLOR_SYNTAX_KEYWORD),
+            Self::Warning => ("alert", t!(viewer.warning), COLOR_SEMANTIC_CHECKPOINT),
+            Self::Caution => ("caution", t!(viewer.caution), COLOR_SEMANTIC_FAULT),
+        }
+    }
+
+    fn written(self) -> &'static str {
+        match self {
+            Self::Note => "> [!NOTE]",
+            Self::Tip => "> [!TIP]",
+            Self::Important => "> [!IMPORTANT]",
+            Self::Warning => "> [!WARNING]",
+            Self::Caution => "> [!CAUTION]",
+        }
+    }
+}
+
+fn written_layers(layers: &[Layer]) -> String {
+    let (mut first, mut rest) = (String::new(), String::new());
+    for layer in layers {
+        match layer {
+            Layer::Notice { notice, first: true } => {
+                first = format!("{first}{}\n{rest}> ", notice.written());
+                rest.push_str("> ");
+            }
+            layer => {
+                let own = layer.written();
+                rest.push_str(&if *layer == Layer::Quote { own.clone() } else { blank(&own) });
+                first.push_str(&own);
+            }
+        }
+    }
+    first
+}
+
+fn blank(text: &str) -> String {
+    " ".repeat(text.chars().count())
+}
+
 impl Layer {
     fn written(&self) -> String {
         match self {
-            Self::Quote => "> ".into(),
+            Self::Quote | Self::Notice { .. } => "> ".into(),
             Self::Item { mark, depth, first } => {
                 let mark = mark.written();
-                let mark = if *first { mark } else { " ".repeat(mark.chars().count()) };
+                let mark = if *first { mark } else { blank(&mark) };
                 format!("{}{mark}", " ".repeat(*depth))
             }
         }
@@ -151,9 +220,7 @@ impl Block {
     pub fn into_pieces(self) -> Vec<Piece> {
         let mut lead = match self.join {
             Join::Same => String::new(),
-            Join::Break | Join::Line | Join::Cell => {
-                self.layers.iter().map(Layer::written).collect()
-            }
+            Join::Break | Join::Line | Join::Cell => written_layers(&self.layers),
         };
         let mut join = self.join;
         let mut piece = |inline: Inline| Piece {
@@ -228,12 +295,29 @@ pub fn wrap(layers: &[Layer], inside: Div) -> Div {
             .border_color(COLOR_BORDER_STRONG)
             .text_color(COLOR_TEXT_MUTED)
             .child(inside),
+        Layer::Notice { notice, first } => {
+            let (icon, name, color) = notice.look();
+            let head = div()
+                .pb_1p5()
+                .flex()
+                .items_center()
+                .gap_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(glyph(icon, 16., color))
+                .child(name);
+            let note = div().pl_4().border_l_2().border_color(color);
+            note.when(*first, |d| d.pt_1().child(head)).child(inside)
+        }
         Layer::Item { mark, depth, first } => {
             let sign = match (mark, first) {
                 (Mark::Task(done), true) => div().pt(px(4.)).child(tick(*done)),
                 (Mark::Task(_), false) => div().w(px(TICK)),
-                (mark, true) => div().child(mark.shown()),
-                (mark, false) => div().invisible().child(mark.shown()),
+                (mark, first) => {
+                    let sign = div().when(!first, |d| d.invisible()).child(mark.shown());
+                    let number = matches!(mark, Mark::Number(_));
+                    sign.when(number, |d| d.min_w(px(NUMBER_W)).text_right())
+                }
             };
             let sign = sign.flex_none().text_color(COLOR_SYNTAX_COMMENT);
             let item = div().flex_1().min_w_0().child(inside);
@@ -243,6 +327,7 @@ pub fn wrap(layers: &[Layer], inside: Div) -> Div {
 }
 
 const TICK: f32 = 14.;
+const NUMBER_W: f32 = 20.;
 
 fn tick(done: bool) -> Div {
     div()
@@ -259,7 +344,8 @@ fn tick(done: bool) -> Div {
 
 fn written(inline: &Inline, side: Side, pieces: &mut Pieces, root: Option<&Root>) -> Selectable {
     let text = pieces.add(inline.text.clone(), inline.styles.clone()).icons(inline.icons.clone());
-    text.links(inline.links.clone(), root).side(side)
+    let text = text.links(inline.links.clone(), root).side(side);
+    if inline.chips.is_empty() { text } else { text.chips(inline.chips.clone()) }
 }
 
 fn aligned(side: Side) -> Div {
@@ -291,13 +377,19 @@ pub fn within(block: &Block, pieces: &mut Pieces, root: Option<&Root>) -> Div {
         }
         Kind::Title(level) => {
             let (size, line) = match level {
-                1 => (24., 32.),
-                2 => (20., 28.),
-                _ => (16., 22.),
+                1 => (28., 36.),
+                2 => (TYPOGRAPHY_HEADLINE_SIZE_PX, 30.),
+                3 => (18., 26.),
+                4 => (16., 22.),
+                5 => (14., 22.),
+                _ => (13., 20.),
             };
             let title = aligned(side).pt_1().font_weight(FontWeight::SEMIBOLD).text_size(px(size));
-            let title = title.when(size > 16., |d| d.line_height(px(line)));
-            title.child(written(inline, side, pieces, root))
+            title
+                .when(size > 16., |d| d.line_height(px(line)))
+                .when(*level > 5, |d| d.text_color(COLOR_TEXT_MUTED))
+                .when(*level < 3, |d| d.pb_1p5().border_b_1().border_color(COLOR_BORDER_STRONG))
+                .child(written(inline, side, pieces, root))
         }
         Kind::Text => aligned(side).child(written(inline, side, pieces, root)),
         Kind::Small => aligned(side)
@@ -317,28 +409,36 @@ pub fn within(block: &Block, pieces: &mut Pieces, root: Option<&Root>) -> Div {
 }
 
 fn table_row(row: &Row, pieces: &mut Pieces, root: Option<&Root>) -> Div {
-    let round = px(RADIUS_PANEL_CONTROL);
+    let round = px(RADIUS_BADGE);
+    let edges = CELL_SIDE * 2. + 1.;
+    let room = |ems: f32| (ems * TYPOGRAPHY_TITLE_SIZE_PX).ceil() + edges;
+    let soft = CELLS_LEAST / row.columns.len().max(1) as f32;
+    let whole: f32 = row.columns.iter().map(|column| room(column.most)).sum();
     let cells = row.cells.iter().zip(row.columns.iter()).enumerate();
-    let cells = cells.map(|(ix, (cell, (share, side)))| {
+    let cells = cells.map(|(ix, (cell, Column { side, least, most }))| {
+        let (least, most) = (room(*least), room(*most));
         div()
-            .w(relative(*share))
-            .min_w_0()
+            .flex_basis(px(most))
+            .flex_shrink(((most - least) / most).max(0.01) * SHRINK)
+            .flex_grow(1.)
+            .min_w(px(least.min(soft)))
             .overflow_hidden()
-            .px_2p5()
+            .px(px(CELL_SIDE))
             .py_1p5()
             .when(ix > 0, |d| d.border_l_1().border_color(COLOR_BORDER_SUBTLE))
             .child(aligned(*side).child(written(cell, *side, pieces, root)))
     });
     div()
         .flex()
-        .text_size(TEXT)
-        .line_height(LINE)
+        .w(px(whole + 2.))
+        .max_w_full()
         .border_x_1()
         .border_b_1()
         .border_color(COLOR_BORDER_STRONG)
         .when(row.ends.first, |d| d.border_t_1().rounded_t(round))
         .when(row.ends.last, |d| d.rounded_b(round))
         .when(row.head, |d| d.bg(COLOR_SURFACE_PANEL).font_weight(FontWeight::SEMIBOLD))
+        .when(row.odd, |d| d.bg(veil(0.02)))
         .children(cells)
 }
 
@@ -360,7 +460,7 @@ mod tests {
             .collect();
         let code = || Kind::Code { label: Some("rust".into()), ends: Ends::BOTH };
         let expected = [
-            (Kind::Title(3), "", "Hecho", Join::Line),
+            (Kind::Title(SAID_TITLE), "", "Hecho", Join::Line),
             (Kind::Text, "", "El token dura 10", Join::Break),
             (Kind::Text, "  - ", "uno", Join::Line),
             (code(), "", "fn a() {}\n\n  b", Join::Line),

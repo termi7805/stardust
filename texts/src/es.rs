@@ -971,6 +971,12 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         previewing = "Preparando la vista previa…";
         preview_too_big(max) = "Se muestra como código: la vista previa es para ficheros de hasta {max} MB.";
         preview_too_much = "Se muestra como código: tiene demasiadas partes para la vista previa.";
+        copy_code = "Copiar el código";
+        note = "Nota";
+        tip = "Consejo";
+        important = "Importante";
+        warning = "Advertencia";
+        caution = "Precaución";
         no_picture(name) = "No se puede mostrar la imagen {name}";
         reopen = "Reabrir el último cerrado";
         nothing_closed = "No queda ningún fichero cerrado que se pueda volver a abrir.";

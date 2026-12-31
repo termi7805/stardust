@@ -1,7 +1,10 @@
 use std::ops::Range;
 
-const KNOWN: [&str; 10] =
-    ["a", "br", "center", "div", "img", "p", "picture", "source", "sub", "sup"];
+const KNOWN: [&str; 36] = [
+    "a", "b", "br", "center", "code", "del", "details", "div", "em", "h1", "h2", "h3", "h4", "h5",
+    "h6", "hr", "i", "img", "ins", "kbd", "p", "picture", "s", "samp", "small", "source", "span",
+    "strike", "strong", "sub", "summary", "sup", "tt", "u", "var", "wbr",
+];
 const RAW: [&str; 9] =
     ["iframe", "noembed", "noframes", "plaintext", "script", "style", "textarea", "title", "xmp"];
 const MAX_ATTRIBUTES: usize = 40;
