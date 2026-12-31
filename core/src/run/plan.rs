@@ -82,6 +82,7 @@ impl From<&Job> for Outline {
             project: None,
             archived: false,
             mode: job.spec.permission_mode.unwrap_or_default(),
+            own_mode: job.spec.permission_mode.is_some(),
             can,
             connected: true,
             created_at: job.created_at,

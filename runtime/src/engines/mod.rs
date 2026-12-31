@@ -450,7 +450,23 @@ const MAIN_KEYS: [&str; 11] = [
 ];
 
 pub(crate) fn asked(input: &Value) -> String {
-    whole(main_text(input).map_or_else(|| input.to_string(), str::to_owned).as_str())
+    let Some(fields) = input.as_object() else {
+        return whole(input.as_str().unwrap_or(&input.to_string()));
+    };
+    let main = MAIN_KEYS.iter().find(|key| input[**key].is_string());
+    let mut rest: Vec<_> = fields
+        .iter()
+        .filter(|(key, _)| main != Some(&key.as_str()) && *key != "description")
+        .map(|(key, value)| match value.as_str() {
+            Some(text) if text.contains('\n') => format!("{key}:\n{text}"),
+            Some(text) => format!("{key}: {text}"),
+            None => format!("{key}: {value}"),
+        })
+        .collect();
+    rest.sort_by_key(String::len);
+    let main = main.and_then(|key| input[*key].as_str()).map(str::to_owned);
+    let lines: Vec<_> = main.into_iter().chain(rest).collect();
+    whole(&if lines.is_empty() { input.to_string() } else { lines.join("\n") })
 }
 
 pub(crate) fn whole(text: &str) -> String {
@@ -489,6 +505,18 @@ fn sum(usage: &Value, keys: &[&str]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_request_shows_every_field_that_matters() {
+        let edit = json!({ "file_path": "src/a.rs", "old_string": "a\nb", "new_string": "c" });
+        assert_eq!(asked(&edit), "src/a.rs\nnew_string: c\nold_string:\na\nb");
+        let bash = json!({ "command": "ls", "description": "Lista", "timeout": 9 });
+        assert_eq!(asked(&bash), "ls\ntimeout: 9");
+        assert_eq!(asked(&json!({ "command": "ls" })), "ls");
+        assert_eq!(asked(&json!("hola")), "hola");
+        assert!(asked(&json!({ "file_path": "a", "content": "x".repeat(5000) })).ends_with(']'));
+    }
 
     #[test]
     fn a_usage_limit_is_told_apart_however_the_agent_says_it() {

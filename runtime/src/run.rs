@@ -9,7 +9,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use stardust_core::{
-    Engine, PermissionDecision, PermissionMode, Problem, Spent, protocol::MAX_LOG_LINES,
+    Engine, PERMISSION_WAIT, PermissionDecision, PermissionMode, Problem, Spent,
+    protocol::MAX_LOG_LINES,
 };
 use stardust_system::{
     files::private_file,
@@ -41,7 +42,6 @@ const KEY_WARNING: &str = "⚠ el agente recibe una clave de API que no caduca. 
                            serviría hasta que la revoques: mejor una con límite de gasto";
 const TAIL_LINES: usize = 20;
 const FLUSH_EVERY: Duration = Duration::from_millis(100);
-const PERMISSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
 pub enum Job {
@@ -263,7 +263,7 @@ async fn drive(
         let mut work_started = Instant::now();
         let run_deadline = sleep(remaining);
         tokio::pin!(run_deadline);
-        let perm_deadline = sleep(PERMISSION_TIMEOUT);
+        let perm_deadline = sleep(PERMISSION_WAIT);
         tokio::pin!(perm_deadline);
 
         while plain_open || json_open {
@@ -387,7 +387,7 @@ async fn drive(
                                     if pending_perms.is_empty() {
                                         remaining = remaining.saturating_sub(work_started.elapsed());
                                     }
-                                    pending_perms.push((id.clone(), Instant::now() + PERMISSION_TIMEOUT));
+                                    pending_perms.push((id.clone(), Instant::now() + PERMISSION_WAIT));
                                     filtered.push(event);
                                 } else if let Some(agent) = &mut agent {
                                     agent.decide(id, PermissionDecision::Deny);

@@ -1,7 +1,7 @@
 use anyhow::ensure;
 use stardust_core::{
-    Engine as Tool, Pause, PermissionDecision, PermissionMode, Place, SessionId, Spent, TaskKind,
-    Worktree as Tree, WorktreeEntry, WorktreeId,
+    Engine as Tool, PERMISSION_WAIT, Pause, PermissionDecision, PermissionMode, Place, SessionId,
+    Spent, TaskKind, Worktree as Tree, WorktreeEntry, WorktreeId,
     protocol::AgentCommand,
     run::{Ask, Need, Outcome, Refused, Run as Outline, Transcript},
 };
@@ -1202,7 +1202,6 @@ struct Agent {
 }
 
 const SETUP_PERM_ID: &str = "setup-perm";
-const SETUP_PERM_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 impl Agent {
     async fn prepare<B: Backend>(
@@ -1223,7 +1222,7 @@ impl Agent {
             let choice = tokio::select! {
                 biased;
                 () = cancel.cancelled() => None,
-                () = tokio::time::sleep(SETUP_PERM_TIMEOUT) => None,
+                () = tokio::time::sleep(PERMISSION_WAIT) => None,
                 got = perm_rx.recv() => got,
             };
             let settled = SessionEvent::PermissionSettled { id: SETUP_PERM_ID.into() };

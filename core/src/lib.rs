@@ -28,7 +28,7 @@ pub use job::{
     Attention, AttentionKind, DiffStat, Event, EventKind, Job, JobId, JobStatus, Node, NodeStatus,
     Past, Subject, TransitionError, Verb,
 };
-pub use mode::{ModeSupport, PermissionDecision, PermissionMode};
+pub use mode::{ModeSupport, PERMISSION_WAIT, PermissionDecision, PermissionMode};
 pub use notice::Notice;
 pub use problem::{Action, Failure, PathText, Problem};
 pub use project::{Place, Project, ProjectDefaults, ProjectId, SecurityDefault};

@@ -1577,7 +1577,8 @@ impl<B: Backend> Engine<B> {
     fn fit_job(&self, wf: &Job) -> (Outline, usize) {
         let mode = self.permission_mode_of(wf.spec.permission_mode, &wf.spec.repo);
         let (mut outline, _) = fit(wf);
-        let _ = outline.run.apply(Report::Mode { mode });
+        let own = wf.spec.permission_mode.is_some();
+        let _ = outline.run.apply(Report::Mode { mode, own });
         for ((job_id, node_id), run) in &self.runs {
             if *job_id == wf.id && !run.pending_perms.is_empty() {
                 let step = Id::from(node_id);

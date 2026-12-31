@@ -313,12 +313,18 @@ impl AppServer {
     fn server_request(&mut self, method: &str, message: &Value) -> Vec<AppUpdate> {
         let rpc_id = message["id"].clone();
         let params = &message["params"];
+        let more: Vec<_> = ["networkApprovalContext", "additionalPermissions"]
+            .into_iter()
+            .filter(|key| !params[key].is_null())
+            .map(|key| format!("{key}: {}", params[key]))
+            .collect();
         let (tool, detail) = match method {
             "item/commandExecution/requestApproval" | "execCommandApproval" => {
                 let detail = command_detail(&params["command"])
                     .or_else(|| params["reason"].as_str().map(str::to_owned))
                     .unwrap_or_else(|| params.to_string());
-                ("Bash", engines::whole(&detail))
+                let told: Vec<_> = more.iter().cloned().chain([detail]).collect();
+                ("Bash", engines::whole(&told.join("\n")))
             }
             "item/fileChange/requestApproval" | "applyPatchApproval" => {
                 let told = [
@@ -346,7 +352,7 @@ impl AppServer {
             id,
             tool: tool.to_owned(),
             detail,
-            allow_session: true,
+            allow_session: more.is_empty(),
         }]
     }
 

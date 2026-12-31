@@ -79,6 +79,8 @@ pub struct Run {
     archived: bool,
     #[serde(default)]
     mode: PermissionMode,
+    #[serde(default)]
+    own_mode: bool,
     can: Abilities,
     connected: bool,
     created_at: u64,
@@ -107,6 +109,7 @@ impl Run {
             project: None,
             archived: false,
             mode: PermissionMode::Sandbox,
+            own_mode: false,
             can,
             connected: true,
             created_at: now,
@@ -138,6 +141,10 @@ impl Run {
 
     pub fn mode(&self) -> PermissionMode {
         self.mode
+    }
+
+    pub fn own_mode(&self) -> bool {
+        self.own_mode
     }
 
     pub fn can(&self) -> Abilities {
@@ -323,11 +330,13 @@ impl Run {
             }
             Report::Project { project } => Ok(set(&mut self.project, project)),
             Report::Archived { archived } => Ok(set(&mut self.archived, archived)),
-            Report::Mode { mode } => {
+            Report::Mode { mode, own } => {
                 if self.is_external() {
                     return Err(Rejected::NotAllowed);
                 }
-                Ok(set(&mut self.mode, mode))
+                let outline = (self.mode, self.own_mode) != (mode, own);
+                (self.mode, self.own_mode) = (mode, own);
+                Ok(Applied { outline, ..Applied::NOTHING })
             }
             Report::Connected { can } => {
                 let outline = (self.connected, self.can) != (true, can);

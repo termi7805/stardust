@@ -38,7 +38,7 @@ async fn permission_modes_resolve_persist_and_reject_unsupported() {
                 .await
                 .unwrap();
             let run = c.sessions().await.into_iter().find(|r| r.id() == s_inherit.into()).unwrap();
-            assert_eq!(run.mode(), PermissionMode::Automatic);
+            assert_eq!((run.mode(), run.own_mode()), (PermissionMode::Automatic, false));
 
             c.call(Command::SetMode {
                 run: s_inherit.into(),
@@ -47,11 +47,11 @@ async fn permission_modes_resolve_persist_and_reject_unsupported() {
             .await
             .unwrap();
             let run = c.sessions().await.into_iter().find(|r| r.id() == s_inherit.into()).unwrap();
-            assert_eq!(run.mode(), PermissionMode::FullAccess);
+            assert_eq!((run.mode(), run.own_mode()), (PermissionMode::FullAccess, true));
 
             c.call(Command::SetPermissionDefault { mode: PermissionMode::Sandbox }).await.unwrap();
             let run = c.sessions().await.into_iter().find(|r| r.id() == s_inherit.into()).unwrap();
-            assert_eq!(run.mode(), PermissionMode::FullAccess);
+            assert_eq!((run.mode(), run.own_mode()), (PermissionMode::FullAccess, true));
 
             let bad = Command::Open {
                 place: Place::Project { project },
@@ -73,7 +73,7 @@ async fn permission_modes_resolve_persist_and_reject_unsupported() {
             };
             assert_eq!(permission_mode, PermissionMode::Sandbox);
             let run = runs.into_iter().find(|o| o.run.id() == s_inherit.into()).unwrap().run;
-            assert_eq!(run.mode(), PermissionMode::FullAccess);
+            assert_eq!((run.mode(), run.own_mode()), (PermissionMode::FullAccess, true));
         })
         .await;
 }

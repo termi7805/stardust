@@ -10,8 +10,8 @@ pub use relay::history;
 use anyhow::{Result, bail};
 use serde_json::Value;
 use stardust_core::{
-    Attachment, Backend, Engine, Failure, PermissionDecision, PermissionMode, Problem, Spent,
-    Usage, is_deceptive, protocol::AgentCommand,
+    Attachment, Backend, Engine, Failure, PERMISSION_WAIT, PermissionDecision, PermissionMode,
+    Problem, Spent, Usage, is_deceptive, protocol::AgentCommand,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -45,7 +45,6 @@ const MAX_COMMAND_DESCRIPTION: usize = 200;
 const OWED: &str = "contexto-pendiente";
 const FOLLOW: Duration = Duration::from_millis(500);
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
-const PERMISSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug)]
@@ -819,7 +818,7 @@ impl Talk<'_> {
                             SessionEvent::Commands(commands)
                         }
                         SessionEvent::PermissionRequest { id, tool, detail, allow_session } => {
-                            pending_perms.push((id.clone(), Instant::now() + PERMISSION_TIMEOUT));
+                            pending_perms.push((id.clone(), Instant::now() + PERMISSION_WAIT));
                             SessionEvent::PermissionRequest { id, tool, detail, allow_session }
                         }
                         SessionEvent::TurnEnded { error: Some(error), .. }

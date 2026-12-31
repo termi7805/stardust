@@ -79,6 +79,7 @@ impl SessionRecord {
             serde_json::from_slice(head).ok()?;
         let Chat { step, transcript } = serde_json::from_slice(chat).ok()?;
         run["steps"] = json!([step]);
+        run["own_mode"] = json!(mode_override.is_some());
         let record = Self::of(serde_json::from_value(run).ok()?, resume, accepted)?;
         Some((Self { queue, mode_override, ..record }, transcript))
     }
@@ -148,7 +149,8 @@ impl SessionRecord {
     }
 
     pub fn set_mode(&mut self, mode: PermissionMode) -> bool {
-        self.apply(Report::Mode { mode }).outline
+        let own = self.mode_override.is_some();
+        self.apply(Report::Mode { mode, own }).outline
     }
 
     pub fn apply(&mut self, report: Report) -> Applied {

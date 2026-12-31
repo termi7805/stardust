@@ -31,6 +31,8 @@ pub enum Report {
     },
     Mode {
         mode: PermissionMode,
+        #[serde(default)]
+        own: bool,
     },
     Connected {
         can: Abilities,

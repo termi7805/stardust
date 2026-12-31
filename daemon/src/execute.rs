@@ -7,7 +7,8 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use stardust_core::{
-    Action, DiffStat, FixLoop, PermissionDecision, PermissionMode, Problem, Verdict,
+    Action, DiffStat, FixLoop, PERMISSION_WAIT, PermissionDecision, PermissionMode, Problem,
+    Verdict,
     run::{Outcome as Ending, Report},
 };
 use stardust_review::Author;
@@ -232,8 +233,6 @@ struct Runner<'a, B> {
     decisions: mpsc::Receiver<(String, PermissionDecision)>,
 }
 
-const COMMAND_PERMISSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-
 impl<B: Backend> Runner<'_, B> {
     async fn ask_command_permission(&mut self, id: &str, command: &str) -> Result<()> {
         if self.task.mode != PermissionMode::Ask {
@@ -254,7 +253,7 @@ impl<B: Backend> Runner<'_, B> {
         let decision = tokio::select! {
             biased;
             () = self.cancel.cancelled() => None,
-            () = sleep(COMMAND_PERMISSION_TIMEOUT) => None,
+            () = sleep(PERMISSION_WAIT) => None,
             got = async {
                 while let Some((got_id, dec)) = self.decisions.recv().await {
                     if got_id == id {

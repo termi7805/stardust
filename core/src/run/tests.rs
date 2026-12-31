@@ -764,8 +764,12 @@ fn disordered_reports_never_break_a_run() {
 fn permission_needs_wait_without_failing_and_external_cannot_change_mode() {
     let mut run = workflow();
     assert_eq!(run.mode(), crate::PermissionMode::Sandbox);
-    assert!(run.apply(Report::Mode { mode: crate::PermissionMode::Ask }).unwrap().outline);
-    assert_eq!(run.mode(), crate::PermissionMode::Ask);
+    let ask = |own| Report::Mode { mode: crate::PermissionMode::Ask, own };
+    assert!(run.apply(ask(false)).unwrap().outline);
+    assert_eq!((run.mode(), run.own_mode()), (crate::PermissionMode::Ask, false));
+    assert!(run.apply(ask(true)).unwrap().outline);
+    assert!(run.own_mode());
+    assert!(!run.apply(ask(true)).unwrap().outline);
     run.apply(step("work")).unwrap();
     run.apply(started("work", 1, 10)).unwrap();
     let need = Need {
@@ -790,7 +794,7 @@ fn permission_needs_wait_without_failing_and_external_cannot_change_mode() {
 
     let mut ext = external();
     assert_eq!(
-        ext.apply(Report::Mode { mode: crate::PermissionMode::FullAccess }),
+        ext.apply(Report::Mode { mode: crate::PermissionMode::FullAccess, own: true }),
         Err(Rejected::NotAllowed)
     );
     ext.apply(step("work")).unwrap();

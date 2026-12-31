@@ -17,7 +17,7 @@ use std::{
 };
 
 use common::{Fixture, answer_http, follow, said, task, wait_for};
-use stardust_core::{Backend, Engine, Spent};
+use stardust_core::{Backend, Engine, Problem, Spent};
 use stardust_runtime::{
     Tools, accounts,
     backends::available_with,
@@ -473,7 +473,8 @@ async fn only_the_command_can_fail_by_itself() {
     let mut f = Fixture::command("true").await;
     f.tools.bwrap = "/usr/bin/false".into();
     let error = outcome(&f).await.unwrap_err();
-    assert!(error.contains("sandbox"), "{error}");
+    let failed = stardust_texts::failure(&Problem::SandboxFailed.into());
+    assert!(error.contains(&failed), "{error}");
 }
 
 #[tokio::test]
