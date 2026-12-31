@@ -1,6 +1,14 @@
-# project-stardust
+<div align="center">
 
-**Agentic Development Environment (ADE)** designed for orchestrating multiple concurrent AI workflows across isolated git worktrees.
+<img src="docs/logo/header.svg" alt="Stardust" width="100%">
+
+<br>
+
+**Runs several AI workflows at once, each in its own Git worktree and inside a sandbox.**
+
+[Prototype](#working-prototype-linux) · [Install and update](#install-and-update) · [Security](docs/security.md) · [Decisions](docs/adr)
+
+</div>
 
 ## Working prototype (Linux)
 
