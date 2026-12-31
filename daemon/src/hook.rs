@@ -10,7 +10,7 @@ use std::{
 use serde::Deserialize;
 use stardust_core::{
     Backend,
-    watch::{Heard, MAX_LINE_BYTES, MAX_TEXT_BYTES, Moment, socket_path},
+    watch::{Heard, MAX_LINE_BYTES, MAX_TEXT_BYTES, Moment, Origin, Process, socket_path},
 };
 use stardust_system::{lineage::Ancestor, link};
 
@@ -19,6 +19,7 @@ use crate::{engine::now_ms, text::clip};
 mod antigravity;
 mod claude;
 mod codex;
+mod opencode;
 mod origin;
 
 const LIMIT: Duration = Duration::from_millis(700);
@@ -38,6 +39,12 @@ struct Run {
     line: Vec<Ancestor>,
     headless: bool,
     service: bool,
+}
+
+struct Seen {
+    process: Process,
+    origin: Option<Origin>,
+    headless: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -61,29 +68,31 @@ pub fn hook(agent: Option<&str>) {
 }
 
 fn tell(backend: Backend) -> Option<()> {
-    let at = now_ms();
+    let mut at = now_ms();
     let mut input = vec![];
     io::stdin().lock().take(MAX_INPUT_BYTES).read_to_end(&mut input).ok()?;
-    let (told, run) = match backend {
-        Backend::Claude => (claude::told(&input, texts())?, claude::run()?),
-        Backend::Codex => (codex::told(&input, texts())?, codex::run(&input)?),
+    let (told, seen) = match backend {
+        Backend::Claude => with(claude::told(&input, texts())?, &claude::run()?, backend)?,
+        Backend::Codex => with(codex::told(&input, texts())?, &codex::run(&input)?, backend)?,
         Backend::Antigravity => {
             let run = antigravity::run()?;
-            (antigravity::told(&input, texts(), run.headless)?, run)
+            with(antigravity::told(&input, texts(), run.headless)?, &run, backend)?
         }
-        _ => return None,
+        Backend::Opencode => {
+            let said = opencode::read(&input)?;
+            at = said.at;
+            let seen = opencode::seen(&said)?;
+            (opencode::told(said, texts(), seen.headless)?, seen)
+        }
     };
     drop(input);
     let heard = Heard {
         at,
         backend,
-        origin: match run.service {
-            true => origin::service(&run.line, &told.session)?,
-            false => origin::origin(&run.line, backend, run.headless)?,
-        },
+        origin: seen.origin,
         session: told.session,
-        process: run.line.first()?.process.clone(),
-        headless: run.headless,
+        process: seen.process,
+        headless: seen.headless,
         branch: branch(&told.folder),
         folder: told.folder,
         model: told.model,
@@ -98,6 +107,15 @@ fn tell(backend: Backend) -> Option<()> {
     let mut stream = link::connect(&socket_path(&runtime()?)).ok()?;
     stream.set_write_timeout(Some(WRITE_LIMIT)).ok()?;
     stream.write_all(&told).ok()
+}
+
+fn with(told: Told, run: &Run, backend: Backend) -> Option<(Told, Seen)> {
+    let origin = match run.service {
+        true => origin::service(&run.line, &told.session)?,
+        false => origin::origin(&run.line, backend, run.headless)?,
+    };
+    let process = run.line.first()?.process.clone();
+    Some((told, Seen { process, origin: Some(origin), headless: run.headless }))
 }
 
 fn runtime() -> Option<PathBuf> {

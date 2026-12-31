@@ -15,6 +15,7 @@ mod antigravity;
 mod claude;
 mod codex;
 mod hooks;
+mod opencode;
 mod splice;
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -34,10 +35,14 @@ pub trait Place: Sync {
     fn note(&self) -> Option<Live>;
     fn warnings(&self, path: &Path, text: Option<&str>) -> Vec<Live>;
     fn added(&self, text: Option<&str>, program: &Path) -> Vec<String>;
-    fn turned(&self, text: Option<&str>, program: &Path, on: bool) -> Result<String, Live>;
+    fn whole(&self) -> bool {
+        false
+    }
+    fn turned(&self, text: Option<&str>, program: &Path, on: bool) -> Result<Option<String>, Live>;
 }
 
-pub const PLACES: [&dyn Place; 3] = [&claude::HOOKS, &codex::HOOKS, &antigravity::Antigravity];
+pub const PLACES: [&dyn Place; 4] =
+    [&claude::HOOKS, &codex::HOOKS, &antigravity::Antigravity, &opencode::Opencode];
 
 #[derive(Clone)]
 pub struct Found {
@@ -76,16 +81,30 @@ impl Found {
         self.place.note()
     }
 
+    pub fn whole(&self) -> bool {
+        self.place.whole()
+    }
+
     pub fn added(&self) -> Vec<String> {
         self.place.added(self.before.as_deref(), &self.program)
     }
 
     pub fn turn(&self, on: bool) -> Result<(), Live> {
         let text = self.place.turned(self.before.as_deref(), &self.program, on)?;
-        if self.before.as_deref() == Some(&text) || (!on && self.before.is_none()) {
-            return Ok(());
+        match text {
+            _ if self.before == text || (!on && self.before.is_none()) => Ok(()),
+            Some(text) => self.write(&text),
+            None => self.remove(),
         }
-        self.write(&text)
+    }
+
+    fn remove(&self) -> Result<(), Live> {
+        let agent = self.place.backend().label();
+        let failed = |e: io::Error| live!(watching.unwritten, agent = agent, error = e);
+        if read(&self.path).map_err(failed)? != self.before {
+            return Err(live!(watching.changed, agent = agent));
+        }
+        fs::remove_file(&self.path).map_err(failed)
     }
 
     fn write(&self, text: &str) -> Result<(), Live> {

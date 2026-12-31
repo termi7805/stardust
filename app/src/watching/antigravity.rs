@@ -75,7 +75,7 @@ impl Place for Antigravity {
         [first].into_iter().chain(events).chain(["}".to_owned()]).collect()
     }
 
-    fn turned(&self, text: Option<&str>, program: &Path, on: bool) -> Result<String, Live> {
+    fn turned(&self, text: Option<&str>, program: &Path, on: bool) -> Result<Option<String>, Live> {
         let mut now = or_empty(text).to_owned();
         understood(&now)?;
         let root = parse(&now);
@@ -86,7 +86,7 @@ impl Place for Antigravity {
             now = append(&now, &parse(&now), &self.added(text, program));
         }
         understood(&now)?;
-        Ok(now)
+        Ok(Some(now))
     }
 }
 

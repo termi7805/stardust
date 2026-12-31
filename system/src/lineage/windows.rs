@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 use stardust_core::watch::Process;
 use winsafe::{HPROCESS, HPROCESSLIST, co};
@@ -21,6 +21,14 @@ pub fn reader() -> impl Fn(u32) -> Option<Ancestor> {
         let process = Process { pid, born: time.to_string() };
         Some(Ancestor { process, parent, name, args: None })
     }
+}
+
+pub fn pids() -> Vec<u32> {
+    all().into_keys().collect()
+}
+
+pub fn folders(pids: &[u32]) -> Vec<Option<PathBuf>> {
+    vec![None; pids.len()]
 }
 
 pub fn alive(processes: &[Process]) -> Vec<bool> {

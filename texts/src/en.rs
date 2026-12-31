@@ -1116,6 +1116,8 @@ The agents work with it: if you do not want them to have access to your account,
         on = "On";
         off = "Off";
         adds(path) = "To turn it on, this is added to {path}:";
+        creates(path) = "To turn it on, Stardust creates {path}. OpenCode runs it by itself:";
+        deletes(path) = "{path} is deleted. Stardust created it and nothing else changes.";
         removes(path) = "Only what Stardust added is removed from {path}.";
         removable = "Turning it off removes only this.";
         forgets(agent) = "What has been seen of {agent} is also deleted from Stardust.";
@@ -1138,6 +1140,7 @@ The agents work with it: if you do not want them to have access to your account,
         unwritten(agent, error) = "The configuration of {agent} has not been changed: {error}";
         not_understood(agent, file, error) = "The {file} of {agent} cannot be understood, so Stardust leaves it alone: {error}";
         odd(agent, file) = "The hooks in the {file} of {agent} do not look as expected, so Stardust leaves it alone.";
+        not_ours(path) = "{path} is not as Stardust wrote it, so Stardust leaves it alone. Move or delete it to be able to turn this on.";
         changed(agent) = "The configuration of {agent} changed in the meantime and has not been touched. Try again.";
     }
 

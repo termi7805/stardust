@@ -1116,6 +1116,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         on = "Activado";
         off = "Desactivado";
         adds(path) = "Para activarlo, se añade esto a {path}:";
+        creates(path) = "Para activarlo, Stardust crea {path}. OpenCode lo ejecuta por sí mismo:";
+        deletes(path) = "Se borra {path}. Lo creó Stardust y no cambia nada más.";
         removes(path) = "Se quita de {path} solo lo que añadió Stardust.";
         removable = "Al desactivarlo se quita solo esto.";
         forgets(agent) = "También se borra de Stardust lo que se ha visto de {agent}.";
@@ -1138,6 +1140,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         unwritten(agent, error) = "No se ha cambiado la configuración de {agent}: {error}";
         not_understood(agent, file, error) = "El {file} de {agent} no se entiende, así que Stardust no lo toca: {error}";
         odd(agent, file) = "Los hooks del {file} de {agent} no tienen la forma esperada, así que Stardust no lo toca.";
+        not_ours(path) = "{path} no está como lo escribió Stardust, así que no lo toca. Muévelo o bórralo para poder activarlo.";
         changed(agent) = "La configuración de {agent} ha cambiado mientras tanto y no se ha tocado. Vuelve a intentarlo.";
     }
 

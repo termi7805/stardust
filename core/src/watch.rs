@@ -39,7 +39,7 @@ pub struct Heard {
     pub backend: Backend,
     pub session: String,
     pub process: Process,
-    pub origin: Origin,
+    pub origin: Option<Origin>,
     pub headless: bool,
     pub folder: PathBuf,
     pub branch: Option<String>,
@@ -122,6 +122,10 @@ pub struct Subagent {
     pub ended_at: Option<u64>,
 }
 
+fn unannounced(backend: Backend) -> bool {
+    matches!(backend, Backend::Antigravity | Backend::Opencode)
+}
+
 impl Heard {
     pub fn fitted(mut self, now: u64, clean: impl Fn(&str, usize) -> String) -> Option<Self> {
         let name = |text: &mut String| *text = clean(text, MAX_NAME_BYTES);
@@ -129,12 +133,16 @@ impl Heard {
         if self.session.is_empty() || self.session.len() > MAX_NAME_BYTES || long(&self.folder) {
             return None;
         }
-        if [&self.process, &self.origin.process].iter().any(|p| p.born.len() > MAX_NAME_BYTES) {
+        let launcher = self.origin.as_ref().map(|origin| &origin.process);
+        let mut processes = std::iter::once(&self.process).chain(launcher);
+        if processes.any(|p| p.born.len() > MAX_NAME_BYTES) {
             return None;
         }
         self.at = if self.at == 0 { now } else { self.at.min(now) };
         name(&mut self.session);
-        for text in [&mut self.origin.program, &mut self.branch, &mut self.model, &mut self.agent] {
+        let mut unnamed = None;
+        let program = self.origin.as_mut().map_or(&mut unnamed, |origin| &mut origin.program);
+        for text in [program, &mut self.branch, &mut self.model, &mut self.agent] {
             text.iter_mut().for_each(name);
             text.take_if(|text| text.trim().is_empty());
         }
@@ -158,10 +166,10 @@ impl Heard {
 }
 
 impl Group {
-    pub fn new(id: u32, heard: &Heard) -> Self {
+    pub fn new(id: u32, origin: Origin, heard: &Heard) -> Self {
         Self {
             id,
-            origin: heard.origin.clone(),
+            origin,
             folder: heard.folder.clone(),
             started_at: heard.at,
             touched_at: heard.at,
@@ -189,14 +197,33 @@ impl Group {
     }
 
     pub fn knows(&self, heard: &Heard) -> bool {
-        self.runs.iter().any(|run| run.is(heard))
+        self.place(heard).is_some()
+    }
+
+    fn place(&self, heard: &Heard) -> Option<usize> {
+        let asked = matches!(heard.moment, Moment::Asked { .. });
+        let going = |run: &Execution| {
+            run.backend == heard.backend
+                && run.session == heard.session
+                && !run.state.over()
+                && (!asked || run.process == heard.process)
+        };
+        match &heard.origin {
+            Some(origin) if heard.backend == Backend::Opencode && *origin != self.origin => {
+                self.runs.iter().rposition(going)
+            }
+            Some(_) => self.runs.iter().position(|run| run.is(heard)),
+            None => self
+                .runs
+                .iter()
+                .rposition(|run| run.backend == heard.backend && run.session == heard.session),
+        }
     }
 
     pub fn hear(&mut self, heard: Heard, now: u64) {
         self.touched_at = now;
         self.started_at = self.started_at.min(heard.at);
-        let known = self.runs.iter().position(|run| run.is(&heard));
-        let at = known.unwrap_or_else(|| {
+        let at = self.place(&heard).unwrap_or_else(|| {
             let id = self.runs.iter().map(|run| run.id + 1).max().unwrap_or(0);
             self.runs.push(Execution::new(id, &heard));
             self.runs.len() - 1
@@ -205,7 +232,7 @@ impl Group {
         let (process, at_ms) = (heard.process.clone(), heard.at);
         let asked = matches!(heard.moment, Moment::Asked { .. });
         self.runs[at].hear(heard);
-        if asked && backend == Backend::Antigravity {
+        if asked && unannounced(backend) {
             let left = |run: &&mut Execution| {
                 run.process == process && run.session != session && run.state == State::Waiting
             };
@@ -302,7 +329,7 @@ impl Execution {
                 self.model = model.or(self.model.take());
             }
         }
-        let unannounced = self.backend == Backend::Antigravity;
+        let unannounced = unannounced(self.backend);
         if unannounced && fresh && matches!(moment, Moment::Asked { .. }) {
             self.ended_at = None;
             self.state = State::Working;
@@ -347,6 +374,7 @@ impl Execution {
                     self.turn = (!unannounced || !busy).then_some(State::Done);
                     let waits = !self.headless && !busy;
                     self.turn_to(if waits { State::Waiting } else { State::Working }, at);
+                    self.settle(at, busy);
                 }
             }
             Moment::Failed { error } if self.cut() => {
@@ -355,6 +383,7 @@ impl Execution {
             Moment::Failed { error } if fresh && !over => {
                 (self.turn, self.error) = (Some(State::Failed), Some(error));
                 self.turn_to(if self.headless { State::Working } else { State::Waiting }, at);
+                self.settle(at, false);
             }
             Moment::Failed { .. } => {}
             Moment::Resumed if fresh && !over && self.turn != Some(State::Done) => {
@@ -365,10 +394,17 @@ impl Execution {
             Moment::Interrupted if fresh && !over => {
                 (self.turn, self.error) = (Some(State::Cut), None);
                 self.turn_to(if self.headless { State::Working } else { State::Waiting }, at);
+                self.settle(at, false);
             }
             Moment::Interrupted => {}
             Moment::Ended if fresh && !over => self.end(at, true),
             Moment::Ended => {}
+        }
+    }
+
+    fn settle(&mut self, at: u64, busy: bool) {
+        if self.backend == Backend::Opencode && self.headless && !busy {
+            self.end(at, true);
         }
     }
 
@@ -459,7 +495,7 @@ mod tests {
             backend: Backend::Claude,
             session: session.into(),
             process: process(session.len() as u32),
-            origin: Origin { program: Some("factory.sh".into()), process: process(1) },
+            origin: Some(Origin { program: Some("factory.sh".into()), process: process(1) }),
             headless: true,
             folder: "/r".into(),
             branch: Some("main".into()),
@@ -470,7 +506,8 @@ mod tests {
     }
 
     fn group() -> Group {
-        Group::new(1, &heard("a", 0, Moment::Started))
+        let first = heard("a", 0, Moment::Started);
+        Group::new(1, first.origin.clone().unwrap(), &first)
     }
 
     fn told(moments: Vec<(u64, Moment)>, headless: bool) -> Execution {
@@ -693,6 +730,58 @@ mod tests {
         group.hear(antigravity("a", 9, idle(false)), 9);
         all[1].2 = Some(9);
         assert_eq!((seen(&group), group.runs[0].state), (all.to_vec(), State::Waiting));
+    }
+
+    fn opencode(session: &str, at: u64, moment: Moment) -> Heard {
+        Heard { backend: Backend::Opencode, process: process(7), ..heard(session, at, moment) }
+    }
+
+    #[test]
+    fn a_headless_run_of_opencode_ends_with_its_turn_and_may_go_on() {
+        let mut group = group();
+        let busy = Moment::Answered { text: None, busy: true };
+        let mut state = |at, moment| {
+            group.hear(opencode("a", at, moment), at);
+            (group.runs[0].state, group.runs[0].ended_at)
+        };
+        assert_eq!(state(1, asked()), (State::Working, None));
+        assert_eq!(state(2, busy), (State::Working, None));
+        assert_eq!(state(3, asked()), (State::Working, None));
+        assert_eq!(state(4, answered()), (State::Done, Some(4)));
+        assert_eq!(state(5, asked()), (State::Working, None), "le llega un resultado");
+        assert_eq!(state(6, failed()), (State::Failed, Some(6)));
+        assert_eq!(state(7, asked()), (State::Working, None));
+        assert_eq!(state(8, Moment::Interrupted), (State::Cut, Some(8)));
+        let mut killed = self::group();
+        killed.hear(opencode("a", 1, asked()), 1);
+        killed.lose(&process(7), 9);
+        assert_eq!((killed.runs[0].state, killed.runs[0].ended_at), (State::Cut, Some(9)));
+    }
+
+    #[test]
+    fn without_a_launcher_only_a_known_session_is_followed() {
+        let mut group = group();
+        let mine = |at, moment| Heard { headless: false, ..opencode("a", at, moment) };
+        let blind = |session: &str, at, moment| Heard {
+            origin: None,
+            process: process(99),
+            ..opencode(session, at, moment)
+        };
+        group.hear(mine(1, asked()), 1);
+        assert!(group.knows(&blind("a", 2, answered())));
+        assert!(!group.knows(&blind("b", 2, answered())));
+        assert!(!group.knows(&Heard { backend: Backend::Codex, ..blind("a", 2, asked()) }));
+        group.hear(blind("a", 2, answered()), 2);
+        let run = &group.runs[0];
+        assert_eq!((group.runs.len(), run.state), (1, State::Waiting));
+        assert_eq!(run.process, process(7), "sigue siendo de su terminal");
+        let other = Origin { program: None, process: process(50) };
+        let again = |moment| Heard { origin: Some(other.clone()), ..mine(3, moment) };
+        assert!(group.knows(&again(asked())), "sigue abierta donde estaba");
+        assert!(group.knows(&Heard { process: process(8), ..again(Moment::Resumed) }));
+        assert!(!group.knows(&Heard { process: process(8), ..again(asked()) }), "otro la retoma");
+        group.lose(&process(7), 4);
+        assert!(!group.knows(&again(asked())), "ya terminó");
     }
 
     #[test]

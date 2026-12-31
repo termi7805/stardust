@@ -60,6 +60,22 @@ read -r _
 tell Stop c1 '"terminationReason":"ERROR","error":"SECRET, Status: RESOURCE_EXHAUSTED, SECRET","fullyIdle":true'
 "#;
 
+const SERVE: &str = r#"
+tell() {
+    printf '{"event":"%s","at":%s,"session":"%s","folder":"%s","server":%s,"shared":true,"asked":true,"typed":false,"prompt":"%s","answer":"SECRET","name":"shell","error":"provider.auth"}' "$1" "$(date +%s%3N)" "$2" "$PWD" $$ "$3" |
+        "$STARDUST" hook opencode || echo failed
+}
+read -r _
+tell started one 'SECRET one'
+tell started two 'SECRET two'
+tell started three 'nobody asked'
+tell tool one
+tell step two 'SECRET two'
+tell succeeded one
+read -r _
+tell failed two
+"#;
+
 struct Service {
     dir: tempfile::TempDir,
     daemon: Option<Child>,
@@ -111,6 +127,21 @@ impl Service {
         fs::write(dir.join("factory.sh"), "\"$0.d/agy\" \"$0.d/agent.sh\" -p SECRET\n:\n").unwrap();
         std::os::unix::fs::symlink(dir, dir.join("factory.sh.d")).unwrap();
         self.factory("factory.sh")
+    }
+
+    fn opencode(&self) -> (Child, Child) {
+        let dir = &self.dir.path().join("work");
+        fs::create_dir(dir).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", dir.join("opencode")).unwrap();
+        fs::write(dir.join("run"), "read -r _ < \"$0.$2\"\n").unwrap();
+        fs::write(dir.join("serve"), SERVE).unwrap();
+        let many = "for n in one two; do mkfifo run.$n; ./opencode run SECRET $n & done\nwait\n";
+        fs::write(dir.join("factory.sh"), many).unwrap();
+        let mut serve = self.command("./opencode");
+        serve.arg("serve").current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut factory = self.command("setsid");
+        factory.args(["--fork", "/bin/sh", "./factory.sh"]).current_dir(dir).stdin(Stdio::null());
+        (serve.spawn().unwrap(), factory.spawn().unwrap())
     }
 
     fn ask(&self, command: protocol::Command) -> Reply {
@@ -258,6 +289,49 @@ fn a_run_of_antigravity_is_followed_until_its_process_ends() {
     let run = &group.runs[0];
     assert_eq!((run.state, run.error.as_deref()), (State::Failed, Some("rate_limit")));
     assert!(run.subagents[0].ended_at.is_some());
+    until("se guarda", || holds(&service.dir.path().join("data"), "factory.sh"));
+    assert!(!holds(&service.dir.path().join("data"), "SECRET"));
+}
+
+#[test]
+fn the_runs_that_opencode_leaves_to_its_service_are_under_their_program() {
+    let mut service = Service::closed();
+    service.open();
+    let (mut serve, mut factory) = service.opencode();
+    let work = |pid: u32| fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let clients = || {
+        let all = fs::read_dir("/proc").unwrap().flatten();
+        let pids = all.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+        let own = service.dir.path().join("work").canonicalize().unwrap();
+        pids.filter(|pid| {
+            work(*pid).starts_with(b"./opencode\0run\0")
+                && fs::read_link(format!("/proc/{pid}/cwd")).is_ok_and(|at| at == own)
+        })
+        .count()
+    };
+    until("arrancan los clientes", || clients() == 2);
+    serve.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    let group = service.until("acaba una", |g| g.runs.iter().any(|run| run.state == State::Done));
+    assert_eq!(group.origin.program.as_deref(), Some("factory.sh"));
+    let run = |group: &Group, session: &str| {
+        group.runs.iter().find(|run| run.session == session).unwrap().clone()
+    };
+    let two = run(&group, "two");
+    assert_eq!((group.runs.len(), two.headless, two.state), (2, true, State::Working));
+    assert_eq!((two.model.as_deref(), &two.prompt), (Some("shell"), &None));
+    assert_eq!(run(&group, "one").tools, [("shell".to_owned(), 1)]);
+    for name in ["one", "two"] {
+        fs::write(service.dir.path().join("work").join(format!("run.{name}")), "\n").unwrap();
+    }
+    assert!(factory.wait().unwrap().success());
+    until("acaban los clientes", || clients() == 0);
+    serve.stdin.take().unwrap().write_all(b"\n").unwrap();
+    let output = serve.wait_with_output().unwrap();
+    assert!(output.status.success() && output.stdout.is_empty(), "{output:?}");
+    let group = service.until("acaba la otra", |g| !g.open());
+    let two = run(&group, "two");
+    assert_eq!((two.state, two.error.as_deref()), (State::Failed, Some("authentication_failed")));
+    assert_eq!(service.groups().len(), 1, "lo que nadie pidió no se enseña");
     until("se guarda", || holds(&service.dir.path().join("data"), "factory.sh"));
     assert!(!holds(&service.dir.path().join("data"), "SECRET"));
 }

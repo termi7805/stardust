@@ -53,18 +53,20 @@ impl Watched {
     }
 
     fn hear(&mut self, heard: Heard, now: u64) -> Vec<u32> {
-        let known = self.all.values().find(|group| group.knows(&heard));
-        if known.is_none() && heard.moment == Moment::Ended {
-            return vec![];
-        }
-        let same = |group: &&Group| group.origin == heard.origin;
-        let id = known.or_else(|| self.all.values().find(same)).map(|group| group.id);
-        let id = id.unwrap_or_else(|| {
-            let id = self.next;
-            self.next += 1;
-            self.all.insert(id, Group::new(id, &heard));
-            id
-        });
+        let known = self.all.values().rev().find(|group| group.knows(&heard));
+        let id = match (known, &heard.origin) {
+            (Some(group), _) => group.id,
+            (None, Some(origin)) if heard.moment != Moment::Ended => {
+                let same = self.all.values().find(|group| group.origin == *origin);
+                same.map(|group| group.id).unwrap_or_else(|| {
+                    let id = self.next;
+                    self.next += 1;
+                    self.all.insert(id, Group::new(id, origin.clone(), &heard));
+                    id
+                })
+            }
+            _ => return vec![],
+        };
         self.all.get_mut(&id).expect("acaba de entrar").hear(heard, now);
         self.touch(id);
         self.make_room(id, now)
@@ -237,7 +239,7 @@ mod tests {
             backend: Agent::Claude,
             session: format!("s{pid}"),
             process: process(pid),
-            origin: Origin { program: Some("factory.sh".into()), process: process(program) },
+            origin: Some(Origin { program: Some("factory.sh".into()), process: process(program) }),
             headless: true,
             folder: "/r".into(),
             branch: None,
@@ -259,6 +261,22 @@ mod tests {
         assert_eq!(watched.all.len(), 2, "sin su lanzador sigue donde estaba");
         watched.hear(heard(3, 13, Moment::Ended), 2);
         assert_eq!(watched.all.len(), 2, "de quien solo se despide no hay nada que enseñar");
+    }
+
+    #[test]
+    fn a_notice_without_a_launcher_opens_nothing() {
+        let mut watched = Watched::new(vec![]);
+        let of = |heard| Heard { backend: Agent::Opencode, ..heard };
+        let blind = |pid, moment| Heard { origin: None, ..of(heard(1, pid, moment)) };
+        watched.hear(blind(10, Moment::Resumed), 1);
+        assert!(watched.all.is_empty());
+        watched.hear(of(heard(1, 10, Moment::Started)), 1);
+        watched.hear(blind(10, Moment::Tool { name: "read".into() }), 1);
+        let process = Process { pid: 99, born: "1".into() };
+        watched.hear(Heard { process, ..of(heard(2, 10, Moment::Asked { text: None })) }, 1);
+        watched.hear(blind(10, Moment::Tool { name: "read".into() }), 1);
+        let tools: Vec<_> = watched.all.values().map(|group| group.runs[0].tools.len()).collect();
+        assert_eq!(tools, [1, 1], "cuenta para el último que la abrió");
     }
 
     #[test]
