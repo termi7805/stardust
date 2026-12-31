@@ -4,7 +4,6 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     pin::Pin,
-    process::Stdio,
     time::{Duration, SystemTime},
 };
 
@@ -26,7 +25,10 @@ use crate::{
     accounts, ask,
     engines::{self, Stream},
     problem::{Because, describe},
-    sandbox::{Quota, Running, SCRIPT, Sandbox, Tools},
+    sandbox::{
+        Enforcement, ISOLATION, Quota, Running, Sandbox, Stream as SandboxStream, Tools,
+        paths::SCRIPT_NAME,
+    },
     session::told_apart,
     text::{self, Line, Lines},
 };
@@ -132,11 +134,11 @@ async fn execute(
     sandbox.developer()?;
     let (reader, writer) = std::io::pipe()?;
     let plain = process::pipe(reader)?;
-    let (program, agent, stdin, stdout): (Vec<OsString>, _, _, Stdio) = match &request.job {
+    let (program, agent, stdin, stdout): (Vec<OsString>, _, _, SandboxStream) = match &request.job {
         Job::Command { run } => {
-            sandbox.file(run.as_bytes(), Path::new(SCRIPT))?;
-            let stdout = writer.try_clone()?.into();
-            (vec!["/bin/sh".into(), SCRIPT.into()], None, Stdio::null(), stdout)
+            let script = sandbox.stage_file(SCRIPT_NAME, run.as_bytes())?;
+            let stdout = SandboxStream::Writer(writer.try_clone()?);
+            (sandbox.shell_file(&script), None, SandboxStream::Null, stdout)
         }
         Job::Agent { prompt, engine, may_ask } => {
             let asking = may_ask.then(|| ask::instructions(prompt));
@@ -144,6 +146,9 @@ async fn execute(
             let mut launch = engines::launch(tools, engine, engines::ISOLATED, prompt)?;
             if let Some(client) = &mut launch.acp {
                 client.cwd = request.worktree.canonicalize()?;
+            }
+            if ISOLATION.memory == Enforcement::Watchdog {
+                log.write(stardust_texts::t!(problem.sandbox_watchdog_limits)).await?;
             }
             if launch.long_lived_key {
                 log.write(KEY_WARNING).await?;
@@ -157,11 +162,12 @@ async fn execute(
                 stream: Stream::new(engine.backend, launch.acp),
                 may_ask: *may_ask,
             };
-            (program, Some(agent), Stdio::piped(), Stdio::piped())
+            (program, Some(agent), SandboxStream::Piped, SandboxStream::Piped)
         }
     };
     sandbox.worktree(&request.repo, &request.worktree, !request.read_only).await?;
-    let mut running = sandbox.spawn(&program, stdin, stdout, writer.into()).await?;
+    let mut running =
+        sandbox.spawn(&program, stdin, stdout, SandboxStream::Writer(writer)).await?;
     let limit = Duration::from_secs(timeout_secs);
     let result = tokio::select! {
         biased;

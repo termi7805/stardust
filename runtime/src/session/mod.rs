@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
@@ -26,7 +25,7 @@ use crate::{
     engines::{self, Launch},
     problem::{Because, describe},
     run::Limits,
-    sandbox::{Quota, Running, Sandbox, Tools},
+    sandbox::{Quota, Running, Sandbox, Stream, Tools},
     text::{self, Line, Lines},
 };
 
@@ -545,20 +544,24 @@ impl Talk<'_> {
         let path = tools.program(request.engine.backend).path.canonicalize()?;
         sandbox.agent(&path, &launch)?;
         private_folder(&request.attachments)?;
-        sandbox.bind("--ro-bind", &request.attachments);
+        sandbox.allow_read(&request.attachments)?;
         for (folder, target) in provider.kept() {
             let own = request.state.join(folder);
             private_folder(&own)?;
-            sandbox.keep(&own, &tools.home.join(target));
+            sandbox.keep(&own, Path::new(target))?;
         }
         match &request.trees {
             Some(trees) => sandbox.checkout(&request.worktree, Some(trees)).await?,
             None => sandbox.worktree(&request.repo, &request.worktree, true).await?,
         }
-        let shell = launch.script.map(|script| ["/bin/sh", "-c", script].map(Into::into));
-        let program = shell.into_iter().flatten().chain([path.into()]);
-        let program: Vec<_> = program.chain(launch.args.into_iter().map(Into::into)).collect();
-        sandbox.spawn(&program, Stdio::piped(), Stdio::piped(), Stdio::piped()).await
+        let program: Vec<_> = match launch.script {
+            Some(script) => sandbox.shell_script(script, &path, &launch.args),
+            None => [path.into()]
+                .into_iter()
+                .chain(launch.args.into_iter().map(Into::into))
+                .collect(),
+        };
+        sandbox.spawn(&program, Stream::Piped, Stream::Piped, Stream::Piped).await
     }
 
     async fn follow(&mut self) -> bool {

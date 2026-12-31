@@ -11,9 +11,23 @@ const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh",
 const NOT_EFFORTS: [&str; 2] = ["default", "persistent"];
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
+#[cfg(unix)]
 pub const LIST: &str = r#"case $("$0" --version) in 1.*) exec "$0" models --verbose ;; esac
 while names=$("$0" models) && [ -z "$names" ]; do sleep 0.2; done
 exec "$0" api model.list --param "location[directory]=$PWD""#;
+
+#[cfg(windows)]
+pub const LIST: &str = r#"$exe = $args[0]
+$ver = (& $exe --version) | Out-String
+if ($ver.Trim().StartsWith('1.')) {
+    & $exe models --verbose
+    exit $LASTEXITCODE
+}
+while ([string]::IsNullOrWhiteSpace((& $exe models | Out-String))) {
+    Start-Sleep -Milliseconds 200
+}
+& $exe api model.list --param "location[directory]=$PWD"
+exit $LASTEXITCODE"#;
 
 pub fn read(output: &str) -> Result<Vec<ModelInfo>> {
     let mut found: Vec<(String, Value)> = vec![];

@@ -1985,6 +1985,15 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         no_networks = "no se ven las redes";
         bad_run_name(name) = "nombre de intento no válido: «{name}»";
         sandbox_files = "no se pudieron preparar los ficheros privados del sandbox";
+        sandbox_proxy = "no se pudo iniciar el proxy local de red del sandbox";
+        sandbox_profile = "no se pudo preparar el perfil del sandbox";
+        bad_sandbox_path(path) = "la ruta {path} no se puede usar dentro del sandbox";
+        sandbox_container = "no se pudo preparar el AppContainer de Windows";
+        sandbox_job = "no se pudo preparar el objeto de trabajo de Windows";
+        sandbox_acl(path) = "no se pudieron aplicar los permisos del sandbox en {path}";
+        sandbox_acl_revert(path) = "no se pudieron restaurar los permisos del sandbox en {path}";
+        publish_unavailable = "publicar un puerto local no está disponible en Windows sin desactivar el aislamiento de loopback";
+        sandbox_watchdog_limits = "⚠ en macOS, los límites de memoria y de procesos los aplica un vigilante y no el núcleo, así que un pico rápido puede superarlos brevemente";
         cannot_open_worktree = "no se puede abrir el worktree";
         bad_git_file = "el archivo .git del worktree no es válido";
         linked_git_file(path) = "{path} no es un archivo propio del repositorio, y así un agente podría hacer que git ejecutara algo fuera del sandbox. Usa un worktree nuevo";

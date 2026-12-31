@@ -5096,6 +5096,7 @@ dependencies = [
  "close_fds",
  "jiff 0.2.46",
  "libc",
+ "nix",
  "regex",
  "rusqlite",
  "rustix",
@@ -5108,6 +5109,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "windows 0.62.2",
 ]
 
 [[package]]

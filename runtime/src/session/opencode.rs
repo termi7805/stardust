@@ -31,7 +31,15 @@ const MAX_EARLY: usize = 100;
 const ORDER: &str = ".config/opencode/stardust-orden";
 pub(crate) const PLUGIN: (&str, &[u8]) =
     (".config/opencode/plugins/stardust.js", include_bytes!("opencode/plugin.js"));
+#[cfg(unix)]
 const WITH_ORDER: &str = r#"/bin/sh "$HOME/.config/opencode/stardust-orden" | "$0" "$@""#;
+
+#[cfg(windows)]
+const WITH_ORDER: &str = r#"$exe = $args[0]
+$rest = if ($args.Length -gt 1) { $args[1..($args.Length - 1)] } else { @() }
+$order = Join-Path $env:USERPROFILE '.config\opencode\stardust-orden'
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $order | & $exe @rest
+exit $LASTEXITCODE"#;
 
 #[derive(Default)]
 pub struct Opencode {

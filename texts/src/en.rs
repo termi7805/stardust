@@ -1985,6 +1985,15 @@ The agents work with it: if you do not want them to have access to your account,
         no_networks = "the networks cannot be seen";
         bad_run_name(name) = "invalid attempt name: “{name}”";
         sandbox_files = "the private files of the sandbox could not be prepared";
+        sandbox_proxy = "the local network proxy of the sandbox could not start";
+        sandbox_profile = "the sandbox profile could not be prepared";
+        bad_sandbox_path(path) = "the path {path} cannot be used inside the sandbox";
+        sandbox_container = "the Windows AppContainer could not be prepared";
+        sandbox_job = "the Windows job object could not be prepared";
+        sandbox_acl(path) = "the sandbox permissions on {path} could not be applied";
+        sandbox_acl_revert(path) = "the sandbox permissions on {path} could not be restored";
+        publish_unavailable = "publishing a local port is not supported on Windows without disabling loopback isolation";
+        sandbox_watchdog_limits = "⚠ on macOS, memory and process limits are enforced by a watchdog rather than the kernel, so short spikes may exceed them briefly";
         cannot_open_worktree = "the worktree cannot be opened";
         bad_git_file = "the .git file of the worktree is not valid";
         linked_git_file(path) = "{path} is not a file of the repository itself, so an agent could make git run something outside the sandbox. Use a new worktree";

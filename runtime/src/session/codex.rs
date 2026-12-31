@@ -33,17 +33,38 @@ const MAX_MODELS: u64 = 8 << 20;
 const MAX_FOLLOWED: usize = 200;
 const SESSIONS: &str = ".codex/sessions";
 const BAD_IMAGE: &str = "Invalid image in your last message";
+#[cfg(unix)]
 const WITHOUT_COMMAS: &str = r#"n=0
+tmp="${TMPDIR:-/tmp}"
 for arg do
   shift
   case $arg in
     --image=*,*)
       n=$((n + 1))
-      ln -s "${arg#--image=}" "/tmp/adjunto-$n" && arg=--image=/tmp/adjunto-$n;;
+      ln -s "${arg#--image=}" "$tmp/adjunto-$n" && arg="--image=$tmp/adjunto-$n";;
   esac
   set -- "$@" "$arg"
 done
 exec "$0" "$@""#;
+
+#[cfg(windows)]
+const WITHOUT_COMMAS: &str = r#"$exe = $args[0]
+$rest = @()
+$n = 0
+for ($i = 1; $i -lt $args.Length; $i++) {
+    $arg = $args[$i]
+    if ($arg -like '--image=*,*') {
+        $n++
+        $src = $arg.Substring(8)
+        $ext = [System.IO.Path]::GetExtension($src)
+        $dst = Join-Path $env:TEMP ("adjunto-$n$ext")
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+        $arg = "--image=$dst"
+    }
+    $rest += $arg
+}
+& $exe @rest
+exit $LASTEXITCODE"#;
 
 #[derive(Default)]
 pub struct Codex {

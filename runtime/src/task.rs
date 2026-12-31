@@ -1,8 +1,6 @@
 use std::{
     collections::VecDeque,
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process::Stdio,
+    path::PathBuf,
     time::Duration,
 };
 
@@ -18,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     run::Limits,
-    sandbox::{Quota, SCRIPT, Sandbox, Tools},
+    sandbox::{Quota, Sandbox, Stream, Tools, paths::SCRIPT_NAME},
     text::{self, Line, Lines},
 };
 
@@ -80,19 +78,20 @@ pub async fn run_with(
     let mut sandbox = Sandbox::new(tools, &request.name, quota)?;
     sandbox.developer()?;
     if let Some(port) = request.port {
-        sandbox.publish(port);
+        sandbox.publish(port)?;
         sandbox.env(ProjectTask::PORT, port.to_string());
     }
-    sandbox.file(request.command.as_bytes(), Path::new(SCRIPT))?;
+    let script = sandbox.stage_file(SCRIPT_NAME, request.command.as_bytes())?;
     match &request.trees {
         Some(trees) => sandbox.checkout(&request.worktree, Some(trees)).await?,
         None => sandbox.worktree(&request.repo, &request.worktree, true).await?,
     }
     let (reader, writer) = std::io::pipe()?;
     let pipe = process::pipe(reader)?;
-    let program: [OsString; 2] = ["/bin/sh".into(), SCRIPT.into()];
-    let stdout = writer.try_clone()?.into();
-    let mut running = sandbox.spawn(&program, Stdio::null(), stdout, writer.into()).await?;
+    let program = sandbox.shell_file(&script);
+    let stdout = Stream::Writer(writer.try_clone()?);
+    let mut running =
+        sandbox.spawn(&program, Stream::Null, stdout, Stream::Writer(writer)).await?;
     let mut reader = Reader::new(pipe, output);
     let result = tokio::select! {
         biased;

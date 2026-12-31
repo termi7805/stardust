@@ -6,7 +6,7 @@ use super::{DAY, HOUR, MAX_WINDOWS};
 use crate::{
     Tools,
     engines::{self, Launch},
-    query::{Next, converse},
+    query::{Next, converse_in},
     text,
 };
 
@@ -25,15 +25,20 @@ pub async fn read(tools: &Tools) -> Result<Usage> {
     launch.env.push(("TZ", "UTC".into()));
     let client = json!({ "name": "stardust", "version": env!("CARGO_PKG_VERSION") });
     let hello = json!({ "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": client });
-    let session = json!({ "cwd": tools.home, "mcpServers": [] });
-    let launch = Launch {
-        args: vec!["acp".into()],
-        input: request(1, "initialize", hello) + &request(2, "session/new", session),
-        acp: None,
-        ..launch
-    };
     let mut asked = false;
-    let output = converse(tools, backend, launch, |line| {
+    let output = converse_in(
+        tools,
+        backend,
+        move |home| {
+            let session = json!({ "cwd": home, "mcpServers": [] });
+            Ok(Launch {
+                args: vec!["acp".into()],
+                input: request(1, "initialize", hello) + &request(2, "session/new", session),
+                acp: None,
+                ..launch
+            })
+        },
+        |line| {
         let Ok(message) = serde_json::from_str::<Value>(line) else { return Next::Wait };
         if message["id"] == 3 || !message["error"].is_null() {
             return Next::Done;
