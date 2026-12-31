@@ -251,7 +251,7 @@ pub fn placeholder(text: impl Into<SharedString>) -> Div {
         .font_family(sans())
         .text_size(TEXT)
         .text_color(COLOR_TEXT_MUTED)
-        .child(text.into())
+        .child(div().min_w_0().text_center().child(text.into()))
 }
 
 pub fn card() -> Div {
