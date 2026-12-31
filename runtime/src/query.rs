@@ -102,7 +102,7 @@ pub(crate) async fn run_in(
     sandbox.agent(&path, &launch)?;
     sandbox.chdir(&home);
     let program: Vec<OsString> = match launch.script {
-        Some(script) => sandbox.shell_script(script, &path, &launch.args),
+        Some(script) => sandbox.shell_script(script, &path, &launch.args)?,
         None => [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect(),
     };
     let mut running =

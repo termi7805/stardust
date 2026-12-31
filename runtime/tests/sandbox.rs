@@ -1,9 +1,10 @@
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use std::{
     fs,
-    io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     os::{
         linux::net::SocketAddrExt,
         unix::{
@@ -15,147 +16,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+use common::{Fixture, answer_http, follow, said, task, wait_for};
 use stardust_core::{Backend, Engine, Spent};
 use stardust_runtime::{
-    Program, Tools, accounts,
+    Tools, accounts,
     backends::available_with,
     cleanup_stale,
     git::Repo,
-    run::{Job, Limits, Outcome, RunEvent, RunRequest, read_log, run_with},
+    run::{Job, Outcome, RunEvent, read_log},
     session::{self, Input, SessionEvent, SessionRequest},
-    task::{Output, TaskRequest, run_with as run_task},
+    task::run_with as run_task,
 };
-use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-
-fn said(error: anyhow::Error) -> String {
-    stardust_texts::set_lang(stardust_texts::Lang::Es);
-    stardust_runtime::problem::explain(&error)
-}
-
-struct Fixture {
-    _dir: TempDir,
-    tools: Tools,
-    request: RunRequest,
-}
-
-impl Fixture {
-    async fn new(job: Job) -> Self {
-        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let repo = base.join("repo");
-        fs::create_dir(&repo).unwrap();
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &[
-                "-c",
-                "user.name=x",
-                "-c",
-                "user.email=x",
-                "-c",
-                "commit.gpgSign=false",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "x",
-            ],
-        ] {
-            assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
-        }
-        fs::write(repo.join("suelto"), "contenido").unwrap();
-        let git = Repo::open(&repo, "main").await.unwrap();
-        let head = git.head_of("main").await.unwrap();
-        let worktree = git.prepare(&base.join("wt"), "sd/n", &[head]).await.unwrap().path;
-        let id = base.file_name().unwrap().to_str().unwrap().to_lowercase();
-        let request = RunRequest {
-            name: format!("test-{}", id.trim_start_matches('.')),
-            job,
-            worktree,
-            repo,
-            log_path: base.join("log/salida.log"),
-            limits: Limits {
-                memory_mb: 300,
-                max_tasks: 64,
-                timeout_secs: 30,
-                max_log_bytes: 1 << 20,
-            },
-            read_only: false,
-        };
-        let mut tools = Tools::detect().unwrap();
-        let fake = |name: &str| Program { path: base.join(format!("{name}-falso")) };
-        tools.claude = fake("claude");
-        tools.codex = fake("codex");
-        tools.opencode = fake("opencode");
-        tools.antigravity = fake("agy");
-        tools.runtime_dir = base.join("run");
-        fs::create_dir(&tools.runtime_dir).unwrap();
-        tools.accounts = base.join("cuentas");
-        tools.opencode_keys = base.join("opencode.json");
-        Self { _dir: dir, tools, request }
-    }
-
-    async fn command(run: &str) -> Self {
-        Self::new(Job::Command { run: run.into() }).await
-    }
-
-    async fn agent(script: &str) -> Self {
-        let f = Self::new(Job::Agent {
-            prompt: "haz\nalgo".into(),
-            engine: Default::default(),
-            may_ask: false,
-        })
-        .await;
-        fs::write(&f.tools.claude.path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&f.tools.claude.path, fs::Permissions::from_mode(0o755)).unwrap();
-        accounts::login(&f.tools, Backend::Claude, &[]).unwrap();
-        fs::write(f.account("claude/.claude/.credentials.json"), "SESION").unwrap();
-        f
-    }
-
-    fn own(&self, name: &str) -> std::path::PathBuf {
-        self.request.log_path.parent().unwrap().with_file_name(name)
-    }
-
-    fn account(&self, path: &str) -> std::path::PathBuf {
-        self.tools.accounts.join(path)
-    }
-
-    async fn run(&self) -> (Result<String, String>, Vec<RunEvent>) {
-        let (result, events) = self.run_with(CancellationToken::new()).await;
-        let summary = result.map(|outcome| match outcome {
-            Outcome::Done(text) => text,
-            other => panic!("{other:?}"),
-        });
-        (summary, events)
-    }
-
-    async fn run_with(
-        &self,
-        cancel: CancellationToken,
-    ) -> (Result<Outcome, String>, Vec<RunEvent>) {
-        let (tx, mut rx) = mpsc::channel(64);
-        let collect = async {
-            let mut events = vec![];
-            while let Some(event) = rx.recv().await {
-                events.push(event);
-            }
-            events
-        };
-        let (result, events) =
-            tokio::join!(run_with(&self.tools, self.request.clone(), tx, cancel), collect);
-        (result.map_err(said), events)
-    }
-
-    fn leftovers(&self) -> usize {
-        fs::read_dir(self.tools.runtime_dir.join("stardust-sandbox")).unwrap().count()
-    }
-
-    fn log(&self) -> String {
-        fs::read_to_string(&self.request.log_path).unwrap()
-    }
-}
 
 fn alive(mark: &str) -> usize {
     fs::read_dir("/proc")
@@ -163,14 +36,6 @@ fn alive(mark: &str) -> usize {
         .filter_map(|e| fs::read(e.ok()?.path().join("cmdline")).ok())
         .filter(|cmd| String::from_utf8_lossy(cmd).contains(mark))
         .count()
-}
-
-async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !ready() {
-        assert!(start.elapsed() < Duration::from_secs(20), "no llegó: {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 fn stubborn(mark: &str) -> String {
@@ -1040,26 +905,6 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x","total_
     assert_eq!(git(&["branch", "--show-current"]), "libre");
 }
 
-fn task(f: &Fixture, command: &str, port: Option<u16>) -> TaskRequest {
-    TaskRequest {
-        name: format!("{}-tarea", f.request.name),
-        command: command.into(),
-        repo: f.request.repo.clone(),
-        worktree: f.request.worktree.clone(),
-        trees: None,
-        port,
-        limits: f.request.limits,
-    }
-}
-
-async fn follow(mut output: mpsc::Receiver<Output>) -> Vec<String> {
-    let mut lines = vec![];
-    while let Some(output) = output.recv().await {
-        lines.extend(output.lines);
-    }
-    lines
-}
-
 #[tokio::test]
 async fn a_started_project_is_reached_at_its_port_and_leaves_nothing_behind() {
     let mark = format!("70006.{}", std::process::id());
@@ -1076,17 +921,9 @@ async fn a_started_project_is_reached_at_its_port_and_leaves_nothing_behind() {
     let cancel = CancellationToken::new();
     let (tx, first_output) = mpsc::channel(4);
     let (other_tx, second_output) = mpsc::channel(4);
-    let answers = |port: u16| {
-        let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else { return false };
-        stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let _ = stream.write_all(b"GET / HTTP/1.0\r\n\r\n");
-        let mut answer = String::new();
-        let _ = stream.read_to_string(&mut answer);
-        answer.contains("200 OK")
-    };
     let check = async {
         for port in ports {
-            wait_for("respuesta", || answers(port)).await;
+            wait_for("respuesta", || answer_http(port)).await;
         }
         assert!(alive(&mark) >= 4);
         cancel.cancel();

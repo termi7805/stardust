@@ -63,7 +63,12 @@ impl Sandbox {
         match self.0 {}
     }
 
-    pub fn shell_script(&self, _: &str, _: &Path, _: &[String]) -> Vec<OsString> {
+    pub fn shell_script(
+        &mut self,
+        _: &str,
+        _: &Path,
+        _: &[String],
+    ) -> Result<Vec<OsString>> {
         match self.0 {}
     }
 
@@ -71,7 +76,7 @@ impl Sandbox {
         match self.0 {}
     }
 
-    pub fn publish(&mut self, _: u16) -> Result<()> {
+    pub fn publish(&mut self, _: u16) -> Result<u16> {
         match self.0 {}
     }
 

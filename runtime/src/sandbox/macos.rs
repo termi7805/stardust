@@ -2,10 +2,11 @@ use std::{
     collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{ErrorKind, PipeWriter, Write},
     net::IpAddr,
     os::unix::{
-        fs::{DirBuilderExt, PermissionsExt, symlink},
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
+        io::AsRawFd,
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -19,8 +20,9 @@ use std::{
 
 use anyhow::{Result, ensure};
 use nix::{
+    fcntl::{FcntlArg, FdFlag, fcntl},
     sys::signal::{Signal, kill, killpg},
-    unistd::Pid,
+    unistd::{Pid, geteuid},
 };
 use stardust_core::Problem;
 use tokio::process::Child;
@@ -29,8 +31,13 @@ use super::{
     Enforcement, Isolation, Quota, Stream, Tools,
     paths::PathMap,
     proxy::{FilteringProxy, NetworkPolicy},
-    seatbelt::{SeatbeltPolicy, render},
-    shared::{GIT_PARTS, ShadowAccount, protect_git, tree_of, validate_run_name},
+    seatbelt::{
+        MacRunRecord, SeatbeltPolicy, TrackedPid, format_runfile, parse_boottime_sec,
+        parse_runfile, plan_kills, render,
+    },
+    shared::{
+        GIT_PARTS, LiveAccount, agent_read_grants, protect_git, tree_of, validate_run_name,
+    },
 };
 use crate::{engines::Launch, problem::Because};
 
@@ -48,8 +55,17 @@ const HOME_TOOLS: &[&str] = &[
     "go/bin",
 ];
 
-const SYSTEM_PATH: &[&str] =
-    &["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+const SYSTEM_PATH: &[&str] = &[
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+];
+
+const MAX_SHORT_TMP_BYTES: usize = 56;
 
 const INNER_BOOT: &str = r#"marker=$1; shift; printf '1\n' > "$marker"; exec "$@""#;
 
@@ -63,16 +79,21 @@ mem_kb=$6
 max_tasks=$7
 timeout_s=$8
 sandbox_exec=$9
-shift 9
+watch_fd=${10}
+boot_time=${11}
+temp_root=${12}
+shift 12
 
-daemon_pid="$STARDUST_DAEMON_PID"
-unset STARDUST_DAEMON_PID
 ulimit -c 0 2>/dev/null || :
 pgid=$$
+pgid_lstart=$(LC_ALL=C /bin/ps -p "$pgid" -o lstart= 2>/dev/null | awk '{$1=$1; print}')
 tracked=""
+tracked_lines=""
+child=""
+child_lstart=""
 
 collect_tree() {
-    ps -axo pid=,ppid=,pgid=,rss= 2>/dev/null | awk -v root="$1" -v pg="$2" -v prev="$3" '
+    LC_ALL=C /bin/ps -axo pid=,ppid=,pgid=,rss=,lstart= 2>/dev/null | awk -v root="$1" -v pg="$2" -v prev="$3" '
     BEGIN {
         n = split(prev, a, ",")
         for (i = 1; i <= n; i++) if (a[i] != "") seen[a[i]] = 1
@@ -80,6 +101,8 @@ collect_tree() {
     }
     {
         pid[NR] = $1; ppid[NR] = $2; pgid_arr[NR] = $3; rss[NR] = $4
+        ls = $5 " " $6 " " $7 " " $8 " " $9
+        lstart[NR] = ls
         if ($3 == pg) seen[$1] = 1
     }
     END {
@@ -96,19 +119,29 @@ collect_tree() {
         total_rss = 0
         count = 0
         list = ""
+        records = ""
         for (i = 1; i <= NR; i++) {
             if (pid[i] in seen) {
                 total_rss += rss[i]
                 count++
                 list = (list == "" ? pid[i] : list "," pid[i])
+                records = records "pid\t" pid[i] "\t" lstart[i] "\n"
             }
         }
-        print count, total_rss, list
+        printf "%d %d %s\n%s", count, total_rss, list, records
     }'
 }
 
 save_runfile() {
-    printf '%s\n%s\n%s\n%s\n' "$pgid" "$child" "$tracked" "$staging" > "$runfile"
+    tmpf="${runfile}.tmp"
+    {
+        printf 'boot\t%s\n' "$boot_time"
+        [ -n "$pgid_lstart" ] && printf 'pgid\t%s\t%s\n' "$pgid" "$pgid_lstart"
+        [ -n "$child" ] && [ -n "$child_lstart" ] && printf 'child\t%s\t%s\n' "$child" "$child_lstart"
+        printf 'staging\t%s\n' "$staging"
+        [ -n "$temp_root" ] && printf 'temp\t%s\n' "$temp_root"
+        [ -n "$tracked_lines" ] && printf '%s' "$tracked_lines"
+    } > "$tmpf" && mv -f "$tmpf" "$runfile"
 }
 
 kill_children() {
@@ -116,6 +149,7 @@ kill_children() {
         [ -n "$p" ] && [ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null || :
     done
     [ -n "$child" ] && [ "$child" != "$$" ] && kill -9 "$child" 2>/dev/null || :
+    [ -n "$watcher" ] && kill -9 "$watcher" 2>/dev/null || :
 }
 
 kill_all() {
@@ -123,34 +157,49 @@ kill_all() {
     kill -9 -- -"$pgid" 2>/dev/null || :
 }
 
+daemon_dead() {
+    printf '{"killed":"daemon"}\n' >> "$status"
+    kill_children
+    rm -f "$runfile" "${runfile}.tmp"
+    rm -rf "$staging"
+    [ -n "$temp_root" ] && rm -rf "$temp_root"
+    kill -9 -- -"$pgid" 2>/dev/null || :
+    exit 137
+}
+
+trap daemon_dead USR1
+
+(cat <&"$watch_fd" >/dev/null 2>&1; kill -USR1 "$$" 2>/dev/null || :) &
+watcher=$!
+eval "exec ${watch_fd}<&-"
+
 "$sandbox_exec" -f "$profile" -- "$@" &
 child=$!
+child_lstart=$(LC_ALL=C /bin/ps -p "$child" -o lstart= 2>/dev/null | awk '{$1=$1; print}')
 tracked="$child"
+[ -n "$child_lstart" ] && tracked_lines=$(printf 'pid\t%s\t%s\n' "$child" "$child_lstart")
 save_runfile
 printf '{"child-pid":%s}\n' "$child" >> "$status"
 
 start=$(date +%s)
 while kill -0 "$child" 2>/dev/null; do
-    if [ -n "$daemon_pid" ] && ! kill -0 "$daemon_pid" 2>/dev/null; then
-        printf '{"killed":"daemon"}\n' >> "$status"
-        kill_all
-        rm -f "$runfile"
-        rm -rf "$staging"
-        exit 137
-    fi
     now=$(date +%s)
     if [ $((now - start)) -ge "$timeout_s" ]; then
         printf '{"killed":"timeout"}\n' >> "$status"
         kill_all
         exit 137
     fi
-    info=$(collect_tree "$child" "$pgid" "$tracked")
-    set -- $info
+    raw=$(collect_tree "$child" "$pgid" "$tracked")
+    header=$(printf '%s\n' "$raw" | head -n 1)
+    body=$(printf '%s\n' "$raw" | tail -n +2)
+    set -- $header
     count=${1:-0}
     rss=${2:-0}
     new_list=${3:-}
     if [ -n "$new_list" ]; then
         tracked="$new_list"
+        tracked_lines="$body
+"
         save_runfile
     fi
     if [ "$mem_kb" -gt 0 ] && [ "$rss" -gt "$mem_kb" ]; then
@@ -181,39 +230,42 @@ pub const ISOLATION: Isolation = Isolation {
     time: Enforcement::Watchdog,
 };
 
-#[derive(Debug, Default)]
-struct RunRecord {
-    pgid: i32,
-    pid: i32,
-    pids: Vec<i32>,
-    staging: Option<PathBuf>,
+fn current_boottime() -> Option<String> {
+    let out = Command::new("/usr/sbin/sysctl").args(["-n", "kern.boottime"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_boottime_sec(&text)
 }
 
-fn parse_runfile(text: &str) -> RunRecord {
-    let mut lines = text.lines();
-    let pgid = lines.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-    let pid = lines.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-    let pids = lines
-        .next()
-        .unwrap_or_default()
-        .split(',')
-        .filter_map(|s| s.trim().parse().ok())
-        .collect();
-    let staging = lines.next().filter(|s| !s.is_empty()).map(PathBuf::from);
-    RunRecord { pgid, pid, pids, staging }
+fn process_lstart(pid: i32) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    let out = Command::new("/bin/ps")
+        .env("LC_ALL", "C")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() { None } else { Some(text) }
 }
 
-fn kill_record(record: &RunRecord) {
-    if record.pgid > 0 {
-        let _ = killpg(Pid::from_raw(record.pgid), Signal::SIGKILL);
+fn kill_verified_record(record: &MacRunRecord) {
+    let boot = current_boottime();
+    let plan = plan_kills(record, boot.as_deref(), process_lstart);
+    if let Some(pgid) = plan.pgid {
+        let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
     }
-    if record.pid > 0 {
-        let _ = kill(Pid::from_raw(record.pid), Signal::SIGKILL);
-    }
-    for &pid in &record.pids {
-        if pid > 0 {
-            let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
-        }
+    for pid in plan.pids {
+        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
     }
 }
 
@@ -225,10 +277,49 @@ fn private_dir(tools: &Tools) -> Result<PathBuf> {
     }
     let meta = dir.symlink_metadata()?;
     ensure!(
-        meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+        meta.is_dir()
+            && !meta.is_symlink()
+            && meta.uid() == geteuid().as_raw()
+            && meta.permissions().mode() & 0o077 == 0,
         Problem::MustBePrivate { path: dir.into() }
     );
     Ok(dir)
+}
+
+fn short_temp_dir(staging: &Path, pid: u32, seq: u64) -> Result<(PathBuf, Option<PathBuf>)> {
+    let local = staging.join("t");
+    if local.as_os_str().len() <= MAX_SHORT_TMP_BYTES {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&local)
+            .because(Problem::SandboxFiles)?;
+        return Ok((local, None));
+    }
+    let uid = geteuid().as_raw();
+    let user_tmp = PathBuf::from(format!("/private/tmp/sd-{uid}"));
+    match DirBuilder::new().mode(0o700).create(&user_tmp) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => {
+            return Err(e).because(Problem::SandboxFiles);
+        }
+        _ => {}
+    }
+    let meta = user_tmp.symlink_metadata().because(Problem::SandboxFiles)?;
+    ensure!(
+        meta.is_dir()
+            && !meta.is_symlink()
+            && meta.uid() == uid
+            && meta.permissions().mode() & 0o077 == 0,
+        Problem::MustBePrivate { path: user_tmp.into() }
+    );
+    let temp_root = user_tmp.join(format!("{pid}-{seq}"));
+    let temp_dir = temp_root.join("t");
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&temp_dir)
+        .because(Problem::SandboxFiles)?;
+    Ok((temp_dir, Some(temp_root)))
 }
 
 fn physical(path: &Path) -> PathBuf {
@@ -248,9 +339,12 @@ pub fn cleanup_stale(tools: &Tools) -> Result<()> {
         if path.extension().is_some_and(|ext| ext == "run") {
             if let Ok(text) = fs::read_to_string(&path) {
                 let record = parse_runfile(&text);
-                kill_record(&record);
+                kill_verified_record(&record);
                 if let Some(staging) = record.staging {
                     let _ = fs::remove_dir_all(staging);
+                }
+                if let Some(temp_root) = record.temp_root {
+                    let _ = fs::remove_dir_all(temp_root);
                 }
             }
             let _ = fs::remove_file(&path);
@@ -258,6 +352,17 @@ pub fn cleanup_stale(tools: &Tools) -> Result<()> {
             let _ = fs::remove_dir_all(&path);
         } else {
             let _ = fs::remove_file(&path);
+        }
+    }
+    let user_tmp = PathBuf::from(format!("/private/tmp/sd-{}", geteuid().as_raw()));
+    if let Ok(meta) = user_tmp.symlink_metadata()
+        && meta.is_dir()
+        && !meta.is_symlink()
+        && meta.uid() == geteuid().as_raw()
+        && let Ok(entries) = fs::read_dir(&user_tmp)
+    {
+        for entry in entries.flatten() {
+            let _ = fs::remove_dir_all(entry.path());
         }
     }
     Ok(())
@@ -304,6 +409,7 @@ pub struct Sandbox {
     name: String,
     quota: Quota,
     staging: PathBuf,
+    temp_root: Option<PathBuf>,
     runfile: PathBuf,
     paths: PathMap,
     policy: SeatbeltPolicy,
@@ -311,7 +417,7 @@ pub struct Sandbox {
     chdir: Option<PathBuf>,
     network: bool,
     port: Option<u16>,
-    account: Option<ShadowAccount>,
+    account: Option<LiveAccount>,
 }
 
 impl Sandbox {
@@ -326,9 +432,10 @@ impl Sandbox {
         );
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
         let base = physical(&private_dir(tools)?);
-        let staging = base.join(format!("{name}-{}-{seq}", std::process::id()));
-        for sub in ["", "home", "tmp", "files", "git"] {
+        let staging = base.join(format!("{pid}-{seq}"));
+        for sub in ["", "home", "files", "git"] {
             let dir = if sub.is_empty() { staging.clone() } else { staging.join(sub) };
             DirBuilder::new()
                 .recursive(true)
@@ -336,9 +443,25 @@ impl Sandbox {
                 .create(&dir)
                 .because(Problem::SandboxFiles)?;
         }
-        let runfile = base.join(format!("{name}-{}-{seq}.run", std::process::id()));
-        let paths = PathMap::direct(staging.clone());
+        let (temp_dir, temp_root) = short_temp_dir(&staging, pid, seq)?;
+        let runfile = base.join(format!("{pid}-{seq}.run"));
+        let paths = PathMap::direct_with_temp(staging.clone(), temp_dir);
+
+        let home_phys = physical(&tools.home);
+        let runtime_phys = physical(&tools.runtime_dir);
+        let stardust_data = runtime_phys.join("stardust");
+        let accounts_phys = physical(&tools.accounts);
+
         let mut policy = SeatbeltPolicy::default();
+        policy.broad_deny_subpaths.extend([
+            home_phys.clone(),
+            home_phys.join("Library/Keychains"),
+            stardust_data.clone(),
+            accounts_phys,
+            PathBuf::from("/private/tmp"),
+            PathBuf::from("/private/var/folders"),
+        ]);
+
         if Path::new("/opt/homebrew").is_dir() {
             policy.read_subpaths.push(PathBuf::from("/opt/homebrew"));
         }
@@ -351,10 +474,17 @@ impl Sandbox {
         policy.read_subpaths.push(staging.join("git"));
         policy.unix_socket_subpath = Some(paths.temp().to_path_buf());
 
-        let home_phys = physical(&tools.home);
-        policy.deny_read_subpaths.push(home_phys.join("Library/Keychains"));
-        policy.deny_read_subpaths.push(physical(&tools.runtime_dir).join("stardust"));
-        policy.deny_read_subpaths.push(physical(&tools.accounts));
+        for secret in [
+            "stardust.sock",
+            "external.sock",
+            "watch.sock",
+            "stardust.db",
+            "stardust.db-wal",
+            "stardust.db-shm",
+            "lock",
+        ] {
+            policy.protected_no_read_literals.push(stardust_data.join(secret));
+        }
 
         let mut env = BTreeMap::new();
         for (key, value) in [
@@ -379,6 +509,7 @@ impl Sandbox {
             name: name.into(),
             quota,
             staging,
+            temp_root,
             runfile,
             paths,
             policy,
@@ -388,6 +519,18 @@ impl Sandbox {
             port: None,
             account: None,
         })
+    }
+
+    fn protect_parent_chain(&mut self, protected: &Path, writable_roots: &[&Path]) {
+        let mut cur = protected.parent();
+        while let Some(dir) = cur {
+            if writable_roots.iter().any(|root| dir.starts_with(root)) {
+                self.policy.protected_no_unlink_literals.push(physical(dir));
+                cur = dir.parent();
+            } else {
+                break;
+            }
+        }
     }
 
     pub fn home(&self) -> &Path {
@@ -453,7 +596,7 @@ impl Sandbox {
         file.set_permissions(fs::Permissions::from_mode(0o400))
             .because(Problem::SandboxFiles)?;
         self.policy.read_literals.push(target.clone());
-        self.policy.deny_write_literals.push(target.clone());
+        self.policy.protected_no_write_literals.push(target.clone());
         Ok(target)
     }
 
@@ -472,13 +615,18 @@ impl Sandbox {
         vec![self.tools.shell.as_os_str().to_owned(), script.as_os_str().to_owned()]
     }
 
-    pub fn shell_script(&self, script: &str, program: &Path, args: &[String]) -> Vec<OsString> {
-        [self.tools.shell.as_os_str(), OsStr::new("-c"), OsStr::new(script)]
+    pub fn shell_script(
+        &mut self,
+        script: &str,
+        program: &Path,
+        args: &[String],
+    ) -> Result<Vec<OsString>> {
+        Ok([self.tools.shell.as_os_str(), OsStr::new("-c"), OsStr::new(script)]
             .into_iter()
             .map(OsStr::to_owned)
             .chain([program.as_os_str().to_owned()])
             .chain(args.iter().map(OsString::from))
-            .collect()
+            .collect())
     }
 
     pub fn developer(&mut self) -> Result<()> {
@@ -497,28 +645,49 @@ impl Sandbox {
         Ok(())
     }
 
-    pub fn publish(&mut self, port: u16) -> Result<()> {
+    pub fn publish(&mut self, port: u16) -> Result<u16> {
         self.port = Some(port);
-        Ok(())
+        Ok(port)
     }
 
     pub fn agent(&mut self, program: &Path, launch: &Launch) -> Result<()> {
         let program = physical(program);
-        self.policy.read_literals.push(program.clone());
-        if let Some(parent) = program.parent() {
-            let is_pkg = parent.components().any(|c| {
-                matches!(c.as_os_str().to_str(), Some("node_modules" | "versions" | "Cellar" | "libexec"))
-            });
-            if is_pkg {
-                self.policy.read_subpaths.push(parent.to_path_buf());
-            }
+        let home_phys = physical(&self.tools.home);
+        let runtime_phys = physical(&self.tools.runtime_dir);
+        let stardust_data = runtime_phys.join("stardust");
+        let accounts_phys = physical(&self.tools.accounts);
+        let protected = [
+            home_phys.as_path(),
+            runtime_phys.as_path(),
+            stardust_data.as_path(),
+            accounts_phys.as_path(),
+        ];
+        let grants = agent_read_grants(&program, &protected);
+        for f in grants.files {
+            self.policy.read_literals.push(f);
         }
+        for d in grants.dirs {
+            self.policy.read_subpaths.push(d);
+        }
+
+        let staging_home = self.paths.home().to_path_buf();
         if let Some(account) = &launch.account {
-            let (shadow, fixed_paths) = ShadowAccount::stage(self.paths.home(), account)?;
-            for fixed in fixed_paths {
-                self.policy.deny_write_literals.push(physical(&fixed));
+            let staged = LiveAccount::stage(&staging_home, account, |link, target| {
+                symlink(target, link).because(Problem::SandboxFiles)?;
+                Ok(())
+            })?;
+            for dir in staged.live_rw_dirs {
+                self.policy.write_subpaths.push(physical(&dir));
             }
-            self.account = Some(shadow);
+            for file in staged.live_rw_files {
+                self.policy.write_literals.push(physical(&file));
+            }
+            for fixed in staged.fixed_paths {
+                let p = physical(&fixed);
+                self.policy.protected_no_write_literals.push(p.clone());
+                self.protect_parent_chain(&p, &[staging_home.as_path()]);
+            }
+            self.account = Some(staged.live);
         }
         for (target, content) in &launch.files {
             let dest = self.paths.home_target(Path::new(target));
@@ -538,11 +707,12 @@ impl Sandbox {
             file.write_all(content).because(Problem::SandboxFiles)?;
             file.set_permissions(fs::Permissions::from_mode(0o400))
                 .because(Problem::SandboxFiles)?;
-            self.policy.deny_write_literals.push(physical(&dest));
+            let p = physical(&dest);
+            self.policy.protected_no_write_literals.push(p.clone());
+            self.protect_parent_chain(&p, &[staging_home.as_path()]);
         }
-        let real_home = physical(&self.tools.home);
         for (key, value) in &launch.env {
-            let mapped = self.paths.map_env(&real_home, key, value);
+            let mapped = self.paths.map_env(&home_phys, key, value);
             let mapped = self.paths.map_env(&self.tools.home, key, &mapped);
             self.env(key, mapped);
         }
@@ -582,6 +752,11 @@ impl Sandbox {
             .mode(0o700)
             .create(&shadow_git)
             .because(Problem::SandboxFiles)?;
+
+        if !worktree.starts_with(&repo) {
+            self.policy.broad_deny_subpaths.push(physical(&repo));
+        }
+        self.policy.broad_deny_subpaths.push(physical(&common));
 
         for part in GIT_PARTS {
             let src = common.join(part);
@@ -624,24 +799,22 @@ impl Sandbox {
             common.join("FETCH_HEAD"),
             common.join("credentials"),
         ] {
-            self.policy.deny_read_literals.push(physical(&secret));
+            self.policy.protected_no_read_literals.push(physical(&secret));
         }
         for secret_dir in [common.join("logs"), common.join("hooks"), common.join("modules")] {
-            self.policy.deny_read_subpaths.push(physical(&secret_dir));
-        }
-        if !worktree.starts_with(&repo) {
-            self.policy.deny_read_subpaths.push(physical(&repo));
+            self.policy.protected_no_read_subpaths.push(physical(&secret_dir));
         }
 
         if writable {
             self.policy.write_subpaths.push(worktree.clone());
+            self.policy.protected_no_unlink_literals.push(worktree.clone());
         } else {
             self.policy.read_subpaths.push(worktree.clone());
         }
-        self.policy.deny_write_literals.push(physical(&link));
-        self.policy.deny_write_subpaths.push(physical(&common));
-        self.policy.deny_write_subpaths.push(physical(&git_dir));
-        self.policy.deny_write_subpaths.push(physical(&self.staging.join("git")));
+        self.policy.protected_no_write_literals.push(physical(&link));
+        self.policy.protected_no_write_subpaths.push(physical(&common));
+        self.policy.protected_no_write_subpaths.push(physical(&git_dir));
+        self.policy.protected_no_write_subpaths.push(physical(&self.staging.join("git")));
 
         self.env("GIT_DIR", &shadow_git);
         self.env("GIT_WORK_TREE", &worktree);
@@ -659,39 +832,62 @@ impl Sandbox {
             ensure!(!runtime_phys.starts_with(path), Problem::HoldsRuntimeDir);
             ensure!(!accounts_phys.starts_with(path), Problem::HoldsRuntimeDir);
         }
-        for path in [&root, &common, &git_dir] {
+        let root_phys = physical(&root);
+        let common_phys = physical(&common);
+        let git_dir_phys = physical(&git_dir);
+        for path in [&root_phys, &common_phys, &git_dir_phys] {
             if trees.is_some() {
-                self.policy.write_subpaths.push(physical(path));
+                self.policy.write_subpaths.push(path.clone());
             } else {
-                self.policy.read_subpaths.push(physical(path));
+                self.policy.read_subpaths.push(path.clone());
             }
         }
         let link = root.join(".git");
+        let link_phys = physical(&link);
         let mut linked = vec![];
         if trees.is_some() {
             let moved = link.symlink_metadata().is_ok_and(|m| m.is_symlink());
-            ensure!(!moved, Problem::LinkedGitFile { path: link.into() });
+            ensure!(!moved, Problem::LinkedGitFile { path: link.clone().into() });
             linked = protect_git(&common, &git_dir)?;
         }
+        let writable_roots = [root_phys.as_path(), common_phys.as_path(), git_dir_phys.as_path()];
         for dir in linked {
             if dir == git_dir {
-                self.policy.deny_write_literals.push(physical(&dir.join("commondir")));
-                self.policy.deny_write_literals.push(physical(&dir.join("gitdir")));
+                for name in ["commondir", "gitdir"] {
+                    let p = physical(&dir.join(name));
+                    self.policy.protected_no_write_literals.push(p.clone());
+                    self.protect_parent_chain(&p, &writable_roots);
+                }
             } else if !trees.is_some_and(|trees| tree_of(&dir).starts_with(trees)) {
-                self.policy.deny_write_subpaths.push(physical(&dir));
+                let p = physical(&dir);
+                self.policy.protected_no_write_subpaths.push(p.clone());
+                self.protect_parent_chain(&p, &writable_roots);
             }
         }
         for name in ["commondir", "config", "config.worktree"] {
-            self.policy.deny_write_literals.push(physical(&common.join(name)));
+            let p = physical(&common.join(name));
+            self.policy.protected_no_write_literals.push(p.clone());
+            self.protect_parent_chain(&p, &writable_roots);
         }
         for name in ["hooks", "modules"] {
-            self.policy.deny_write_subpaths.push(physical(&common.join(name)));
+            let p = physical(&common.join(name));
+            self.policy.protected_no_write_subpaths.push(p.clone());
+            self.protect_parent_chain(&p, &writable_roots);
         }
         if git_dir != common {
-            self.policy.deny_write_literals.push(physical(&git_dir.join("config.worktree")));
+            let p = physical(&git_dir.join("config.worktree"));
+            self.policy.protected_no_write_literals.push(p.clone());
+            self.protect_parent_chain(&p, &writable_roots);
+            self.policy.protected_no_unlink_literals.push(git_dir_phys.clone());
         }
-        self.policy.deny_write_literals.push(physical(&link));
-        self.policy.deny_write_literals.push(physical(&common.join("worktrees")));
+        if link.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            self.policy.protected_no_unlink_literals.push(link_phys);
+        } else {
+            self.policy.protected_no_write_literals.push(link_phys);
+        }
+        self.policy.protected_no_unlink_literals.push(root_phys);
+        self.policy.protected_no_unlink_literals.push(common_phys);
+        self.policy.protected_no_unlink_literals.push(physical(&common.join("worktrees")));
         if let Some(trees) = trees {
             fs::create_dir_all(trees).because(Problem::CannotCreate { path: trees.into() })?;
             self.policy.write_subpaths.push(physical(trees));
@@ -748,12 +944,20 @@ impl Sandbox {
         fs::set_permissions(&watchdog_path, fs::Permissions::from_mode(0o700))
             .because(Problem::SandboxFiles)?;
 
+        let (watch_r, watch_w) = std::io::pipe().because(Problem::SandboxFailed)?;
+        let watch_fd = watch_r.as_raw_fd();
+        let boot_time = current_boottime().unwrap_or_default();
+        let temp_root_arg = self
+            .temp_root
+            .as_ref()
+            .map(|p| p.as_os_str().to_owned())
+            .unwrap_or_default();
+
         let mut command = Command::new("/bin/sh");
         command.env_clear();
         for (key, value) in &self.env {
             command.env(key, value);
         }
-        command.env("STARDUST_DAEMON_PID", std::process::id().to_string());
         if let Some(dir) = &self.chdir {
             command.current_dir(dir);
         } else {
@@ -772,6 +976,9 @@ impl Sandbox {
             .arg(self.quota.max_tasks.to_string())
             .arg(timeout_s.to_string())
             .arg(&self.tools.sandbox_exec)
+            .arg(watch_fd.to_string())
+            .arg(&boot_time)
+            .arg(&temp_root_arg)
             .args(["/bin/sh", "-c", INNER_BOOT, "sh"])
             .arg(&marker_path)
             .args(program)
@@ -783,25 +990,43 @@ impl Sandbox {
         static SPAWNING: Mutex<()> = Mutex::new(());
         let child = {
             let _lock = SPAWNING.lock();
-            close_fds::set_fds_cloexec(3, &[]);
-            tokio::process::Command::from(command)
+            close_fds::set_fds_cloexec(3, &[watch_fd]);
+            fcntl(&watch_r, FcntlArg::F_SETFD(FdFlag::empty()))
+                .because(Problem::SandboxFailed)?;
+            let res = tokio::process::Command::from(command)
                 .kill_on_drop(true)
                 .spawn()
-                .because(Problem::SandboxFailed)?
+                .because(Problem::SandboxFailed);
+            drop(watch_r);
+            res?
         };
         let pgid = child.id().map(|id| id as i32).unwrap_or(0);
-        if pgid > 0 {
-            let record = format!("{pgid}\n{pgid}\n{pgid}\n{}\n", self.staging.display());
-            let _ = fs::write(&self.runfile, record);
+        let pgid_lstart = process_lstart(pgid).unwrap_or_default();
+        if pgid > 0 && !pgid_lstart.is_empty() {
+            let initial = MacRunRecord {
+                boot_time: boot_time.clone(),
+                pgid: TrackedPid { pid: pgid, lstart: pgid_lstart.clone() },
+                child: TrackedPid { pid: pgid, lstart: pgid_lstart.clone() },
+                pids: vec![TrackedPid { pid: pgid, lstart: pgid_lstart.clone() }],
+                staging: Some(self.staging.clone()),
+                temp_root: self.temp_root.clone(),
+            };
+            let _ = fs::write(&self.runfile, format_runfile(&initial));
+        }
+        if let Some(account) = &self.account {
+            account.start_watcher();
         }
         Ok(Running {
             child,
-            pgid,
+            boot_time,
+            pgid: TrackedPid { pid: pgid, lstart: pgid_lstart },
             status: status_path,
             marker: marker_path,
             runfile: self.runfile,
             staging: self.staging,
+            temp_root: self.temp_root,
             account: self.account,
+            liveness: Some(watch_w),
             _proxy: proxy,
             _name: self.name,
         })
@@ -810,17 +1035,34 @@ impl Sandbox {
 
 pub struct Running {
     pub child: Child,
-    pgid: i32,
+    boot_time: String,
+    pgid: TrackedPid,
     status: PathBuf,
     marker: PathBuf,
     runfile: PathBuf,
     staging: PathBuf,
-    account: Option<ShadowAccount>,
+    temp_root: Option<PathBuf>,
+    account: Option<LiveAccount>,
+    liveness: Option<PipeWriter>,
     _proxy: Option<FilteringProxy>,
     _name: String,
 }
 
 impl Running {
+    fn terminate_verified(&self) {
+        let mut record = fs::read_to_string(&self.runfile)
+            .ok()
+            .map(|text| parse_runfile(&text))
+            .unwrap_or_default();
+        if record.boot_time.is_empty() {
+            record.boot_time = self.boot_time.clone();
+        }
+        if record.pgid.pid == 0 && self.pgid.pid > 0 {
+            record.pgid = self.pgid.clone();
+        }
+        kill_verified_record(&record);
+    }
+
     pub async fn wait(&mut self) -> Result<Option<i32>> {
         let status = self.child.wait().await?;
         let (mut code, mut oom, mut killed) = (None, false, false);
@@ -843,32 +1085,34 @@ impl Running {
     }
 
     pub async fn finish(mut self) -> Result<()> {
-        if self.pgid > 0 {
-            let _ = killpg(Pid::from_raw(self.pgid), Signal::SIGKILL);
-        }
-        if let Ok(text) = fs::read_to_string(&self.runfile) {
-            kill_record(&parse_runfile(&text));
-        }
+        self.liveness.take();
+        self.terminate_verified();
         let _ = self.child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
-        if let Some(account) = self.account.take() {
-            let _ = account.sync_back();
-        }
+        let sync_res = match self.account.take() {
+            Some(account) => account.sync_sessions(),
+            None => Ok(()),
+        };
         let _ = fs::remove_file(&self.runfile);
         let _ = fs::remove_dir_all(&self.staging);
-        Ok(())
+        if let Some(temp_root) = &self.temp_root {
+            let _ = fs::remove_dir_all(temp_root);
+        }
+        sync_res
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if self.pgid > 0 {
-            let _ = killpg(Pid::from_raw(self.pgid), Signal::SIGKILL);
-        }
-        if let Ok(text) = fs::read_to_string(&self.runfile) {
-            kill_record(&parse_runfile(&text));
+        self.liveness.take();
+        self.terminate_verified();
+        if let Some(account) = self.account.take() {
+            let _ = account.sync_sessions();
         }
         let _ = fs::remove_file(&self.runfile);
         let _ = fs::remove_dir_all(&self.staging);
+        if let Some(temp_root) = &self.temp_root {
+            let _ = fs::remove_dir_all(temp_root);
+        }
     }
 }

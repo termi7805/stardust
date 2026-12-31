@@ -33,6 +33,11 @@ impl PathMap {
         Self::Direct { staging, home, temp }
     }
 
+    pub fn direct_with_temp(staging: PathBuf, temp: PathBuf) -> Self {
+        let home = staging.join("home");
+        Self::Direct { staging, home, temp }
+    }
+
     pub fn is_mounted(&self) -> bool {
         matches!(self, Self::Mounted { .. })
     }

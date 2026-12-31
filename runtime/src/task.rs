@@ -78,8 +78,8 @@ pub async fn run_with(
     let mut sandbox = Sandbox::new(tools, &request.name, quota)?;
     sandbox.developer()?;
     if let Some(port) = request.port {
-        sandbox.publish(port)?;
-        sandbox.env(ProjectTask::PORT, port.to_string());
+        let inner_port = sandbox.publish(port)?;
+        sandbox.env(ProjectTask::PORT, inner_port.to_string());
     }
     let script = sandbox.stage_file(SCRIPT_NAME, request.command.as_bytes())?;
     match &request.trees {

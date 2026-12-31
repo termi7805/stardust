@@ -286,13 +286,18 @@ impl Sandbox {
         vec!["/bin/sh".into(), script.as_os_str().to_owned()]
     }
 
-    pub fn shell_script(&self, script: &str, program: &Path, args: &[String]) -> Vec<OsString> {
-        ["/bin/sh", "-c", script]
+    pub fn shell_script(
+        &mut self,
+        script: &str,
+        program: &Path,
+        args: &[String],
+    ) -> Result<Vec<OsString>> {
+        Ok(["/bin/sh", "-c", script]
             .into_iter()
             .map(OsString::from)
             .chain([program.as_os_str().to_owned()])
             .chain(args.iter().map(OsString::from))
-            .collect()
+            .collect())
     }
 
     pub fn file(&mut self, content: &[u8], target: &Path) -> Result<()> {
@@ -328,9 +333,9 @@ impl Sandbox {
         Ok(())
     }
 
-    pub fn publish(&mut self, port: u16) -> Result<()> {
+    pub fn publish(&mut self, port: u16) -> Result<u16> {
         self.port = Some(port);
-        Ok(())
+        Ok(port)
     }
 
     pub fn agent(&mut self, program: &Path, launch: &Launch) -> Result<()> {

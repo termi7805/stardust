@@ -555,7 +555,7 @@ impl Talk<'_> {
             None => sandbox.worktree(&request.repo, &request.worktree, true).await?,
         }
         let program: Vec<_> = match launch.script {
-            Some(script) => sandbox.shell_script(script, &path, &launch.args),
+            Some(script) => sandbox.shell_script(script, &path, &launch.args)?,
             None => [path.into()]
                 .into_iter()
                 .chain(launch.args.into_iter().map(Into::into))

@@ -74,38 +74,67 @@ git pack-objects --quiet --stdout --window=0 < "$tmp/list"
 #[cfg(windows)]
 const COMMIT_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
 $tmp = $env:TMPDIR
 Copy-Item -LiteralPath (Join-Path $env:GIT_DIR 'index') -Destination (Join-Path $tmp 'index')
 $objInfo = Join-Path $tmp 'objects\info'
 New-Item -ItemType Directory -Force -Path $objInfo | Out-Null
-[System.IO.File]::WriteAllText((Join-Path $objInfo 'alternates'), $env:STARDUST_BASE_OBJECTS + "`n")
+[System.IO.File]::WriteAllText((Join-Path $objInfo 'alternates'), $env:STARDUST_BASE_OBJECTS + "`n", $utf8)
 $env:GIT_INDEX_FILE = Join-Path $tmp 'index'
 $env:GIT_OBJECT_DIRECTORY = Join-Path $tmp 'objects'
-$files = & git ls-files -z --others --modified --exclude-standard
+
+function Run-GitRaw([string]$gitArgs, [byte[]]$stdinBytes) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'git'
+    $psi.Arguments = $gitArgs
+    $psi.RedirectStandardInput = ($null -ne $stdinBytes)
+    $psi.RedirectStandardOutput = $true
+    $psi.UseShellExecute = $false
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($null -ne $stdinBytes) {
+        if ($stdinBytes.Length -gt 0) {
+            $proc.StandardInput.BaseStream.Write($stdinBytes, 0, $stdinBytes.Length)
+        }
+        $proc.StandardInput.Close()
+    }
+    $ms = New-Object System.IO.MemoryStream
+    $proc.StandardOutput.BaseStream.CopyTo($ms)
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+    return ,$ms.ToArray()
+}
+
+$rawFiles = Run-GitRaw 'ls-files -z --others --modified --exclude-standard' $null
 $maxFile = [int64]$env:MAX_FILE
 $maxTotal = [int64]$env:MAX_TOTAL
 $sum = [int64]0
-if ($files) {
-    foreach ($rel in ($files -split "`0")) {
-        if (-not $rel) { continue }
-        $full = Join-Path $env:GIT_WORK_TREE $rel
-        if (Test-Path -LiteralPath $full -PathType Leaf) {
-            $len = (Get-Item -LiteralPath $full).Length
-            if ($len -gt $maxFile) { exit 90 }
-            $sum += $len
-            if ($sum -gt $maxTotal) { exit 90 }
+$start = 0
+for ($i = 0; $i -lt $rawFiles.Length; $i++) {
+    if ($rawFiles[$i] -eq 0) {
+        if ($i -gt $start) {
+            $rel = $utf8.GetString($rawFiles, $start, $i - $start)
+            $full = Join-Path $env:GIT_WORK_TREE $rel
+            if (Test-Path -LiteralPath $full -PathType Leaf) {
+                $len = (Get-Item -LiteralPath $full).Length
+                if ($len -gt $maxFile) { exit 90 }
+                $sum += $len
+                if ($sum -gt $maxTotal) { exit 90 }
+            }
         }
+        $start = $i + 1
     }
 }
+
 & git add --all -- .
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$tree = (& git write-tree).Trim()
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-[Console]::Out.Write($tree + "`n")
-[Console]::Out.Flush()
-$listPath = Join-Path $tmp 'list'
-& git rev-list --objects --no-object-names $tree --not $env:BASE | Set-Content -Path $listPath -Encoding Ascii
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$treeBytes = Run-GitRaw 'write-tree' $null
+$tree = $utf8.GetString($treeBytes).Trim()
+$stdout = [Console]::OpenStandardOutput()
+$header = $utf8.GetBytes($tree + "`n")
+$stdout.Write($header, 0, $header.Length)
+$stdout.Flush()
+
+$listBytes = Run-GitRaw ("rev-list --objects --no-object-names " + $tree + " --not " + $env:BASE) $null
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = 'git'
 $psi.Arguments = 'pack-objects --quiet --stdout --window=0'
@@ -113,10 +142,12 @@ $psi.RedirectStandardInput = $true
 $psi.RedirectStandardOutput = $true
 $psi.UseShellExecute = $false
 $proc = [System.Diagnostics.Process]::Start($psi)
-$listBytes = [System.IO.File]::ReadAllBytes($listPath)
-$proc.StandardInput.BaseStream.Write($listBytes, 0, $listBytes.Length)
+if ($listBytes.Length -gt 0) {
+    $proc.StandardInput.BaseStream.Write($listBytes, 0, $listBytes.Length)
+}
 $proc.StandardInput.Close()
-$proc.StandardOutput.BaseStream.CopyTo([Console]::OpenStandardOutput())
+$proc.StandardOutput.BaseStream.CopyTo($stdout)
+$stdout.Flush()
 $proc.WaitForExit()
 exit $proc.ExitCode
 "#;
@@ -144,10 +175,32 @@ $env:GIT_WORK_TREE = $rules
 Set-Location -LiteralPath $rules
 & git read-tree $env:BASE
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$gi = & git ls-files -z -- ':(glob)**/.gitignore'
-if ($gi) {
-    $gi | & git checkout-index -z --stdin
+
+$lsPsi = New-Object System.Diagnostics.ProcessStartInfo
+$lsPsi.FileName = 'git'
+$lsPsi.Arguments = 'ls-files -z -- :(glob)**/.gitignore'
+$lsPsi.RedirectStandardOutput = $true
+$lsPsi.UseShellExecute = $false
+$lsProc = [System.Diagnostics.Process]::Start($lsPsi)
+$lsMs = New-Object System.IO.MemoryStream
+$lsProc.StandardOutput.BaseStream.CopyTo($lsMs)
+$lsProc.WaitForExit()
+if ($lsProc.ExitCode -ne 0) { exit $lsProc.ExitCode }
+$giBytes = $lsMs.ToArray()
+
+if ($giBytes.Length -gt 0) {
+    $coPsi = New-Object System.Diagnostics.ProcessStartInfo
+    $coPsi.FileName = 'git'
+    $coPsi.Arguments = 'checkout-index -z --stdin'
+    $coPsi.RedirectStandardInput = $true
+    $coPsi.UseShellExecute = $false
+    $coProc = [System.Diagnostics.Process]::Start($coPsi)
+    $coProc.StandardInput.BaseStream.Write($giBytes, 0, $giBytes.Length)
+    $coProc.StandardInput.Close()
+    $coProc.WaitForExit()
+    if ($coProc.ExitCode -ne 0) { exit $coProc.ExitCode }
 }
+
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = 'git'
 $psi.Arguments = 'check-ignore -z --no-index --stdin'
@@ -156,9 +209,13 @@ $psi.RedirectStandardOutput = $true
 $psi.UseShellExecute = $false
 $proc = [System.Diagnostics.Process]::Start($psi)
 $inBytes = [System.IO.File]::ReadAllBytes($env:STARDUST_INPUT)
-$proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
+if ($inBytes.Length -gt 0) {
+    $proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
+}
 $proc.StandardInput.Close()
-$proc.StandardOutput.BaseStream.CopyTo([Console]::OpenStandardOutput())
+$stdout = [Console]::OpenStandardOutput()
+$proc.StandardOutput.BaseStream.CopyTo($stdout)
+$stdout.Flush()
 $proc.WaitForExit()
 if ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 1) { exit 0 }
 exit $proc.ExitCode
@@ -192,13 +249,14 @@ git clean -ffdq
 #[cfg(windows)]
 const REUSE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
 $tmp = $env:TMPDIR
 $cleanGit = Join-Path $tmp 'gitdir'
 $objInfo = Join-Path $cleanGit 'objects\info'
 New-Item -ItemType Directory -Force -Path $objInfo | Out-Null
 Copy-Item -LiteralPath (Join-Path $env:GIT_DIR 'HEAD') -Destination (Join-Path $cleanGit 'HEAD')
 Copy-Item -LiteralPath (Join-Path $env:GIT_DIR 'index') -Destination (Join-Path $tmp 'index')
-[System.IO.File]::WriteAllText((Join-Path $objInfo 'alternates'), $env:STARDUST_BASE_OBJECTS + "`n")
+[System.IO.File]::WriteAllText((Join-Path $objInfo 'alternates'), $env:STARDUST_BASE_OBJECTS + "`n", $utf8)
 $env:GIT_DIR = $cleanGit
 $env:GIT_INDEX_FILE = Join-Path $tmp 'index'
 $skip = @('.git', 'node_modules', '.venv', 'venv', 'vendor')

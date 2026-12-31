@@ -12,6 +12,77 @@ use stardust_core::Problem;
 
 use crate::problem::Because;
 
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+const MAX_SHIM_BYTES: u64 = 64 * 1024;
+
+const SYSTEM_TOP_DIRS: &[&str] = &[
+    "users",
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "system volume information",
+    "perflogs",
+    "$recycle.bin",
+];
+
+pub const RELAY_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$prefix = $env:STARDUST_RELAY_PREFIX
+$port = [int]$env:STARDUST_RELAY_PORT
+$ctl = New-Object System.IO.Pipes.NamedPipeClientStream('.', ($prefix + '-ctl'), [System.IO.Pipes.PipeDirection]::In)
+$ctl.Connect(15000)
+$reader = New-Object System.IO.StreamReader($ctl, [System.Text.Encoding]::ASCII)
+$pool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 64)
+$pool.Open()
+try {
+    while ($null -ne ($id = $reader.ReadLine())) {
+        $id = $id.Trim()
+        if (-not $id) { continue }
+        $ps = [powershell]::Create()
+        $ps.RunspacePool = $pool
+        [void]$ps.AddScript({
+            param($baseName, $targetPort)
+            $pipeIn = $null
+            $pipeOut = $null
+            $tcp = $null
+            try {
+                $pipeIn = New-Object System.IO.Pipes.NamedPipeClientStream(
+                    '.',
+                    ($baseName + '-in'),
+                    [System.IO.Pipes.PipeDirection]::In
+                )
+                $pipeIn.Connect(10000)
+                $pipeOut = New-Object System.IO.Pipes.NamedPipeClientStream(
+                    '.',
+                    ($baseName + '-out'),
+                    [System.IO.Pipes.PipeDirection]::Out
+                )
+                $pipeOut.Connect(10000)
+                $tcp = New-Object System.Net.Sockets.TcpClient
+                $tcp.Connect('127.0.0.1', $targetPort)
+                $net = $tcp.GetStream()
+                $t1 = $pipeIn.CopyToAsync($net)
+                $t2 = $net.CopyToAsync($pipeOut)
+                [void][System.Threading.Tasks.Task]::WhenAny($t1, $t2).GetAwaiter().GetResult()
+            } catch {
+            } finally {
+                if ($tcp) { try { $tcp.Close() } catch {} }
+                if ($pipeIn) { try { $pipeIn.Dispose() } catch {} }
+                if ($pipeOut) { try { $pipeOut.Dispose() } catch {} }
+            }
+        }).AddArgument($prefix + '-' + $id).AddArgument($port)
+        [void]$ps.BeginInvoke()
+    }
+} finally {
+    $reader.Dispose()
+    $ctl.Dispose()
+    $pool.Close()
+    $pool.Dispose()
+}
+"#;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AclAccess {
     TraverseOnly,
@@ -19,6 +90,14 @@ pub enum AclAccess {
     ReadExecute,
     ReadWrite,
     DenyWrite,
+    DenyDeleteRename,
+    DenyDeleteChild,
+}
+
+impl AclAccess {
+    pub fn is_deny(self) -> bool {
+        matches!(self, Self::DenyWrite | Self::DenyDeleteRename | Self::DenyDeleteChild)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -33,6 +112,57 @@ pub struct AclPlan {
     entries: Vec<AclEntry>,
 }
 
+fn normalize_win_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+}
+
+fn is_system_or_protected_ancestor(candidate: &str, home_key: &str) -> bool {
+    let norm = candidate.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+    if norm.len() <= 2 || norm == home_key {
+        return true;
+    }
+    let Some(rest) = norm.get(3..) else {
+        return true;
+    };
+    if SYSTEM_TOP_DIRS.contains(&rest) {
+        return true;
+    }
+    if rest.starts_with("windows\\")
+        || rest.starts_with("program files\\")
+        || rest.starts_with("program files (x86)\\")
+        || rest.starts_with("programdata\\")
+    {
+        return true;
+    }
+    if home_key.starts_with(&format!("{norm}\\")) {
+        return true;
+    }
+    false
+}
+
+pub fn eligible_traverse_ancestors(path: &Path, user_home: &Path) -> Vec<PathBuf> {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let trimmed = stripped.trim_end_matches(['\\', '/']);
+    let home_key = normalize_win_key(user_home);
+    let mut ancestors = Vec::new();
+    let mut cur = trimmed;
+    while let Some(pos) = cur.rfind(['\\', '/']) {
+        let parent = &cur[..pos];
+        if parent.is_empty() || (parent.len() == 2 && parent.ends_with(':')) {
+            break;
+        }
+        if !is_system_or_protected_ancestor(parent, &home_key) {
+            ancestors.push(PathBuf::from(parent));
+        }
+        cur = parent;
+    }
+    ancestors.reverse();
+    ancestors
+}
+
 impl AclPlan {
     pub fn grant(&mut self, path: PathBuf, access: AclAccess, inherit: bool) {
         self.entries.push(AclEntry { path, access, inherit });
@@ -42,21 +172,24 @@ impl AclPlan {
         self.entries.push(AclEntry { path, access: AclAccess::DenyWrite, inherit });
     }
 
-    pub fn add_traverse_ancestors(&mut self, path: &Path) {
-        let raw = path.to_string_lossy();
-        let trimmed = raw.trim_end_matches(['\\', '/']);
-        let mut ancestors = Vec::new();
-        let mut cur = trimmed;
-        while let Some(pos) = cur.rfind(['\\', '/']) {
-            let parent = &cur[..pos];
-            if parent.is_empty() || (parent.len() == 2 && parent.ends_with(':')) {
-                break;
-            }
-            ancestors.push(PathBuf::from(parent));
-            cur = parent;
-        }
-        ancestors.reverse();
-        for dir in ancestors {
+    pub fn deny_delete_rename(&mut self, path: PathBuf) {
+        self.entries.push(AclEntry {
+            path,
+            access: AclAccess::DenyDeleteRename,
+            inherit: false,
+        });
+    }
+
+    pub fn deny_delete_child(&mut self, path: PathBuf) {
+        self.entries.push(AclEntry {
+            path,
+            access: AclAccess::DenyDeleteChild,
+            inherit: false,
+        });
+    }
+
+    pub fn add_traverse_ancestors(&mut self, path: &Path, user_home: &Path) {
+        for dir in eligible_traverse_ancestors(path, user_home) {
             self.entries.push(AclEntry {
                 path: dir,
                 access: AclAccess::TraverseOnly,
@@ -69,7 +202,7 @@ impl AclPlan {
         let mut allows = BTreeSet::new();
         let mut denies = BTreeSet::new();
         for entry in &self.entries {
-            if entry.access == AclAccess::DenyWrite {
+            if entry.access.is_deny() {
                 denies.insert(entry.clone());
             } else {
                 allows.insert(entry.clone());
@@ -78,8 +211,8 @@ impl AclPlan {
         allows.into_iter().chain(denies).collect()
     }
 
-    pub fn touched_paths(&self) -> Vec<PathBuf> {
-        let set: BTreeSet<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
+    pub fn touched_paths_from(entries: &[AclEntry]) -> Vec<PathBuf> {
+        let set: BTreeSet<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
         set.into_iter().collect()
     }
 }
@@ -158,9 +291,62 @@ pub fn container_name(run_name: &str, pid: u32, seq: u64) -> String {
     format!("{prefix}{clean}{suffix}")
 }
 
+pub fn with_utf8_bom(bytes: &[u8]) -> Vec<u8> {
+    if bytes.starts_with(&UTF8_BOM) {
+        return bytes.to_vec();
+    }
+    let mut out = Vec::with_capacity(UTF8_BOM.len() + bytes.len());
+    out.extend_from_slice(&UTF8_BOM);
+    out.extend_from_slice(bytes);
+    out
+}
+
+pub fn build_junction_reparse_buffer(target: &Path) -> Result<Vec<u8>> {
+    reject_unc_or_device(target)?;
+    let clean = strip_verbatim(target);
+    let print_str = clean.to_string_lossy().replace('/', "\\");
+    let sub_str = format!(r"\??\{print_str}");
+
+    let sub_u16: Vec<u16> = sub_str.encode_utf16().collect();
+    let print_u16: Vec<u16> = print_str.encode_utf16().collect();
+    let sub_bytes = sub_u16.len().checked_mul(2).because(Problem::BadSandboxPath { path: target.into() })?;
+    let print_bytes = print_u16.len().checked_mul(2).because(Problem::BadSandboxPath { path: target.into() })?;
+    let path_buf_bytes = sub_bytes + 2 + print_bytes + 2;
+    let reparse_data_len = 8 + path_buf_bytes;
+    ensure!(reparse_data_len <= 16 * 1024, Problem::BadSandboxPath { path: target.into() });
+
+    let mut buf = Vec::with_capacity(8 + reparse_data_len);
+    buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buf.extend_from_slice(&(reparse_data_len as u16).to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&(sub_bytes as u16).to_le_bytes());
+    buf.extend_from_slice(&((sub_bytes + 2) as u16).to_le_bytes());
+    buf.extend_from_slice(&(print_bytes as u16).to_le_bytes());
+    for unit in sub_u16 {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    for unit in print_u16 {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    Ok(buf)
+}
+
+pub fn relay_pipe_sddl(container_sid: &str) -> Result<String> {
+    let valid = container_sid.starts_with("S-1-15-2-")
+        && container_sid[9..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        && !container_sid.ends_with('-');
+    ensure!(valid, Problem::SandboxContainer);
+    Ok(format!("S:(ML;;NW;;;S-1-16-0)D:(A;;GA;;;SY)(A;;GA;;;OW)(A;;GRGW;;;{container_sid})"))
+}
+
 pub fn quote_win_arg(arg: &str) -> Result<String> {
-    ensure!(!arg.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n'), Problem::SandboxFailed);
-    if !arg.is_empty() && !arg.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"')) {
+    ensure!(!arg.bytes().any(|b| b == 0), Problem::SandboxFailed);
+    if !arg.is_empty()
+        && !arg.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"' | b'\r' | b'\n'))
+    {
         return Ok(arg.to_owned());
     }
     let mut out = String::with_capacity(arg.len() + 2);
@@ -199,15 +385,126 @@ pub fn is_batch_script(program: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
+fn validate_cmd_arg_safe(arg: &str) -> Result<()> {
+    let unsafe_char = arg.bytes().any(|b| {
+        matches!(
+            b,
+            0 | b'\r'
+                | b'\n'
+                | b'&'
+                | b'|'
+                | b'<'
+                | b'>'
+                | b'^'
+                | b'%'
+                | b'!'
+                | b'('
+                | b')'
+                | b'"'
+        )
+    });
+    ensure!(!unsafe_char, Problem::SandboxFailed);
+    Ok(())
+}
+
+fn extract_dp0_target(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    for marker in ["%dp0%", "%~dp0", "%_prog%"] {
+        if marker == "%_prog%" {
+            continue;
+        }
+        let mut search_from = 0;
+        while let Some(pos) = lower[search_from..].find(marker) {
+            let start = search_from + pos + marker.len();
+            let rest = &line[start..];
+            let quoted = search_from + pos > 0 && line.as_bytes()[search_from + pos - 1] == b'"';
+            let raw = if quoted {
+                rest.split('"').next().unwrap_or("")
+            } else {
+                rest.split_whitespace().next().unwrap_or("")
+            };
+            let rel = raw.trim_start_matches(['\\', '/']);
+            let lower_rel = rel.to_ascii_lowercase();
+            if lower_rel.ends_with(".js")
+                || lower_rel.ends_with(".mjs")
+                || lower_rel.ends_with(".cjs")
+                || lower_rel.ends_with(".exe")
+                || lower_rel.ends_with(".ps1")
+            {
+                return Some(rel.to_owned());
+            }
+            search_from = start;
+        }
+    }
+    None
+}
+
+fn join_relative(base: &Path, rel: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for part in rel.split(['\\', '/']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    out
+}
+
+pub fn resolve_cmd_shim(
+    shim: &Path,
+    node_candidates: &[PathBuf],
+    powershell: Option<&Path>,
+) -> Option<Vec<OsString>> {
+    if !is_batch_script(shim) {
+        return None;
+    }
+    let meta = fs::metadata(shim).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SHIM_BYTES {
+        return None;
+    }
+    let content = fs::read_to_string(shim).ok()?;
+    let base = shim.parent()?;
+    for line in content.lines() {
+        let Some(rel) = extract_dp0_target(line) else {
+            continue;
+        };
+        let target = join_relative(base, &rel);
+        if !target.is_file() {
+            continue;
+        }
+        let lower = rel.to_ascii_lowercase();
+        if lower.ends_with(".exe") {
+            return Some(vec![target.into_os_string()]);
+        }
+        if lower.ends_with(".ps1") {
+            let ps = powershell?;
+            return Some(build_powershell_file_args(ps, &target));
+        }
+        let local_node = base.join("node.exe");
+        let node = std::iter::once(&local_node)
+            .chain(node_candidates.iter())
+            .find(|p| p.is_file())?;
+        return Some(vec![node.as_os_str().to_owned(), target.into_os_string()]);
+    }
+    None
+}
+
 pub fn build_command_line(program: &[OsString], comspec: &Path) -> Result<(PathBuf, String)> {
     let (exe, rest) = program.split_first().because(Problem::SandboxFailed)?;
     let exe_path = PathBuf::from(exe);
     let mut parts = Vec::with_capacity(program.len() + 3);
-    let app = if is_batch_script(&exe_path) {
+    let batch = is_batch_script(&exe_path);
+    let app = if batch {
+        let exe_text = exe_path.to_str().because(Problem::SandboxFailed)?;
+        validate_cmd_arg_safe(exe_text)?;
         parts.push(quote_win_arg(&comspec.to_string_lossy())?);
         parts.push("/d".into());
         parts.push("/c".into());
-        parts.push(quote_win_arg(&exe_path.to_string_lossy())?);
+        parts.push(quote_win_arg(exe_text)?);
         comspec.to_path_buf()
     } else {
         parts.push(quote_win_arg(&exe_path.to_string_lossy())?);
@@ -215,6 +512,9 @@ pub fn build_command_line(program: &[OsString], comspec: &Path) -> Result<(PathB
     };
     for arg in rest {
         let text = arg.to_str().because(Problem::SandboxFailed)?;
+        if batch {
+            validate_cmd_arg_safe(text)?;
+        }
         parts.push(quote_win_arg(text)?);
     }
     Ok((app, parts.join(" ")))
@@ -239,9 +539,7 @@ pub fn build_env_block(env: &BTreeMap<String, OsString>) -> Result<Vec<u16>> {
         ensure!(!k.contains('\0') && !k.contains('=') && !val.contains('\0'), Problem::SandboxFailed);
         pairs.push((k.as_str(), val.to_owned()));
     }
-    pairs.sort_by(|(a, _), (b, _)| {
-        a.to_ascii_uppercase().cmp(&b.to_ascii_uppercase())
-    });
+    pairs.sort_by_key(|(a, _)| a.to_ascii_uppercase());
     let mut wide = Vec::new();
     for (k, v) in pairs {
         wide.extend(k.encode_utf16());
@@ -278,28 +576,51 @@ mod tests {
     }
 
     #[test]
-    fn acl_plan_orders_allows_before_denies_and_journals_atomically() {
+    fn traverse_ancestors_never_touches_users_profile_or_system_folders() {
+        let home = Path::new(r"C:\Users\ada");
+        let under_home = eligible_traverse_ancestors(
+            Path::new(r"C:\Users\ada\AppData\Local\stardust-sandbox\run-1"),
+            home,
+        );
+        assert!(!under_home.contains(&PathBuf::from(r"C:\Users")));
+        assert!(!under_home.contains(&PathBuf::from(r"C:\Users\ada")));
+        assert_eq!(
+            under_home,
+            [
+                PathBuf::from(r"C:\Users\ada\AppData"),
+                PathBuf::from(r"C:\Users\ada\AppData\Local"),
+                PathBuf::from(r"C:\Users\ada\AppData\Local\stardust-sandbox"),
+            ]
+        );
+
+        let prog = eligible_traverse_ancestors(Path::new(r"C:\Program Files\Git\cmd"), home);
+        assert!(prog.is_empty(), "{prog:?}");
+
+        let win = eligible_traverse_ancestors(Path::new(r"C:\Windows\System32"), home);
+        assert!(win.is_empty(), "{win:?}");
+
+        let data_drive = eligible_traverse_ancestors(Path::new(r"D:\work\proj\wt"), home);
+        assert_eq!(data_drive, [PathBuf::from(r"D:\work"), PathBuf::from(r"D:\work\proj")]);
+    }
+
+    #[test]
+    fn acl_plan_orders_allows_before_all_denies_and_journals_atomically() {
+        let home = Path::new(r"C:\Users\ada");
         let mut plan = AclPlan::default();
-        plan.add_traverse_ancestors(Path::new(r"C:\work\wt"));
-        plan.deny_write(PathBuf::from(r"C:\work\wt\.git"), false);
-        plan.grant(PathBuf::from(r"C:\work\wt"), AclAccess::ReadWrite, true);
-        plan.grant(PathBuf::from(r"C:\work\wt"), AclAccess::ReadWrite, true);
-        plan.grant(PathBuf::from(r"C:\tools\bin"), AclAccess::ReadExecute, true);
-        plan.grant(PathBuf::from(r"C:\repo\objects"), AclAccess::ReadOnly, true);
+        plan.add_traverse_ancestors(Path::new(r"D:\work\wt"), home);
+        plan.deny_write(PathBuf::from(r"D:\work\wt\.git\config"), false);
+        plan.deny_delete_rename(PathBuf::from(r"D:\work\wt\.git"));
+        plan.deny_delete_child(PathBuf::from(r"D:\work\wt"));
+        plan.grant(PathBuf::from(r"D:\work\wt"), AclAccess::ReadWrite, true);
+        plan.grant(PathBuf::from(r"D:\tools\bin"), AclAccess::ReadExecute, true);
+        plan.grant(PathBuf::from(r"D:\repo\objects"), AclAccess::ReadOnly, true);
 
         let ordered = plan.ordered_entries();
-        assert_eq!(ordered.last().unwrap().access, AclAccess::DenyWrite);
-        assert!(ordered.iter().any(|e| e.access == AclAccess::TraverseOnly && !e.inherit));
-        assert!(ordered.iter().any(|e| e.access == AclAccess::ReadExecute));
-        assert!(ordered.iter().any(|e| e.access == AclAccess::ReadOnly));
-        assert!(plan.touched_paths().len() >= 4);
-
-        let ps = build_powershell_file_args(
-            Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
-            Path::new(r"C:\staging\orden.ps1"),
-        );
-        assert_eq!(ps.len(), 7);
-        assert_eq!(ps[5], OsString::from("-File"));
+        let first_deny = ordered.iter().position(|e| e.access.is_deny()).unwrap();
+        assert!(ordered[..first_deny].iter().all(|e| !e.access.is_deny()));
+        assert!(ordered[first_deny..].iter().all(|e| e.access.is_deny()));
+        assert!(ordered.iter().any(|e| e.access == AclAccess::DenyDeleteRename && !e.inherit));
+        assert!(ordered.iter().any(|e| e.access == AclAccess::DenyDeleteChild && !e.inherit));
 
         let dir = tempfile::tempdir().unwrap();
         let journal_path = dir.path().join("acl-run.json");
@@ -307,7 +628,7 @@ mod tests {
             container_name: container_name("test-run", 1234, 7),
             sid: "S-1-15-2-1-2-3-4-5-6-7".into(),
             staging: dir.path().join("staging"),
-            paths: plan.touched_paths(),
+            paths: AclPlan::touched_paths_from(&ordered),
         };
         assert!(journal.container_name.len() <= 64);
         journal.write_atomic(&journal_path).unwrap();
@@ -316,32 +637,115 @@ mod tests {
     }
 
     #[test]
-    fn windows_command_line_quoting_and_batch_wrapping() {
+    fn windows_command_line_allows_newlines_for_exe_and_rejects_unsafe_cmd_args() {
         assert_eq!(quote_win_arg("plain").unwrap(), "plain");
         assert_eq!(quote_win_arg("").unwrap(), r#""""#);
         assert_eq!(quote_win_arg("a b").unwrap(), r#""a b""#);
-        assert_eq!(quote_win_arg(r#"a"b"#).unwrap(), r#""a\"b""#);
-        assert_eq!(quote_win_arg(r#"C:\dir\"#).unwrap(), r#"C:\dir\"#);
-        assert_eq!(quote_win_arg(r#"C:\my dir\"#).unwrap(), r#""C:\my dir\\""#);
-        assert!(quote_win_arg("bad\nline").is_err());
+        assert_eq!(quote_win_arg("line1\nline2").unwrap(), "\"line1\nline2\"");
+        assert_eq!(quote_win_arg("a&b%c").unwrap(), "a&b%c");
+        assert!(quote_win_arg("bad\0nul").is_err());
 
         let comspec = Path::new(r"C:\Windows\System32\cmd.exe");
         let (app, line) = build_command_line(
-            &[OsString::from(r"C:\Users\ada\AppData\Roaming\npm\claude.cmd"), OsString::from("--print")],
+            &[OsString::from(r"C:\tools\claude.exe"), OsString::from("hello\nworld & %PATH%")],
             comspec,
         )
         .unwrap();
-        assert_eq!(app, comspec);
-        assert!(line.contains("/d /c"));
-        assert!(line.contains("claude.cmd"));
+        assert_eq!(app, PathBuf::from(r"C:\tools\claude.exe"));
+        assert!(line.contains("hello\nworld & %PATH%"));
 
-        let (app2, line2) = build_command_line(
-            &[OsString::from(r"C:\Program Files\nodejs\node.exe"), OsString::from("a b")],
+        assert!(build_command_line(
+            &[OsString::from(r"C:\tools\shim.cmd"), OsString::from("a&calc")],
             comspec,
         )
+        .is_err());
+        assert!(build_command_line(
+            &[OsString::from(r"C:\tools\shim.cmd"), OsString::from("line1\nline2")],
+            comspec,
+        )
+        .is_err());
+        assert!(build_command_line(
+            &[OsString::from(r"C:\tools\shim.cmd"), OsString::from("--version")],
+            comspec,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn resolves_npm_cmd_shims_to_node_js_or_real_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let npm = dir.path().join("npm");
+        let cli = npm.join("node_modules/@anthropic-ai/claude-code/cli.js");
+        fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        fs::write(&cli, "console.log('hi')").unwrap();
+        let node = dir.path().join("nodejs/node.exe");
+        fs::create_dir_all(node.parent().unwrap()).unwrap();
+        fs::write(&node, "MZ").unwrap();
+
+        let shim = npm.join("claude.cmd");
+        fs::write(
+            &shim,
+            "@ECHO off\r\nSETLOCAL\r\n\"%_prog%\" \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n",
+        )
         .unwrap();
-        assert_eq!(app2, PathBuf::from(r"C:\Program Files\nodejs\node.exe"));
-        assert_eq!(line2, r#""C:\Program Files\nodejs\node.exe" "a b""#);
+        let resolved = resolve_cmd_shim(&shim, std::slice::from_ref(&node), None).unwrap();
+        assert_eq!(resolved, [node.into_os_string(), cli.into_os_string()]);
+
+        let bin = npm.join("bin/tool.exe");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "MZ").unwrap();
+        let exe_shim = npm.join("tool.cmd");
+        fs::write(&exe_shim, "@ECHO off\r\n\"%~dp0\\bin\\tool.exe\" %*\r\n").unwrap();
+        let resolved_exe = resolve_cmd_shim(&exe_shim, &[], None).unwrap();
+        assert_eq!(resolved_exe, [bin.into_os_string()]);
+
+        let ps_script = npm.join("agent.ps1");
+        fs::write(&ps_script, "Write-Output ok").unwrap();
+        let ps_shim = npm.join("agent.cmd");
+        fs::write(&ps_shim, "@ECHO off\r\npowershell -File \"%~dp0\\agent.ps1\" %*\r\n").unwrap();
+        let ps_exe = Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        let resolved_ps = resolve_cmd_shim(&ps_shim, &[], Some(ps_exe)).unwrap();
+        assert_eq!(resolved_ps.first().unwrap(), ps_exe.as_os_str());
+        assert_eq!(resolved_ps.last().unwrap(), ps_script.as_os_str());
+    }
+
+    #[test]
+    fn builds_valid_junction_reparse_buffer_and_bom_and_sddl() {
+        let buf = build_junction_reparse_buffer(Path::new(r"C:\work\a & b %1")).unwrap();
+        assert_eq!(u32::from_le_bytes(buf[0..4].try_into().unwrap()), IO_REPARSE_TAG_MOUNT_POINT);
+        let data_len = u16::from_le_bytes(buf[4..6].try_into().unwrap()) as usize;
+        assert_eq!(buf.len(), 8 + data_len);
+        let sub_off = u16::from_le_bytes(buf[8..10].try_into().unwrap()) as usize;
+        let sub_len = u16::from_le_bytes(buf[10..12].try_into().unwrap()) as usize;
+        let print_off = u16::from_le_bytes(buf[12..14].try_into().unwrap()) as usize;
+        let print_len = u16::from_le_bytes(buf[14..16].try_into().unwrap()) as usize;
+        assert_eq!(sub_off, 0);
+        assert_eq!(print_off, sub_len + 2);
+        let sub_u16: Vec<u16> = buf[16..16 + sub_len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        let print_u16: Vec<u16> = buf[16 + print_off..16 + print_off + print_len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        assert_eq!(String::from_utf16(&sub_u16).unwrap(), r"\??\C:\work\a & b %1");
+        assert_eq!(String::from_utf16(&print_u16).unwrap(), r"C:\work\a & b %1");
+        assert!(build_junction_reparse_buffer(Path::new(r"\\server\share")).is_err());
+
+        let bom = with_utf8_bom("áéíóú".as_bytes());
+        assert_eq!(&bom[..3], &UTF8_BOM);
+        assert_eq!(with_utf8_bom(&bom), bom);
+
+        let sddl = relay_pipe_sddl("S-1-15-2-1-2-3-4-5-6-7").unwrap();
+        assert!(sddl.contains("S-1-16-0"));
+        assert!(sddl.contains("(A;;GRGW;;;S-1-15-2-1-2-3-4-5-6-7)"));
+        assert!(relay_pipe_sddl("S-1-1-0").is_err());
+        assert!(relay_pipe_sddl("S-1-15-2-1)(A;;GA;;;WD)").is_err());
     }
 
     #[test]
