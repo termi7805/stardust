@@ -4,7 +4,7 @@ There are no published versions yet. These scripts build the packages from the s
 
 | System | Script, on that system | Result in `dist/` | State |
 |---|---|---|---|
-| Linux with `.deb` packages | `packaging/linux.sh` | `stardust_<version>_<architecture>.deb` | Works on the [tested system](../README.md#requirements) |
+| Linux with `.deb` packages | `packaging/linux.sh` | `stardust_<version>_<architecture>.deb` | Works on the [tested system](building.md#requirements) |
 | macOS | `packaging/macos.sh` | Unsigned `.dmg` | Not tested on a real machine; it cannot run agents yet |
 | Windows | `packaging/windows.ps1` | Unsigned `.exe` installer | Not tested on a real machine; it cannot run agents yet |
 
@@ -12,14 +12,16 @@ They use the Rust of the repository (`CARGO` chooses another one) and the date o
 
 ## Linux
 
-It needs what [building](../README.md#build-it) needs, and `dpkg-dev`.
+It needs what [building](building.md#build-it) needs, and `dpkg-dev`.
 
 ```sh
 packaging/linux.sh
 sudo apt install ./dist/stardust_0.1.0_amd64.deb    # installs, and also updates
 ```
 
-The package asks for `bubblewrap` and `passt`, but does not check their versions. It can be installed on a system where they are too old, and agents will not start there: see the [minimum versions](../README.md#requirements).
+The package requires bubblewrap 0.11.0 and passt 2025_04_15, or later: `apt` refuses to install it on a system where they are older. [Why](building.md#requirements).
+
+In WSL 2, use this same package, inside the distribution.
 
 It needs libraries at least as recent as those of the computer that built it. To install it on another distribution, build it there.
 
@@ -42,7 +44,3 @@ scripts/test-update old.deb new.deb    # checks, without installing, that everyt
 ## Icons
 
 `scripts/icons` rebuilds `app.png` and the icons of Linux, macOS and Windows from `app.svg`, `app-small.svg` and `app-mini.svg`, in `app/icons`.
-
-## Checks at once
-
-Several worktrees can run `scripts/check` at once: they take turns to build, but not to test.

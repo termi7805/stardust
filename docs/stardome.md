@@ -1,8 +1,6 @@
 # Reviewing with Stardome
 
-Stardome is a separate, optional program that reviews the security of the changes on your computer, without AI. Stardust works the same without it.
-
-Its repository is `termi7805/stardome` on GitHub. While that repository is private, the page is not found unless you have access to it.
+[Stardome](https://github.com/termi7805/stardome) is a separate, optional program that reviews the security of the changes on your computer, without AI. Stardust works the same without it.
 
 ## Turning it on
 
