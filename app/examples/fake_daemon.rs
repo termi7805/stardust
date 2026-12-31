@@ -290,6 +290,10 @@ fn projects() -> Vec<Project> {
         created_at: 0,
         defaults: Default::default(),
     };
+    if let Ok(names) = env::var("PROJECTS") {
+        let names = names.split(',').filter(|name| !name.is_empty());
+        return (1..).zip(names).map(project).collect();
+    }
     if sessions_wanted() { [(1, "payments-api"), (2, "web")].map(project).into() } else { vec![] }
 }
 

@@ -34,7 +34,7 @@ impl Desk {
     }
 
     pub fn shown(&self, cx: &App) -> bool {
-        self.is_own() || self.model.read(cx).viewing
+        self.is_own() || self.model.read(cx).shows_files()
     }
 
     pub fn beside(&self, cx: &App) -> Option<SessionId> {
@@ -43,6 +43,10 @@ impl Desk {
 
     pub fn folder(&self, cx: &App) -> Option<Root> {
         self.own.clone().or_else(|| folder(self.model.read(cx)))
+    }
+
+    pub fn at_hand(&self, cx: &App) -> Option<Root> {
+        self.folder(cx).or_else(|| self.model.read(cx).repo().map(Root::new))
     }
 
     pub fn show(&self, cx: &mut App) {

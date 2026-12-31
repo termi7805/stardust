@@ -1,8 +1,9 @@
 use std::{path::Path, time::Duration};
 
 use gpui::{
-    Action, App, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
-    Stateful, StyleRefinement, Subscription, Task, Window, WindowHandle, div, prelude::*,
+    Action, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    MouseDownEvent, Stateful, StyleRefinement, Subscription, Task, Window, WindowHandle, div,
+    prelude::*,
 };
 use stardust_core::SessionId;
 use stardust_texts::t;
@@ -27,6 +28,7 @@ use super::{
     monitor::Monitor,
     palette::{Offer, Palette, Picked},
     project::ProjectView,
+    project_list::{Chosen, ProjectList, Wanted},
     reviews::reviews,
     run::{RunView, ShowFindings},
     session_start::SessionStart,
@@ -70,6 +72,7 @@ pub struct Root {
     terminals: Entity<Terminals>,
     run: Entity<RunView>,
     project: Entity<ProjectView>,
+    projects: Entity<ProjectList>,
     settings: Entity<SettingsView>,
     stardome: Entity<StardomeView>,
     files: Entity<FileView>,
@@ -100,13 +103,14 @@ impl Root {
             desk::focus(window, cx);
             if window.is_window_active() {
                 reviews(&this.model, cx).update(cx, |reviews, cx| reviews.look_open(cx));
+                this.projects.update(cx, |projects, cx| projects.refresh(cx));
             }
         })
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
-            let focus = this.focus.clone();
+            let focus = this.rest(cx);
             window.focus(&focus, cx);
             window.defer(cx, |window, _| window.refresh());
         });
@@ -132,6 +136,16 @@ impl Root {
         let manager = cx.new(|cx| Manager::new(model.clone(), terminals.clone(), window, cx));
         cx.observe(&manager, |_, _, cx| cx.notify()).detach();
         let stardome = cx.new(|cx| StardomeView::new(model.clone(), cx));
+        let projects = cx.new(|cx| ProjectList::new(model.clone(), cx));
+        cx.subscribe_in(&projects, window, |this, _, chosen: &Chosen, window, cx| {
+            let Chosen { root, wanted } = chosen;
+            if *wanted == Wanted::Window {
+                act(&this.model, cx, Model::back);
+                window.focus(&this.focus, cx);
+            }
+            this.serve(root, *wanted, window, cx);
+        })
+        .detach();
         Self {
             focus,
             top: cx.new(|cx| TopBar::new(model.clone(), cx)),
@@ -146,6 +160,7 @@ impl Root {
                 RunView::new(model.clone(), answers, files, manager, window, cx)
             }),
             project: cx.new(|cx| ProjectView::new(model.clone(), terminals.clone(), cx)),
+            projects,
             settings: cx.new(|cx| SettingsView::new(model.clone(), stardome.clone(), window, cx)),
             stardome,
             files,
@@ -174,9 +189,16 @@ impl Root {
         };
     }
 
+    fn rest(&self, cx: &App) -> FocusHandle {
+        match self.model.read(cx).is_choosing() {
+            true => self.projects.focus_handle(cx),
+            false => self.focus.clone(),
+        }
+    }
+
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.take().is_some() {
-            window.focus(&self.focus, cx);
+            window.focus(&self.rest(cx), cx);
             cx.notify();
         }
     }
@@ -185,7 +207,7 @@ impl Root {
         let root = self.explorer.read(cx).here(cx);
         let files = self.files.read(cx);
         let model = self.model.read(cx);
-        let shown = model.viewing || model.file_beside().is_some();
+        let shown = model.shows_files() || model.file_beside().is_some();
         let talk = self.run.read(cx).talks(window, cx);
         let (text, closed) = (shown && files.is_editable(), files.has_closed());
         let file = shown && !files.is_empty();
@@ -224,7 +246,7 @@ impl Root {
     fn open_in_editor(&mut self, _: &OpenInEditor, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
         let model = self.model.read(cx);
-        let shown = model.viewing || model.file_beside().is_some();
+        let shown = model.shows_files() || model.file_beside().is_some();
         let file = self.files.read(cx).in_editor().filter(|_| shown);
         editor::open_place(file, self.place(cx), &self.model, cx);
     }
@@ -259,7 +281,7 @@ impl Root {
 
     fn close_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sign_in = None;
-        window.focus(&self.focus, cx);
+        window.focus(&self.rest(cx), cx);
         cx.notify();
     }
 
@@ -303,11 +325,39 @@ impl Root {
         self.farewell.update(cx, |farewell, cx| farewell.saved(window, cx));
     }
 
-    fn open_window(&mut self, _: &OpenWindow, window: &mut Window, cx: &mut Context<Self>) {
+    fn seek(&mut self, wanted: Wanted, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
-        let Some(root) = self.explorer.read(cx).somewhere(cx) else {
-            return act(&self.model, cx, |m| m.inform(live!(explorer.no_projects)));
-        };
+        if let Some(root) = self.explorer.read(cx).here(cx) {
+            return self.serve(&root, wanted, window, cx);
+        }
+        self.projects.update(cx, |projects, cx| projects.ask(wanted, cx));
+        act(&self.model, cx, Model::choose_project);
+        window.focus(&self.rest(cx), cx);
+    }
+
+    fn serve(
+        &mut self,
+        root: &files::Root,
+        wanted: Wanted,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if wanted == Wanted::Window {
+            return self.open_apart(root.clone(), window, cx);
+        }
+        self.explore(Some(root.clone()), window, cx, |explorer, window, cx| {
+            let arrived = explorer.arrive(root, window, cx);
+            match wanted {
+                Wanted::Files if !arrived => explorer.enter(window, cx),
+                Wanted::Files | Wanted::Window => {}
+                Wanted::File => explorer.find_file(window, cx),
+                Wanted::Text => explorer.find_text(window, cx),
+                Wanted::Replace => explorer.replace_text(window, cx),
+            }
+        });
+    }
+
+    fn open_apart(&mut self, root: files::Root, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(own) = desk::own(&root, cx) {
             let _ = own.update(cx, |_, window, _| window.activate_window());
             return;
@@ -381,7 +431,7 @@ impl Root {
                 m.back();
             }
         });
-        window.focus(&self.focus, cx);
+        window.focus(&self.rest(cx), cx);
     }
 
     fn explore(
@@ -553,14 +603,14 @@ impl Root {
         if beside && told {
             return act(&self.model, cx, Model::dismiss_notice);
         }
-        let leaving = beside || (model.viewing && !told);
-        let focus = self.came_from.take_if(|_| leaving).unwrap_or_else(|| self.focus.clone());
-        window.focus(&focus, cx);
+        let leaving = beside || (model.viewing && !told && !model.has_chosen());
+        let focus = self.came_from.take_if(|_| leaving);
         act(&self.model, cx, |m| match told {
             true => m.dismiss_notice(),
             false if beside => m.close_beside(),
             false => m.back(),
         });
+        window.focus(&focus.unwrap_or_else(|| self.rest(cx)), cx);
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -671,7 +721,9 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fill = || StyleRefinement::default().size_full();
         let Model { view, viewing, .. } = *self.model.read(cx);
+        let choosing = self.model.read(cx).is_choosing();
         let center = match view {
+            _ if choosing => self.projects.clone().cached(fill()).into_any_element(),
             _ if viewing => desk::bench(&self.explorer, &self.files, window, cx).into_any_element(),
             View::Welcome => self.welcome.clone().cached(fill()).into_any_element(),
             View::Home => self.home.clone().cached(fill()).into_any_element(),
@@ -738,22 +790,20 @@ impl Render for Root {
                 this.stardome.update(cx, |stardome, cx| stardome.enter(cx));
             }))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
-                let root = this.explorer.read(cx).somewhere(cx);
-                this.explore(root, window, cx, Explorer::enter);
+                this.seek(Wanted::Files, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindFile, window, cx| {
-                let root = this.explorer.read(cx).somewhere(cx);
-                this.explore(root, window, cx, Explorer::find_file);
+                this.seek(Wanted::File, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindText, window, cx| {
-                let root = this.explorer.read(cx).somewhere(cx);
-                this.explore(root, window, cx, Explorer::find_text);
+                this.seek(Wanted::Text, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ReplaceText, window, cx| {
-                let root = this.explorer.read(cx).somewhere(cx);
-                this.explore(root, window, cx, Explorer::replace_text);
+                this.seek(Wanted::Replace, window, cx);
             }))
-            .on_action(cx.listener(Self::open_window))
+            .on_action(cx.listener(|this, _: &OpenWindow, window, cx| {
+                this.seek(Wanted::Window, window, cx);
+            }))
             .on_action(cx.listener(|this, ask: &OpenFolder, window, cx| {
                 this.explore(Some(ask.root.clone()), window, cx, |explorer, window, cx| {
                     explorer.open_folder(ask, window, cx)

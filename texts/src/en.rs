@@ -836,6 +836,17 @@ The agents work with it: if you do not want them to have access to your account,
         no_git(reason) = "What has changed is unknown: {reason}";
         missed(path, why) = "{path} cannot be opened. {why}";
         no_projects = "Create a project to see its files";
+        choose = "Choose a project";
+        choose_for_file = "Choose the project to find the file in";
+        choose_for_text = "Choose the project to find the text in";
+        choose_for_replacing = "Choose the project to replace the text in";
+        choose_for_window = "Choose the project to open in another window";
+        find_project = "Find a project…";
+        no_project = "No project matches.";
+        no_folder = "The folder does not exist";
+        not_git = "Not a Git repository";
+        unknown = "What has changed is unknown";
+        changes(n) = match n { 1 => "{n} change", _ => "{n} changes" };
         open = "Open";
         see_changes = "See changes";
         new_file = "New file";

@@ -117,7 +117,7 @@ impl Stage {
         let root = self.root(folder);
         self.on(cx, |main, window, cx| {
             main.explorer.update(cx, |explorer, cx| explorer.go(&root, cx));
-            main.open_window(&OpenWindow, window, cx);
+            main.open_apart(root.clone(), window, cx);
         });
         let wanted = root.clone();
         until(cx, "abrir la ventana", move |cx| desk::own(&wanted, cx).is_some()).await;
@@ -587,7 +587,7 @@ mod attaching {
     };
 
     impl Stage {
-        fn with_sessions(&self, sessions: &[(u32, &str, &str)], cx: &mut AsyncApp) {
+        pub(super) fn with_sessions(&self, sessions: &[(u32, &str, &str)], cx: &mut AsyncApp) {
             let project = |id, name: &str| Project {
                 id: ProjectId(id),
                 name: name.into(),
@@ -648,7 +648,7 @@ mod attaching {
             });
         }
 
-        fn go(&self, view: View, cx: &mut AsyncApp) {
+        pub(super) fn go(&self, view: View, cx: &mut AsyncApp) {
             self.on(cx, |main, _, cx| act(&main.model, cx, |m| m.show(view)));
         }
 
@@ -656,14 +656,20 @@ mod attaching {
             let root = self.root(folder);
             self.on(cx, |main, window, cx| {
                 main.explorer.update(cx, |explorer, cx| {
-                    explorer.enter(window, cx);
-                    explorer.go(&root, cx);
+                    if !explorer.arrive(&root, window, cx) {
+                        explorer.go(&root, cx);
+                    }
                     explorer.attach(path.as_ref(), Default::default(), window, cx);
                 });
             });
         }
 
-        fn press(&self, window: impl Into<AnyWindowHandle>, keys: &str, cx: &mut AsyncApp) {
+        pub(super) fn press(
+            &self,
+            window: impl Into<AnyWindowHandle>,
+            keys: &str,
+            cx: &mut AsyncApp,
+        ) {
             let window = window.into();
             for keys in keys.split(' ') {
                 let os = cx.update(|cx| cx.platform_info().os);
@@ -1181,6 +1187,346 @@ mod terminals {
             assert!(!file.exists());
             stage.on(cx, |main, _, cx| main.terminals.update(cx, |all, cx| all.accept(cx)));
             until(cx, "pegar", move |_| file.exists()).await;
+        });
+    }
+}
+
+mod choosing {
+    use std::path::Path;
+
+    use stardust_core::{
+        Project, ProjectDefaults, ProjectId, SessionId,
+        protocol::{Reply, ServerMessage, System},
+    };
+
+    use super::*;
+    use crate::client::{Incoming, SUBSCRIBE_ID, Status};
+    use crate::ui::project_list::{READERS, Seen};
+
+    #[derive(Debug, PartialEq)]
+    enum At {
+        List,
+        Files(String),
+        Out(View),
+    }
+
+    fn files(folder: &str) -> At {
+        At::Files(folder.into())
+    }
+
+    impl Stage {
+        fn at(&self, cx: &mut AsyncApp) -> At {
+            self.on(cx, |main, _, cx| {
+                let model = main.model.read(cx);
+                match (model.viewing, model.is_choosing()) {
+                    (true, true) => At::List,
+                    (true, false) => {
+                        let root = main.explorer.read(cx).here(cx).unwrap();
+                        At::Files(root.path().file_name().unwrap().to_string_lossy().into())
+                    }
+                    _ => At::Out(model.view),
+                }
+            })
+        }
+
+        fn act(&self, action: impl Action, cx: &mut AsyncApp) {
+            self.act_on(Box::new(action), cx);
+        }
+
+        fn act_on(&self, action: Box<dyn Action>, cx: &mut AsyncApp) {
+            let window = AnyWindowHandle::from(self.main);
+            let act = |_, window: &mut Window, cx: &mut App| {
+                window.draw(cx).clear(cx);
+                window.dispatch_action(action, cx);
+            };
+            window.update(cx, act).unwrap();
+            self.draw(cx);
+        }
+
+        fn escape(&self, cx: &mut AsyncApp) {
+            self.on(cx, |main, _, cx| act(&main.model, cx, Model::dismiss_notice));
+            self.press(self.main, "escape", cx);
+            self.draw(cx);
+        }
+
+        fn draw(&self, cx: &mut AsyncApp) {
+            let window = AnyWindowHandle::from(self.main);
+            window.update(cx, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        }
+
+        fn listed(&self, cx: &mut AsyncApp) -> (Vec<String>, usize) {
+            self.on(cx, |main, _, cx| main.projects.read(cx).listed(cx))
+        }
+
+        fn seeks(&self, cx: &mut AsyncApp) -> bool {
+            self.on(cx, |main, window, cx| main.projects.focus_handle(cx).is_focused(window))
+        }
+
+        fn seen(&self, folder: &str, cx: &mut AsyncApp) -> Option<Seen> {
+            let path = self.dir.path().join(folder);
+            self.on(cx, |main, _, cx| main.projects.read(cx).seen(&path))
+        }
+
+        fn search(&self, text: &str, cx: &mut AsyncApp) {
+            text.chars().for_each(|c| self.press(self.main, &c.to_string(), cx));
+        }
+
+        fn with_projects(&self, count: u32, cx: &mut AsyncApp) {
+            let project = |id| Project {
+                id: ProjectId(id),
+                name: format!("proyecto {id}"),
+                repo: self.dir.path().join(format!("p{id}")),
+                created_at: 0,
+                defaults: ProjectDefaults::default(),
+            };
+            let state = Reply::State {
+                events: vec![],
+                system: System { running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 },
+                runs: vec![],
+                projects: (0..count).map(project).collect(),
+                worktrees: vec![],
+                commands: vec![],
+                tasks: vec![],
+                security: Default::default(),
+                watched: vec![],
+            };
+            self.on(cx, |main, _, cx| {
+                act(&main.model, cx, |m| {
+                    m.receive(Incoming::Status(Status::Online));
+                    let reply = ServerMessage::Reply { id: SUBSCRIBE_ID, result: Ok(state) };
+                    m.receive(Incoming::Message(reply));
+                });
+            });
+        }
+    }
+
+    const ONE: [(u32, &str, &str); 1] = [(1, "primera", "uno")];
+
+    #[test]
+    fn without_a_project_at_hand_the_list_asks_which_one() {
+        play(async |stage, cx| {
+            stage.with_sessions(&ONE, cx);
+            for view in [View::Home, View::Work, View::Settings, View::NewSession] {
+                stage.go(view, cx);
+                stage.act(ShowFiles, cx);
+                assert_eq!((stage.at(cx), stage.seeks(cx)), (At::List, true), "{view:?}");
+                stage.escape(cx);
+                assert_eq!(stage.at(cx), At::Out(view));
+            }
+            stage.go(View::Home, cx);
+            stage.act(ShowFiles, cx);
+            assert_eq!(stage.listed(cx), (vec!["uno".into(), "dos".into()], 0));
+            stage.press(stage.main, "down down", cx);
+            assert_eq!(stage.listed(cx).1, 1, "no pasa del último");
+            stage.press(stage.main, "enter", cx);
+            assert_eq!(stage.at(cx), files("dos"));
+
+            stage.escape(cx);
+            assert_eq!((stage.at(cx), stage.seeks(cx)), (At::List, true));
+            assert_eq!(stage.listed(cx).1, 1, "sigue en el que se eligió");
+            stage.escape(cx);
+            assert_eq!(stage.at(cx), At::Out(View::Home));
+
+            stage.act(ShowFiles, cx);
+            assert_eq!(
+                (stage.at(cx), stage.listed(cx).1),
+                (At::List, 0),
+                "haber visto uno no basta"
+            );
+        });
+    }
+
+    #[test]
+    fn a_session_or_a_project_opens_its_own_files() {
+        play(async |stage, cx| {
+            stage.with_sessions(&ONE, cx);
+            for (view, folder) in
+                [(View::Session(SessionId(1)), "copia-1"), (View::Project(ProjectId(2)), "dos")]
+            {
+                stage.go(view, cx);
+                stage.act(ShowFiles, cx);
+                assert_eq!(stage.at(cx), files(folder));
+                stage.escape(cx);
+                assert_eq!(stage.at(cx), At::Out(view));
+            }
+            stage.go(View::Home, cx);
+            stage.act(ShowFiles, cx);
+            stage.press(stage.main, "enter", cx);
+            stage.go(View::Project(ProjectId(2)), cx);
+            stage.act(ShowFiles, cx);
+            stage.escape(cx);
+            assert_eq!(stage.at(cx), At::Out(View::Project(ProjectId(2))), "la lista no se queda");
+        });
+    }
+
+    #[test]
+    fn a_project_is_found_by_its_name_or_its_folder() {
+        play(async |stage, cx| {
+            stage.with_sessions(&[], cx);
+            stage.go(View::Home, cx);
+            stage.act(ShowFiles, cx);
+            stage.press(stage.main, "down", cx);
+            stage.search("un", cx);
+            assert_eq!(stage.listed(cx), (vec!["uno".into()], 0));
+            stage.escape(cx);
+            assert_eq!((stage.at(cx), stage.listed(cx).0.len()), (At::List, 2));
+            stage.search("/dos", cx);
+            assert_eq!(stage.listed(cx).0, ["dos"]);
+            stage.search("zzz", cx);
+            stage.press(stage.main, "enter", cx);
+            assert_eq!((stage.at(cx), stage.listed(cx).0.len()), (At::List, 0));
+            stage.escape(cx);
+            stage.search("dos", cx);
+            stage.press(stage.main, "enter", cx);
+            assert_eq!(stage.at(cx), files("dos"));
+            stage.escape(cx);
+            assert_eq!((stage.listed(cx).0.len(), stage.listed(cx).1), (2, 1));
+        });
+    }
+
+    #[test]
+    fn what_was_wanted_goes_on_in_the_chosen_project() {
+        play(async |stage, cx| {
+            stage.with_sessions(&[], cx);
+            stage.go(View::Home, cx);
+            let typing = |main: &mut Root, window: &mut Window, cx: &mut Context<Root>| {
+                main.explorer.read(cx).seeking(window, cx)
+            };
+            let wanted: [(Box<dyn Action>, _); 3] = [
+                (Box::new(FindFile), (true, false)),
+                (Box::new(FindText), (false, true)),
+                (Box::new(ReplaceText), (false, true)),
+            ];
+            for (action, sought) in wanted {
+                stage.act_on(action, cx);
+                assert_eq!(stage.at(cx), At::List);
+                stage.press(stage.main, "down enter", cx);
+                assert_eq!(stage.at(cx), files("dos"));
+                stage.draw(cx);
+                assert_eq!(stage.on(cx, typing), sought);
+                stage.go(View::Home, cx);
+            }
+            stage.act(OpenWindow, cx);
+            assert_eq!((stage.at(cx), windows(cx)), (At::List, 1));
+            stage.press(stage.main, "enter", cx);
+            assert_eq!(stage.at(cx), At::Out(View::Home));
+            let root = stage.root("uno");
+            until(cx, "abrir la ventana", move |cx| desk::own(&root, cx).is_some()).await;
+            assert_eq!(stage.at(cx), At::Out(View::Home));
+        });
+    }
+
+    #[test]
+    fn going_through_the_list_keeps_tabs_and_what_is_not_saved() {
+        play(async |stage, cx| {
+            stage.with_sessions(&[], cx);
+            stage.go(View::Home, cx);
+            stage.act(ShowFiles, cx);
+            stage.press(stage.main, "enter", cx);
+            stage.edit("uno", "a.txt", "A", cx).await;
+            assert_eq!(stage.at(cx), files("uno"));
+            stage.escape(cx);
+            assert_eq!(stage.at(cx), At::List);
+            stage.press(stage.main, "down enter", cx);
+            assert_eq!(
+                (stage.at(cx), stage.unsaved(cx)),
+                (files("dos"), vec![vec!["a.txt".into()]])
+            );
+            stage.escape(cx);
+            stage.escape(cx);
+            assert_eq!(stage.at(cx), At::Out(View::Home));
+            assert!(!stage.leaves(cx), "al cerrar se pregunta");
+            stage.on(cx, |main, _, cx| main.farewell.update(cx, |farewell, cx| farewell.stay(cx)));
+            stage.act(ShowFiles, cx);
+            stage.press(stage.main, "enter", cx);
+            let open = stage.on(cx, |main, _, cx| !main.files.read(cx).is_empty());
+            assert!(open && stage.unsaved(cx) == [["a.txt"]]);
+            assert_eq!(stage.text("uno/a.txt"), "a1\na2\na3\n");
+        });
+    }
+
+    #[test]
+    fn each_row_says_its_branch_its_changes_or_what_is_wrong() {
+        fn git(folder: &Path, args: &[&str]) {
+            let who = ["-c", "user.name=a", "-c", "user.email=a@a"];
+            stardust_review::git::git(folder, None, &[&who[..], args].concat()).unwrap();
+        }
+        play(async |stage, cx| {
+            let uno = stage.dir.path().join("uno");
+            git(&uno, &["init", "-q", "-b", "main"]);
+            git(&uno, &["add", "a.txt", "dentro"]);
+            git(&uno, &["commit", "-q", "-m", "x"]);
+            stage.write("uno/a.txt", "otro\n");
+            stage.with_sessions(&[], cx);
+            stage.go(View::Home, cx);
+            stage.act(ShowFiles, cx);
+            assert_eq!(stage.listed(cx).0.len(), 2, "salen sin esperar");
+            let main = stage.main;
+            let known = |folder: &'static str, wanted: Seen| {
+                let path = stage.dir.path().join(folder);
+                move |cx: &mut App| {
+                    let seen = |main: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+                        main.projects.read(cx).seen(&path)
+                    };
+                    main.update(cx, seen).unwrap() == Some(wanted.clone())
+                }
+            };
+            until(
+                cx,
+                "leer uno",
+                known("uno", Seen::Here { branch: Some("main".into()), changed: 2 }),
+            )
+            .await;
+            until(cx, "leer dos", known("dos", Seen::NoGit)).await;
+
+            fs::remove_dir_all(stage.dir.path().join("dos")).unwrap();
+            stage.press(stage.main, "f5", cx);
+            stage.draw(cx);
+            until(cx, "ver que falta", known("dos", Seen::Missing)).await;
+        });
+    }
+
+    #[test]
+    fn many_projects_are_read_a_few_at_a_time_and_only_if_they_show() {
+        play(async |stage, cx| {
+            stage.with_projects(500, cx);
+            stage.go(View::Home, cx);
+            stage.act(ShowFiles, cx);
+            let work = |main: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+                main.projects.read(cx).work()
+            };
+            let (reading, waiting) = stage.on(cx, work);
+            assert_eq!(reading, READERS);
+            assert!(waiting > 0 && waiting < 50, "{waiting}");
+            stage.escape(cx);
+            assert_eq!(stage.on(cx, work).1, 0, "al salir no se sigue");
+            stage.act(ShowFiles, cx);
+            let main = stage.main;
+            until(cx, "leer las que se ven", move |cx| {
+                let work = main.update(cx, work).unwrap();
+                assert!(work.0 <= READERS);
+                work == (0, 0)
+            })
+            .await;
+            assert_eq!(stage.seen("p0", cx), Some(Seen::Missing));
+            assert_eq!(stage.seen("p499", cx), None);
+            stage.press(stage.main, "up", cx);
+            for _ in 0..70 {
+                stage.press(stage.main, "pagedown", cx);
+            }
+            assert_eq!(stage.listed(cx).1, 499);
+        });
+    }
+
+    #[test]
+    fn without_projects_the_page_offers_to_add_one() {
+        play(async |stage, cx| {
+            stage.with_projects(0, cx);
+            stage.go(View::Home, cx);
+            stage.act(ShowFiles, cx);
+            assert_eq!((stage.at(cx), stage.seeks(cx)), (At::List, true));
+            stage.press(stage.main, "enter", cx);
+            assert_eq!(stage.at(cx), At::Out(View::NewProject));
         });
     }
 }

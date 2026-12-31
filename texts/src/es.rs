@@ -836,6 +836,17 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         no_git(reason) = "No se sabe qué ha cambiado: {reason}";
         missed(path, why) = "No se puede abrir {path}. {why}";
         no_projects = "Crea un proyecto para ver sus ficheros";
+        choose = "Elige un proyecto";
+        choose_for_file = "Elige el proyecto donde buscar el fichero";
+        choose_for_text = "Elige el proyecto donde buscar el texto";
+        choose_for_replacing = "Elige el proyecto donde reemplazar el texto";
+        choose_for_window = "Elige el proyecto que se abre en otra ventana";
+        find_project = "Buscar un proyecto…";
+        no_project = "Ningún proyecto coincide.";
+        no_folder = "No existe la carpeta";
+        not_git = "No es un repositorio de Git";
+        unknown = "No se sabe qué ha cambiado";
+        changes(n) = match n { 1 => "{n} cambio", _ => "{n} cambios" };
         open = "Abrir";
         see_changes = "Ver cambios";
         new_file = "Nuevo archivo";

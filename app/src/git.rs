@@ -91,6 +91,10 @@ impl State {
         self.files.get(path).copied()
     }
 
+    pub fn changed(&self) -> usize {
+        self.files.len()
+    }
+
     pub fn is_new(&self, folder: &Path) -> bool {
         folder.ancestors().any(|folder| self.of(folder) == Some(Change::New))
     }
