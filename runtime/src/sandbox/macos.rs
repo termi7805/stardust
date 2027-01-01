@@ -677,7 +677,10 @@ impl Sandbox {
         for name in ["HEAD", "index"] {
             let src = git_dir.join(name);
             if src.is_file() {
-                fs::copy(&src, shadow_git.join(name)).because(Problem::SandboxFiles)?;
+                let own = shadow_git.join(name);
+                fs::copy(&src, &own).because(Problem::SandboxFiles)?;
+                let written = src.metadata()?.modified()?;
+                OpenOptions::new().write(true).open(&own)?.set_modified(written)?;
             }
         }
 
