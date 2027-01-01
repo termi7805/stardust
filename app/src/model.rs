@@ -45,7 +45,7 @@ pub use clone::Cloning;
 pub use external::{Decision, Outside, program};
 pub use manage::Deed;
 use permits::Permits;
-pub use permits::{Grant, Held, Permit, Wish};
+pub use permits::{Grant, Held, Permit, Wish, no_sandbox};
 pub use tasks::DockTab;
 use tasks::Tasks;
 use terminals::Terminals;
@@ -429,7 +429,10 @@ impl Model {
             system: None,
             projects: vec![],
             security: SecurityDefault::default(),
-            default_mode: PermissionMode::default(),
+            default_mode: match cfg!(all(windows, not(test))) {
+                true => PermissionMode::Ask,
+                false => PermissionMode::default(),
+            },
             permits: Permits::default(),
             sessions: vec![],
             externals: vec![],

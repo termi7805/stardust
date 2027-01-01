@@ -245,7 +245,18 @@ impl Model {
         known.map_or(&[], |known| &known.modes)
     }
 
+    pub fn has_sandbox(&self) -> bool {
+        let mut known = Backend::ALL.iter().flat_map(|backend| self.support(*backend)).peekable();
+        if known.peek().is_none() {
+            return !cfg!(all(windows, not(test)));
+        }
+        !known.any(|support| support.reason.as_ref().is_some_and(no_sandbox))
+    }
+
     pub fn refusal(&self, backend: Backend, mode: PermissionMode) -> Option<Failure> {
+        if mode.uses_sandbox() && !self.has_sandbox() {
+            return Some(Problem::NoIsolation.into());
+        }
         let support = self.support(backend).iter().find(|support| support.mode == mode)?;
         (!support.available).then(|| {
             let reason = String::new();
@@ -269,7 +280,9 @@ impl Model {
             }
             RunId::External(_) => vec![],
         };
-        backends.into_iter().find_map(|backend| self.refusal(backend, mode))
+        let missing = mode.uses_sandbox() && !self.has_sandbox();
+        let missing = missing.then(|| Problem::NoIsolation.into());
+        missing.or_else(|| backends.into_iter().find_map(|backend| self.refusal(backend, mode)))
     }
 
     pub fn is_busy(&self, run: RunId) -> bool {
@@ -293,9 +306,16 @@ impl Model {
     }
 }
 
+pub fn no_sandbox(failure: &Failure) -> bool {
+    failure.has(|problem| matches!(problem, Problem::NoIsolation))
+}
+
 #[cfg(test)]
 mod tests {
-    use stardust_core::run::{Need, Report};
+    use stardust_core::{
+        protocol::BackendInfo,
+        run::{Need, Report},
+    };
 
     use super::{super::tests::*, *};
 
@@ -321,6 +341,33 @@ mod tests {
 
     fn told(model: &mut Model, run: Run) {
         model.receive(Incoming::Message(ServerMessage::Run(run.into())));
+    }
+
+    #[test]
+    fn without_a_sandbox_nothing_offers_it() {
+        let (mut model, _rx) = model(at_gate("a"));
+        assert!(model.has_sandbox());
+        let modes = |missing: Problem| {
+            let sandbox = ModeSupport::unsupported(PermissionMode::Sandbox, missing);
+            let backend = |backend| BackendInfo {
+                backend,
+                problem: None,
+                session_problem: None,
+                modes: vec![sandbox.clone(), ModeSupport::supported(PermissionMode::Ask)],
+            };
+            Some(vec![backend(Backend::Claude)])
+        };
+        model.backends = modes(Problem::SandboxFailed);
+        assert!(model.has_sandbox(), "está, aunque falle");
+        model.backends = modes(Problem::NoIsolation);
+        assert!(!model.has_sandbox());
+        for backend in Backend::ALL {
+            let why = model.refusal(backend, PermissionMode::Sandbox).unwrap();
+            assert!(no_sandbox(&why));
+            assert!(model.refusal(backend, PermissionMode::Ask).is_none());
+        }
+        let job = RunId::Workflow(model.jobs[0].id);
+        assert!(model.run_refuses(job, PermissionMode::Sandbox).is_some());
     }
 
     #[test]

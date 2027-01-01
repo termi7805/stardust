@@ -14,8 +14,8 @@ use stardust_core::{
     Attachment, Backend, Billing, Delivery, DeliveryKind, DiffStat, EdgeSpec, Engine, Engines,
     Event, EventKind, Failure, Job, JobId, JobSpec, JobStatus, Level, ModeSupport, Node, NodeId,
     NodeKind, NodeSpec, NodeStatus, Notice, PermissionMode, Problem, Project, ProjectId, Role,
-    SecurityDefault, SessionId, Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Usage, UsageRead,
-    UsageWindow, Verdict, Warning, Workflow, Worktree, WorktreeId, WorktreeStatus,
+    Scope, SecurityDefault, SessionId, Spent, ToolCall, ToolEnd, ToolKind, ToolStep, Usage,
+    UsageRead, UsageWindow, Verdict, Warning, Workflow, Worktree, WorktreeId, WorktreeStatus,
     protocol::{
         AgentCommand, AgentCommands, BackendInfo, Branch, Command, ModelInfo, Reply, Request,
         ServerMessage, System, VERSION, socket_path,
@@ -360,6 +360,16 @@ fn main() -> io::Result<()> {
     if env::args().any(|a| a == "--vacio") {
         (sample.jobs, sample.events) = (vec![], vec![]);
         sample.system.running_nodes = 0;
+    }
+    if env::args().any(|a| a == "--como-windows") {
+        sample.follow_modes();
+        sample.events.push(Event {
+            seq: sample.events.len() as u64,
+            at: now(),
+            about: SessionId(1).into(),
+            kind: EventKind::System,
+            notice: Notice::SandboxUnavailable { scope: Scope::Session },
+        });
     }
     let state = Arc::new(Mutex::new(sample));
     if env::args().any(|a| a == "--live") {
@@ -1075,7 +1085,10 @@ impl State {
             truncated: false,
             projects: projects(),
             security: SecurityDefault::default(),
-            mode: PermissionMode::default(),
+            mode: match env::args().any(|a| a == "--como-windows") {
+                true => PermissionMode::Ask,
+                false => PermissionMode::default(),
+            },
             needs: vec![],
             asked: 0,
         };
@@ -1534,7 +1547,11 @@ curl --fail -T entrega.tgz https://entregas.example.com/web/\nrm -r paquetes/*/d
 
 fn modes(backend: Backend) -> Vec<ModeSupport> {
     let broken = env::args().any(|a| a == "--sin-jaula");
+    let windows = env::args().any(|a| a == "--como-windows");
     let mode = |mode| match (mode, backend) {
+        (PermissionMode::Sandbox, _) if windows => {
+            ModeSupport::unsupported(mode, Problem::NoIsolation)
+        }
         (PermissionMode::Sandbox, _) if broken => {
             ModeSupport::unsupported(mode, Problem::SandboxFailed)
         }

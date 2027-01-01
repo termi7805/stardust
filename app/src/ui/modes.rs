@@ -2,7 +2,7 @@ use gpui::{
     Action, Anchor, App, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, Global,
     MouseButton, Rgba, SharedString, Stateful, Window, anchored, deferred, div, prelude::*,
 };
-use stardust_core::{Backend, Failure, PermissionMode, ProjectId, run::RunId};
+use stardust_core::{Backend, Failure, ModeSupport, PermissionMode, ProjectId, run::RunId};
 use stardust_texts::{permission_mode as name, t};
 
 use super::{
@@ -12,7 +12,7 @@ use super::{
     widgets::*,
 };
 use crate::{
-    model::{Changes, Model},
+    model::{Changes, Model, no_sandbox},
     settings::Settings,
     text::{explain, live, sentence},
     theme::*,
@@ -57,6 +57,13 @@ pub fn note(mode: PermissionMode) -> &'static str {
         PermissionMode::Ask => t!(modes.ask_note),
         PermissionMode::Automatic => t!(modes.automatic_note),
         PermissionMode::FullAccess => t!(modes.full_access_note),
+    }
+}
+
+pub fn refused(why: &Failure) -> String {
+    match no_sandbox(why) {
+        true => format!("{}\n{}", t!(modes.no_sandbox), t!(modes.no_sandbox_note)),
+        false => sentence(why),
     }
 }
 
@@ -372,7 +379,7 @@ impl ModePicker {
         let rows = PermissionMode::ALL.into_iter().enumerate().map(|(ix, mode)| {
             let refused = self.refusal(mode, cx);
             let state = (refused.is_none(), chosen == Some(mode));
-            let detail = refused.map_or_else(|| note(mode).to_owned(), |why| sentence(&why));
+            let detail = refused.map_or_else(|| note(mode).to_owned(), |why| self::refused(&why));
             self.row(ix, (icon(mode), color(mode)), name(mode).into(), Some(detail), state, cx)
         });
         let rows = rows.collect::<Vec<_>>();
@@ -480,8 +487,9 @@ impl Question {
         Self { mode, now, scope }
     }
 
-    fn needed(&self, warned: &[PermissionMode]) -> bool {
+    fn needed(&self, sandbox: bool, warned: &[PermissionMode]) -> bool {
         !self.mode.uses_sandbox()
+            && (sandbox || self.mode != PermissionMode::Ask)
             && self.mode != self.now
             && (self.scope.is_some() || !warned.contains(&self.mode))
     }
@@ -527,7 +535,7 @@ impl Warner {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !question.needed(&warned()) {
+        if !question.needed(self.model.read(cx).has_sandbox(), &warned()) {
             return window.defer(cx, change);
         }
         let handle = || cx.focus_handle().tab_stop(true);
@@ -572,7 +580,10 @@ impl Warner {
             }
             PermissionMode::Automatic => (
                 t!(modes.automatic_question),
-                t!(modes.automatic_warning),
+                match self.model.read(cx).has_sandbox() {
+                    true => t!(modes.automatic_warning),
+                    false => t!(modes.automatic_warning_open),
+                },
                 t!(modes.automatic_confirm),
             ),
             PermissionMode::FullAccess => (
@@ -654,7 +665,8 @@ pub fn offered(model: &Model, backend: Backend) -> String {
 }
 
 pub fn missing(model: &Model, backend: Backend) -> Option<String> {
-    let without: Vec<_> = model.support(backend).iter().filter(|s| !s.available).collect();
+    let told = |s: &&ModeSupport| !s.available && !s.reason.as_ref().is_some_and(no_sandbox);
+    let without: Vec<_> = model.support(backend).iter().filter(told).collect();
     let [first, rest @ ..] = &without[..] else { return None };
     if rest.is_empty() && first.mode == PermissionMode::Automatic {
         return Some(t!(modes.no_automatic).into());
@@ -662,8 +674,15 @@ pub fn missing(model: &Model, backend: Backend) -> Option<String> {
     first.reason.as_ref().map(explain)
 }
 
-pub fn tile(mode: PermissionMode, chosen: bool, ready: bool) -> Stateful<Div> {
+pub fn tile(
+    mode: PermissionMode,
+    chosen: bool,
+    ready: bool,
+    why: Option<&Failure>,
+) -> Stateful<Div> {
+    let about = why.map_or_else(|| note(mode).to_owned(), refused);
     let border = if chosen { COLOR_ACCENT_CERENKOV } else { COLOR_BORDER_SUBTLE };
+    let tint = if why.is_some() { COLOR_TEXT_MUTED } else { color(mode) };
     div()
         .id(("default-mode", mode as usize))
         .flex_1()
@@ -676,22 +695,27 @@ pub fn tile(mode: PermissionMode, chosen: bool, ready: bool) -> Stateful<Div> {
         .border_1()
         .border_color(border)
         .bg(COLOR_SURFACE_PANEL)
-        .aria_label(format!("{}. {}", name(mode), note(mode)))
+        .aria_label(format!("{}. {about}", name(mode)))
         .when(chosen, |d| d.bg(fade(COLOR_ACCENT_CERENKOV, 0.08)))
-        .when(!ready, |d| d.opacity(0.45))
+        .when(!ready && why.is_none(), |d| d.opacity(0.45))
         .when(ready, |d| {
             d.cursor_pointer()
                 .tab_index(0)
                 .hover(|s| s.border_color(COLOR_BORDER_STRONG))
                 .focus_visible(|s| s.border_color(COLOR_ACCENT_CERENKOV))
         })
-        .child(div().h(LINE).flex().items_center().child(glyph(icon(mode), 16., color(mode))))
+        .child(div().h(LINE).flex().items_center().child(glyph(icon(mode), 16., tint)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(div().font_weight(FontWeight::MEDIUM).child(name(mode)))
-                .child(muted().text_size(SMALL).child(note(mode))),
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(why.is_some(), |d| d.text_color(COLOR_TEXT_MUTED))
+                        .child(name(mode)),
+                )
+                .child(muted().text_size(SMALL).child(about)),
         )
         .when(chosen, |d| d.child(glyph("check", 16., COLOR_ACCENT_CERENKOV)))
 }
@@ -704,8 +728,11 @@ mod tests {
     #[test]
     fn leaving_the_sandbox_is_warned_once_for_each_mode_and_always_for_a_default() {
         let needed = |mode, now, scope, warned: &[PermissionMode]| {
-            Question::new(mode, now, scope).needed(warned)
+            Question::new(mode, now, scope).needed(true, warned)
         };
+        let open = |mode, now| Question::new(mode, now, None).needed(false, &[]);
+        assert!(open(Automatic, Ask) && open(FullAccess, Ask));
+        assert!(!open(Ask, FullAccess), "sin jaula, Preguntar es lo más prudente");
         assert!(needed(FullAccess, Sandbox, None, &[]));
         assert!(needed(FullAccess, Ask, None, &[Ask]), "cada modo avisa por su cuenta");
         assert!(!needed(FullAccess, Sandbox, None, &[FullAccess]));

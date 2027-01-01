@@ -450,9 +450,11 @@ impl SettingsView {
         let model = self.model.read(cx);
         let (now, online) = (model.default_mode, model.online());
         let tiles = PermissionMode::ALL.map(|mode| {
-            let ready = Backend::ALL.iter().any(|backend| model.refusal(*backend, mode).is_none());
-            let ready = online && ready;
-            modes::tile(mode, now == mode, ready).when(ready, |tile| {
+            let refusals = Backend::ALL.map(|backend| model.refusal(backend, mode));
+            let why =
+                refusals.iter().flatten().next().filter(|_| refusals.iter().all(Option::is_some));
+            let ready = online && why.is_none();
+            modes::tile(mode, now == mode, ready, why).when(ready, |tile| {
                 tile.on_click(cx.listener(move |this, _, window, cx| {
                     this.choose_mode(mode, window, cx);
                 }))
