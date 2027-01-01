@@ -192,9 +192,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("stardome");
+        let draft = program.with_extension("draft");
         for (answer, kept) in [("{}", false), (r#"{"historyFormat":1}"#, true)] {
-            fs::write(&program, format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(&draft, format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
+            fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(Command::new("cp").args([&draft, &program]).status().unwrap().success());
             assert_eq!(offers(&program).history, kept);
         }
     }

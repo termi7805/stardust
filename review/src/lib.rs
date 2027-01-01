@@ -768,8 +768,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join(NAME);
         let write = |body: &str| {
-            fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let draft = program.with_extension("draft");
+            fs::write(&draft, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(Command::new("cp").args([&draft, &program]).status().unwrap().success());
         };
         let ask =
             |stop: &AtomicBool| Review::ask(&program, dir.path(), "HEAD", &[], None, LIMIT, stop);
