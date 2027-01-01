@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::{fs, net::TcpListener, process::Command};
+use std::{fs, net::TcpListener, process::Command, time::Duration};
 
 use common::{Fixture, answer_http, follow, said, task, wait_for, write_win_agent};
 use stardust_core::{Backend, Engine, Spent};
@@ -10,23 +10,24 @@ use stardust_runtime::{
     Tools, accounts,
     backends::available_with,
     cleanup_stale,
-    git::Repo,
+    git::{Repo, Worktree},
     run::{Job, Outcome, RunEvent, read_log},
     session::{self, Input, SessionEvent, SessionRequest},
     task::run_with as run_task,
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 fn alive_win(mark: &str) -> usize {
     let ps = format!(
-        "(Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*{mark}*' }} | Measure-Object).Count"
+        "(Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{mark}*' }} | Measure-Object).Count"
     );
     let out = Command::new("powershell.exe")
+        .env_remove("PSModulePath")
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
         .output()
         .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0)
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
 
 fn stubborn_win(mark: &str) -> String {
@@ -600,7 +601,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         assert_eq!(texts[1], format!("2-{pid}"));
         drop(input);
     };
-    let (result, ()) = tokio::join!(run, talk);
+    let both = async { tokio::join!(run, talk) };
+    let (result, ()) = timeout(Duration::from_secs(60), both).await.expect("no contesta");
     result.unwrap();
     assert_eq!(fs::read_to_string(f.own("adjuntos/1/nota")).unwrap(), "uno\n");
 }
@@ -685,7 +687,8 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"x"
     input.send(Input::Message("uno".into())).await.unwrap();
     let run = session::run_with(&f.tools, request, inputs, events, CancellationToken::new());
     let listen = async { while heard.recv().await.is_some() {} };
-    let _ = tokio::join!(run, listen);
+    let (result, ()) = tokio::join!(run, listen);
+    eprintln!("{:?}", result.map_err(said));
     let done = fs::read_to_string(repo.join("resultado")).unwrap();
     for expected in [
         "commit",
@@ -742,7 +745,8 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"x"
     input.send(Input::Message("uno".into())).await.unwrap();
     let run = session::run_with(&f.tools, request, inputs, events, CancellationToken::new());
     let listen = async { while heard.recv().await.is_some() {} };
-    let _ = tokio::join!(run, listen);
+    let (result, ()) = tokio::join!(run, listen);
+    eprintln!("{:?}", result.map_err(said));
     let done = fs::read_to_string(f.request.worktree.join("resultado")).unwrap();
     for expected in
         ["no rename git_dir", "no rename worktrees", "no commondir", "no config.worktree"]
@@ -823,6 +827,7 @@ async fn a_task_tells_its_output_and_how_it_ended_from_inside_the_sandbox() {
 fn sddl_of(path: &std::path::Path) -> String {
     let ps = format!("(Get-Acl -LiteralPath '{}').Sddl", path.display());
     let out = Command::new("powershell.exe")
+        .env_remove("PSModulePath")
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
         .output()
         .unwrap();
@@ -860,7 +865,8 @@ async fn acls_and_deny_entries_are_fully_reverted_to_original_sddl() {
     drop(input);
     let run = session::run_with(&f.tools, request, inputs, events, CancellationToken::new());
     let listen = async { while heard.recv().await.is_some() {} };
-    let _ = tokio::join!(run, listen);
+    let (result, ()) = tokio::join!(run, listen);
+    eprintln!("{:?}", result.map_err(said));
     let after: Vec<String> = targets.iter().map(|p| sddl_of(p)).collect();
     assert_eq!(after, before);
 }
@@ -884,4 +890,25 @@ async fn node_runs_script_inside_appcontainer_when_installed() {
     ))
     .await;
     assert_eq!(f.run().await.0.unwrap().trim(), "node:ok");
+}
+
+#[tokio::test]
+async fn what_an_agent_wrote_is_committed_and_its_folder_is_used_again() {
+    let f = Fixture::command("Set-Content -LiteralPath 'año nuevo.txt' -Value 'hecho'").await;
+    f.run().await.0.unwrap();
+    let path = f.request.worktree.clone();
+    let before = sddl_of(&path);
+    let git = Repo::open(&f.request.repo, "main").await.unwrap();
+    let base = git.head_of("main").await.unwrap();
+    let worktree = Worktree { path: path.clone(), branch: "sd/n".into(), base: base.clone() };
+    let done = git.commit(&worktree, "mensaje").await.unwrap();
+    assert_eq!((done.diff.files, done.diff.added), (1, 1));
+
+    fs::write(path.join("resto"), "x").unwrap();
+    let again = git.reuse(&path, "sd/n", &base).await.unwrap();
+    assert_eq!((&again.path, &again.base), (&path, &base));
+    assert!(!path.join("resto").exists() && !path.join("año nuevo.txt").exists());
+    assert_eq!(sddl_of(&path), before);
+    git.remove(&path, "sd/n").await.unwrap();
+    assert!(!path.exists());
 }

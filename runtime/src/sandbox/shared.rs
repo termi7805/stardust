@@ -279,7 +279,8 @@ fn sync_once(shared: &LiveShared) -> Result<()> {
 
         match (staged, live) {
             (Some((s_bytes, s_mtime, s_meta)), Some((l_bytes, l_mtime, l_meta))) => {
-                if files::place(&s_meta) == files::place(&l_meta) {
+                let same = !cfg!(windows) || s_bytes == l_bytes;
+                if same && files::place(&s_meta) == files::place(&l_meta) {
                     last.insert(entry.rel.clone(), l_bytes);
                     continue;
                 }

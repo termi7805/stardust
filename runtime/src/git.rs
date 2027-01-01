@@ -667,7 +667,9 @@ impl Repo {
         let base_objects = sandbox.expose_read_only(&objects, Path::new("/base-objects"))?;
         sandbox.env("STARDUST_INPUT", &input_path);
         sandbox.env("STARDUST_BASE_OBJECTS", &base_objects);
-        sandbox.env("GIT_DIR", git_dir);
+        if path == self.root || !cfg!(windows) {
+            sandbox.env("GIT_DIR", git_dir);
+        }
         sandbox.env("GIT_WORK_TREE", path);
         sandbox.env("GIT_ATTR_SOURCE", &self.empty_tree);
         sandbox.env("BASE", base);
