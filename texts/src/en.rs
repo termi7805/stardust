@@ -1401,6 +1401,7 @@ The agents work with it: if you do not want them to have access to your account,
         cpu = "CPU";
         ram = "RAM";
         agents = "Agents";
+        unread = "It could not be read";
         of(used, total) = "{used} of {total}";
     }
 
@@ -1843,7 +1844,6 @@ The agents work with it: if you do not want them to have access to your account,
     }
 
     app {
-        not_here = "This does not work on this system yet";
         no_window = "cannot open the window";
     }
 

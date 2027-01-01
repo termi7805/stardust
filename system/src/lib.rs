@@ -14,6 +14,10 @@ pub mod files;
 pub mod lineage;
 pub mod link;
 pub mod meter;
+#[cfg(any(target_os = "macos", windows))]
+#[cfg_attr(target_os = "macos", path = "native/macos.rs")]
+#[cfg_attr(windows, path = "native/windows.rs")]
+mod native;
 pub mod process;
 pub mod shell;
 pub mod terminal;
