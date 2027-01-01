@@ -1,6 +1,28 @@
 # Packages and updates
 
-There are no published versions yet. These scripts build the packages from the source.
+## Installing
+
+The [line of the README](../README.md#try-it) runs [`install.sh`](../install.sh) or [`install.ps1`](../install.ps1). They take the latest version or, while there is none, the newest test version. To choose one:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/termi7805/stardust/main/install.sh | STARDUST_VERSION=0.1.0-rc.1 sh
+```
+
+```powershell
+$env:STARDUST_VERSION = "0.1.0-rc.1"; irm https://raw.githubusercontent.com/termi7805/stardust/main/install.ps1 | iex
+```
+
+| System | Where | Permissions |
+|---|---|---|
+| Linux | The `.deb`, with `apt` | Asks for your password with `sudo` |
+| macOS | `/Applications`, or `~/Applications` if you cannot write there | Yours |
+| Windows | `%LOCALAPPDATA%\Programs\Stardust`, with its setup program | Yours |
+
+The packages are not signed. If you download them with a browser, macOS and Windows warn when you open them: on macOS, allow it in System Settings > Privacy & Security; on Windows, choose More info > Run anyway.
+
+## Building the packages
+
+These scripts build them from the source.
 
 | System | Script, on that system | Result in `dist/` | State |
 |---|---|---|---|
