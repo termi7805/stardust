@@ -157,7 +157,7 @@ fn login(backend: Backend, extra: &[&str]) -> Result<()> {
 
 fn offer(link: &str) -> Result<()> {
     let path = std::env::var_os(SIGN_IN).with_context(|| t!(cli.bad_command))?;
-    let mut terminal = std::fs::OpenOptions::new().write(true).open(path)?;
+    let mut terminal = std::fs::OpenOptions::new().read(cfg!(windows)).write(true).open(path)?;
     ensure!(terminal.is_terminal(), t!(cli.bad_command));
     Ok(write!(terminal, "\r\n{link}\r\n")?)
 }

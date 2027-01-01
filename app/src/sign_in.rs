@@ -1,6 +1,5 @@
 use std::{
     ffi::OsStr,
-    fs::File,
     io::{self, Write},
     path::Path,
     sync::{
@@ -13,8 +12,8 @@ use std::{
 
 use async_channel::{Receiver, Sender};
 use stardust_core::Backend;
-use stardust_system::terminal::Terminal;
-use stardust_texts::{lang, t};
+use stardust_system::terminal::{Keyboard, Terminal};
+use stardust_texts::lang;
 
 use crate::{agent::agent, text::clean};
 
@@ -173,7 +172,7 @@ fn is_code(text: &str) -> bool {
 }
 
 pub struct Process {
-    input: File,
+    input: Keyboard,
     stop: Arc<AtomicBool>,
     answered: Arc<Mutex<Option<String>>>,
 }
@@ -186,13 +185,7 @@ impl Process {
     ) -> io::Result<(Self, Receiver<Output>)> {
         let variables =
             [("BROWSER", stardust.as_os_str()), ("STARDUST_LANG", OsStr::new(lang().code()))];
-        let terminal =
-            Terminal::start(stardust, args, "STARDUST_SIGN_IN", &variables).map_err(|e| match e
-                .kind()
-            {
-                io::ErrorKind::Unsupported => io::Error::other(t!(app.not_here)),
-                _ => e,
-            })?;
+        let terminal = Terminal::start(stardust, args, "STARDUST_SIGN_IN", &variables)?;
         let process =
             Self { input: terminal.keyboard()?, stop: Arc::default(), answered: Arc::default() };
         let (tx, rx) = async_channel::unbounded();
@@ -469,6 +462,90 @@ mod tests {
                 let state = String::from_utf8(state.stdout).unwrap();
                 assert!(state.is_empty() || state.starts_with(['Z', 'X']), "{state}");
             }
+        }
+    }
+
+    #[cfg(windows)]
+    mod console {
+        use std::{fs, path::PathBuf, process::Command, time::Instant};
+
+        use super::*;
+
+        struct Fake {
+            dir: tempfile::TempDir,
+            program: PathBuf,
+        }
+
+        fn fake(script: &str) -> Fake {
+            let dir = tempfile::Builder::new().prefix("Ana año ").tempdir().unwrap();
+            let program = dir.path().join("stardust falso.cmd");
+            let script = format!("@echo off\r\n{}\r\n", script.replace('\n', "\r\n"));
+            fs::write(&program, script).unwrap();
+            Fake { dir, program }
+        }
+
+        fn until(rx: &Receiver<Output>, mut done: impl FnMut(&Output) -> bool) {
+            while !done(&rx.recv_blocking().expect("ha terminado antes de tiempo")) {}
+        }
+
+        #[test]
+        fn the_code_only_reaches_the_program() {
+            let fake = fake(
+                "echo https://accounts.google.com/x\nset /p code=Paste the authorization code:\n\
+                 if not \"%code%\" == \"secreto-123\" exit /b 1\necho tengo %code%",
+            );
+            let (mut process, rx) =
+                Process::start(Backend::Antigravity, &fake.program, &["login", "agy"]).unwrap();
+            until(&rx, |output| matches!(output, Output::Seen(seen) if seen.asks));
+            assert!(!process.answer("con espacio") && !process.answer("\u{3}"));
+            assert!(process.answer(" secreto-123\n"));
+            until(&rx, |output| match output {
+                Output::Seen(seen) => {
+                    let all = [&seen.link, &seen.untrusted, &seen.code, &seen.said, &seen.trouble];
+                    assert!(!all.into_iter().flatten().any(|text| text.contains("secreto")));
+                    false
+                }
+                Output::Ended { ok } => *ok,
+            });
+        }
+
+        #[test]
+        fn a_long_link_arrives_whole_and_a_failure_is_told() {
+            let link = "https://claude.ai/oauth/authorize?a=".to_owned() + &"x".repeat(900);
+            let fake = fake(&format!("echo {link}> %STARDUST_SIGN_IN%\nexit /b 3"));
+            let (_process, rx) = Process::start(Backend::Claude, &fake.program, &[]).unwrap();
+            let mut seen = None;
+            until(&rx, |output| match output {
+                Output::Seen(now) => {
+                    seen = now.link.clone();
+                    false
+                }
+                Output::Ended { ok } => !ok,
+            });
+            assert_eq!(seen.as_deref(), Some(&*link));
+        }
+
+        #[test]
+        fn cancelling_leaves_no_process() {
+            let fake = fake(
+                "cd /d \"%~dp0\"\n\
+                 powershell -NoProfile -Command \"$PID | Out-File -Encoding ascii pid; Start-Sleep 300\"",
+            );
+            let (process, rx) = Process::start(Backend::Claude, &fake.program, &[]).unwrap();
+            let start = Instant::now();
+            let pid = loop {
+                let text = fs::read_to_string(fake.dir.path().join("pid")).unwrap_or_default();
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    break pid;
+                }
+                assert!(start.elapsed() < Duration::from_secs(60));
+                thread::sleep(Duration::from_millis(50));
+            };
+            drop(process);
+            while rx.recv_blocking().is_ok() {}
+            let filter = format!("PID eq {pid}");
+            let left = Command::new("tasklist").args(["/nh", "/fi", &filter]).output().unwrap();
+            assert!(!String::from_utf8_lossy(&left.stdout).contains(&pid.to_string()));
         }
     }
 

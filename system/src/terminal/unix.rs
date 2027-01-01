@@ -28,6 +28,8 @@ const FLAGS: OpenptFlags = OpenptFlags::RDWR.union(OpenptFlags::NOCTTY).union(Op
 #[cfg(not(target_os = "linux"))]
 const FLAGS: OpenptFlags = OpenptFlags::RDWR.union(OpenptFlags::NOCTTY);
 
+pub type Keyboard = File;
+
 pub struct Terminal {
     main: File,
     child: Child,
@@ -72,7 +74,7 @@ impl Terminal {
         Ok(Self { main: File::from(main), child, family })
     }
 
-    pub fn keyboard(&self) -> io::Result<File> {
+    pub fn keyboard(&self) -> io::Result<Keyboard> {
         self.main.try_clone()
     }
 
