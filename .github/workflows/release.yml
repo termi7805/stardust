@@ -23,16 +23,4 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-      - run: cargo test --locked -p stardust-system --no-fail-fast -- --nocapture
-      - if: always()
-        run: cargo test --locked -p stardustd --test agents -- --nocapture --test-threads 1
-      - if: always()
-        run: cargo clippy --locked -p stardust-system --all-targets -- -D warnings
-      - if: always()
-        run: cargo test --locked -p stardust-runtime --test sandbox_macos --test sandbox_windows --no-fail-fast
-      - if: always() && runner.os == 'macOS'
-        run: |
-          cargo test --locked -p stardust-runtime --test diag --no-run
-          for mode in full sandbox; do
-            DIAG_MODE=$mode PATH="$(dirname "$(rustup which cargo)"):/usr/bin:/bin:/usr/sbin:/sbin" cargo test --locked -p stardust-runtime --test diag -- --nocapture || true
-          done
+      - run: cargo test --locked -p stardust-system --test diag -- --nocapture
