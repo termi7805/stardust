@@ -596,8 +596,9 @@ impl Log {
     }
 
     fn tail(&self) -> String {
-        let lines: Vec<&str> = self.last.iter().map(String::as_str).collect();
-        lines.join("\n").trim().to_owned()
+        let lines = self.last.iter().map(String::as_str);
+        let lines: Vec<&str> = lines.skip_while(|line| line.trim().is_empty()).collect();
+        lines.join("\n").trim_end().to_owned()
     }
 }
 
