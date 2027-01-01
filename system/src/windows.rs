@@ -60,6 +60,10 @@ pub fn connect(path: &Path) -> Result<Stream, Refusal> {
     Ok(stream(connection))
 }
 
+pub fn service(stream: &Stream) -> Option<u32> {
+    crate::native::peer(stream)
+}
+
 pub struct Door(Socket);
 
 impl Door {

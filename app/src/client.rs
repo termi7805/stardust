@@ -3,7 +3,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
     thread,
@@ -44,6 +44,7 @@ pub enum Incoming {
 pub struct Link {
     queue: Arc<Mutex<Option<SyncSender<Vec<u8>>>>>,
     restart: Arc<AtomicBool>,
+    service: Arc<AtomicU32>,
 }
 
 impl Link {
@@ -61,6 +62,10 @@ impl Link {
 
     pub fn restart(&self) {
         self.restart.store(true, Ordering::Relaxed);
+    }
+
+    pub fn service(&self) -> Option<u32> {
+        Some(self.service.load(Ordering::Relaxed)).filter(|pid| *pid != 0)
     }
 
     fn set(&self, queue: Option<SyncSender<Vec<u8>>>) {
@@ -152,6 +157,7 @@ fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
         let _ = stream.shutdown(std::net::Shutdown::Both);
     });
     link.set(Some(queue));
+    link.service.store(link::service(reader.get_ref()).unwrap_or(0), Ordering::Relaxed);
     let mut was_online = false;
     let reason = match link.send(SUBSCRIBE_ID, Command::Subscribe) {
         Err(e) => e,
@@ -173,6 +179,7 @@ fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
         }
     };
     link.set(None);
+    link.service.store(0, Ordering::Relaxed);
     let _ = reader.get_ref().shutdown(std::net::Shutdown::Both);
     let _ = writer.join();
     Failure { reason, absent: false, was_online, status: None }
@@ -341,6 +348,7 @@ mod tests {
             Incoming::Message(ServerMessage::System { system: SYSTEM })
         ));
 
+        assert_eq!(link.service(), Some(std::process::id()));
         link.send(7, Command::Subscribe).unwrap();
         let request = receive(&mut reader);
         assert_eq!(request.id, 7);

@@ -832,6 +832,10 @@ impl Model {
         self.status == Status::Online
     }
 
+    pub fn service(&self) -> Option<u32> {
+        self.link.service()
+    }
+
     pub fn anything_running(&self) -> bool {
         self.jobs.iter().flat_map(|w| &w.nodes).any(|n| n.status == NodeStatus::Running)
     }

@@ -18,6 +18,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use stardust_core::Problem;
+use stardust_system::meter::job;
 use tokio::fs::File as TokioFile;
 use windows::{
     Win32::{
@@ -87,7 +88,7 @@ use windows::{
             },
         },
     },
-    core::{PCWSTR, PWSTR},
+    core::{HSTRING, PCWSTR, PWSTR},
 };
 
 use super::super::{
@@ -743,10 +744,24 @@ pub struct JobObject {
 unsafe impl Send for JobObject {}
 unsafe impl Sync for JobObject {}
 
+fn new_job() -> windows::core::Result<HANDLE> {
+    for name in job(std::process::id()) {
+        let Ok(handle) = (unsafe { CreateJobObjectW(None, &HSTRING::from(name)) }) else {
+            continue;
+        };
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            return Ok(handle);
+        }
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+    }
+    unsafe { CreateJobObjectW(None, PCWSTR::null()) }
+}
+
 impl JobObject {
     pub fn create(quota: Quota, extra_tasks: u32) -> Result<Self> {
-        let handle =
-            unsafe { CreateJobObjectW(None, PCWSTR::null()) }.because(Problem::SandboxJob)?;
+        let handle = new_job().because(Problem::SandboxJob)?;
         let memory_limit = (quota.memory_mb as usize).saturating_mul(1024 * 1024);
         let mut ext = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         ext.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
