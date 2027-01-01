@@ -543,17 +543,11 @@ mod tests {
     #[test]
     fn each_agent_is_launched_with_its_own_arguments() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tools = Tools::detect().unwrap();
-        let names = Backend::ALL.map(|b| tools.program(b).path.file_name().unwrap().to_owned());
+        let found = Tools::detect().unwrap();
+        let names = Backend::ALL.map(|b| found.program(b).path.file_name().unwrap().to_owned());
         assert_eq!(names, ["claude", "codex", "agy", "opencode"]);
-        tools.accounts = dir.path().join("cuentas");
-        tools.opencode_keys = dir.path().join("auth.json");
+        let tools = Tools::simulated(dir.path());
         std::fs::write(&tools.opencode_keys, r#"{"a":{"type":"api","key":"CLAVE"}}"#).unwrap();
-        for program in
-            [&mut tools.claude, &mut tools.codex, &mut tools.opencode, &mut tools.antigravity]
-        {
-            program.path = "/bin/true".into();
-        }
         for backend in [Backend::Claude, Backend::Antigravity] {
             assert!(check(&tools, backend).is_err());
             accounts::save_key(&tools, backend, "sk-12345678").unwrap();

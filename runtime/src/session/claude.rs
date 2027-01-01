@@ -342,8 +342,7 @@ mod tests {
     #[test]
     fn effort_is_passed_when_starting_and_when_resuming() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tools = Tools::detect().unwrap();
-        tools.accounts = dir.path().join("cuentas");
+        let tools = Tools::simulated(dir.path());
         crate::accounts::save_key(&tools, Backend::Claude, "sk-de-prueba").unwrap();
         let plain = Engine::new(Backend::Claude, None);
         let chosen = plain.clone().with_effort(Some("max"));

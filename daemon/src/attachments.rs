@@ -179,7 +179,12 @@ mod tests {
             fs::write(at(file), file).unwrap();
         }
         symlink(at("a/foto.png"), at("proyecto/enlace.png")).unwrap();
-        let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"ra\nro\xff.txt"));
+        let only_utf8 = cfg!(target_os = "macos");
+        let (raw, shown) = match only_utf8 {
+            true => (&b"ra\nro.txt"[..], "ra_ro.txt"),
+            false => (&b"ra\nro\xff.txt"[..], "ra_ro\u{fffd}.txt"),
+        };
+        let odd = dir.path().join(std::ffi::OsStr::from_bytes(raw));
         fs::write(&odd, "raro").unwrap();
         let files = [
             at("proyecto/x.rs"),
@@ -209,7 +214,7 @@ mod tests {
                 copy("foto.png", "2-foto.png", "b/foto.png"),
                 copy("config", "config", "proyecto/.git/config"),
                 copy("enlace.png", "enlace.png", "a/foto.png"),
-                copy("ra_ro\u{fffd}.txt", "ra_ro\u{fffd}.txt", "raro"),
+                copy(shown, shown, "raro"),
             ]
         );
         attached.keep();

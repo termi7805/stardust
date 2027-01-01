@@ -5,7 +5,10 @@ mod common;
 use std::{
     fs,
     net::TcpListener,
-    os::unix::{fs::PermissionsExt, net::UnixListener},
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        net::UnixListener,
+    },
     process::Command,
     time::{Duration, Instant},
 };
@@ -146,19 +149,18 @@ async fn network_is_isolated_from_the_host() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let host_port = listener.local_addr().unwrap().port();
-    let script = format!(
-        "python3 -c \"import socket, urllib.request\n\
-         for h in ('127.0.0.1','localhost','::1','169.254.169.254','10.0.0.1'):\n\
-          try:\n\
-           socket.create_connection((h, {host_port}), 0.5)\n\
-           print('FALLO_DIRECT', h)\n\
-          except OSError: pass\n\
-         try:\n\
-          urllib.request.urlopen('http://127.0.0.1:{host_port}/', timeout=1)\n\
-          print('FALLO_PROXY')\n\
-         except Exception: pass\n\
-         print('bloqueado')\""
-    );
+    let script = r#"python3 -c "import socket, urllib.request
+for h in ('127.0.0.1','localhost','::1','169.254.169.254','10.0.0.1'):
+    try:
+        socket.create_connection((h, PORT), 0.5)
+        print('FALLO_DIRECT', h)
+    except OSError: pass
+try:
+    urllib.request.urlopen('http://127.0.0.1:PORT/', timeout=1)
+    print('FALLO_PROXY')
+except Exception: pass
+print('bloqueado')""#
+        .replace("PORT", &host_port.to_string());
     let f = Fixture::command(&script).await;
     assert_eq!(f.run().await.0.unwrap(), "bloqueado");
     assert!(listener.accept().is_err());
@@ -346,7 +348,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Resumen fi
         "SESION renovada\n"
     );
     assert_eq!(fs::read_dir(f.account("claude/.claude/hooks")).unwrap().count(), 0);
-    assert!(!f.account("claude/.claude/Hooks").exists());
+    let shared = fs::read_dir(f.account("claude/.claude")).unwrap();
+    let names = shared.map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
+    assert!(names.iter().all(|name| name != "Hooks" && name != "nueva"), "{names:?}");
     assert_eq!(f.leftovers(), 0);
 }
 
@@ -458,7 +462,19 @@ async fn stale_secrets_and_pid_reuse_after_restart_are_safe() {
         "boot\t0\npgid\t{ipid}\tMon Jan 1 00:00:00 1990\npid\t{ipid}\tMon Jan 1 00:00:00 1990\n"
     );
     fs::write(dir.join("old-run.run"), stale_run).unwrap();
+    let temps = format!("/private/tmp/sd-{}", fs::metadata(&dir).unwrap().uid());
+    let temps = std::path::Path::new(&temps);
+    let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
+    let dead = temps.join(format!("{}-0", gone.id()));
+    gone.wait().unwrap();
+    let living = temps.join(format!("{}-999999", std::process::id()));
+    for folder in [&dead, &living] {
+        fs::create_dir_all(folder.join("t")).unwrap();
+    }
     cleanup_stale(&f.tools).unwrap();
+    assert!(!dead.exists());
+    assert!(living.join("t").exists(), "another Stardust is using it");
+    fs::remove_dir_all(&living).unwrap();
     assert!(innocent.try_wait().unwrap().is_none());
     let _ = innocent.kill();
     let _ = innocent.wait();

@@ -479,19 +479,10 @@ mod tests {
     use super::*;
     use crate::problem::said;
 
-    fn tools(dir: &Path) -> Tools {
-        let mut tools = Tools::detect().unwrap();
-        tools.accounts = dir.join("cuentas");
-        for program in [&mut tools.claude, &mut tools.codex, &mut tools.antigravity] {
-            program.path = "/bin/true".into();
-        }
-        tools
-    }
-
     #[test]
     fn the_official_program_keeps_its_own_session() {
         let dir = tempfile::tempdir().unwrap();
-        let tools = tools(dir.path());
+        let tools = Tools::simulated(dir.path());
         for (backend, variable, session) in [
             (Backend::Claude, "CLAUDE_CONFIG_DIR", ".credentials.json"),
             (Backend::Codex, "CODEX_HOME", "auth.json"),
@@ -516,7 +507,7 @@ mod tests {
     #[test]
     fn a_key_replaces_the_session_and_is_private() {
         let dir = tempfile::tempdir().unwrap();
-        let tools = tools(dir.path());
+        let tools = Tools::simulated(dir.path());
         assert!(save_key(&tools, Backend::Claude, "con espacios no").is_err());
         assert!(save_key(&tools, Backend::Codex, "sk-12345678").is_err());
         save_key(&tools, Backend::Claude, " sk-12345678\n").unwrap();
@@ -537,7 +528,7 @@ mod tests {
     #[test]
     fn the_key_survives_until_the_login_is_confirmed() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tools = tools(dir.path());
+        let mut tools = Tools::simulated(dir.path());
         save_key(&tools, Backend::Claude, "sk-12345678").unwrap();
         let kept = |tools: &Tools| matches!(open(tools, Backend::Claude), Ok(Account::Key(..)));
         login(&tools, Backend::Claude, &[]).unwrap();
@@ -551,7 +542,7 @@ mod tests {
     #[test]
     fn a_status_that_says_too_much_does_not_get_stuck() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tools = tools(dir.path());
+        let mut tools = Tools::simulated(dir.path());
         let noise = "head -c 400000 /dev/zero; head -c 400000 /dev/zero >&2";
         for (end, signed_in) in [("echo not logged in >&2; exit 1", false), ("exit 0", true)] {
             script(&mut tools, dir.path(), &format!("{noise}; {end}"));
@@ -564,7 +555,7 @@ mod tests {
     #[test]
     fn a_status_keeps_its_limit_with_the_pipes_left_open() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tools = tools(dir.path());
+        let mut tools = Tools::simulated(dir.path());
         for (body, signed_in) in [
             ("sleep 8 & echo not logged in; exit 1", Some(false)),
             ("sleep 8 & exit 0", Some(true)),
@@ -582,7 +573,7 @@ mod tests {
     #[test]
     fn agy_signs_in_by_acp_and_keeps_its_folders() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tools = tools(dir.path());
+        let mut tools = Tools::simulated(dir.path());
         let command = login(&tools, Backend::Antigravity, &[]).unwrap();
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["acp", "--login"]);
         assert!(command.get_envs().any(|(k, v)| k == "DISPLAY" && v.is_none()));
@@ -605,7 +596,7 @@ mod tests {
     fn agy_sessions_are_found_under_both_names() {
         for name in ["antigravity-oauth-token", "antigravity-oauth-token-unified"] {
             let dir = tempfile::tempdir().unwrap();
-            let tools = tools(dir.path());
+            let tools = Tools::simulated(dir.path());
             login(&tools, Backend::Antigravity, &[]).unwrap();
             assert!(open(&tools, Backend::Antigravity).is_err());
             let folder = tools.accounts.join("antigravity/.gemini/antigravity-cli");
@@ -620,7 +611,7 @@ mod tests {
     #[test]
     fn only_one_login_at_a_time() {
         let dir = tempfile::tempdir().unwrap();
-        let tools = tools(dir.path());
+        let tools = Tools::simulated(dir.path());
         let first = lock(&tools, Backend::Claude).unwrap();
         lock(&tools, Backend::Codex).unwrap();
         assert!(said(lock(&tools, Backend::Claude).unwrap_err()).contains("otra ventana"));
@@ -631,7 +622,7 @@ mod tests {
     #[test]
     fn links_left_by_an_agent_are_not_followed() {
         let dir = tempfile::tempdir().unwrap();
-        let tools = tools(dir.path());
+        let tools = Tools::simulated(dir.path());
         let outside = dir.path().join("fuera");
         fs::create_dir(&outside).unwrap();
         login(&tools, Backend::Codex, &[]).unwrap();
@@ -649,7 +640,7 @@ mod tests {
     #[test]
     fn each_agent_signs_in_in_its_own_way() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tools = tools(dir.path());
+        let mut tools = Tools::simulated(dir.path());
         script(&mut tools, dir.path(), &format!("echo \"$*\" > {}/dicho", dir.path().display()));
         let program = tools.claude.path.clone();
         for tool in [&mut tools.codex, &mut tools.antigravity, &mut tools.opencode] {
