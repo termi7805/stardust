@@ -9,6 +9,10 @@ use crate::{failed, private_dir, shared};
 
 pub use shared::{Stream, connect};
 
+pub fn service(stream: &Stream) -> Option<u32> {
+    crate::os::service(stream).filter(|pid| *pid != 0)
+}
+
 #[derive(Debug)]
 pub enum Refusal {
     Broken(io::Error),
@@ -110,10 +114,15 @@ mod tests {
         let doors = names.each_ref().map(|name| Listener::bind(name).unwrap());
         for (name, door) in names.iter().zip(&doors) {
             thread::scope(|scope| {
-                scope.spawn(|| door.accept().unwrap().write_all(b"hola").unwrap());
-                let mut said = String::new();
-                connect(name).unwrap().read_to_string(&mut said).unwrap();
-                assert_eq!(said, "hola");
+                scope.spawn(|| {
+                    let mut stream = door.accept().unwrap();
+                    stream.write_all(b"hola").unwrap();
+                    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                });
+                let (mut stream, mut said) = (connect(name).unwrap(), [0; 4]);
+                stream.read_exact(&mut said).unwrap();
+                assert_eq!(service(&stream), Some(std::process::id()));
+                assert_eq!(&said, b"hola");
             });
         }
         drop(doors);

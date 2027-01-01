@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread::sleep,
@@ -10,8 +10,12 @@ use std::{
 use stardust_core::{
     Engine, PermissionMode, Place,
     protocol::{self, Reply, Request, ServerMessage},
+    run::RunId,
 };
-use stardust_system::link;
+use stardust_system::{
+    link,
+    meter::{Agents, Meter},
+};
 use tempfile::TempDir;
 
 #[cfg(unix)]
@@ -19,7 +23,10 @@ const AGENT: &str = r#"#!/bin/sh
 case $(uname) in Darwin) usual=/tmp;; *) usual=${TMPDIR:-/tmp};; esac
 mkdir -p "${CLAUDE_CODE_TMPDIR:-$usual}/claude-$(id -u)" || exit 1
 while read -r line; do
-  case "$line" in *control_request*) continue;; esac
+  case "$line" in
+    *control_request*) continue;;
+    *spend*) awk 'BEGIN { x = "x"; while (n++ < 26) x = x x; while ((getline y < "stop") < 0); }' & wait;;
+  esac
   echo '{"type":"system","subtype":"init","session_id":"20ae039a-cb6a-409e-9d70-ef825d042228","model":"fake"}'
   echo '{"type":"stream_event","event":{"delta":{"text":"hello from the agent"}}}'
   echo '{"type":"result","subtype":"success","is_error":false,"result":"hello from the agent","total_cost_usd":0}'
@@ -30,6 +37,9 @@ done
 const AGENT: &str = r#"
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   if ($line.Contains('control_request')) { continue }
+  if ($line.Contains('spend')) {
+    $null | & powershell -NoProfile -Command '$held = [byte[]]::new(67108864); while (-not (Test-Path stop)) {}'
+  }
   [Console]::Out.WriteLine('{"type":"system","subtype":"init","session_id":"20ae039a-cb6a-409e-9d70-ef825d042228","model":"fake"}')
   [Console]::Out.WriteLine('{"type":"stream_event","event":{"delta":{"text":"hello from the agent"}}}')
   [Console]::Out.WriteLine('{"type":"result","subtype":"success","is_error":false,"result":"hello from the agent","total_cost_usd":0}')
@@ -148,28 +158,29 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-#[test]
-fn an_agent_starts_and_answers_in_every_mode_of_this_system() {
-    let mut computer = Computer::new();
-    computer.sign_in();
-    computer.start();
-    for mode in PermissionMode::ALL {
-        if mode == PermissionMode::Sandbox && !cfg!(target_os = "macos") {
-            continue;
-        }
-        let opened = computer.ask(protocol::Command::Open {
-            place: Place::Folder { repo: computer.repo() },
+fn works_here(mode: PermissionMode) -> bool {
+    mode != PermissionMode::Sandbox || cfg!(target_os = "macos")
+}
+
+impl Computer {
+    fn open(&self, mode: PermissionMode, text: &str) -> RunId {
+        let opened = self.ask(protocol::Command::Open {
+            place: Place::Folder { repo: self.repo() },
             base: None,
             new_worktree: false,
             engine: Engine::default(),
-            text: "hello".into(),
+            text: text.into(),
             files: vec![],
             mode: Some(mode),
         });
         let Reply::Created { run } = opened else { panic!("{opened:?}") };
+        run
+    }
+
+    fn until_it_answers(&self, mode: PermissionMode, run: RunId) {
         let mut seen = String::new();
         until(&format!("{mode:?} ends its turn"), || {
-            let Reply::State { runs, .. } = computer.ask(protocol::Command::Subscribe) else {
+            let Reply::State { runs, .. } = self.ask(protocol::Command::Subscribe) else {
                 panic!("no state");
             };
             let found = runs.iter().find(|outline| outline.run.id() == run).unwrap();
@@ -178,5 +189,65 @@ fn an_agent_starts_and_answers_in_every_mode_of_this_system() {
         });
         assert!(seen.contains("\"model\":\"fake\""), "{mode:?}: {seen}");
         assert!(seen.contains("\"outcome\":\"done\""), "{mode:?}: {seen}");
+    }
+}
+
+#[test]
+fn an_agent_starts_and_answers_in_every_mode_of_this_system() {
+    let mut computer = Computer::new();
+    computer.sign_in();
+    computer.start();
+    for mode in PermissionMode::ALL.into_iter().filter(|mode| works_here(*mode)) {
+        let run = computer.open(mode, "hello");
+        computer.until_it_answers(mode, run);
+    }
+}
+
+#[test]
+fn what_the_agents_spend_is_read_in_every_mode_while_they_work() {
+    let mut computer = Computer::new();
+    computer.sign_in();
+    computer.start();
+    let mut stream = link::connect(&computer.socket()).unwrap();
+    stream.read_exact(&mut [0]).unwrap();
+    let service = link::service(&stream);
+    assert_eq!(service, Some(computer.daemon.as_ref().unwrap().id()));
+    let mut meter = Meter::default();
+    let mut read = || meter.read(service).unwrap().agents.unwrap();
+
+    let own = computer.dir.path().join("own");
+    fs::create_dir(&own).unwrap();
+    let name = if cfg!(windows) { "claude.cmd" } else { "claude" };
+    let mut person = Command::new(computer.dir.path().join("home/.local/bin").join(name));
+    let person = person.current_dir(&own).stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut person = person.spawn().unwrap();
+    writeln!(person.stdin.take().unwrap(), "spend").unwrap();
+    for _ in 0..10 {
+        assert_eq!(read(), Agents::default(), "the agent of the person is not ours");
+        sleep(Duration::from_millis(200));
+    }
+    fs::write(own.join("stop"), "").unwrap();
+    person.wait().unwrap();
+
+    for mode in PermissionMode::ALL.into_iter().filter(|mode| works_here(*mode)) {
+        let before = read().us;
+        let run = computer.open(mode, "spend");
+        let mut last = before;
+        until(&format!("{mode:?} is seen working"), || {
+            let now = read();
+            assert!(now.us >= last, "{mode:?} went back from {last} to {}", now.us);
+            last = now.us;
+            now.mb >= 64 && now.us >= before + 500_000
+        });
+        fs::write(computer.repo().join("stop"), "").unwrap();
+        computer.until_it_answers(mode, run);
+        computer.ask(protocol::Command::Delete { run });
+        until(&format!("{mode:?} is gone"), || {
+            let now = read();
+            assert!(now.us >= last, "{mode:?} went back from {last} to {}", now.us);
+            last = now.us;
+            now.mb == 0
+        });
+        fs::remove_file(computer.repo().join("stop")).unwrap();
     }
 }

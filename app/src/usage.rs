@@ -1,6 +1,6 @@
 use std::{thread, time::Instant};
 
-use stardust_system::meter::Reading;
+use stardust_system::meter::{self, Agents, Reading};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
@@ -8,17 +8,19 @@ pub struct Usage {
     pub used_mb: u64,
     pub total_mb: u64,
     pub agents_cpu: Option<f32>,
-    pub agents_mb: u64,
+    pub agents_mb: Option<u64>,
 }
 
 #[derive(Default)]
 pub struct Meter {
+    system: meter::Meter,
     last: Option<(Instant, Reading)>,
 }
 
 impl Meter {
-    pub fn read(&mut self) -> Option<Usage> {
-        let (at, now) = (Instant::now(), stardust_system::meter::read()?);
+    pub fn read(&mut self, service: Option<u32>) -> Option<Usage> {
+        let now = self.system.read(service)?;
+        let at = Instant::now();
         let last = self.last.replace((at, now));
         let cores = thread::available_parallelism().map_or(1, |n| n.get()) as f32;
         Some(Usage {
@@ -29,9 +31,9 @@ impl Meter {
             total_mb: now.total_mb,
             agents_cpu: last.and_then(|(then, old)| {
                 let time = (at - then).as_micros() as f32 * cores;
-                share(now.agents_us, old.agents_us, time)
+                share(now.agents?.us, old.agents?.us, time)
             }),
-            agents_mb: now.agents_mb,
+            agents_mb: now.agents.map(|Agents { mb, .. }| mb),
         })
     }
 }
@@ -47,7 +49,7 @@ mod tests {
     #[test]
     fn the_first_reading_has_nothing_to_compare_with() {
         let mut meter = Meter::default();
-        let first = meter.read().unwrap_or_default();
+        let first = meter.read(None).unwrap_or_default();
         assert_eq!((first.cpu, first.agents_cpu), (None, None));
         assert_eq!(share(30, 10, 40.), Some(0.5));
         assert_eq!(share(5, 10, 40.), Some(0.), "un agente que se ha ido no resta");
