@@ -17,6 +17,7 @@ use stardust_system::{files, process::unblock};
 use crate::{
     Tools,
     engines::{self, Launch},
+    keychain,
     problem::Because,
     query::{self, Answer},
 };
@@ -49,6 +50,7 @@ enum Key {
 }
 
 const KEY: &str = "clave";
+const KEYCHAIN: &str = ".keychain";
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
 const STATUS_LIMIT: Duration = Duration::from_secs(12);
 const STATUS_OUTPUT: usize = 1024 * 1024;
@@ -263,8 +265,17 @@ fn folder_of(tools: &Tools, backend: Backend) -> Result<(&'static Layout, PathBu
     Ok((layout, folder))
 }
 
-fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
-    let mut command = Command::new(&tools.program(backend).path);
+fn official(tools: &Tools, backend: Backend, folder: &Path) -> Result<Command> {
+    let program = &tools.program(backend).path;
+    let mut command = Command::new(program);
+    if cfg!(target_os = "macos") {
+        let stand_in = match backend {
+            Backend::Claude => Some(keychain::stand_in(&tools.accounts.join(KEYCHAIN))?),
+            _ => None,
+        };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        command.env("PATH", tools.path_for(program, stand_in, &path)?);
+    }
     match backend {
         Backend::Claude => {
             for other in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
@@ -282,12 +293,12 @@ fn official(tools: &Tools, backend: Backend, folder: &Path) -> Command {
         }
         Backend::Opencode => {}
     }
-    command
+    Ok(command)
 }
 
 pub fn login(tools: &Tools, backend: Backend, extra: &[&str]) -> Result<Command> {
     let (layout, folder) = folder_of(tools, backend)?;
-    let mut command = official(tools, backend, &folder);
+    let mut command = official(tools, backend, &folder)?;
     command.args(layout.login).args(extra);
     Ok(command)
 }
@@ -307,7 +318,7 @@ pub fn lock(tools: &Tools, backend: Backend) -> Result<fs::File> {
 
 pub fn confirm_login(tools: &Tools, backend: Backend) -> Result<bool> {
     let (layout, folder) = folder_of(tools, backend)?;
-    let mut command = official(tools, backend, &folder);
+    let mut command = official(tools, backend, &folder)?;
     command.args(layout.status);
     let signed_in = ask_status(command, STATUS_LIMIT)?;
     if signed_in == Some(false) {
@@ -437,7 +448,7 @@ pub(crate) async fn expired(tools: &Tools, backend: Backend) -> Option<Problem> 
 pub fn logout(tools: &Tools, backend: Backend) -> Result<Command> {
     let (layout, folder) = folder_of(tools, backend)?;
     remove_key(&folder)?;
-    let mut command = official(tools, backend, &folder);
+    let mut command = official(tools, backend, &folder)?;
     command.args(layout.logout);
     Ok(command)
 }
@@ -695,6 +706,7 @@ mod tests {
             let folder = folder.to_str().unwrap();
             let told: Vec<_> = command
                 .get_envs()
+                .filter(|(name, _)| *name != "PATH")
                 .map(|(name, value)| (name.to_str().unwrap(), value.map(|v| v.to_str().unwrap())))
                 .collect();
             let expected = envs.iter().map(|(name, value)| {

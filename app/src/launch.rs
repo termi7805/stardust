@@ -63,6 +63,46 @@ fn detached(path: &Path) -> Command {
     command
 }
 
+#[cfg(target_os = "macos")]
+pub fn login_in_terminal(tool: &str) -> Result<(), Live> {
+    let stardust = beside("stardust")?;
+    let cannot = |_: io::Error| live!(launch.no_terminal);
+    let folder = tempfile::Builder::new().prefix("stardust-").tempdir().map_err(cannot)?;
+    let file = command_file(folder.path(), &stardust, tool).map_err(cannot)?;
+    let mut command = Command::new("/usr/bin/open");
+    command.args(["-a", "Terminal"]).arg(file);
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    detach(&mut command);
+    let mut child = command.spawn().map_err(cannot)?;
+    let folder = folder.keep();
+    std::thread::spawn(move || {
+        if !child.wait().is_ok_and(|status| status.success()) {
+            let _ = fs::remove_dir_all(folder);
+        }
+    });
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn command_file(folder: &Path, stardust: &Path, tool: &str) -> io::Result<PathBuf> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+    let path = |path: &Path| path.to_str().map(quoted).ok_or(io::ErrorKind::InvalidFilename);
+    let script = format!(
+        "#!/bin/sh\n/bin/rm -rf -- {}\nSTARDUST_LANG={} {} login {}\nprintf '\\n%s' {}\nread -r _\n",
+        path(folder)?,
+        quoted(lang().code()),
+        path(stardust)?,
+        quoted(tool),
+        quoted(t!(launch.press_enter)),
+    );
+    let file = folder.join("Stardust.command");
+    let mut options = File::options();
+    options.write(true).create_new(true).mode(0o700).open(&file)?.write_all(script.as_bytes())?;
+    Ok(file)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn login_in_terminal(tool: &str) -> Result<(), Live> {
     const SCRIPT: &str = r#"STARDUST_LANG=$2 "$0" login "$1"; printf '\n%s' "$3"; read -r _"#;
     let stardust = beside("stardust")?;
@@ -120,12 +160,9 @@ pub fn beside(name: &str) -> Result<PathBuf, Live> {
     if path.is_file() { Ok(path) } else { Err(live!(launch.missing, path = path.display())) }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 mod tests {
-    use std::os::{
-        fd::AsRawFd,
-        unix::fs::{PermissionsExt, symlink},
-    };
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
 
@@ -145,7 +182,27 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_signs_in_and_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("Ana's año $HOME");
+        let folder = home.join("nota");
+        fs::create_dir_all(&folder).unwrap();
+        let stardust = home.join("stardust");
+        fs::write(&stardust, "#!/bin/sh\necho \"$STARDUST_LANG $*\" > \"$0-dicho\"\n").unwrap();
+        fs::set_permissions(&stardust, fs::Permissions::from_mode(0o700)).unwrap();
+        let file = command_file(&folder, &stardust, "claude").unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        let output = Command::new(&file).stdin(Stdio::null()).output().unwrap();
+        assert!(String::from_utf8_lossy(&output.stdout).contains(t!(launch.press_enter).trim()));
+        let said = fs::read_to_string(home.join("stardust-dicho")).unwrap();
+        assert_eq!(said.trim(), format!("{} login claude", lang().code()));
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn the_daemon_inherits_neither_files_nor_secrets() {
+        use std::os::fd::AsRawFd;
         let (reader, _writer) = io::pipe().unwrap();
         let pipe = format!("/proc/self/fd/{}", reader.as_raw_fd());
         let pipe = std::fs::read_link(pipe).unwrap().display().to_string();

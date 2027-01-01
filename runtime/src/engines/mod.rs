@@ -40,6 +40,7 @@ pub struct Launch {
     pub files: Vec<(&'static str, Vec<u8>)>,
     pub env: Vec<(&'static str, OsString)>,
     pub long_lived_key: bool,
+    pub without_keychain: bool,
     pub(crate) acp: Option<acp::Client>,
     pub(crate) codex_app_server: Option<AppServer>,
 }

@@ -11,6 +11,7 @@ pub mod clone;
 mod engines;
 pub mod git;
 pub mod github;
+mod keychain;
 pub mod models;
 pub mod problem;
 mod query;
