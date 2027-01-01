@@ -95,7 +95,9 @@ impl Root {
                     true => fs::create_dir(new.path()),
                     false => File::create_new(new.path()).map(drop),
                 }
-                .map_err(Trouble::writing)?;
+                .map_err(|e| {
+                    if new.meta().is_ok() { Trouble::Exists } else { Trouble::writing(e) }
+                })?;
                 Ok(path.clone())
             }
             Order::Rename { from, to } => {

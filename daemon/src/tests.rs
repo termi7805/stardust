@@ -36,6 +36,7 @@ use stardust_runtime::{
     task::{Output, TaskRequest},
 };
 use stardust_system::{
+    files,
     link::waiting::{self as link, ReadHalf, WriteHalf},
     meter::Memory,
 };
@@ -2469,7 +2470,7 @@ async fn the_commands_of_each_project_are_remembered_and_only_sent_when_they_cha
             });
             let list = |repo: &Path, names: &str| AgentCommands {
                 backend: Tool::Claude,
-                repo: repo.canonicalize().unwrap(),
+                repo: files::real(repo).unwrap(),
                 commands: offered(names),
             };
             let repo = daemon.dir.path().join("repo");
@@ -2625,12 +2626,12 @@ async fn attachments_reach_the_agent_and_go_with_the_session() {
             };
             let (session, entries) = client.turn(id).await;
             assert_eq!(session.title(), "nota.txt");
-            let kept = at("data/adjuntos").join(id.0.to_string());
+            let kept = at("data").join("adjuntos").join(id.0.to_string());
             let attached = |entry: &Content| match entry {
                 Content::Person { files, .. } => files[0].path.clone(),
                 other => panic!("{other:?}"),
             };
-            assert_eq!(attached(&entries[0]), kept.join("1/nota.txt"));
+            assert_eq!(attached(&entries[0]), kept.join("1").join("nota.txt"));
             let say = |file: &str| {
                 let (text, files) = ("mira".into(), vec![at(file)]);
                 let order = Order::Say { step: Id::chat(), text, files };
@@ -2641,7 +2642,7 @@ async fn attachments_reach_the_agent_and_go_with_the_session() {
             client.turn(id).await;
             let said: Vec<_> =
                 daemon.fake.said.borrow().iter().map(|(_, text)| text.clone()).collect();
-            let path = |n: u32| kept.join(format!("{n}/nota.txt"));
+            let path = |n: u32| kept.join(n.to_string()).join("nota.txt");
             assert!(said[0].ends_with(&format!("- {}\n", path(1).display())), "{said:?}");
             assert!(said[1].starts_with("mira\n\n") && path(2).exists(), "{said:?}");
             client.call(delete(id)).await.unwrap();

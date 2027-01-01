@@ -57,8 +57,14 @@ impl Connector {
     }
 
     async fn hear(&mut self) -> Option<Told> {
-        let line = timeout(Duration::from_secs(20), read_line(&mut self.reader)).await;
-        let line = line.expect("no contesta").ok()??;
+        let (asked, limit) = (std::time::Instant::now(), Duration::from_secs(20));
+        let mut line = std::pin::pin!(read_line(&mut self.reader));
+        let line = loop {
+            match timeout(limit, &mut line).await {
+                Ok(line) => break line.ok()??,
+                Err(_) => assert!(asked.elapsed() < limit, "no contesta"),
+            }
+        };
         Some(serde_json::from_slice(&line).unwrap())
     }
 

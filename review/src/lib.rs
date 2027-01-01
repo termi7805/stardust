@@ -13,7 +13,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 pub use stardust_core::Level;
 use stardust_core::{Problem, text::short as clean};
-use stardust_system::process::{Group, is_program, own_group, restrain};
+use stardust_system::{
+    files,
+    process::{Group, is_program, own_group, restrain},
+};
 use stardust_texts::{Lang, lang, t};
 
 pub use author::{Author, HISTORY_FORMAT, Offers, history_format, offers, word};
@@ -582,12 +585,12 @@ fn find(
     folders: impl Iterator<Item = PathBuf>,
     outside: Option<&Path>,
 ) -> Option<PathBuf> {
-    let outside = outside.map(|folder| folder.canonicalize().unwrap_or(folder.to_owned()));
+    let outside = outside.map(|folder| files::real(folder).unwrap_or(folder.to_owned()));
     folders
         .filter(|folder| folder.is_absolute())
         .map(|folder| folder.join(file_name(name)))
         .filter(|file| file.metadata().is_ok_and(|meta| is_program(&meta)))
-        .filter_map(|file| file.canonicalize().ok())
+        .filter_map(|file| files::real(&file).ok())
         .find(|file| outside.as_ref().is_none_or(|folder| !file.starts_with(folder)))
 }
 
@@ -699,7 +702,7 @@ mod tests {
         use std::{fs, os::unix::fs::PermissionsExt};
         let dir = tempfile::tempdir().unwrap();
         let place = |name: &str, body: &str| {
-            let folder = dir.path().canonicalize().unwrap().join(name);
+            let folder = files::real(dir.path()).unwrap().join(name);
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join(NAME), format!("#!/bin/sh\n{body}\n")).unwrap();
             let mode = fs::Permissions::from_mode(0o755);

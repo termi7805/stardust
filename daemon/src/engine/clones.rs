@@ -59,7 +59,7 @@ impl<B: Backend> Engine<B> {
         if self.clones.len() >= MAX_CLONES {
             bail!(Problem::TooManyClones);
         }
-        self.ensure_new_project(dest)?;
+        self.ensure_new_project(&files::real(dest).unwrap_or_else(|_| dest.into()))?;
         Ok(repo)
     }
 

@@ -13,6 +13,7 @@ use stardust_core::{
     Attachment, Backend, Engine, Failure, PERMISSION_WAIT, PermissionDecision, PermissionMode,
     Problem, Spent, Usage, is_deceptive, protocol::AgentCommand,
 };
+use stardust_system::files;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
@@ -558,7 +559,7 @@ impl Talk<'_> {
         let mut runner =
             Runner::new(request.mode, tools, &format!("{}-{process}", request.name), quota)?;
         runner.developer()?;
-        let path = request.worktree.canonicalize()?;
+        let path = files::real(&request.worktree)?;
         let place = Place {
             path,
             state: request.state.clone(),
@@ -567,7 +568,7 @@ impl Talk<'_> {
             files: files.into(),
         };
         let launch = provider.launch(tools, &request.engine, request.mode, &place, resume)?;
-        let path = tools.program(request.engine.backend).path.canonicalize()?;
+        let path = files::real(&tools.program(request.engine.backend).path)?;
         runner.agent(&path, &launch)?;
         private_folder(&request.attachments)?;
         runner.allow_read(&request.attachments)?;

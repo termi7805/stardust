@@ -85,11 +85,19 @@ fn listed(text: &str) -> Option<Vec<PathBuf>> {
                     .filter(|path| path.is_absolute() && path.is_file());
             };
             let path = path.strip_prefix("localhost").unwrap_or(path);
-            let plain = PathBuf::from(path);
-            path.starts_with('/').then(|| if plain.exists() { plain } else { unescaped(path) })
+            path.starts_with('/').then(|| {
+                let path = after_slash(path);
+                let plain = PathBuf::from(path);
+                if plain.exists() { plain } else { unescaped(path) }
+            })
         })
         .collect();
     paths.filter(|paths| !paths.is_empty())
+}
+
+fn after_slash(path: &str) -> &str {
+    let drive = path.strip_prefix('/').filter(|rest| rest.as_bytes().get(1) == Some(&b':'));
+    drive.filter(|_| cfg!(windows)).unwrap_or(path)
 }
 
 pub fn has_files(item: &ClipboardItem) -> bool {
@@ -192,10 +200,11 @@ mod tests {
         let odd = dir.path().join("uno %20 ñ.txt");
         fs::write(&odd, "").unwrap();
         let shown = odd.display();
-        assert_eq!(
-            listed(&format!("{shown}\nfile://{shown}")),
-            Some(vec![odd.clone(), odd.clone()])
-        );
+        let address = match cfg!(windows) {
+            true => format!("file:///{}", shown.to_string().replace('\\', "/")),
+            false => format!("file://{shown}"),
+        };
+        assert_eq!(listed(&format!("{shown}\n{address}")), Some(vec![odd.clone(), odd.clone()]));
         assert!(!has_files(&text(&dir.path().display().to_string())), "una carpeta es texto");
         assert!(!has_files(&text(&format!("mira {shown}"))));
     }

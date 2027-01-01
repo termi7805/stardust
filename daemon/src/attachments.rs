@@ -70,11 +70,11 @@ pub fn check(files: &[PathBuf]) -> Result<()> {
 pub fn attach(chosen: &[PathBuf], project: Option<&Path>, folder: &Path) -> Result<Attached> {
     check(chosen)?;
     let mut attached = Attached::default();
-    let project = project.and_then(|project| project.canonicalize().ok());
+    let project = project.and_then(|project| files::real(project).ok());
     for path in chosen {
         let name = name(path);
         let unreadable = || Problem::CannotAttach { name: name.clone() };
-        let real = path.canonicalize().because(unreadable())?;
+        let real = files::real(path).because(unreadable())?;
         let meta = fs::metadata(&real).because(unreadable())?;
         if !meta.is_file() {
             bail!(Problem::NotAFile { name });
@@ -202,7 +202,7 @@ mod tests {
             .iter()
             .map(|f| (f.name.clone(), f.path.clone(), fs::read_to_string(&f.path).unwrap()))
             .collect();
-        let real = at("proyecto/x.rs").canonicalize().unwrap();
+        let real = files::real(&at("proyecto/x.rs")).unwrap();
         let copy = |shown: &str, name: &str, text: &str| {
             (shown.to_owned(), session.join("1").join(name), text.to_owned())
         };

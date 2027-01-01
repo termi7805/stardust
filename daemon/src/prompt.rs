@@ -192,7 +192,7 @@ mod tests {
     fn job(last: &str, summary: impl Fn(&str) -> String) -> Job {
         let spec = JobSpec {
             name: "Demo".into(),
-            repo: "/r".into(),
+            repo: if cfg!(windows) { "C:/r" } else { "/r" }.into(),
             base_branch: "main".into(),
             task: "LA TAREA".into(),
             delivery: DeliveryKind::Merge,

@@ -2469,6 +2469,8 @@ pub mod tests {
     use super::*;
     use crate::talk::Subagent;
 
+    pub const REPO: &str = if cfg!(windows) { "C:/r" } else { "/r" };
+
     const SYSTEM: System =
         System { running_nodes: 0, max_running: 2, available_mb: 1, total_mb: 2 };
 
@@ -2489,7 +2491,7 @@ pub mod tests {
     }
 
     pub(super) fn at_gate(commit: &str) -> Job {
-        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
+        let mut wf = Job::new(JobId(1), job(REPO), 0).unwrap();
         for id in wf.nodes.iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>() {
             let attempt = wf.start(&id, 1).unwrap();
             wf.finish(&id, attempt, commit.into(), DiffStat::default(), String::new(), 2).unwrap();
@@ -2579,7 +2581,7 @@ pub mod tests {
         use SecurityDefault::{Off, UpTo};
         let (mut model, rx) = model(at_gate("a"));
         let defaults = ProjectDefaults { check: "true".into(), ..ProjectDefaults::default() };
-        let (id, name, repo) = (ProjectId(4), "Pagos".into(), "/r".into());
+        let (id, name, repo) = (ProjectId(4), "Pagos".into(), REPO.into());
         let project = Project { id, name, repo, created_at: 0, defaults: defaults.clone() };
         model.receive(Incoming::Message(ServerMessage::Project { project }));
         sent(&rx);
@@ -2645,7 +2647,7 @@ pub mod tests {
     fn a_phase_opens_its_files_in_the_folder_it_worked_in() {
         let (mut model, _rx) = model(at_gate("aaa1"));
         assert_eq!(model.phase_folder(), None);
-        let mut last = worktree(8, "/r", Some("aaa1"));
+        let mut last = worktree(8, REPO, Some("aaa1"));
         (last.job, last.path) = (Some(JobId(1)), "/d/wf-1/ultima".into());
         model.receive(Incoming::Message(ServerMessage::Worktree { worktree: last }));
         let (job, node) = model.selection().unwrap();
@@ -2847,7 +2849,7 @@ pub mod tests {
     }
 
     fn failed(error: impl Into<Failure>) -> Job {
-        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
+        let mut wf = Job::new(JobId(1), job(REPO), 0).unwrap();
         let id = wf.nodes[0].spec.id.clone();
         let attempt = wf.start(&id, 1).unwrap();
         wf.fail(&id, attempt, error.into(), 2).unwrap();
@@ -2883,7 +2885,7 @@ pub mod tests {
     #[test]
     fn discarding_another_job_does_not_move_the_view() {
         let (mut model, _rx) = model(at_gate("aaa1"));
-        let other = Job::new(JobId(2), job("/r"), 0).unwrap();
+        let other = Job::new(JobId(2), job(REPO), 0).unwrap();
         update(&mut model, other);
         model.receive(Incoming::Message(ServerMessage::RunRemoved { run: JobId(2).into() }));
         assert_eq!((model.view, &model.selected), (View::Workflow, &Some(gate())));
@@ -2906,7 +2908,7 @@ pub mod tests {
     }
 
     fn asking() -> Job {
-        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
+        let mut wf = Job::new(JobId(1), job(REPO), 0).unwrap();
         let id = wf.nodes[0].spec.id.clone();
         let attempt = wf.start(&id, 1).unwrap();
         wf.ask(&id, attempt, vec!["¿A o\u{202e} B?".into()], 2).unwrap();
@@ -2943,7 +2945,7 @@ pub mod tests {
         };
         let mut done = at_gate("aaa1");
         done.approve(&gate().1, 3).unwrap();
-        let fresh = Job::new(JobId(4), job("/r"), 0).unwrap();
+        let fresh = Job::new(JobId(4), job(REPO), 0).unwrap();
         let (mut model, _rx) = model(at_gate("aaa1"));
         for wf in [with_id(done, 2), with_id(asking(), 3), fresh] {
             update(&mut model, wf);
@@ -2956,7 +2958,7 @@ pub mod tests {
 
     #[test]
     fn selection_follows_the_current_phase_until_someone_chooses() {
-        let mut wf = Job::new(JobId(1), job("/r"), 0).unwrap();
+        let mut wf = Job::new(JobId(1), job(REPO), 0).unwrap();
         let ids: Vec<_> = wf.nodes.iter().map(|n| n.spec.id.clone()).collect();
         let (mut model, _rx) = model(wf.clone());
         let mut advance = |model: &mut Model, id: &NodeId| {
@@ -3171,7 +3173,7 @@ pub mod tests {
         assert!(matches!(again[..], [Request { command: Command::Follow { .. }, .. }]));
         reply(&mut model, again[0].id, Ok(transcript(vec![])));
 
-        send(&mut model, ServerMessage::Worktree { worktree: worktree(8, "/r", Some("c1")) });
+        send(&mut model, ServerMessage::Worktree { worktree: worktree(8, REPO, Some("c1")) });
         let asked = sent();
         assert!(matches!(asked[0].command, Command::ReadWorktreeDiff { .. }));
         model.deliver(DeliveryKind::Merge);
@@ -3182,7 +3184,7 @@ pub mod tests {
             truncated: false,
         };
         reply(&mut model, asked[0].id, Ok(diff("c1")));
-        send(&mut model, ServerMessage::Worktree { worktree: worktree(8, "/r", Some("c2")) });
+        send(&mut model, ServerMessage::Worktree { worktree: worktree(8, REPO, Some("c2")) });
         let asked = sent();
         model.deliver(DeliveryKind::Merge);
         assert!(sent().is_empty(), "lo visto ya no es lo que hay");
@@ -3384,20 +3386,20 @@ pub mod tests {
         let project = Project {
             id,
             name: "Pa\u{202e}gos".into(),
-            repo: "/r".into(),
+            repo: REPO.into(),
             created_at: 0,
             defaults: Default::default(),
         };
         rx.try_iter().for_each(drop);
         model.show(View::NewProject);
-        model.create_project("Pagos".into(), "/r".into());
+        model.create_project("Pagos".into(), REPO.into());
         let asked = sent(&rx);
         send(&mut model, ServerMessage::Project { project });
         reply(&mut model, asked[0].id, Ok(Reply::ProjectCreated { project: id }));
         assert_eq!((model.view, &model.creating), (View::Project(id), &Create::Created));
         assert_eq!(model.project(id).unwrap().name, "Pa‹U+202E›gos");
 
-        for worktree in [worktree(8, "/r", None), worktree(9, "/otro", None)] {
+        for worktree in [worktree(8, REPO, None), worktree(9, "/otro", None)] {
             send(&mut model, ServerMessage::Worktree { worktree });
         }
         let alone = Session { id: SessionId(4), worktree: WorktreeId(9), ..session() };
@@ -3446,7 +3448,7 @@ pub mod tests {
 
     #[test]
     fn a_job_alerts_once_when_it_starts_needing_a_person() {
-        let (mut model, _rx) = model(Job::new(JobId(1), job("/r"), 0).unwrap());
+        let (mut model, _rx) = model(Job::new(JobId(1), job(REPO), 0).unwrap());
         update(&mut model, asking());
         update(&mut model, asking());
         let reasons = |model: &Model| model.alerts.iter().map(|a| a.reason).collect::<Vec<_>>();

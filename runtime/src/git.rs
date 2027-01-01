@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use stardust_core::{Action, DiffStat, Problem, Snapshot, WorktreeError, protocol::Branch};
+use stardust_system::files;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -446,7 +447,7 @@ pub(crate) async fn squash(common: &Path, commit: &str, base: &str) -> Result<St
 }
 
 pub(crate) async fn locate(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
-    let root = root.canonicalize().because(Problem::CannotOpenRepository)?;
+    let root = files::real(root).because(Problem::CannotOpenRepository)?;
     let rev_parse = async |args: &[&str]| {
         let mut cmd = command();
         cmd.arg("-C").arg(&root).args(["rev-parse", "--path-format=absolute"]).args(args);
@@ -454,11 +455,11 @@ pub(crate) async fn locate(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
     };
     let dir = async |arg| -> Result<PathBuf> {
         let path = rev_parse(&[arg]).await?.ok(Action::OpenRepository)?;
-        Ok(PathBuf::from(path).canonicalize()?)
+        Ok(files::real(Path::new(&path))?)
     };
     let (common, git_dir) = (dir("--git-common-dir").await?, dir("--git-dir").await?);
     let top = match rev_parse(&["--show-toplevel"]).await?.ok(Action::OpenRepository) {
-        Ok(top) => PathBuf::from(top).canonicalize()?,
+        Ok(top) => files::real(Path::new(&top))?,
         Err(_) => root,
     };
     Ok((common, git_dir, top))
@@ -539,7 +540,7 @@ fn normalize(path: &Path) -> Result<PathBuf> {
     };
     ensure!(path.is_absolute(), Problem::BadWorktreePath { path: path.into() });
     std::fs::create_dir_all(parent).because(Problem::CannotCreate { path: parent.into() })?;
-    Ok(parent.canonicalize()?.join(name))
+    Ok(files::real(parent)?.join(name))
 }
 
 fn exists(path: &Path) -> bool {
@@ -630,7 +631,7 @@ impl Repo {
                 gone |= field.starts_with("prunable");
             }
             let main = i == 0 && repo.git_dir == repo.common;
-            let path = if main { repo.root.clone() } else { path.into() };
+            let path = if main { repo.root.clone() } else { listed(path) };
             if let Some(branch) = branch.filter(|_| !gone) {
                 places.insert(branch.to_owned(), path);
             }
@@ -666,7 +667,9 @@ impl Repo {
         let base_objects = sandbox.expose_read_only(&objects, Path::new("/base-objects"))?;
         sandbox.env("STARDUST_INPUT", &input_path);
         sandbox.env("STARDUST_BASE_OBJECTS", &base_objects);
-        sandbox.env("GIT_DIR", git_dir);
+        if path == self.root || !cfg!(windows) {
+            sandbox.env("GIT_DIR", git_dir);
+        }
         sandbox.env("GIT_WORK_TREE", path);
         sandbox.env("GIT_ATTR_SOURCE", &self.empty_tree);
         sandbox.env("BASE", base);
@@ -1133,7 +1136,7 @@ impl Repo {
                 continue;
             };
             if i > 0 {
-                let path = PathBuf::from(path);
+                let path = listed(path);
                 let dir = git_dir_of(&self.common, &path)?
                     .because(Problem::NoCheckout { branch: branch.into() })?;
                 return Ok(Some((dir, path)));
@@ -1145,7 +1148,7 @@ impl Repo {
                 self.common.file_name() == Some(OsStr::new(".git")),
                 Problem::NoCheckout { branch: branch.into() }
             );
-            return Ok(Some((self.common.clone(), path.into())));
+            return Ok(Some((self.common.clone(), listed(path))));
         }
         Ok(None)
     }
@@ -1230,6 +1233,7 @@ fn ensure_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 async fn remove_dir(path: &Path) -> Result<()> {
     let run = async |program: &str, args: &[&str]| {
         let mut cmd = Command::new(program);
@@ -1242,4 +1246,17 @@ async fn remove_dir(path: &Path) -> Result<()> {
     }
     ensure!(!exists(path), Problem::CannotDelete { path: path.into() });
     Ok(())
+}
+
+#[cfg(windows)]
+async fn remove_dir(path: &Path) -> Result<()> {
+    let folder = path.to_owned();
+    let removed = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(folder)).await?;
+    removed.because(Problem::CannotDelete { path: path.into() })?;
+    ensure!(!exists(path), Problem::CannotDelete { path: path.into() });
+    Ok(())
+}
+
+fn listed(path: &str) -> PathBuf {
+    Path::new(path).components().collect()
 }

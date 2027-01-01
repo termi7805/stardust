@@ -19,6 +19,7 @@ use stardust_runtime::{
     run::{Job, Limits, Outcome, RunEvent, RunRequest, run_with},
     task::{Output, TaskRequest},
 };
+use stardust_system::files;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -42,7 +43,7 @@ pub struct Fixture {
 impl Fixture {
     pub async fn new(job: Job) -> Self {
         let dir = tempfile::tempdir_in(scratch()).unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = files::real(dir.path()).unwrap();
         let repo = base.join("repo");
         fs::create_dir(&repo).unwrap();
         for args in [

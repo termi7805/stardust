@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{Backend, Problem};
+use stardust_system::files;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time::timeout,
@@ -90,7 +91,7 @@ pub(crate) async fn run_in(
     limit: Duration,
     next: impl FnMut(&str) -> Next,
 ) -> Result<Answer> {
-    let path = tools.program(backend).path.canonicalize()?;
+    let path = files::real(&tools.program(backend).path)?;
     static READS: AtomicU32 = AtomicU32::new(0);
     let number = READS.fetch_add(1, Ordering::Relaxed);
     let unit = format!("consulta-{}-{number}", std::process::id());

@@ -315,7 +315,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
+            let root = stardust_system::files::real(dir.path()).unwrap();
             let work = root.join("origen");
             git(&root, &["init", "-q", "-b", "principal", "origen"]);
             fs::write(work.join(".gitattributes"), "* filter=trampa\n").unwrap();

@@ -716,6 +716,7 @@ impl Sandbox {
     pub async fn worktree(&mut self, repo: &Path, worktree: &Path, writable: bool) -> Result<()> {
         let repo = clean_path(repo).because(Problem::CannotOpenRepository)?;
         let common = clean_path(&crate::git::common_dir(&repo).await?)?;
+        check_no_reparse_point(worktree)?;
         let worktree = clean_path(worktree).because(Problem::CannotOpenWorktree)?;
         let git_dir = clean_path(
             &crate::git::git_dir_of(&common, &worktree)?.because(Problem::ForeignWorktree)?,

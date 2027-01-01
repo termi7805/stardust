@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::Result;
+use stardust_system::files;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
@@ -119,6 +120,7 @@ fn perm_snapshot(paths: &[PathBuf]) -> Result<Vec<String>> {
         for p in paths {
             let ps = format!("(Get-Acl -LiteralPath '{}').Sddl", p.display());
             let res = Command::new("powershell.exe")
+                .env_remove("PSModulePath")
                 .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
                 .output()?;
             anyhow::ensure!(res.status.success(), "Get-Acl failed for {}", p.display());
@@ -152,14 +154,15 @@ fn alive_marker(mark: &str) -> usize {
     #[cfg(windows)]
     {
         let ps = format!(
-            "(Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*{mark}*' }} | Measure-Object).Count"
+            "(Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{mark}*' }} | Measure-Object).Count"
         );
         Command::new("powershell.exe")
+            .env_remove("PSModulePath")
             .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
             .output()
             .ok()
             .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
-            .unwrap_or(0)
+            .unwrap_or(usize::MAX)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -180,7 +183,7 @@ pub async fn run_self_check() -> Result<Vec<CheckResult>> {
     let mut results = Vec::new();
     let mut tools = Tools::detect()?;
     let temp = tempfile::tempdir()?;
-    let base = temp.path().canonicalize()?;
+    let base = files::real(temp.path())?;
     tools.runtime_dir = base.join("run");
     fs::create_dir_all(&tools.runtime_dir)?;
     tools.accounts = base.join("cuentas");

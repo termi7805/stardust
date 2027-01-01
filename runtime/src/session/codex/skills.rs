@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use stardust_system::files::peek;
+use stardust_system::files::{self, peek};
 
 const FOLDERS: &[&str] = &[".agents/skills", ".codex/skills"];
 const MAX_DEPTH: usize = 6;
@@ -41,11 +41,11 @@ pub struct Skill {
 }
 
 pub fn read(project: &Path) -> Vec<Skill> {
-    let Ok(root) = project.canonicalize() else { return vec![] };
+    let Ok(root) = files::real(project) else { return vec![] };
     let mut left: Vec<_> = FOLDERS.iter().map(|folder| (root.join(folder), 0)).collect();
     let (mut seen, mut all) = (HashSet::new(), vec![]);
     while let Some((folder, depth)) = left.pop() {
-        let Ok(folder) = folder.canonicalize() else { continue };
+        let Ok(folder) = files::real(&folder) else { continue };
         if !folder.starts_with(&root) || seen.len() == MAX_FOLDERS || !seen.insert(folder.clone()) {
             continue;
         }

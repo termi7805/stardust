@@ -29,7 +29,7 @@ use stardust_runtime::{
     task::{self, Output, TaskRequest},
     usage,
 };
-use stardust_system::meter::Memory;
+use stardust_system::{files, meter::Memory};
 use tokio::{
     sync::{Mutex, mpsc},
     task::spawn_blocking,
@@ -160,13 +160,13 @@ impl RealBackend {
 }
 
 fn shared_git_dir(repo: &Path) -> PathBuf {
-    let repo = repo.canonicalize().unwrap_or_else(|_| repo.into());
+    let repo = files::real(repo).unwrap_or_else(|_| repo.into());
     let Some(git_dir) = git_dir(&repo) else { return repo };
     let common = match fs::read_to_string(git_dir.join("commondir")) {
         Ok(common) => git_dir.join(common.trim()),
         Err(_) => git_dir,
     };
-    common.canonicalize().unwrap_or(common)
+    files::real(&common).unwrap_or(common)
 }
 
 fn git_dir(repo: &Path) -> Option<PathBuf> {
@@ -411,5 +411,5 @@ fn repositories_do_not_block_each_other() {
     for other in ["b", "bare", "no-existe"] {
         assert!(lock(other).try_lock().is_ok(), "{other}");
     }
-    assert_eq!(shared_git_dir(&path("bare")), path("bare").canonicalize().unwrap());
+    assert_eq!(shared_git_dir(&path("bare")), files::real(&path("bare")).unwrap());
 }

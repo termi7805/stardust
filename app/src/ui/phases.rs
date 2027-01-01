@@ -244,7 +244,7 @@ fn phases_are_shown_the_same_in_old_and_new_jobs() {
     ];
     let spec = JobSpec {
         name: "x".into(),
-        repo: "/r".into(),
+        repo: crate::model::tests::REPO.into(),
         base_branch: "main".into(),
         task: "x".into(),
         delivery: DeliveryKind::Merge,

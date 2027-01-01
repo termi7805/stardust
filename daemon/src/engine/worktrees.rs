@@ -144,7 +144,7 @@ impl<B: Backend> Engine<B> {
     }
 
     pub(super) fn checkout_free(&self, repo: &Path) -> bool {
-        let repo = repo.canonicalize().unwrap_or_else(|_| repo.into());
+        let repo = files::real(repo).unwrap_or_else(|_| repo.into());
         let here = self.worktrees.all.values().filter(|w| w.in_place && repo.starts_with(&w.path));
         here.into_iter().all(Worktree::at_rest)
     }
@@ -171,7 +171,8 @@ impl<B: Backend> Engine<B> {
     }
 
     pub(super) fn trees_of(&self, worktree: &Worktree) -> Option<PathBuf> {
-        let name = worktree.path.to_string_lossy().replace('/', "-");
+        let apart = |c| std::path::is_separator(c) || cfg!(windows) && c == ':';
+        let name = worktree.path.to_string_lossy().replace(apart, "-");
         let from = name.len().saturating_sub(200);
         let name = &name[name.ceil_char_boundary(from)..];
         let trees = self.config.data_dir.join("worktrees/agentes");
