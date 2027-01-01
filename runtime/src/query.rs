@@ -96,7 +96,7 @@ pub(crate) async fn run_in(
     let number = READS.fetch_add(1, Ordering::Relaxed);
     let unit = format!("consulta-{}-{number}", std::process::id());
     let shared = accounts::shared(tools, backend);
-    let mut runner = Runner::query(tools, &unit, QUOTA, shared)?;
+    let mut runner = Runner::query(tools, &unit, QUOTA, backend, shared)?;
     runner.developer()?;
     let home = runner.home().to_owned();
     let launch = make_launch(&home)?;

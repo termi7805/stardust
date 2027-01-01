@@ -126,12 +126,12 @@ impl<B: Backend> Engine<B> {
         let inherits = chosen.is_none()
             && self.permission_mode.uses_sandbox()
             && projects.all(|project| project.defaults.permission_mode.is_none());
-        let needs_account = |tool: &Tool| {
+        let closed = |tool: &Tool| {
             let support = self.backend.mode_support(*tool);
             let mut reasons = support.iter().filter_map(|s| s.reason.as_ref());
-            reasons.any(|reason| reason.sandbox_needs_account().is_some())
+            reasons.any(|reason| reason.sandbox_closed())
         };
-        let falls = inherits && !tools.is_empty() && tools.iter().all(needs_account);
+        let falls = inherits && !tools.is_empty() && tools.iter().all(closed);
         if falls { Some(PermissionMode::Ask) } else { chosen }
     }
 

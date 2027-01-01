@@ -196,6 +196,7 @@ fn problem(problem: &Problem) -> String {
         Problem::SandboxNeedsAccount { tool } => {
             t!(problem.sandbox_needs_account, tool = tool.label())
         }
+        Problem::SandboxNotYet { tool } => t!(problem.sandbox_not_yet, tool = tool.label()),
         Problem::NotPrivate { path } => t!(problem.not_private, path = path),
         Problem::OpenToOthers { path } => t!(problem.open_to_others, path = path),
         Problem::MustBePrivate { path } => t!(problem.must_be_private, path = path),

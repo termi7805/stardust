@@ -16,7 +16,7 @@ You ask a coding agent for something and then you wait. If you open a second one
 
 Stardust is a desktop app that puts them all in one window. Each one can work on its own copy of your project, and nothing reaches your code from those copies until you have seen it and said yes. It works with the agents you already use: Claude Code, Codex, OpenCode and Antigravity.
 
-It is for Linux, macOS and Windows. It is still a prototype, and for now there are only [test versions](https://github.com/termi7805/stardust/releases).
+It is for Linux, macOS and Windows. It is a [first version](https://github.com/termi7805/stardust/releases), and Linux is where it has been used most.
 
 <img src="docs/images/overview.png" alt="The Stardust window: on the left, the projects with several agents at work; in the middle, the conversation with one of them; on the right, the code it changed" width="100%">
 

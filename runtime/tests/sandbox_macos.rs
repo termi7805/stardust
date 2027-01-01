@@ -534,12 +534,6 @@ async fn every_engine_runs_in_the_sandbox() {
 {"type":"turn.completed","usage":{}}"#,
         ),
         (
-            Backend::Opencode,
-            "",
-            "~/.local/share/opencode/auth.json",
-            r#"{"type":"text","part":{"text":"TEXTO"}}"#,
-        ),
-        (
             Backend::Antigravity,
             "antigravity/.gemini/antigravity-cli/antigravity-oauth-token-unified",
             "~/.gemini/antigravity-cli/antigravity-oauth-token-unified",
@@ -567,20 +561,28 @@ async fn every_engine_runs_in_the_sandbox() {
              ls -A ~ > casa; cat > respuesta <<'FIN'\n{text}\nFIN\n{listen}\n"
         );
         write_unix_agent(&program.path, &script);
-        if account.is_empty() {
-            let keys = r#"{"a":{"type":"api","key":"ACCESO"},"b":{"type":"api","key":"AJENA"}}"#;
-            fs::write(&f.tools.opencode_keys, keys).unwrap();
-        } else {
-            accounts::login(&f.tools, backend, &[]).unwrap();
-            fs::write(f.account(account), "ACCESO").unwrap();
-        }
+        accounts::login(&f.tools, backend, &[]).unwrap();
+        fs::write(f.account(account), "ACCESO").unwrap();
         let outcome = f.run_with(CancellationToken::new()).await.0.unwrap();
         assert_eq!(outcome, Outcome::Asks(vec!["¿Cuál?".into()]));
         let read = |name: &str| fs::read_to_string(f.request.worktree.join(name)).unwrap();
         assert!(read("sesion").contains("ACCESO"));
-        assert!(!read("sesion").contains("AJENA"));
         assert_eq!(f.leftovers(), 0);
     }
+}
+
+#[tokio::test]
+async fn opencode_does_not_start_in_the_sandbox() {
+    let mut f = Fixture::command("").await;
+    let engine = Engine::new(Backend::Opencode, Some("a/modelo"));
+    f.request.job = Job::Agent { prompt: "haz algo".into(), engine, may_ask: true };
+    write_unix_agent(&f.tools.opencode.path, "touch empezo");
+    let keys = r#"{"a":{"type":"api","key":"ACCESO"}}"#;
+    fs::write(&f.tools.opencode_keys, keys).unwrap();
+    let failure = f.run_with(CancellationToken::new()).await.0.unwrap_err();
+    assert!(failure.contains("todavía no funciona en la jaula"), "{failure}");
+    assert!(!f.request.worktree.join("empezo").exists());
+    assert!(!f.tools.runtime_dir.join("stardust-sandbox").exists());
 }
 
 #[tokio::test]

@@ -77,12 +77,19 @@ impl Failure {
         })
     }
 
+    pub fn sandbox_closed(&self) -> bool {
+        self.has(|p| {
+            matches!(p, Problem::SandboxNeedsAccount { .. } | Problem::SandboxNotYet { .. })
+        })
+    }
+
     pub fn is_sandbox_error(&self) -> bool {
         self.has(|p| {
             matches!(
                 p,
                 Problem::NoIsolation
                     | Problem::SandboxNeedsAccount { .. }
+                    | Problem::SandboxNotYet { .. }
                     | Problem::MissingProgram { .. }
                     | Problem::NoNetworks
                     | Problem::SandboxFiles
@@ -302,6 +309,7 @@ pub enum Problem {
     ForeignOwner { path: PathText },
     NoIsolation,
     SandboxNeedsAccount { tool: Backend },
+    SandboxNotYet { tool: Backend },
     NotPrivate { path: PathText },
     OpenToOthers { path: PathText },
     MustBePrivate { path: PathText },

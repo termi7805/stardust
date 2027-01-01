@@ -89,6 +89,8 @@ impl Computer {
             .env("XDG_RUNTIME_DIR", at("run"))
             .env("XDG_DATA_HOME", at("data"))
             .env("XDG_STATE_HOME", at("state"))
+            .env("STARDUST_RESERVE_MB", "64")
+            .env("STARDUST_NODE_MB", "256")
     }
 
     fn sign_in(&self) {

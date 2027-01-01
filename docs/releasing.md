@@ -14,7 +14,7 @@ A version has the files of every system or it is not a version: if one fails, th
 
 ## Before the first one
 
-**0.1.0 is not published until the sandbox has been tried on a real Mac and the app on a real Windows:** [#64](https://github.com/termi7805/stardust/issues/64) and [#246](https://github.com/termi7805/stardust/issues/246). Windows is published without a sandbox ([#253](https://github.com/termi7805/stardust/issues/253)). Then, change what its notes say about them. While the notes have a line with `PENDING:`, only rehearsals are accepted.
+The notes say what has not been tried on a real computer: [#64](https://github.com/termi7805/stardust/issues/64) for macOS and [#246](https://github.com/termi7805/stardust/issues/246) for Windows, which is published without a sandbox ([#253](https://github.com/termi7805/stardust/issues/253)). While the notes of a version have a line with `PENDING:`, only rehearsals are accepted.
 
 The repository has to be public: only then are these runners free, and the links of the notes work. In Settings > Actions > General, the actions of `actions/*` must be allowed.
 

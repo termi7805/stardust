@@ -1970,6 +1970,7 @@ The agents work with it: if you do not want them to have access to your account,
         not_a_directory(path) = "{path} is not a directory";
         foreign_owner(path) = "{path} belongs to another user";
         sandbox_needs_account(tool) = "The sandbox cannot use the {tool} session of this computer. Sign in to Stardust to work in it";
+        sandbox_not_yet(tool) = "{tool} does not work in the sandbox of macOS yet. Choose another mode: Ask or Full access";
         no_isolation = "The sandbox is not available on Windows yet. Choose another mode: Ask, Automatic or Full access";
         not_private(path) = "{path} is not a private folder of the user";
         open_to_others(path) = "{path} must be a directory of the user that nobody else can write to";

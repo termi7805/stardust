@@ -389,6 +389,7 @@ impl Sandbox {
             ("HOME", paths.home().as_os_str().to_owned()),
             ("TMPDIR", paths.temp().as_os_str().to_owned()),
             ("CLAUDE_CODE_TMPDIR", paths.temp().as_os_str().to_owned()),
+            ("CODEX_CA_CERTIFICATE", OsString::from("/etc/ssl/cert.pem")),
             ("TEMP", paths.temp().as_os_str().to_owned()),
             ("TMP", paths.temp().as_os_str().to_owned()),
             ("DARWIN_USER_TEMP_DIR", paths.temp().as_os_str().to_owned()),

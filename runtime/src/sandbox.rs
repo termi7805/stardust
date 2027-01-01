@@ -68,11 +68,17 @@ impl Runner {
         }
     }
 
-    pub fn query(tools: &Tools, name: &str, quota: Quota, shared: bool) -> Result<Self> {
+    pub fn query(
+        tools: &Tools,
+        name: &str,
+        quota: Quota,
+        backend: Backend,
+        shared: bool,
+    ) -> Result<Self> {
         if shared {
             return Ok(Self::Direct(Box::new(DirectSandbox::apart(tools, name, quota)?)));
         }
-        Ok(match ISOLATES {
+        Ok(match crate::engines::isolates(backend) {
             true => Self::Sandboxed(Box::new(Sandbox::new(tools, name, quota)?)),
             false => Self::Direct(Box::new(DirectSandbox::private(tools, name, quota)?)),
         })
