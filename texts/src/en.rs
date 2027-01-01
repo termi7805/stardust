@@ -1983,6 +1983,7 @@ The agents work with it: if you do not want them to have access to your account,
         merge_conflict(commit, files) = "conflict merging {commit} in: {files}";
         folder_replaced(path) = "the worktree {path} is no longer a directory";
         missing_program(program, package) = "{program} is missing: install the `{package}` package";
+        no_systemd = "systemd is not running for your user, and the isolation of the agents needs it. In WSL, write `systemd=true` under `[boot]` in /etc/wsl.conf and run `wsl --shutdown` in Windows";
         no_networks = "the networks cannot be seen";
         bad_run_name(name) = "invalid attempt name: “{name}”";
         sandbox_files = "the private files of the sandbox could not be prepared";

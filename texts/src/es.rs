@@ -1983,6 +1983,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         merge_conflict(commit, files) = "conflicto al fusionar {commit} en: {files}";
         folder_replaced(path) = "el worktree {path} ya no es un directorio";
         missing_program(program, package) = "falta {program}: instala el paquete `{package}`";
+        no_systemd = "systemd no está en marcha para tu usuario, y el aislamiento de los agentes lo necesita. En WSL, escribe `systemd=true` debajo de `[boot]` en /etc/wsl.conf y ejecuta `wsl --shutdown` en Windows";
         no_networks = "no se ven las redes";
         bad_run_name(name) = "nombre de intento no válido: «{name}»";
         sandbox_files = "no se pudieron preparar los ficheros privados de la jaula";

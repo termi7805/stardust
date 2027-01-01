@@ -8,7 +8,7 @@ There are no published versions yet. These scripts build the packages from the s
 | macOS | `packaging/macos.sh` | Unsigned `.dmg` | Not tested on a real machine |
 | Windows | `packaging/windows.ps1` | Unsigned `.exe` installer | Not tested on a real machine |
 
-They use the Rust of the repository (`CARGO` chooses another one) and the date of the last commit, so that the same code gives the same Linux package. The Windows one uses the `cargo` in the `PATH`. The macOS and Windows ones are not signed and their name says so: the system warns when they are opened.
+They use the Rust of the repository (`CARGO` chooses another one) and the date of the last commit, so that the same code gives the same Linux package. The Windows one uses the `cargo` in the `PATH`. The macOS and Windows ones are not signed: the system warns when they are opened.
 
 ## Linux
 
@@ -21,7 +21,7 @@ sudo apt install ./dist/stardust_0.1.0_amd64.deb    # installs, and also updates
 
 The package requires bubblewrap 0.11.0 and passt 2025_04_15, or later: `apt` refuses to install it on a system where they are older. [Why](building.md#requirements).
 
-In WSL 2, use this same package, inside the distribution.
+In WSL 2, use this same package, inside the distribution: [Stardust in WSL 2](wsl.md).
 
 It needs libraries at least as recent as those of the computer that built it. To install it on another distribution, build it there.
 

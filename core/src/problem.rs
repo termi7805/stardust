@@ -375,6 +375,7 @@ pub enum Problem {
     MergeConflict { commit: String, files: String },
     FolderReplaced { path: PathText },
     MissingProgram { program: String, package: String },
+    NoSystemd,
     NoNetworks,
     BadRunName { name: String },
     SandboxFiles,

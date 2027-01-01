@@ -19,7 +19,7 @@ RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
 OutputDir={#Dist}
-OutputBaseFilename=Stardust-{#Version}-x64-unsigned
+OutputBaseFilename=Stardust-{#Version}-windows-x64
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "README.txt"
@@ -29,6 +29,8 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"; InfoBeforeFile: "REA
 Source: "{#Built}\stardust-app.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\stardustd.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\stardust.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Root}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "{#Licenses}"; DestDir: "{app}"; DestName: "THIRD_PARTY_LICENSES.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\Stardust"; Filename: "{app}\stardust-app.exe"; AppUserModelID: "dev.stardust.app"
