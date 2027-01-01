@@ -22,7 +22,15 @@
         $tag = if ($place.AbsolutePath -match "/tag/(v.+)$") { $Matches[1] }
         if (-not $tag) {
             $feed = (New-Object Net.WebClient).DownloadString("$web.atom")
-            $tag = if ($feed -match '/releases/tag/(v[^"]+)"') { $Matches[1] }
+            # The list also has tags without files.
+            foreach ($found in [regex]::Matches($feed, '/releases/tag/(v[^"]+)"')) {
+                $name = $found.Groups[1].Value
+                try {
+                    Invoke-WebRequest "$web/download/$name/SHA256SUMS" -Method Head -UseBasicParsing | Out-Null
+                    $tag = $name
+                    break
+                } catch { }
+            }
         }
     }
     if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw "No version was found." }

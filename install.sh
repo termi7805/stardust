@@ -29,7 +29,14 @@ find_tag() {
     case $place in
         */tag/v*) echo "${place##*/}" ;;
         *)
-            fetch -sS "$web.atom" | sed -n 's|.*/releases/tag/\(v[^"]*\)".*|\1|p' | head -n 1
+            # The list also has tags without files.
+            tags=$(fetch -sS "$web.atom" | sed -n 's|.*/releases/tag/\(v[^"]*\)".*|\1|p') || return 1
+            for tag in $tags; do
+                if fetch -sI -o /dev/null "$web/download/$tag/SHA256SUMS"; then
+                    echo "$tag"
+                    return
+                fi
+            done
             ;;
     esac
 }
