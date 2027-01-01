@@ -36,3 +36,20 @@ jobs:
           for mode in full sandbox; do
             DIAG_MODE=$mode PATH="$(dirname "$(rustup which cargo)"):/usr/bin:/bin:/usr/sbin:/sbin" cargo test --locked -p stardust-runtime --test diag -- --nocapture || true
           done
+  rest:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: |
+          for f in daemon/tests/*.rs runtime/tests/session_*.rs runtime/tests/github.rs runtime/tests/models.rs; do
+            perl -pi -e 's/#!\[cfg\(target_os = "linux"\)\]/#![cfg(unix)]/; s/wc -l < ("?\$file"?)/grep -c "" $1/; s/read_dir\("\/proc"\)/read_dir("\/private\/tmp")/' $f
+          done
+          git diff --stat
+          mkdir -p /tmp/bin; printf '#!/usr/bin/perl\nuse POSIX; if (fork) { wait; exit } setsid; exec @ARGV;\n' > /tmp/bin/setsid; chmod +x /tmp/bin/setsid
+      - run: PATH="/tmp/bin:$PATH" cargo test --locked -p stardustd --no-fail-fast
+      - if: always()
+        run: cargo test --locked -p stardust-runtime --no-fail-fast
