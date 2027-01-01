@@ -144,7 +144,8 @@ impl<B: Backend> Engine<B> {
     }
 
     pub(super) fn checkout_free(&self, repo: &Path) -> bool {
-        let here = self.worktrees.all.values().filter(|w| w.in_place && w.path == repo);
+        let repo = repo.canonicalize().unwrap_or_else(|_| repo.into());
+        let here = self.worktrees.all.values().filter(|w| w.in_place && repo.starts_with(&w.path));
         here.into_iter().all(Worktree::at_rest)
     }
 

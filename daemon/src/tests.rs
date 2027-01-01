@@ -3061,8 +3061,8 @@ async fn sessions_work_in_the_users_folder_unless_asked() {
             let daemon = Daemon::new(Fake::default()).await;
             let mut client = daemon.client().await;
             let repo = daemon.dir.path().join("repo");
-            let open = |base: Option<&str>, text: &str| Command::Open {
-                place: Place::Folder { repo: repo.clone() },
+            let open_at = |repo: PathBuf, base: Option<&str>, text: &str| Command::Open {
+                place: Place::Folder { repo },
                 base: base.map(Into::into),
                 new_worktree: false,
                 engine: Engine::default(),
@@ -3070,6 +3070,7 @@ async fn sessions_work_in_the_users_folder_unless_asked() {
                 files: vec![],
                 mode: None,
             };
+            let open = |base: Option<&str>, text: &str| open_at(repo.clone(), base, text);
             let Ok(Reply::Created { run: RunId::Session(session) }) =
                 client.call(open(None, "hola")).await
             else {
@@ -3099,8 +3100,20 @@ async fn sessions_work_in_the_users_folder_unless_asked() {
                 panic!()
             };
             assert_eq!(client.worktree(other).await.id, worktree, "misma carpeta");
-            let error = client.call(open(Some("otra"), "hola")).await.unwrap_err();
-            assert!(error.contains("agentes"), "{error}");
+            let inside = repo.join("dentro");
+            fs::create_dir(&inside).unwrap();
+            let mut same = vec![repo.clone(), inside];
+            #[cfg(unix)]
+            {
+                let link = daemon.dir.path().join("enlace");
+                std::os::unix::fs::symlink(&repo, &link).unwrap();
+                same.push(link);
+            }
+            for folder in same {
+                let opened = client.call(open_at(folder.clone(), Some("otra"), "hola")).await;
+                let error = opened.expect_err(&folder.display().to_string());
+                assert!(error.contains("agentes"), "{error}");
+            }
             client.call(interrupt(other)).await.unwrap();
             client.turn(other).await;
 
