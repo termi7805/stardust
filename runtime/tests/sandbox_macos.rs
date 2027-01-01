@@ -579,7 +579,7 @@ async fn opencode_does_not_start_in_the_sandbox() {
     write_unix_agent(&f.tools.opencode.path, "touch empezo");
     let keys = r#"{"a":{"type":"api","key":"ACCESO"}}"#;
     fs::write(&f.tools.opencode_keys, keys).unwrap();
-    let failure = said(f.run_with(CancellationToken::new()).await.0.unwrap_err());
+    let failure = f.run_with(CancellationToken::new()).await.0.unwrap_err();
     assert!(failure.contains("todavía no funciona en la jaula"), "{failure}");
     assert!(!f.request.worktree.join("empezo").exists());
     assert_eq!(f.leftovers(), 0);
