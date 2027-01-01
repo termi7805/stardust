@@ -22,6 +22,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use nix::{
+    errno::Errno,
     fcntl::{OFlag, open},
     sys::{
         signal::{Signal, kill, killpg},
@@ -205,6 +206,11 @@ fn short_temp_dir(staging: &Path, pid: u32, seq: u64) -> Result<(PathBuf, Option
     Ok((temp_dir, Some(temp_root)))
 }
 
+fn owner_lives(temp_root: &OsStr) -> bool {
+    let owner = temp_root.to_str().and_then(|name| name.split_once('-')?.0.parse::<i32>().ok());
+    owner.is_some_and(|pid| pid > 0 && kill(Pid::from_raw(pid), None) != Err(Errno::ESRCH))
+}
+
 fn physical(path: &Path) -> PathBuf {
     if let Ok(canon) = path.canonicalize() {
         return canon;
@@ -245,7 +251,9 @@ pub fn cleanup_stale(tools: &Tools) -> Result<()> {
         && let Ok(entries) = fs::read_dir(&user_tmp)
     {
         for entry in entries.flatten() {
-            let _ = fs::remove_dir_all(entry.path());
+            if !owner_lives(&entry.file_name()) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
         }
     }
     Ok(())

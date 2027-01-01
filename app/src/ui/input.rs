@@ -720,6 +720,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AppKit needs the main thread, and tests run on others"
+    )]
     fn accents_and_emoji_are_undone_whole() {
         play(false, |input, window, cx| {
             input.replace_text_in_range(None, "😀 ", window, cx);
@@ -741,6 +745,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AppKit needs the main thread, and tests run on others"
+    )]
     fn what_the_app_writes_can_be_undone_but_a_new_text_starts_again() {
         play(false, |input, window, cx| {
             input.replace_text_in_range(None, "hola", window, cx);
@@ -765,6 +773,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AppKit needs the main thread, and tests run on others"
+    )]
     fn a_secret_field_remembers_nothing() {
         play(true, |input, window, cx| {
             input.replace_text_in_range(None, "codigo", window, cx);

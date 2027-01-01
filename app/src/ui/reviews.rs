@@ -523,7 +523,7 @@ impl Reviews {
         let near = |one: &&Session| one.worktree == session.worktree && one.id != id;
         let waits = |one: &&Session| {
             let due = self.records.get(&one.id).is_some_and(|r| r.due && !r.ledger.open);
-            due && !is_working(one) && !one.archived && !self.is_reviewing(one.id)
+            due && !is_working(one) && !one.archived && !self.will_review(one.id)
         };
         let near = model.sessions.iter().filter(near).filter(waits).map(|one| one.id);
         let near: Vec<_> = near.collect();
@@ -641,6 +641,12 @@ impl Reviews {
     pub fn is_reviewing(&self, id: SessionId) -> bool {
         let about = About::Session(id);
         self.running.iter().map(|running| &running.ask).chain(&self.queue).any(|a| a.about == about)
+    }
+
+    fn will_review(&self, id: SessionId) -> bool {
+        let stopping = self.running.as_ref().is_some_and(|one| one.stop.load(Ordering::Relaxed));
+        let about = About::Session(id);
+        self.queue.iter().any(|ask| ask.about == about) || !stopping && self.is_reviewing(id)
     }
 
     fn authors(&self, ask: &Ask, cx: &App) -> Vec<(Author, Option<String>)> {

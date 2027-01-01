@@ -318,8 +318,7 @@ mod tests {
     #[test]
     fn only_a_chosen_effort_is_passed() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tools = Tools::detect().unwrap();
-        tools.accounts = dir.path().join("cuentas");
+        let tools = Tools::simulated(dir.path());
         crate::accounts::save_key(&tools, Backend::Claude, "sk-de-prueba").unwrap();
         let args =
             |engine: Engine| launch(&tools, &engine, PermissionMode::Sandbox, "", "").unwrap().args;

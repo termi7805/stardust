@@ -52,6 +52,8 @@ const SYSTEM_READ_LITERALS: &[&str] = &[
     "/System/Library/Keychains/SystemRootCertificates.keychain",
 ];
 
+const SYSTEM_LINKS: &[&str] = &["/etc", "/var"];
+
 const SYSTEM_WRITE_LITERALS: &[&str] = &["/dev/null", "/dev/zero"];
 
 const MACH_SERVICES: &[&str] = &[
@@ -245,7 +247,7 @@ pub fn render(policy: &SeatbeltPolicy) -> Result<String> {
             .map(PathBuf::as_path),
     );
     out.push_str("(allow file-read-metadata\n");
-    for dir in &ancestors {
+    for dir in ancestors.iter().map(PathBuf::as_path).chain(SYSTEM_LINKS.iter().map(Path::new)) {
         out.push_str(&format!("  (literal {})\n", escape_sbpl(dir)?));
     }
     out.push_str(")\n");
@@ -995,6 +997,15 @@ mod tests {
         assert_eq!(eval_fs(&profile, FsOp::ReadData, "/", false), Decision::Allow);
         assert_eq!(eval_fs(&profile, FsOp::ReadMetadata, "/Users/ada", false), Decision::Allow);
         assert_eq!(eval_fs(&profile, FsOp::ReadData, "/Users/ada", false), Decision::Deny);
+        for link in ["/etc", "/var"] {
+            assert_eq!(eval_fs(&profile, FsOp::ReadMetadata, link, false), Decision::Allow);
+            for op in [FsOp::ReadData, FsOp::WriteData, FsOp::WriteUnlink, FsOp::Link] {
+                assert_eq!(eval_fs(&profile, op, link, false), Decision::Deny);
+            }
+        }
+        for hidden in ["/var/log", "/private/var/log", "/private/var/folders/x", "/tmp"] {
+            assert_eq!(eval_fs(&profile, FsOp::ReadMetadata, hidden, false), Decision::Deny);
+        }
         assert_eq!(
             eval_fs(&profile, FsOp::ReadData, "/Users/ada/.ssh/id_ed25519", false),
             Decision::Deny

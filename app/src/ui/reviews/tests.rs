@@ -484,6 +484,34 @@ fn a_review_stopped_by_a_neighbour_is_repeated() {
     });
 }
 
+#[test]
+fn a_review_that_is_still_stopping_is_also_repeated() {
+    play(async |stage, cx| {
+        stage.write("bin/answer", &answer(true, &["mine.txt"]));
+        stage.write("bin/hold", "");
+        stage.tree(1, "p", true, &[1], cx);
+        stage.turn(1, 1, 1, true, cx);
+        stage.turn(2, 1, 1, false, cx);
+        stage.started(1, cx).await;
+        stage.write("p/mine.txt", "de la primera\n");
+        stage.turn(1, 1, 1, false, cx);
+        let runs = stage.path("bin/runs");
+        until(cx, "empezar", move |_| runs.exists()).await;
+        stage.turn(2, 1, 2, true, cx);
+        let waits = cx.update(|cx| {
+            stage.reviews.update(cx, |reviews, cx| {
+                assert!(reviews.running.as_ref().unwrap().stop.load(Ordering::Relaxed));
+                reviews.ask_neighbours(SessionId(2), cx);
+                reviews.looking.contains_key(&SessionId(1))
+            })
+        });
+        assert!(waits, "nobody would review it");
+        fs::remove_file(stage.path("bin/hold")).unwrap();
+        stage.turn(2, 1, 2, false, cx);
+        assert_eq!(paths(&*stage.reviewed(1, cx).await), ["mine.txt"]);
+    });
+}
+
 fn at_gate(folder: &Path, commit: &str) -> Workflow {
     let spec = JobSpec {
         name: "x".into(),

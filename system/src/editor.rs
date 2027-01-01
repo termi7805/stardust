@@ -111,10 +111,11 @@ impl Search {
         bases.push(("{apps}", "/Applications".into()));
         bases.extend(home.iter().map(|home| ("~", home.clone())));
         bases.extend(home.iter().map(|home| ("{apps}", home.join("Applications"))));
-        let around = |home: &PathBuf, fence: &PathBuf| home.starts_with(fence);
+        let homes = home.iter().cloned().chain(home.iter().filter_map(|h| files::real(h).ok()));
+        let homes: Vec<_> = homes.collect();
         let real = fences.iter().filter_map(|fence| files::real(fence).ok()).collect::<Vec<_>>();
         let mut fences = [fences, real].concat();
-        fences.retain(|fence| home.as_ref().is_none_or(|home| !around(home, fence)));
+        fences.retain(|fence| !homes.iter().any(|home| home.starts_with(fence)));
         let path = path.into_iter().filter(|folder| folder.is_absolute());
         let path = path.filter(|folder| !fenced(&fences, folder)).collect();
         let mut this = Self { os, path, usual: vec![], bases, home, fences, distro };

@@ -291,6 +291,20 @@ impl Tools {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn simulated(dir: &Path) -> Self {
+        let mut tools = Self::detect().unwrap();
+        for program in
+            [&mut tools.claude, &mut tools.codex, &mut tools.opencode, &mut tools.antigravity]
+        {
+            program.path = dir.join("simulated-agent");
+            std::fs::write(&program.path, "").unwrap();
+        }
+        tools.accounts = dir.join("cuentas");
+        tools.opencode_keys = dir.join("auth.json");
+        tools
+    }
+
     pub(crate) fn program(&self, backend: Backend) -> &Program {
         match backend {
             Backend::Claude => &self.claude,

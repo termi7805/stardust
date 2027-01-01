@@ -686,9 +686,7 @@ mod tests {
     #[test]
     fn new_and_resumed_conversations_carry_the_effort() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tools = Tools::detect().unwrap();
-        tools.opencode.path = "/bin/true".into();
-        tools.opencode_keys = dir.path().join("auth.json");
+        let tools = Tools::simulated(dir.path());
         std::fs::write(&tools.opencode_keys, r#"{"uno":{"type":"api","key":"CLAVE"}}"#).unwrap();
         let args = |effort, resume| {
             let engine = Engine::new(Backend::Opencode, Some("uno/m")).with_effort(effort);

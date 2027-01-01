@@ -564,8 +564,12 @@ mod tests {
             "ROTATED"
         );
         assert!(!source.join(".claude/hooks/evil").exists());
-        assert!(!source.join(".claude/Hooks").exists());
-        assert!(!source.join(".claude/extra").exists());
+        let mut kept: Vec<_> = fs::read_dir(source.join(".claude"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, [".credentials.json", "hooks", "settings.json"]);
         assert_eq!(fs::read_to_string(source.join(".claude/settings.json")).unwrap(), "{}\n");
     }
 

@@ -40,7 +40,7 @@ Version: $version
 Architecture: $architecture
 Maintainer: Stardust <noreply@stardust.invalid>
 Installed-Size: $(du -sk --apparent-size "$tree/usr" | cut -f1)
-Depends: $libraries, bubblewrap (>= 0.11.0), dbus-user-session, git, iproute2, libegl1, libpam-systemd, libvulkan1, libwayland-client0, libwayland-egl1, passt (>= 0.0~git20250415), systemd, util-linux
+Depends: $libraries, bubblewrap (>= 0.11.0), dbus-user-session, git, iproute2, libegl1, libpam-systemd, libvulkan1, libwayland-client0, libwayland-egl1, passt (>= 0.0~git20250415), systemd (>= 254), util-linux
 Recommends: gh, mesa-vulkan-drivers, xdg-desktop-portal
 Section: devel
 Priority: optional

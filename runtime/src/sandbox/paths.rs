@@ -74,6 +74,9 @@ impl PathMap {
                 if key == "CODEX_SQLITE_HOME" && value == OsStr::new("/tmp") {
                     return temp.as_os_str().to_owned();
                 }
+                if Path::new(value).starts_with(home) {
+                    return value.to_owned();
+                }
                 if let Ok(rel) = Path::new(value).strip_prefix(real_home) {
                     return home.join(rel).into_os_string();
                 }
@@ -140,6 +143,8 @@ mod tests {
             ),
             staging.join("home/.stardust/.claude").into_os_string()
         );
+        let mapped = staging.join("home/.stardust/.claude").into_os_string();
+        assert_eq!(map.map_env(&real_home, "CLAUDE_CONFIG_DIR", &mapped), mapped);
         assert_eq!(
             map.map_env(&real_home, "CODEX_SQLITE_HOME", OsStr::new("/tmp")),
             staging.join("tmp").into_os_string()
