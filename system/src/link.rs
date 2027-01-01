@@ -117,8 +117,8 @@ mod tests {
                 scope.spawn(|| door.accept().unwrap().write_all(b"hola").unwrap());
                 let mut said = String::new();
                 let mut stream = connect(name).unwrap();
-                assert_eq!(service(&stream), Some(std::process::id()));
                 stream.read_to_string(&mut said).unwrap();
+                assert_eq!(service(&stream), Some(std::process::id()));
                 assert_eq!(said, "hola");
             });
         }
