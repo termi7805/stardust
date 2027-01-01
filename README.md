@@ -16,7 +16,7 @@ You ask a coding agent for something and then you wait. If you open a second one
 
 Stardust is a desktop app that puts them all in one window. Each one can work on its own copy of your project, and nothing reaches your code from those copies until you have seen it and said yes. It works with the agents you already use: Claude Code, Codex, OpenCode and Antigravity.
 
-It is for Linux, macOS and Windows. It is still a prototype: only Linux has been tried so far, and there is no download yet, so [you build it yourself](#try-it).
+It is for Linux, macOS and Windows. It is still a prototype, and for now there are only [test versions](https://github.com/termi7805/stardust/releases).
 
 <img src="docs/images/overview.png" alt="The Stardust window: on the left, the projects with several agents at work; in the middle, the conversation with one of them; on the right, the code it changed" width="100%">
 
@@ -83,6 +83,22 @@ With it, Stardust can review what each agent did when it finishes and show what 
 You need Git and at least one of the agents installed. On Debian 13 or a system based on it, with an Intel or AMD processor (x86_64):
 
 Agents work in a sandbox, except [on Windows](docs/permission-modes.md#on-windows). You can also let them ask you before acting, decide on their own or have full access, for one session, a project or everything: [`docs/permission-modes.md`](./docs/permission-modes.md).
+
+On macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/termi7805/stardust/main/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/termi7805/stardust/main/install.ps1 | iex
+```
+
+It downloads the file of your computer from the [releases](https://github.com/termi7805/stardust/releases), checks its SHA-256 and installs it. The same line updates it. On Linux it needs Debian 13, Ubuntu 26.04 or later, or one based on them.
+
+To build it instead, on Linux:
 
 ```sh
 sudo apt install build-essential curl xz-utils git bubblewrap passt iproute2 util-linux \
