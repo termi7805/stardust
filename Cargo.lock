@@ -5119,6 +5119,7 @@ dependencies = [
  "alacritty_terminal",
  "close_fds",
  "jiff 0.2.46",
+ "libc",
  "nix",
  "objc2-foundation 0.3.2",
  "rustix",
@@ -5126,6 +5127,7 @@ dependencies = [
  "stardust-core",
  "tempfile",
  "tokio",
+ "windows 0.62.2",
  "winsafe",
 ]
 

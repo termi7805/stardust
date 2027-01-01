@@ -63,6 +63,10 @@ It is yours, not the agent's: your shell, with your permissions and [outside the
 
 Hiding the panel or changing session stops nothing. Closing a terminal or Stardust ends what runs in it, and asks first.
 
+## Monitor
+
+Monitor, at the right of the status bar, shows the processor and the memory in use, and what your agents use of them. Agents counts everything that Stardust has started, such as the agents and the commands of a project, with what they start in turn and in any mode. It does not count the agents that you open outside Stardust. Nothing is measured while it is closed.
+
 ## Text size
 
 `Ctrl` with `+`, `-` and `0` make all the text larger, smaller or its usual size, in every window. In Settings, the interface and the code each have their own size, as a percentage or in pixels.

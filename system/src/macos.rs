@@ -1,6 +1,9 @@
 use std::os::fd::AsFd;
 
-use nix::unistd::getpeereid;
+use nix::{
+    sys::socket::{getsockopt, sockopt::LocalPeerPid},
+    unistd::getpeereid,
+};
 
 use crate::{Folder, home};
 
@@ -14,6 +17,10 @@ pub fn data() -> Folder {
 
 pub fn state() -> Folder {
     data()
+}
+
+pub fn service(stream: &impl AsFd) -> Option<u32> {
+    getsockopt(stream, LocalPeerPid).ok()?.try_into().ok()
 }
 
 pub fn peer(stream: &impl AsFd) -> nix::Result<u32> {
