@@ -5116,6 +5116,7 @@ dependencies = [
 name = "stardust-system"
 version = "0.1.0"
 dependencies = [
+ "alacritty_terminal",
  "close_fds",
  "jiff 0.2.46",
  "nix",

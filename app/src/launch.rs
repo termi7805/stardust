@@ -102,7 +102,27 @@ fn command_file(folder: &Path, stardust: &Path, tool: &str) -> io::Result<PathBu
     Ok(file)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn login_in_terminal(tool: &str) -> Result<(), Live> {
+    let mut command = in_console(&beside("stardust")?, tool);
+    let mut child = command.spawn().map_err(|_| live!(launch.no_terminal))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+#[cfg(windows)]
+fn in_console(stardust: &Path, tool: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    const NEW_CONSOLE: u32 = 0x10;
+    let system = env::var_os("SYSTEMROOT").unwrap_or_else(|| r"C:\Windows".into());
+    let mut command = Command::new(Path::new(&system).join(r"System32\cmd.exe"));
+    command.raw_arg(r#"/d /v:off /s /c ""%STARDUST_PROGRAM%" login %STARDUST_TOOL% & pause""#);
+    command.env("STARDUST_PROGRAM", stardust).env("STARDUST_TOOL", tool);
+    command.env("STARDUST_LANG", lang().code()).creation_flags(NEW_CONSOLE);
+    command
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn login_in_terminal(tool: &str) -> Result<(), Live> {
     const SCRIPT: &str = r#"STARDUST_LANG=$2 "$0" login "$1"; printf '\n%s' "$3"; read -r _"#;
     let stardust = beside("stardust")?;
@@ -158,6 +178,26 @@ pub fn beside(name: &str) -> Result<PathBuf, Live> {
     let exe = env::current_exe().map_err(|e| live!(launch.no_executable, error = e))?;
     let path = exe.with_file_name(name).with_extension(EXE_EXTENSION);
     if path.is_file() { Ok(path) } else { Err(live!(launch.missing, path = path.display())) }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::os::windows::process::CommandExt;
+
+    use super::*;
+
+    #[test]
+    fn the_console_signs_in_from_any_folder() {
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let dir = tempfile::Builder::new().prefix("Ana & año (x) ").tempdir().unwrap();
+        let stardust = dir.path().join("stardust falso.cmd");
+        fs::write(&stardust, "@echo %STARDUST_LANG% %*> \"%~dp0dicho\"\r\n").unwrap();
+        let mut command = in_console(&stardust, "claude");
+        let output = command.creation_flags(NO_WINDOW).stdin(Stdio::null()).output().unwrap();
+        let said = fs::read_to_string(dir.path().join("dicho"));
+        let said = said.unwrap_or_else(|e| panic!("{e}: {output:?}"));
+        assert_eq!(said.trim(), format!("{} login claude", lang().code()));
+    }
 }
 
 #[cfg(all(test, unix))]

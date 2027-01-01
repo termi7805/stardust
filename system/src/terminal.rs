@@ -1,5 +1,7 @@
 #[cfg_attr(unix, path = "terminal/unix.rs")]
-#[cfg_attr(not(unix), path = "terminal/other.rs")]
+#[cfg_attr(windows, path = "terminal/windows.rs")]
 mod kind;
+#[cfg(any(windows, test))]
+mod lines;
 
-pub use kind::Terminal;
+pub use kind::{Keyboard, Terminal};
