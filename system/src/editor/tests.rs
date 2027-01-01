@@ -313,6 +313,14 @@ fn a_project_that_is_the_home_folder_does_not_hide_the_editors() {
     desk.put("home/.local/bin/code");
     let search = desk.search(Os::Linux, &[], vec![desk.at("home")], None);
     assert_eq!(ids(&search), ["code"]);
+
+    let linked = Desk::new();
+    linked.put("real/.local/bin/code");
+    symlink(linked.at("real"), linked.at("home")).unwrap();
+    for project in ["home", "real"] {
+        let search = linked.search(Os::Linux, &[], vec![linked.at(project)], None);
+        assert_eq!(ids(&search), ["code"], "{project}");
+    }
 }
 
 #[test]
