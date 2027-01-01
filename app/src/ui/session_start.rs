@@ -595,8 +595,9 @@ impl SessionStart {
             .gap_1()
             .child(self.picker(Menu::Repo, repo, cx).ml(px(-6.)))
             .children(branch.map(|branch| self.picker(Menu::Branch, branch, cx)))
-            .child(self.engine.clone())
+            .child(div().flex_1())
             .child(self.mode.clone())
+            .child(self.engine.clone())
             .into_any_element()
     }
 }

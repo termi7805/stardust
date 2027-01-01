@@ -13,7 +13,7 @@ What each mode protects and what it does not, for each agent and system, is in t
 
 ## Where to choose it
 
-- **In a session**, next to the model, in the message box. Also before starting it. It can change when the agent is not working.
+- **In a session**, to the left of the model, in the message box. Also before starting it. It can change when the agent is not working.
 - **In a workflow**, in its header.
 - **In a project**, in its settings.
 - **For everything else**, in Settings → Agent permissions. It also says what each agent offers on this computer.

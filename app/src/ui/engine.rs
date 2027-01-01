@@ -580,7 +580,7 @@ impl Render for EnginePicker {
                 .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.close(cx)));
             let (place, anchor) = match self.of {
                 Some(_) => (div().absolute().top(px(-8.)).right_0(), Anchor::BottomRight),
-                None => (div().absolute().top(px(38.)).left_0(), Anchor::TopLeft),
+                None => (div().absolute().top(px(38.)).right_0(), Anchor::TopRight),
             };
             let list = anchored().anchor(anchor).snap_to_window_with_margin(px(12.)).child(list);
             place.child(deferred(list))
