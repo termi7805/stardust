@@ -4,7 +4,27 @@
 
 ## Turning it on
 
-Install it and turn it on in **Settings > Security**. The changes of a session are then reviewed when its agent finishes. You can also ask for a review from the menu of the session or the palette.
+Press **Install** in **Settings > Security**, and then turn it on there. The changes of a session are then reviewed when its agent finishes. You can also ask for a review from the menu of the session or the palette.
+
+## Installing, updating and removing it
+
+Nothing is asked of the Internet until you press a button. **Install** asks GitHub for the latest version of [termi7805/stardome](https://github.com/termi7805/stardome/releases) and shows which one it is, how much space it takes and where it comes from. Only then you decide whether to download it. Only final, published versions count, never drafts or pre-releases. There are none yet, and until there is one it says so.
+
+**Check for updates** does the same when it is already installed. It never goes back to an earlier version, and if the download fails or you cancel it, the one you had stays. If a version does not work with your Stardust, it says so and does not use it.
+
+- **Systems.** Linux, macOS and Windows, on x86_64 and arm64. It is downloaded with `curl`, which comes with macOS and Windows. Some Linux distributions do not bring it, and then you are asked to install it.
+- **Where it is kept.** In the `stardome` folder of Stardust's data, and only Stardust uses it: it is not added to your `PATH`.
+
+  | System | Folder |
+  |---|---|
+  | Linux | `~/.local/share/stardust/stardome`, or the one in `$XDG_DATA_HOME` |
+  | macOS | `~/Library/Application Support/stardust/stardome` |
+  | Windows | `%LOCALAPPDATA%\stardust\stardome` |
+
+- **If you already have it.** The copy that you installed is the one used, and Stardust never changes or removes it. Stardust looks in your `PATH`, `~/.local/bin` and `~/.cargo/bin`, and on Windows also in `%LOCALAPPDATA%\Programs\Stardome`. If there is a newer version, it tells you, and you update it the way you installed it. Its own copy is only used if you have none.
+- **Removing it.** **Remove** only takes away the copy that Stardust installed, with the dependency data it had downloaded, and turns the reviews off. It asks whether to keep or delete the [history](https://github.com/termi7805/stardome/blob/main/docs/history.md). Your default rules, and what is in each project, stay.
+
+What is checked before running it is in [Security](security.md#installing-stardome).
 
 ## Findings
 

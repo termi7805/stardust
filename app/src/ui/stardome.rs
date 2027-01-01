@@ -29,7 +29,10 @@ use crate::{
     theme::*,
 };
 
+mod install;
 mod phase;
+
+use install::{Getting, Installed};
 
 const WORDS: f32 = 200.;
 const NAME: f32 = 180.;
@@ -42,6 +45,8 @@ pub struct StardomeView {
     model: Entity<Model>,
     findings: Findings,
     version: Option<Result<String, Trouble>>,
+    installed: Installed,
+    getting: Getting,
     looking: Option<Task<()>>,
     project: Option<ProjectId>,
     different: Option<Vec<String>>,
@@ -178,6 +183,8 @@ impl StardomeView {
             model,
             findings: Findings::of(&Settings::load()),
             version: None,
+            installed: Installed::default(),
+            getting: Getting::default(),
             looking: None,
             project: None,
             different: None,
@@ -226,11 +233,12 @@ impl StardomeView {
     }
 
     pub fn look(&mut self, cx: &mut Context<Self>) {
-        let version = cx.background_spawn(async { review::version() });
+        let found = cx.background_spawn(async { (Installed::look(), review::version()) });
         self.looking = Some(cx.spawn(async move |this, cx| {
-            let version = version.await;
+            let (installed, version) = found.await;
             let _ = this.update(cx, |this, cx| {
-                (this.version, this.looking) = (Some(version), None);
+                (this.installed, this.version) = (installed, Some(version));
+                this.looking = None;
                 cx.notify();
             });
         }));
@@ -403,6 +411,7 @@ impl StardomeView {
         match &self.version {
             None => t!(stardome.looking).to_owned(),
             Some(Ok(version)) => t!(stardome.installed, version = version),
+            Some(Err(Trouble::Missing)) => t!(install.none).to_owned(),
             Some(Err(trouble)) => trouble.to_string(),
         }
     }
@@ -413,7 +422,10 @@ impl StardomeView {
         let title = line(icon, "Stardome", self.version());
         let set_up = button("set-up", t!(stardome.configure), Look::Soft, true)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowStardome), cx));
-        lines(vec![title.child(self.use_it(cx)).child(set_up)])
+        let missing = matches!(self.version, Some(Err(Trouble::Missing)));
+        let title = title
+            .when(self.findings.on || !missing, |title| title.child(self.use_it(cx)).child(set_up));
+        lines([title].into_iter().chain(self.getting(cx)).collect())
     }
 
     fn use_it(&self, cx: &mut Context<Self>) -> Div {
