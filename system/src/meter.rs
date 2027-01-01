@@ -1,5 +1,6 @@
 #[cfg_attr(target_os = "linux", path = "meter/linux.rs")]
-#[cfg_attr(not(target_os = "linux"), path = "meter/other.rs")]
+#[cfg_attr(target_os = "macos", path = "meter/macos.rs")]
+#[cfg_attr(windows, path = "meter/windows.rs")]
 mod reading;
 
 pub use reading::{memory, read};
@@ -18,4 +19,16 @@ pub struct Reading {
     pub total_mb: u64,
     pub agents_us: u64,
     pub agents_mb: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_memory_of_this_computer_is_known() {
+        let memory = memory();
+        assert!(memory.total_mb >= 1024, "{memory:?}");
+        assert!((1..=memory.total_mb).contains(&memory.available_mb), "{memory:?}");
+    }
 }

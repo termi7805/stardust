@@ -1105,8 +1105,11 @@ impl<B: Backend> Engine<B> {
         let recent = |n: &&Node| n.started_at.is_some_and(|at| at + WARMUP_MS > now);
         let warming =
             self.running_agents().filter(recent).count() as u64 + self.sessions.warming(now);
-        let free = self.backend.memory().available_mb;
-        free.saturating_sub(warming * self.config.per_node_mb)
+        let memory = self.backend.memory();
+        if memory.total_mb == 0 {
+            return u64::MAX;
+        }
+        memory.available_mb.saturating_sub(warming * self.config.per_node_mb)
     }
 
     fn is_current(&self, (id, node): &Key, attempt: u32) -> bool {
