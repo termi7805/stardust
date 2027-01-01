@@ -43,7 +43,7 @@ use super::{
     },
     shared::{GIT_PARTS, LiveAccount, agent_read_grants, protect_git, tree_of, validate_run_name},
 };
-use crate::{engines::Launch, problem::Because};
+use crate::{engines::Launch, keychain, problem::Because};
 
 const HOME_TOOLS: &[&str] = &[
     ".cargo/bin",
@@ -57,6 +57,10 @@ const HOME_TOOLS: &[&str] = &[
     ".opencode/bin",
     ".volta/bin",
     "go/bin",
+    ".local/share/fnm/node-versions",
+    "Library/Application Support/fnm/node-versions",
+    ".npm-global/bin",
+    ".npm-global/lib",
 ];
 
 const SYSTEM_PATH: &[&str] = &[
@@ -606,6 +610,14 @@ impl Sandbox {
             let mapped = self.paths.map_env(&self.tools.home, key, &mapped);
             self.env(key, mapped);
         }
+        let stand_in = match launch.without_keychain {
+            true => Some(keychain::stand_in(&self.staging.join("files/keychain"))?),
+            false => None,
+        };
+        self.policy.protected_no_write_subpaths.extend(stand_in.clone());
+        let path = self.env.get("PATH").cloned().unwrap_or_default();
+        let path = self.tools.path_for(&program, stand_in, &path)?;
+        self.env("PATH", path);
         Ok(())
     }
 

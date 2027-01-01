@@ -61,6 +61,7 @@ pub fn launch(
             ("DISABLE_AUTOUPDATER", "1".into()),
             ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
         ],
+        without_keychain: cfg!(target_os = "macos"),
         ..Launch::default()
     };
     enter(tools, Backend::Claude, launch)

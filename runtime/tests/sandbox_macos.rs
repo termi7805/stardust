@@ -14,7 +14,7 @@ use std::{
 };
 
 use common::{Fixture, answer_http, follow, said, task, wait_for, write_unix_agent};
-use stardust_core::{Backend, Engine, Problem, Spent};
+use stardust_core::{Backend, Engine, PermissionMode, Problem, Spent};
 use stardust_runtime::{
     Tools, accounts,
     backends::available_with,
@@ -663,6 +663,68 @@ done"#,
     assert_eq!(fs::read_to_string(f.request.worktree.join("turnos")).unwrap(), "1\n2\n");
     assert_eq!(fs::read_to_string(f.own("adjuntos/1/nota")).unwrap(), "uno\n");
     assert!(!f.own("adjuntos/2").exists());
+}
+
+#[tokio::test]
+async fn claude_keeps_its_session_in_the_account_and_not_in_the_keychain() {
+    for mode in [PermissionMode::Sandbox, PermissionMode::FullAccess] {
+        let mut f = Fixture::agent(
+            r#"own="Claude Code-credentials-0a1b2c3d"; program=$(command -v security)
+security find-generic-password -a ana -w -s "$own"; echo $? > visto
+echo "add-generic-password -U -a ana -s \"$own\" -X 00" | security -i; echo $? >> visto
+(echo x > "$program") 2>/dev/null || echo fijo >> visto
+[ $(stat -f %Lp "$program") = 500 ] && echo propio >> visto
+printf NUEVA > "$CLAUDE_CONFIG_DIR/.credentials.json"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ya"}'"#,
+        )
+        .await;
+        f.request.mode = mode;
+        assert_eq!(f.run().await.0.unwrap(), "ya", "{mode:?}");
+        let seen = fs::read_to_string(f.request.worktree.join("visto")).unwrap();
+        assert_eq!(seen, "44\n1\nfijo\npropio\n", "{mode:?}");
+        let kept = fs::read_to_string(f.account("claude/.claude/.credentials.json")).unwrap();
+        assert_eq!(kept, "NUEVA", "{mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_cannot_change_what_stands_for_the_keychain() {
+    let f = Fixture::agent(
+        r#"program=$(command -v security); folder=$(dirname "$program")
+for order in "chmod 700 $program" "rm -f $program" "mv $program $folder/otro" \
+  "touch $folder/nuevo" "mv $folder $folder-2"; do
+  $order 2>/dev/null && echo "FALLO: $order" >> visto
+done
+security find-generic-password -s "Claude Code-x"; echo $? >> visto
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ya"}'"#,
+    )
+    .await;
+    assert_eq!(f.run().await.0.unwrap(), "ya");
+    let seen = fs::read_to_string(f.request.worktree.join("visto")).unwrap();
+    assert_eq!(seen, "44\n");
+}
+
+#[test]
+fn the_official_program_finds_node_and_no_keychain() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let mut tools = Tools::detect().unwrap();
+    tools.accounts = dir.path().join("cuentas");
+    let programs = dir.path().join("node/bin");
+    fs::create_dir_all(&programs).unwrap();
+    write_unix_agent(&programs.join("node"), "echo nodo");
+    for program in [&mut tools.claude, &mut tools.codex] {
+        program.path = programs.join("agente");
+    }
+    fs::write(programs.join("agente"), "#!/usr/bin/env node\n").unwrap();
+    fs::set_permissions(programs.join("agente"), fs::Permissions::from_mode(0o700)).unwrap();
+    for (backend, stands) in [(Backend::Claude, true), (Backend::Codex, false)] {
+        let mut command = accounts::login(&tools, backend, &[]).unwrap();
+        let path = command.get_envs().find(|(name, _)| *name == "PATH").unwrap().1.unwrap();
+        let places: Vec<_> = std::env::split_paths(path).collect();
+        assert_eq!(places[0].join("security").is_file(), stands, "{backend:?}");
+        assert!(places.contains(&programs));
+        assert!(command.output().unwrap().status.success(), "{backend:?}");
+    }
 }
 
 #[tokio::test]

@@ -374,9 +374,11 @@ mod tests {
         assert!(reader.seen.refused && reader.seen.trouble.is_none());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     mod process {
-        use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
+        use std::{
+            fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command, time::Instant,
+        };
 
         use super::*;
 
@@ -424,10 +426,29 @@ mod tests {
         }
 
         #[test]
+        fn what_is_passed_as_a_browser_reaches_the_window() {
+            let link = "https://claude.ai/oauth/authorize?a=".to_owned() + &"x".repeat(900);
+            let fake = fake(&format!(
+                "if [ \"$1\" = '{link}' ]; then echo \"$1\" > \"$STARDUST_SIGN_IN\"; exit; fi\n\
+                 [ -t 0 ] && [ -t 1 ] && : > /dev/tty && \"$BROWSER\" '{link}' > /dev/null\n"
+            ));
+            let (_process, rx) = Process::start(Backend::Claude, &fake.program, &[]).unwrap();
+            let mut seen = None;
+            until(&rx, |output| match output {
+                Output::Seen(now) => {
+                    seen = now.link.clone();
+                    false
+                }
+                Output::Ended { ok } => *ok,
+            });
+            assert_eq!(seen.as_deref(), Some(&*link));
+        }
+
+        #[test]
         fn cancelling_leaves_no_process() {
             let fake = fake(
                 "sh -c 'echo $$ >> pids; trap \"\" TERM HUP; sleep 300 & echo $! >> pids; wait' &\n\
-                 setsid sh -c 'echo $$ >> pids; sleep 300' &\n\
+                 perl -MPOSIX -e 'setsid; exec @ARGV' sh -c 'echo $$ >> pids; sleep 300' &\n\
                  echo $$ >> pids\necho listo\nwait\n",
             );
             let (process, rx) = Process::start(Backend::Claude, &fake.program, &[]).unwrap();
@@ -443,9 +464,10 @@ mod tests {
             drop(process);
             while rx.recv_blocking().is_ok() {}
             for pid in pids() {
-                let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-                let gone = stat.is_empty() || [") Z", ") X"].iter().any(|end| stat.contains(end));
-                assert!(gone, "{stat}");
+                let pid = pid.to_string();
+                let state = Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+                let state = String::from_utf8(state.stdout).unwrap();
+                assert!(state.is_empty() || state.starts_with(['Z', 'X']), "{state}");
             }
         }
     }

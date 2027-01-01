@@ -22,7 +22,7 @@ use std::{
 };
 
 use anyhow::Result;
-use stardust_core::{Backend, PermissionMode};
+use stardust_core::{Backend, PermissionMode, Problem};
 use stardust_system::files;
 
 #[cfg(windows)]
@@ -32,7 +32,7 @@ pub use check::{CheckResult, run_self_check};
 pub use kind::{ISOLATES, ISOLATION, cleanup_stale};
 pub(crate) use kind::{Running, Sandbox};
 
-use crate::engines::Launch;
+use crate::{engines::Launch, problem::Because};
 use direct::{DirectRunning, DirectSandbox};
 
 pub(crate) enum Runner {
@@ -330,6 +330,22 @@ impl Tools {
         tools
     }
 
+    pub(crate) fn path_for(
+        &self,
+        program: &Path,
+        first: Option<PathBuf>,
+        path: &OsStr,
+    ) -> Result<OsString> {
+        let real = files::real(program).unwrap_or_else(|_| program.into());
+        let near = [program.parent().map(Path::to_owned), npm_programs(&real)];
+        let places = near.into_iter().flatten().chain(search_places(&self.home, OsStr::new("")));
+        let all = first
+            .into_iter()
+            .chain(std::env::split_paths(path))
+            .chain(places.filter(|place| place.is_dir()));
+        std::env::join_paths(shared::dedup_paths(all)).because(Problem::CannotPrepareAccount)
+    }
+
     pub(crate) fn program(&self, backend: Backend) -> &Program {
         match backend {
             Backend::Claude => &self.claude,
@@ -392,6 +408,30 @@ fn detect_git(places: &[PathBuf], exts: &[&str]) -> PathBuf {
     shared::discover_program("git", &git_places, exts, &fallback_dir())
 }
 
+fn npm_programs(program: &Path) -> Option<PathBuf> {
+    let modules = program.ancestors().filter(|dir| dir.ends_with("lib/node_modules")).last()?;
+    Some(modules.parent()?.with_file_name("bin"))
+}
+
+fn node_places(home: &Path) -> Vec<PathBuf> {
+    let version = |folder: &Path| -> Vec<u32> {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        name.trim_start_matches('v').split('.').map_while(|part| part.parse().ok()).collect()
+    };
+    let mut places = vec![];
+    for (folder, programs) in [
+        (".nvm/versions/node", "bin"),
+        (".local/share/fnm/node-versions", "installation/bin"),
+        ("Library/Application Support/fnm/node-versions", "installation/bin"),
+    ] {
+        let entries = std::fs::read_dir(home.join(folder)).into_iter().flatten().flatten();
+        let mut versions: Vec<_> = entries.map(|entry| entry.path()).collect();
+        versions.sort_by_key(|folder| std::cmp::Reverse(version(folder)));
+        places.extend(versions.into_iter().map(|folder| folder.join(programs)));
+    }
+    places
+}
+
 fn search_places(home: &Path, inherited_path: &std::ffi::OsStr) -> Vec<PathBuf> {
     let mut places = Vec::new();
     if cfg!(target_os = "macos") {
@@ -405,6 +445,7 @@ fn search_places(home: &Path, inherited_path: &std::ffi::OsStr) -> Vec<PathBuf> 
             home.join(".bun/bin"),
             home.join(".cargo/bin"),
             home.join(".volta/bin"),
+            home.join(".npm-global/bin"),
         ]);
     } else if cfg!(windows) {
         places.push(home.join(r".local\bin"));
@@ -438,5 +479,43 @@ fn search_places(home: &Path, inherited_path: &std::ffi::OsStr) -> Vec<PathBuf> 
         ]);
     }
     places.extend(std::env::split_paths(inherited_path).filter(|p| p.is_absolute()));
+    if cfg!(target_os = "macos") {
+        places.extend(node_places(home));
+    }
     shared::dedup_paths(places)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_program_of_npm_finds_its_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = files::real(dir.path()).unwrap();
+        for version in ["v9.1.0", "v22.20.0", "v22.3.1"] {
+            fs::create_dir_all(home.join(".nvm/versions/node").join(version).join("bin")).unwrap();
+        }
+        let places = node_places(&home);
+        let names = ["v22.20.0", "v22.3.1", "v9.1.0"];
+        let expected = names.map(|v| home.join(".nvm/versions/node").join(v).join("bin"));
+        assert_eq!(places, expected);
+
+        let node = home.join(".nvm/versions/node/v9.1.0");
+        let package = node.join("lib/node_modules/@openai/codex/node_modules/x/bin");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("codex.js"), "").unwrap();
+        fs::create_dir(home.join("mios")).unwrap();
+        let program = home.join("mios/codex");
+        std::os::unix::fs::symlink(package.join("codex.js"), &program).unwrap();
+        let tools = Tools { home: home.clone(), ..Tools::detect().unwrap() };
+        let first = home.join("primero");
+        let path = tools.path_for(&program, Some(first.clone()), "/usr/bin:/bin".as_ref()).unwrap();
+        let places: Vec<_> = std::env::split_paths(&path).collect();
+        let known = ["/usr/bin".into(), "/bin".into(), home.join("mios"), node.join("bin")];
+        assert_eq!(places[0], first);
+        assert_eq!(places[1..5], known);
+    }
 }

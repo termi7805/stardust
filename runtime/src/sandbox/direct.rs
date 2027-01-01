@@ -15,7 +15,7 @@ use super::{
     Quota, Stream, Tools,
     shared::{LiveAccount, validate_run_name},
 };
-use crate::{engines::Launch, problem::Because};
+use crate::{engines::Launch, keychain, problem::Because};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -194,7 +194,7 @@ impl DirectSandbox {
         }
     }
 
-    pub fn agent(&mut self, _program: &Path, launch: &Launch) -> Result<()> {
+    pub fn agent(&mut self, program: &Path, launch: &Launch) -> Result<()> {
         self.strip_keys = true;
         let mut uses_gemini_home = false;
         let mut uses_opencode_xdg = false;
@@ -254,6 +254,16 @@ impl DirectSandbox {
         for (name, value) in &launch.env {
             let rewritten = self.rewrite_env(name, value);
             self.env(*name, rewritten);
+        }
+        if cfg!(target_os = "macos") {
+            let stand_in = match launch.without_keychain {
+                true => Some(keychain::stand_in(&self.staged_files.join("keychain"))?),
+                false => None,
+            };
+            let own = self.env.get(OsStr::new("PATH")).cloned();
+            let path = own.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+            let path = self.tools.path_for(program, stand_in, &path)?;
+            self.env("PATH", path);
         }
         Ok(())
     }
