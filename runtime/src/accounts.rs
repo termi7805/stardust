@@ -576,8 +576,11 @@ mod tests {
 
     fn script(tools: &mut Tools, dir: &Path, body: &str) {
         tools.claude.path = dir.join("claude-falso");
-        fs::write(&tools.claude.path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&tools.claude.path, fs::Permissions::from_mode(0o700)).unwrap();
+        let draft = tools.claude.path.with_extension("draft");
+        fs::write(&draft, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&draft, fs::Permissions::from_mode(0o700)).unwrap();
+        let copied = Command::new("cp").args([&draft, &tools.claude.path]).status();
+        assert!(copied.unwrap().success());
     }
 
     #[test]
