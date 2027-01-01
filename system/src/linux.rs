@@ -23,6 +23,10 @@ fn own(name: &str, usual: &str) -> Folder {
     Ok(base.join("stardust"))
 }
 
+pub fn service(stream: &impl AsFd) -> Option<u32> {
+    getsockopt(stream, PeerCredentials).ok()?.pid().try_into().ok()
+}
+
 pub fn peer(stream: &impl AsFd) -> nix::Result<u32> {
     Ok(getsockopt(stream, PeerCredentials)?.uid())
 }

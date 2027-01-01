@@ -1,43 +1,52 @@
-use std::{
-    process::{Command, Stdio},
-    sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
-};
+use super::{Id, Memory, Spent, tree};
+use crate::native;
 
-use super::{Memory, Reading};
+#[derive(Default)]
+pub struct Processor {
+    last: Option<[u32; 4]>,
+    busy: u64,
+    all: u64,
+}
 
-const LASTS: Duration = Duration::from_secs(1);
+impl Processor {
+    pub fn read(&mut self) -> Option<(u64, u64)> {
+        self.add(native::ticks()?);
+        Some((self.busy, self.all))
+    }
 
-pub fn read() -> Option<Reading> {
-    None
+    fn add(&mut self, now: [u32; 4]) {
+        let last = self.last.replace(now).unwrap_or(now);
+        let [user, system, idle, nice] =
+            [0, 1, 2, 3].map(|n| u64::from(now[n].wrapping_sub(last[n])));
+        self.busy += user + system + nice;
+        self.all += user + system + nice + idle;
+    }
 }
 
 pub fn memory() -> Memory {
-    static LAST: Mutex<Option<(Instant, Memory)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, memory)) = last.filter(|(at, _)| at.elapsed() < LASTS) {
-        return memory;
-    }
-    let memory = ask().unwrap_or_default();
-    *last = Some((Instant::now(), memory));
-    memory
+    let read = || Some((native::number("hw.memsize")?, native::number("kern.memorystatus_level")?));
+    read().map_or_else(Memory::default, |(bytes, free)| share(bytes, free))
 }
 
-fn ask() -> Option<Memory> {
-    let asked = Command::new("/usr/sbin/sysctl")
-        .args(["-n", "hw.memsize", "kern.memorystatus_level"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    parse(&String::from_utf8_lossy(&asked.stdout))
+fn share(bytes: u64, free: u64) -> Memory {
+    let total_mb = bytes / super::MB;
+    Memory { available_mb: total_mb * free.min(100) / 100, total_mb }
 }
 
-fn parse(text: &str) -> Option<Memory> {
-    let mut numbers = text.lines().map(|line| line.trim().parse::<u64>().ok());
-    let (bytes, free) = (numbers.next()??, numbers.next()??);
-    let total_mb = bytes / 1024 / 1024;
-    Some(Memory { available_mb: total_mb * free.min(100) / 100, total_mb })
+pub fn spent(service: u32, known: &[Id]) -> Vec<Spent> {
+    let known = tree::same(known, |pid| Some(native::usage(pid)?.born));
+    let found =
+        tree::below(service, &native::processes(), &known).into_iter().filter_map(|process| {
+            let usage = native::usage(process.pid)?;
+            Some(Spent {
+                id: (process.pid, usage.born),
+                parent: process.parent,
+                own_us: usage.own_us,
+                waited_us: usage.waited_us,
+                bytes: usage.bytes,
+            })
+        });
+    found.collect()
 }
 
 #[cfg(test)]
@@ -46,9 +55,16 @@ mod tests {
 
     #[test]
     fn what_the_system_calls_free_is_available() {
-        let memory = parse("17179869184\n45\n").unwrap();
-        assert_eq!(memory, Memory { available_mb: 7372, total_mb: 16_384 });
-        assert_eq!(parse("17179869184\n"), None);
-        assert_eq!(parse(""), None);
+        assert_eq!(share(17_179_869_184, 45), Memory { available_mb: 7372, total_mb: 16_384 });
+        assert_eq!(share(17_179_869_184, 101).available_mb, 16_384);
+    }
+
+    #[test]
+    fn the_counters_of_the_processor_can_start_again() {
+        let mut processor = Processor::default();
+        processor.add([u32::MAX - 4, 10, u32::MAX, 0]);
+        assert_eq!((processor.busy, processor.all), (0, 0));
+        processor.add([5, 20, 79, 0]);
+        assert_eq!((processor.busy, processor.all), (20, 100));
     }
 }
