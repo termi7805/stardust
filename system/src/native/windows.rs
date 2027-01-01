@@ -30,7 +30,7 @@ pub fn times() -> Option<(u64, u64, u64)> {
 }
 
 pub fn peer(stream: &TcpStream) -> Option<u32> {
-    let (mut pid, mut size) = (0u32, 0u32);
+    let (mut pid, mut written) = (0u32, 0u32);
     let read = unsafe {
         WSAIoctl(
             SOCKET(stream.as_raw_socket() as usize),
@@ -39,12 +39,12 @@ pub fn peer(stream: &TcpStream) -> Option<u32> {
             0,
             Some((&raw mut pid).cast()),
             size_of::<u32>() as u32,
-            &mut size,
+            &mut written,
             None,
             None,
         )
     };
-    (read == 0 && size as usize == size_of::<u32>()).then_some(pid)
+    (read == 0).then_some(pid)
 }
 
 struct Job(HANDLE);
