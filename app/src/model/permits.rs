@@ -234,13 +234,13 @@ impl Model {
 
     pub fn starting(&self, project: Option<ProjectId>, backend: Backend) -> (PermissionMode, bool) {
         let (mode, from_project) = self.inherited(project);
-        let falls = mode.uses_sandbox() && !from_project && self.needs_account(backend);
+        let falls = mode.uses_sandbox() && !from_project && self.sandbox_closed(backend);
         (if falls { PermissionMode::Ask } else { mode }, from_project)
     }
 
-    pub fn needs_account(&self, backend: Backend) -> bool {
+    pub fn sandbox_closed(&self, backend: Backend) -> bool {
         let mut reasons = self.support(backend).iter().filter_map(|s| s.reason.as_ref());
-        reasons.any(|reason| reason.sandbox_needs_account().is_some())
+        reasons.any(|reason| reason.sandbox_closed())
     }
 
     pub fn shares_session(&self, backend: Backend) -> bool {
@@ -409,6 +409,12 @@ mod tests {
         assert_eq!(model.starting(None, Backend::Codex), (sandbox, false));
         model.default_mode = PermissionMode::Automatic;
         assert_eq!(model.starting(None, Backend::Claude), (PermissionMode::Automatic, false));
+        model.default_mode = sandbox;
+        let not_yet = Problem::SandboxNotYet { tool: Backend::Opencode };
+        model.backends =
+            Some(vec![info(Backend::Opencode, ModeSupport::unsupported(sandbox, not_yet))]);
+        assert!(model.has_sandbox());
+        assert_eq!(model.starting(None, Backend::Opencode), (PermissionMode::Ask, false));
     }
 
     #[test]

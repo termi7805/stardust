@@ -1970,6 +1970,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         not_a_directory(path) = "{path} no es un directorio";
         foreign_owner(path) = "{path} pertenece a otro usuario";
         sandbox_needs_account(tool) = "La jaula no puede usar la sesión de {tool} de este equipo. Inicia sesión en Stardust para trabajar en ella";
+        sandbox_not_yet(tool) = "{tool} todavía no funciona en la jaula de macOS. Elige otro modo: Preguntar o Acceso total";
         no_isolation = "La jaula todavía no está disponible en Windows. Elige otro modo: Preguntar, Automático o Acceso total";
         not_private(path) = "{path} no es un directorio privado del usuario";
         open_to_others(path) = "{path} debe ser un directorio del usuario en el que nadie más pueda escribir";

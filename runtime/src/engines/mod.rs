@@ -56,6 +56,11 @@ pub fn mode_support(tools: &Tools, backend: Backend) -> Vec<ModeSupport> {
             PermissionMode::Sandbox if accounts::shared(tools, backend) => {
                 ModeSupport::unsupported(mode, Problem::SandboxNeedsAccount { tool: backend })
             }
+            PermissionMode::Sandbox
+                if cfg!(target_os = "macos") && backend == Backend::Opencode =>
+            {
+                ModeSupport::unsupported(mode, Problem::SandboxNotYet { tool: backend })
+            }
             PermissionMode::Sandbox => ModeSupport::supported(mode),
             PermissionMode::Ask => ModeSupport::supported(mode),
             PermissionMode::Automatic => match backend {
