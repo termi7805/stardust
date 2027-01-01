@@ -44,6 +44,7 @@ pub fn peer(stream: &TcpStream) -> Option<u32> {
             None,
         )
     };
+    eprintln!("DIAG peer read {read} pid {pid} size {size} {:?}", std::io::Error::last_os_error());
     (read == 0 && size as usize == size_of::<u32>()).then_some(pid)
 }
 
@@ -73,7 +74,9 @@ pub fn job(name: &str) -> Option<(u64, Vec<u32>)> {
         Some(()) => list[HEAD..].iter().take_while(|pid| **pid != 0).map(|pid| *pid as u32),
         None => return Some((time(&spent), vec![])),
     };
-    Some((time(&spent), pids.collect()))
+    let pids: Vec<u32> = pids.collect();
+    eprintln!("DIAG job {name} {} {pids:?}", time(&spent));
+    Some((time(&spent), pids))
 }
 
 fn time(spent: &JOBOBJECT_BASIC_ACCOUNTING_INFORMATION) -> u64 {

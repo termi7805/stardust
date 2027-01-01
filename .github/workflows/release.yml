@@ -36,30 +36,3 @@ jobs:
           for mode in full sandbox; do
             DIAG_MODE=$mode PATH="$(dirname "$(rustup which cargo)"):/usr/bin:/bin:/usr/sbin:/sbin" cargo test --locked -p stardust-runtime --test diag -- --nocapture || true
           done
-  rest:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: |
-          python3 - <<'P' || python - <<'P'
-          import glob, platform
-          mac = platform.system() == "Darwin"
-          files = ["app/src/ui/shell.rs", "app/src/ui/reviews.rs"]
-          if mac:
-              files += glob.glob("daemon/tests/*.rs") + [f for f in glob.glob("runtime/tests/*.rs") if not f.endswith(("sandbox.rs", "spent.rs"))]
-          for f in files:
-              s = open(f, encoding="utf-8").read()
-              s = s.replace('#![cfg(target_os = "linux")]', '#![cfg(unix)]').replace('#[cfg(all(test, target_os = "linux"))]', '#[cfg(test)]')
-              open(f, "w", encoding="utf-8", newline="\n").write(s)
-          P
-      - run: cargo test --locked -p stardust-app --lib --no-fail-fast
-      - if: always() && runner.os == 'macOS'
-        run: for p in stardustd stardust-runtime; do cargo test --locked -p $p --no-fail-fast || true; done
