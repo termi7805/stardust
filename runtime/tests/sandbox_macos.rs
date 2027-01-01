@@ -582,7 +582,7 @@ async fn opencode_does_not_start_in_the_sandbox() {
     let failure = f.run_with(CancellationToken::new()).await.0.unwrap_err();
     assert!(failure.contains("todavía no funciona en la jaula"), "{failure}");
     assert!(!f.request.worktree.join("empezo").exists());
-    assert_eq!(f.leftovers(), 0);
+    assert!(!f.tools.runtime_dir.join("stardust-sandbox").exists());
 }
 
 #[tokio::test]
