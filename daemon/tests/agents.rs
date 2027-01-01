@@ -16,6 +16,8 @@ use tempfile::TempDir;
 
 #[cfg(unix)]
 const AGENT: &str = r#"#!/bin/sh
+case $(uname) in Darwin) usual=/tmp;; *) usual=${TMPDIR:-/tmp};; esac
+mkdir -p "${CLAUDE_CODE_TMPDIR:-$usual}/claude-$(id -u)" || exit 1
 while read -r line; do
   case "$line" in *control_request*) continue;; esac
   echo '{"type":"system","subtype":"init","session_id":"20ae039a-cb6a-409e-9d70-ef825d042228","model":"fake"}'
