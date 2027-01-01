@@ -22,7 +22,12 @@ pub async fn list(backend: Backend) -> Result<Vec<ModelInfo>> {
 
 pub async fn list_with(tools: &Tools, backend: Backend) -> Result<Vec<ModelInfo>> {
     let output = match prepare(tools, backend)? {
-        Some(launch) => ask(tools, backend, launch, |_| false).await?,
+        Some(launch) => {
+            ask(tools, backend, launch, |line| {
+                backend == Backend::Opencode && line.starts_with(opencode::ANSWER)
+            })
+            .await?
+        }
         None => String::new(),
     };
     let mut models = match backend {

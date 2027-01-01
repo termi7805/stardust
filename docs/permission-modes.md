@@ -33,7 +33,7 @@ The other agents do not change. [What agents can reach with each session](./secu
 
 ## OpenCode on macOS
 
-OpenCode does not work in the sandbox of macOS yet. It talks to itself through a local port that changes every time, and the sandbox closes all of them, so that an agent cannot reach other programs of your Mac. Sandbox is shown but cannot be chosen for OpenCode, and what is new starts in **Ask** when its default would be the Sandbox of Settings.
+OpenCode does not work in the sandbox of macOS yet. It talks to itself through a local port that changes every time, and the sandbox closes all of them, so that an agent cannot reach other programs of your Mac. Sandbox is shown but cannot be chosen for OpenCode, and what is new starts in **Ask** when its default would be the Sandbox of Settings. Stardust also asks it for its list of models without the sandbox, in an empty folder and without your keys.
 
 ## Where to choose it
 

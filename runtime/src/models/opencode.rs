@@ -9,6 +9,7 @@ use crate::problem::Because;
 
 const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const NOT_EFFORTS: [&str; 2] = ["default", "persistent"];
+pub const ANSWER: &str = "{\"location\"";
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 #[cfg(unix)]

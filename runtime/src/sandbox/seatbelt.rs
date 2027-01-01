@@ -173,6 +173,7 @@ pub fn render(policy: &SeatbeltPolicy) -> Result<String> {
     out.push_str(
         "(allow ipc-posix-shm-read-data (ipc-posix-name-prefix \"apple.shm.notification_center\"))\n",
     );
+    out.push_str("(allow ipc-posix-shm-read-data (ipc-posix-name-prefix \"apple.cfprefs.\"))\n");
     out.push_str("(allow pseudo-tty)\n");
     out.push_str("(allow file-read* file-write* file-ioctl (literal \"/dev/ptmx\"))\n");
     out.push_str(
