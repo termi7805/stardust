@@ -122,7 +122,7 @@ impl RunView {
         .detach();
         let setup = cx.new(|cx| SetupPanel::new(model.clone(), cx));
         let permits = cx.new(|cx| Permits::new(model.clone(), Shows::Here, window, cx));
-        let mode = cx.new(|cx| ModePicker::new(model.clone(), Side::BelowLeft, cx));
+        let mode = cx.new(|cx| ModePicker::new(model.clone(), Side::Below, cx));
         cx.observe(&mode, |_, _, cx| cx.notify()).detach();
         let reviews = reviews(&model, cx);
         cx.observe(&reviews, |_, _, cx| cx.notify()).detach();

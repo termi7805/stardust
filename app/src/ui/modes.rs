@@ -119,7 +119,6 @@ pub enum ModeEvent {
 pub enum Side {
     Above,
     Below,
-    BelowLeft,
 }
 
 pub struct ModePicker {
@@ -455,8 +454,7 @@ impl Render for ModePicker {
         let list = self.open.then(|| {
             let (place, anchor) = match self.side {
                 Side::Above => (div().absolute().top(px(-8.)).right_0(), Anchor::BottomRight),
-                Side::Below => (div().absolute().top(px(38.)).left_0(), Anchor::TopLeft),
-                Side::BelowLeft => (div().absolute().top(px(38.)).right_0(), Anchor::TopRight),
+                Side::Below => (div().absolute().top(px(38.)).right_0(), Anchor::TopRight),
             };
             let list = anchored().anchor(anchor).snap_to_window_with_margin(px(12.));
             place.child(deferred(list.child(self.menu(cx))))
