@@ -20,7 +20,7 @@ Each project can have three optional commands, in its preferences:
 | Check | A workflow must pass it before it can be delivered |
 | Start | Starts the project in a session, when you ask |
 
-They run [in the same sandbox as the agents](security.md#preparing-and-starting-a-project).
+They run [in the same sandbox as the agents](security.md#preparing-and-starting-a-project). On Windows there is no sandbox yet, so they run as your user.
 
 ## Sessions
 

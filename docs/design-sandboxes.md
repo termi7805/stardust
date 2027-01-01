@@ -2,6 +2,8 @@
 
 This document compares the Linux sandbox (`runtime/src/sandbox/linux.rs`) against the macOS (`runtime/src/sandbox/macos.rs`) and native Windows (`runtime/src/sandbox/windows.rs`) sandboxes, threat by threat, following [security.md](./security.md).
 
+> **The Windows sandbox is switched off** ([#253](https://github.com/termi7805/stardust/issues/253)). `git` and the agents do not start inside an AppContainer, so `ISOLATES` is `false` on Windows, Sandbox mode is refused and nothing below about Windows is in use. The code and its ignored tests are kept to study it. What Windows does instead is in [security.md](./security.md#windows-without-a-sandbox).
+
 Both new sandboxes obey three non-negotiable rules:
 1. **Fail closed.** If any isolation primitive, policy file, proxy, AppContainer profile, Job Object, ACL, shim check, or git safety check cannot be applied, nothing starts and the error names the failing part. There is never a fallback to running unsandboxed.
 2. **No code signing, no kernel drivers, no paid entitlements, no administrator permissions.** Everything runs as a normal user.
@@ -143,5 +145,5 @@ Linux behavior is unchanged.
    - The `NUL` device does not admit AppContainers (`D:(A;;0x1201bf;;;WD)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;RC)`), and `git.exe` opens it before anything else, so every `git` command ends with `could not open '/dev/null'`. Only an administrator can change that permission.
    - With `NUL` opened as an experiment, `git` then fails with `Unable to read current working directory`: drive roots, `C:\Users` and the profile cannot be read from inside, and Stardust does not change their permissions.
    - For the same reason PowerShell starts without a location on disk: relative paths, programs and the automatic loading of modules fail. `node.exe` could not be started on that machine, and Git Bash does not start at all.
-   - Stardust fails closed: nothing runs outside the sandbox. But the operations of `git.rs` that read a worktree use this sandbox in every permission mode, so saving the work of an agent in a worktree fails on Windows too.
+   - That is why it is switched off. Sandbox mode is refused, and the operations of `git.rs` that read a worktree run there without it, hardened in `runtime/src/git/plain.rs`.
 6. **macOS:** `runtime/tests/sandbox_macos.rs` must still be verified on a real Mac. On Windows, the unit tests that evaluate macOS profiles with real paths are not compiled, because those profiles are never built there.
