@@ -54,7 +54,7 @@ const MAX_TOTAL: u64 = 300 << 20;
 const COMMIT_SCRIPT: &str = r#"
 set -eu
 tmp="${TMPDIR:-/tmp}"
-cp -- "$GIT_DIR/index" "$tmp/index"
+cp -p -- "$GIT_DIR/index" "$tmp/index"
 mkdir -p "$tmp/objects/info"
 printf '%s\n' "$STARDUST_BASE_OBJECTS" > "$tmp/objects/info/alternates"
 export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$tmp/objects"
@@ -231,7 +231,7 @@ exit $proc.ExitCode
 const REUSE_SCRIPT: &str = r#"
 set -eu
 tmp="${TMPDIR:-/tmp}"
-cp -- "$GIT_DIR/index" "$tmp/index"
+cp -p -- "$GIT_DIR/index" "$tmp/index"
 if [ "${STARDUST_CLEAN_GIT_DIR:-}" = "1" ]; then
     mkdir -p "$tmp/gitdir/objects/info"
     cp -- "$GIT_DIR/HEAD" "$tmp/gitdir/HEAD"

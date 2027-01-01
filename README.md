@@ -50,7 +50,7 @@ For something bigger, split the task into steps. Agents plan it and write it, so
 
 ### Choose how much freedom they get
 
-By default, on Linux and macOS, each agent works locked in a sandbox, inside your project, and does not interrupt you. On Windows there is no sandbox yet: each agent asks you before acting. You can change it: an agent can ask you before acting, check its own actions or have full access. You choose for everything, for a project or for a single conversation. [The four modes](docs/permission-modes.md).
+By default, on Linux and macOS, each agent works locked in a sandbox, inside your project, and does not interrupt you. On Windows there is no sandbox yet: each agent asks you before acting. If you prefer, on any system it can ask you first, check its own actions or have full access. You choose for everything, for a project or for a single conversation. [The four modes](docs/permission-modes.md).
 
 ### Know who needs you
 

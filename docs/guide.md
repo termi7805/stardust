@@ -36,7 +36,7 @@ Each agent needs its own session for Stardust, apart from the one you use every 
 
 `Ctrl+R` opens the panel with Start, Stop and the output. It is also in the menu of the session and in the palette.
 
-Each session gets a free port of its own in the `PORT` variable, so that several can run at once. Use it in the command if the tool does not read it by itself, for example `vite --port $PORT`. The project can be opened from this computer at `http://localhost:<port>`.
+Each session gets a free port of its own in the `PORT` variable, so that several can run at once. Use it in the command if the tool does not read it by itself, for example `vite --port $PORT`, or `vite --port $env:PORT` on Windows. The project can be opened from this computer at `http://localhost:<port>`.
 
 ## Files
 

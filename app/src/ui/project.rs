@@ -167,12 +167,16 @@ impl ProjectView {
         let ProjectDefaults { setup, check, start, engine, .. } = &project.defaults;
         let model = engine.as_ref().and_then(|e| e.model.as_deref()).unwrap_or_default();
         let effort = engine.as_ref().and_then(|e| e.effort.as_deref()).unwrap_or_default();
+        let start_hint: Hint = match cfg!(windows) {
+            true => || t!(project.start_hint_windows),
+            false => || t!(project.start_hint),
+        };
         let editing = Editing {
             project: project.id,
             name: input(|| t!(project.name), &project.name),
             setup: input(|| t!(project.setup_hint), setup),
             check: input(|| t!(project.check_hint), check),
-            start: input(|| t!(project.start_hint), start),
+            start: input(start_hint, start),
             model: input(|| t!(project.model_hint), model),
             effort: input(|| t!(project.effort_hint), effort),
             backend: engine.as_ref().map(|e| e.backend),

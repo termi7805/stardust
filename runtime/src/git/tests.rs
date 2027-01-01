@@ -386,6 +386,23 @@ async fn line_endings_follow_the_settings_of_the_user() {
 }
 
 #[tokio::test]
+async fn a_change_of_the_same_size_and_second_is_not_lost() {
+    for sandbox in [false, crate::sandbox::ISOLATES] {
+        let s = Sample::new();
+        let repo = Repo::open_as(&s.root, "main", sandbox).await.unwrap();
+        let path = s.base.join("arboles/n");
+        let worktree = repo.prepare(&path, "sd/n", &[s.head()]).await.unwrap();
+        let file = path.join("a.txt");
+        let written = fs::metadata(&file).unwrap().modified().unwrap();
+        fs::write(&file, "dos\n").unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(written).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let done = repo.commit(&worktree, "x").await.unwrap();
+        assert_eq!((done.diff.added, done.diff.removed), (1, 1), "{sandbox}");
+    }
+}
+
+#[tokio::test]
 async fn huge_files_are_refused_and_nothing_is_left_behind() {
     let s = Sample::new();
     let worktree = s.worktree("n").await;

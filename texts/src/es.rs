@@ -1504,6 +1504,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         setup_hint = "Por ejemplo, pnpm install";
         check_hint = "Por ejemplo, pnpm check";
         start_hint = "Por ejemplo, pnpm dev --port $PORT";
+        start_hint_windows = "Por ejemplo, pnpm dev --port $env:PORT";
         model_hint = "Modelo: vacío para el predeterminado";
         effort_hint = "Esfuerzo, por ejemplo high: vacío para el predeterminado";
         needs_name = "El proyecto necesita un nombre";
