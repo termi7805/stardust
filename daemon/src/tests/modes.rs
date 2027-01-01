@@ -79,39 +79,88 @@ async fn permission_modes_resolve_persist_and_reject_unsupported() {
 }
 
 #[tokio::test]
-async fn exposed_system_refuses_sandbox_but_allows_explicit_ask_mode() {
+async fn without_a_sandbox_the_default_is_ask_and_choosing_it_is_refused() {
     LocalSet::new()
         .run_until(async {
             let d = Daemon::new(Fake { exposed: Cell::new(true), ..Fake::default() }).await;
             let mut c = d.client().await;
-            let place = Place::Folder { repo: d.dir.path().join("repo") };
-
-            let sandboxed = Command::Open {
-                place: place.clone(),
-                base: None,
-                new_worktree: true,
-                engine: Engine::default(),
-                text: "hola".into(),
-                files: vec![],
-                mode: None,
-            };
-            assert!(c.call(sandboxed).await.unwrap_err().contains("aislar"));
-
-            let ask = Command::Open {
-                place,
-                base: None,
-                new_worktree: true,
-                engine: Engine::default(),
-                text: "hola".into(),
-                files: vec![],
-                mode: Some(PermissionMode::Ask),
-            };
-            let Ok(Reply::Created { run: RunId::Session(id) }) = c.call(ask).await else {
+            let Ok(Reply::State { permission_mode, events, .. }) = c.call(Command::Subscribe).await
+            else {
                 panic!()
             };
+            assert_eq!(permission_mode, PermissionMode::Ask);
+            assert!(events.is_empty(), "{events:?}");
+
+            let repo = d.dir.path().join("repo");
+            let create = Command::CreateProject { name: "Demo".into(), repo };
+            let Ok(Reply::ProjectCreated { project }) = c.call(create).await else { panic!() };
+            let id = c.open_in(Place::Project { project }, "hola").await;
             let (run, _) = c.turn(id).await;
             assert_eq!(run.mode(), PermissionMode::Ask);
             assert_eq!(d.fake.modes.borrow().as_slice(), [PermissionMode::Ask]);
+
+            let sandbox = Some(PermissionMode::Sandbox);
+            let defaults = ProjectDefaults { permission_mode: sandbox, ..Default::default() };
+            for command in [
+                Command::SetPermissionDefault { mode: PermissionMode::Sandbox },
+                Command::UpdateProject { project, name: "Demo".into(), defaults },
+                Command::SetMode { run: id.into(), mode: sandbox },
+            ] {
+                let refused = c.call(command).await.unwrap_err();
+                assert!(refused.contains("jaula"), "{refused}");
+            }
+            let run = c.sessions().await.into_iter().find(|r| r.id() == id.into()).unwrap();
+            assert_eq!(run.mode(), PermissionMode::Ask);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn what_was_saved_with_a_sandbox_falls_back_to_ask_and_says_so() {
+    LocalSet::new()
+        .run_until(async {
+            let mut d = Daemon::new(Fake::default()).await;
+            let mut c = d.client().await;
+            let sandbox = Some(PermissionMode::Sandbox);
+            let repo = d.dir.path().join("repo");
+            let create = Command::CreateProject { name: "Demo".into(), repo };
+            let Ok(Reply::ProjectCreated { project }) = c.call(create).await else { panic!() };
+            let own = c.open_in(Place::Project { project }, "hola").await;
+            c.turn(own).await;
+            let inherits = c.open_in(Place::Project { project }, "hola").await;
+            c.turn(inherits).await;
+            c.call(Command::SetMode { run: own.into(), mode: sandbox }).await.unwrap();
+            let defaults = ProjectDefaults { permission_mode: sandbox, ..Default::default() };
+            let update = Command::UpdateProject { project, name: "Demo".into(), defaults };
+            c.call(update).await.unwrap();
+            let spec = JobSpec { permission_mode: sandbox, ..d.spec() };
+            c.call(Command::Create { spec }).await.unwrap();
+            c.call(Command::SetPermissionDefault { mode: PermissionMode::Sandbox }).await.unwrap();
+
+            d.fake.exposed.set(true);
+            let mut told = 0;
+            for _ in 0..2 {
+                d.restart().await;
+                let mut c = d.client().await;
+                let state = c.call(Command::Subscribe).await;
+                let Ok(Reply::State { permission_mode, runs, projects, events, .. }) = state else {
+                    panic!()
+                };
+                assert_eq!(permission_mode, PermissionMode::Ask);
+                assert_eq!(projects[0].defaults.permission_mode, Some(PermissionMode::Ask));
+                assert_eq!(runs.len(), 3);
+                for outline in runs {
+                    let run = outline.run;
+                    assert_eq!(run.mode(), PermissionMode::Ask);
+                    assert_eq!(run.own_mode(), run.id() != inherits.into());
+                }
+                told = events
+                    .iter()
+                    .filter(|e| matches!(e.notice, Notice::SandboxUnavailable { .. }))
+                    .count();
+                assert_eq!(told, 4);
+            }
+            assert_eq!(told, 4);
         })
         .await;
 }

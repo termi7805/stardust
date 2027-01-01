@@ -270,6 +270,7 @@ impl<B: Backend> Engine<B> {
     ) {
         let checked = attachments::check(&files);
         let allowed = checked.and_then(|()| {
+            self.admits(mode)?;
             let (repo_opt, worktree_opt, repo_for_mode) = match place {
                 Place::Worktree { worktree } => {
                     self.find_folder(worktree);
@@ -924,6 +925,28 @@ impl<B: Backend> Engine<B> {
         }
     }
 
+    pub(super) fn sessions_leave_sandbox(&mut self) {
+        let sessions: Vec<_> = self.sessions.chats.keys().copied().collect();
+        for id in sessions {
+            let Some(chat) = self.sessions.chats.get_mut(&id) else { continue };
+            let own = chat.record.mode_override == Some(PermissionMode::Sandbox);
+            if own {
+                chat.record.mode_override = Some(PermissionMode::Ask);
+            }
+            let (chosen, worktree) = (chat.record.mode_override, chat.record.worktree());
+            let repo = self.worktrees.get(worktree).map(|w| w.repo.clone()).unwrap_or_default();
+            let mode = self.permission_mode_of(chosen, &repo);
+            if let Some(chat) = self.sessions.chats.get_mut(&id)
+                && (chat.record.set_mode(mode) || own)
+            {
+                self.session_changed(id);
+            }
+            if own {
+                self.left_sandbox(id, stardust_core::Scope::Session);
+            }
+        }
+    }
+
     pub(super) fn set_session_mode(
         &mut self,
         id: SessionId,
@@ -933,6 +956,7 @@ impl<B: Backend> Engine<B> {
         record.idle()?;
         let (worktree, backend) = (record.worktree(), record.engine().backend);
         let repo = self.worktree(worktree)?.repo.clone();
+        self.admits(mode)?;
         let resolved = self.permission_mode_of(mode, &repo);
         self.check_mode(backend, resolved)?;
         let chat = self.chat(id)?;

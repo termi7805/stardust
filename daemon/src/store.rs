@@ -90,7 +90,7 @@ pub struct Saved {
     pub events: Vec<Event>,
     pub commands: Vec<AgentCommands>,
     pub security: SecurityDefault,
-    pub permission_mode: PermissionMode,
+    pub permission_mode: Option<PermissionMode>,
     pub next_job: u32,
     pub next_session: u32,
     pub next_worktree: u32,
@@ -469,10 +469,8 @@ fn load(db: &mut Connection, path: &Path, version: u32, recent_events: usize) ->
         .filter(|security: &SecurityDefault| security.valid())
         .unwrap_or_default();
     let permission_mode = "SELECT 0, value FROM settings WHERE key = 'permission_mode'";
-    let permission_mode = rows(&tx, permission_mode)?
-        .first()
-        .and_then(|(_, data)| serde_json::from_slice(data).ok())
-        .unwrap_or_default();
+    let permission_mode =
+        rows(&tx, permission_mode)?.first().and_then(|(_, data)| serde_json::from_slice(data).ok());
     let next = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
     let next_job = runs::next(&tx, WORKFLOW, "last_discarded")?;
     let next_session = runs::next(&tx, SESSION, "last_session")?;

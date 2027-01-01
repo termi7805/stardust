@@ -1,4 +1,6 @@
-use stardust_core::{PermissionMode, Place, Project, ProjectDefaults, ProjectId, SecurityDefault};
+use stardust_core::{
+    PermissionMode, Place, Project, ProjectDefaults, ProjectId, Scope, SecurityDefault,
+};
 use stardust_runtime::git::OWN;
 use stardust_system::files;
 
@@ -67,6 +69,7 @@ impl<B: Backend> Engine<B> {
         if !defaults.valid() {
             bail!(Problem::BadDefaults);
         }
+        self.admits(defaults.permission_mode)?;
         project.defaults = defaults;
         let repo = project.repo.clone();
         self.store.update_project(&project)?;
@@ -92,6 +95,7 @@ impl<B: Backend> Engine<B> {
     }
 
     pub(super) fn set_permission_default(&mut self, mode: PermissionMode) -> Result<()> {
+        self.admits(Some(mode))?;
         self.store.save_permission_mode(mode)?;
         self.permission_mode = mode;
         self.broadcast(|| ServerMessage::PermissionDefault { mode });
@@ -109,7 +113,66 @@ impl<B: Backend> Engine<B> {
             .values()
             .find(|project| project.owns(repo))
             .and_then(|project| project.defaults.permission_mode);
-        PermissionMode::resolve(session_override, project, self.permission_mode)
+        self.possible(PermissionMode::resolve(session_override, project, self.permission_mode))
+    }
+
+    fn possible(&self, mode: PermissionMode) -> PermissionMode {
+        match mode.uses_sandbox() && !self.backend.isolates() {
+            true => PermissionMode::Ask,
+            false => mode,
+        }
+    }
+
+    pub(super) fn admits(&self, chosen: Option<PermissionMode>) -> Result<()> {
+        let sandbox = chosen.is_some_and(PermissionMode::uses_sandbox);
+        if sandbox && !self.backend.isolates() {
+            bail!(Problem::NoIsolation);
+        }
+        Ok(())
+    }
+
+    pub(super) fn leave_sandbox(&mut self, saved: Option<PermissionMode>) -> Result<()> {
+        if self.backend.isolates() {
+            return Ok(());
+        }
+        let sandbox = Some(PermissionMode::Sandbox);
+        let ask = PermissionMode::Ask;
+        if saved == sandbox {
+            self.store.save_permission_mode(ask)?;
+            self.left_sandbox(Subject::System, Scope::Default);
+        }
+        self.permission_mode = self.possible(self.permission_mode);
+        let mut projects = vec![];
+        for project in self.projects.values_mut() {
+            if project.defaults.permission_mode == sandbox {
+                project.defaults.permission_mode = Some(ask);
+                self.store.update_project(project)?;
+                projects.push(project.name.clone());
+            }
+        }
+        for name in projects {
+            self.left_sandbox(Subject::System, Scope::Project { name });
+        }
+        self.sessions_leave_sandbox();
+        let jobs = self.records.iter().filter(|(_, record)| {
+            let job = &record.job;
+            job.spec.permission_mode == sandbox && job.status() != JobStatus::Completed
+        });
+        let jobs: Vec<_> = jobs.map(|(id, _)| *id).collect();
+        for id in jobs {
+            if let Some(record) = self.records.get_mut(&id) {
+                record.job.spec.permission_mode = Some(ask);
+            }
+            self.left_sandbox(id, Scope::Workflow);
+            self.touch(id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn left_sandbox(&mut self, about: impl Into<Subject>, scope: Scope) {
+        let notice = Notice::SandboxUnavailable { scope };
+        eprintln!("stardustd: {}", stardust_texts::notice(&notice));
+        self.event(about, EventKind::System, notice);
     }
 
     pub(super) fn check_mode(
@@ -117,9 +180,7 @@ impl<B: Backend> Engine<B> {
         tool: stardust_core::Backend,
         mode: PermissionMode,
     ) -> Result<()> {
-        if mode.uses_sandbox() && !self.backend.isolates() {
-            bail!(Problem::NoIsolation);
-        }
+        self.admits(Some(mode))?;
         let support = self.backend.mode_support(tool).into_iter().find(|s| s.mode == mode);
         if let Some(support) = support
             && !support.available

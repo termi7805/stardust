@@ -31,7 +31,7 @@ fn run() -> Result<()> {
     let config = Config::from_env()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .max_blocking_threads(4)
+        .max_blocking_threads(if cfg!(windows) { 512 } else { 4 })
         .build()?;
     LocalSet::new().block_on(&runtime, async {
         let stop = CancellationToken::new();

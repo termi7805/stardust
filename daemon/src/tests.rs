@@ -14,10 +14,10 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use anyhow::{Result, bail, ensure};
 use stardust_core::{
     AttentionKind, Backend as Tool, DeliveryKind, DeliveryState, DiffStat, EdgeSpec, Engine,
-    Engines, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId, JobSpec, JobStatus, Node,
-    NodeKind, NodeSpec, NodeStatus, Notice, Place, Problem, Project, ProjectDefaults, Role,
-    SecurityDefault, SessionId, Snapshot, Spent, ToolCall, ToolEnd, ToolKind, Usage, Workflow,
-    Worktree as Tree, WorktreeId, WorktreeStatus,
+    Engines, Event, EventKind, Failure, FixLoop, GithubRepo, Job, JobId, JobSpec, JobStatus,
+    ModeSupport, Node, NodeKind, NodeSpec, NodeStatus, Notice, PermissionMode, Place, Problem,
+    Project, ProjectDefaults, Role, SecurityDefault, SessionId, Snapshot, Spent, ToolCall, ToolEnd,
+    ToolKind, Usage, Workflow, Worktree as Tree, WorktreeId, WorktreeStatus,
     protocol::{
         self, AgentCommand, AgentCommands, BackendInfo, Branch, CloneStage, Command, ModelInfo,
         Reply, Request, ServerMessage,
@@ -620,6 +620,19 @@ impl Backend for Fake {
 
     fn isolates(&self) -> bool {
         !self.exposed.get()
+    }
+
+    fn mode_support(&self, backend: Tool) -> Vec<ModeSupport> {
+        let mode = |mode| match mode {
+            PermissionMode::Sandbox if self.exposed.get() => {
+                ModeSupport::unsupported(mode, Problem::NoIsolation)
+            }
+            PermissionMode::Automatic if backend == Tool::Opencode => {
+                ModeSupport::unsupported(mode, Problem::OpencodeNoAutomatic)
+            }
+            _ => ModeSupport::supported(mode),
+        };
+        PermissionMode::ALL.map(mode).into()
     }
 
     fn memory(&self) -> Memory {
@@ -1457,7 +1470,7 @@ fn unsafe_runtime_dir_is_refused() {
 }
 
 #[test]
-fn nothing_starts_where_agents_cannot_be_isolated() {
+fn no_choice_of_sandbox_starts_where_agents_cannot_be_isolated() {
     local(async {
         let d = Daemon::new(Fake { exposed: Cell::new(true), ..Fake::default() }).await;
         let mut c = d.client().await;
@@ -1469,11 +1482,13 @@ fn nothing_starts_where_agents_cannot_be_isolated() {
             engine: Engine::default(),
             text: "hola".into(),
             files: vec![],
-            mode: None,
+            mode: Some(stardust_core::PermissionMode::Sandbox),
         };
-        for command in [Command::Create { spec: d.spec() }, open] {
+        let spec =
+            JobSpec { permission_mode: Some(stardust_core::PermissionMode::Sandbox), ..d.spec() };
+        for command in [Command::Create { spec }, open] {
             let refused = c.call(command).await.unwrap_err();
-            assert!(refused.contains("aislar"), "{refused}");
+            assert!(refused.contains("jaula"), "{refused}");
         }
         assert!(d.fake.runs().is_empty() && d.fake.worktrees.borrow().is_empty());
     });
