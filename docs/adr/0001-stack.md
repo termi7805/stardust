@@ -36,7 +36,7 @@ It must be a native program, without a browser or a webview. The prototype in `d
 
 ## Evidence
 
-The GPUI spike (branch `spike/gpui`, commit `851c56c`) moved a DAG of 6 nodes and a log of 100,000 lines on an Intel HD 630:
+The GPUI spike (commit `851c56c`, on a branch that no longer exists) moved a DAG of 6 nodes and a log of 100,000 lines on an Intel HD 630:
 
 - 60 fps while dragging and scrolling; 24–28 % and 43–45 % of a core, respectively.
 - 0.7–0.8 % of a core when idle.

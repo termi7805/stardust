@@ -4,91 +4,135 @@
 
 <br>
 
-**Runs several AI workflows at once, each in its own Git worktree and inside a sandbox.**
+<br>
 
-[Prototype](#working-prototype-linux) · [Install and update](#install-and-update) · [Security](docs/security.md) · [Decisions](docs/adr)
+**Put several coding agents to work at once. You decide what gets in.**
+
+[What you can do](#what-you-can-do) · [Try it](#try-it) · [Good to know](#good-to-know-before-you-start) · [Documentation](#documentation) · [Security](docs/security.md)
 
 </div>
 
-## Working prototype (Linux)
+You ask a coding agent for something and then you wait. If you open a second one, they step on each other's changes. With a third, you no longer know which one has finished and which one is waiting for you.
 
-A native program in Rust: `stardustd` runs the jobs in the background, `stardust-app` is the window and `stardust` the terminal. Each job goes through these phases, in its own worktree and inside a sandbox:
+Stardust is a desktop app that puts them all in one window. Each one can work on its own copy of your project, and nothing reaches your code from those copies until you have seen it and said yes. It works with the agents you already use: Claude Code, Codex, OpenCode and Antigravity.
 
-Context → Preflight → Implement → Gate → Review → Fixes → Final gate → Approval
+It is for Linux, macOS and Windows. It is still a prototype: only Linux has been tried so far, and there is no download yet, so [you build it yourself](#try-it).
 
-Context and Review can only read. If the review finds nothing critical, Fixes and Final gate are skipped, because nothing has changed since the previous gate; you can still repeat them.
+<img src="docs/images/overview.png" alt="The Stardust window: on the left, the projects with several agents at work; in the middle, the conversation with one of them; on the right, the code it changed" width="100%">
 
-The agents can be Claude Code, Codex, OpenCode or Antigravity (`agy`). On approval, the work is merged locally or a draft pull request is opened.
+<br>
+
+## What you can do
+
+### Ask for several things at once
+
+Give the search box to one agent, the footer to another and the slow start to a third. Each can have its own copy of the project, so they do not get in each other's way, and you choose which agent does what.
+
+<img src="docs/images/several.png" alt="Five tasks running at once, four of them with a different agent each: OpenCode, Claude Code, Antigravity and Codex" width="100%">
+
+<br>
+
+### See what changed before you say yes
+
+You get the agent's explanation and, next to it, every line it added or removed. If something is not right, comment on the line and the agent fixes it. If it is, one button brings it in.
+
+<img src="docs/images/changes.png" alt="The changes of one agent, with the added lines in green and the removed one in red, and the buttons to open a pull request or merge them" width="100%">
+
+<br>
+
+### Hand over a whole task and keep the last word
+
+For something bigger, split the task into steps. Agents plan it and write it, some of them at the same time, your own tests run, and at the end it stops and waits for you.
+
+<img src="docs/images/steps.png" alt="A task drawn as a graph: a plan, three parts written at the same time, the tests, and a last step that waits for your approval" width="100%">
+
+<br>
+
+### Choose how much freedom they get
+
+By default, each agent works locked in a sandbox, inside your project, and does not interrupt you. If you prefer, it can ask you before acting, check its own actions or have full access. You choose for everything, for a project or for a single conversation. [The four modes](docs/permission-modes.md).
+
+### Know who needs you
+
+Questions, approvals and problems come together in one place. You can do something else in the meantime: Stardust tells you when it is your turn.
+
+<img src="docs/images/pending.png" alt="The list of what needs you: a question to answer, a task ready to review and one that failed" width="100%">
+
+<br>
+
+### And also
+
+- **Look and retouch.** Open any file, search in all of them and edit without leaving the window.
+- **A terminal of your own** in the folder of each task.
+- **Start the project** of each task from its window, several at once if you want to compare.
+- **Pull requests.** Send the result to GitHub as a draft.
+- **Your other agents too.** If you turn it on, you also see the ones that your scripts or your terminal start.
+
+## Better with Stardome
+
+[Stardome](https://github.com/termi7805/stardome) looks for security problems in the changes, on your computer and without AI. It is a separate program and it is optional.
+
+With it, Stardust can review what each agent did when it finishes and show what it finds next to the line. You can ask the agent to fix it from there, and Stardome checks again. [How they work together](docs/stardome.md).
+
+<img src="docs/images/stardome.png" alt="A session with its changes open and a serious finding of Stardome under the line that stops checking a certificate" width="100%">
+
+<br>
+
+## Try it
+
+You need Git and at least one of the agents installed. On Debian 13 or a system based on it, with an Intel or AMD processor (x86_64):
 
 Agents work in a sandbox. You can also let them ask you before acting, decide on their own or have full access, for one session, a project or everything: [`docs/permission-modes.md`](./docs/permission-modes.md).
 
 ```sh
-scripts/setup-toolchain.sh                      # Rust, inside the repository
+sudo apt install build-essential curl xz-utils git bubblewrap passt iproute2 util-linux \
+    libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev
+
+git clone https://github.com/termi7805/stardust
+cd stardust
+scripts/setup-toolchain.sh
 scripts/cargo build --release -p stardustd -p stardust-app
-target/release/stardust-app                     # starts the daemon if needed
-target/release/stardust backends                # available agents
-target/release/stardust clone owner/repo        # clones from GitHub and creates the project
+target/release/stardust-app
 ```
 
-Other programs can show their work here and receive your decisions with `stardust report`, even from a shell script: [`docs/external.md`](./docs/external.md). It can also show the Claude Code, Codex, Antigravity and OpenCode runs that other programs start, such as `claude -p`, `codex exec`, `agy -p` or `opencode run`, if you turn it on in the settings: [`docs/agent-runs.md`](./docs/agent-runs.md).
+Then, in the window:
 
-A new project comes from a folder on your computer or from GitHub. Cloning uses the authentication `git` already has (SSH, its credential manager or `gh auth login`); Stardust never asks for a token. Git LFS files are left as pointers until you run `git lfs pull`.
+1. Sign in to your agent in **Settings > Agent accounts**.
+2. Create a project from a folder on your computer or from GitHub.
+3. Press `Ctrl+N`, choose "In a new worktree" in the branch picker, which gives the agent its own copy, and write what you want.
 
-Each project can have three optional commands, in its preferences: one that prepares every new worktree before its agent starts, one that checks a job and one that starts the project. In a session, `Ctrl+R` (`Cmd+R` on macOS) opens the panel with Start, Stop and the output; it is also in the menu of the session and in the palette. Each session gets a free port of its own in the `PORT` variable, so that several can run at once: use it in the command if the tool does not read it by itself (`vite --port $PORT`). The project can be opened from this computer at `http://localhost:<port>`.
+macOS, Windows, another Linux, or something does not start? [Requirements and building](docs/building.md). Tasks with steps start from the terminal: [Workflows](docs/workflows.md).
 
-Files (`Ctrl+E`, `Cmd+E` on macOS) shows the files of the session or project you are in. From anywhere else, such as Home, it first lists the projects, with their sessions, branch and uncommitted changes: type to find one, choose it, and the arrow of its files goes back to the list. Finding a file, finding or replacing text and opening the files in another window ask in the same way, and go on in the project you choose.
+## Good to know before you start
 
-Terminal, next to Events in the status bar, or `Ctrl+Shift+J` (`Cmd+Shift+J` on macOS) opens a terminal in the folder of the session, or of the project, in that same panel; `Ctrl+Shift+T` opens another one. It is yours, not the agent's: your shell, with your permissions and [outside the sandbox](./docs/security.md#the-persons-terminal). While it has the keyboard, `Ctrl+C`, `Ctrl+R` and the rest go to the shell: copy and paste with `Ctrl+Shift+C` and `Ctrl+Shift+V`, and leave with `Ctrl+Shift+J`. Hiding the panel or changing session stops nothing; closing a terminal or Stardust ends what runs in it, and asks first.
+- **By default, agents do not ask for permission.** They read, write and run commands on their own, locked in a sandbox without access to the rest of your personal files or to your local network. The [other modes](docs/permission-modes.md) work without that sandbox.
+- **By default, an agent works in your real folder.** There it can change or delete what you have not saved in Git. Choose "In a new worktree" to give it a copy.
+- **They have access to the Internet.** They could send out what they can read: your project, its history and, in your real folder, files with secrets such as `.env`.
+- **They use your account** with Claude, OpenAI, Google or whoever you choose, and spend its quota or its money. You sign in only for Stardust, and the agents can reach that session.
 
-`Ctrl` with `+`, `-` and `0` (`Cmd` on macOS) make all the text larger, smaller or its usual size, in every window. In Settings, the interface and the code each have their own size, as a percentage or in pixels.
+The sandbox lowers the risk, but it is not perfect. Before using it with a project that matters, read [what is protected and what is not](docs/security.md).
 
-`Ctrl+Shift+O` (`Cmd+Shift+O` on macOS) opens the file at its line, the folder or the worktree of the session in the editor you use, chosen in Settings; it is also in their menus and the palette. How it works and which editors it knows: [`docs/editors.md`](./docs/editors.md).
+## Documentation
 
-Optionally, [Stardome](https://github.com/termi7805/stardome) reviews the security of the changes on your computer, without AI. Install it, turn it on in Settings > Stardome, and the changes of a session are reviewed when its agent finishes; also from the menu of the session or the palette. The session only shows a small sign if there are findings or the review could not finish, and it leads to them. Changes shows each finding next to its line, and F8 goes from one to the next. You can ask the agent to fix one from there, or all of them from the menu of the session or the palette: the request is written in the message box, and you send it. When the agent finishes, Changes says what is solved, what is left and what is new. What a workflow leaves for approval is reviewed too. Findings only warn, unless the rules that the project or the person has chosen make them block: then approving asks for confirmation. A workflow can also have a security phase: add it from the menu of the job or the palette and choose how many fixes it can ask for. Stardome reviews the changes before the approval, an agent fixes only what blocks and Stardome reviews again; if that is not enough, or the review fails, it stops and asks you. To have it from the start in new workflows, also those of `stardust run`, choose it in Settings > Stardome > New workflows, for all your projects or for each one. The rules can be the same for all your projects, and each project can set its own. [What is reviewed and what is not](./docs/security.md#reviewing-with-stardome).
-
-It needs `git`, `bwrap`, `pasta` (package `passt`), `iproute2`, `util-linux` and a systemd user session; also `gh`, signed in, for issues and pull requests. Each tool needs its own session for Stardust: start it from Settings, from the agents menu or with `stardust login claude|codex|agy`, which accepts `--api-key`. Before using it with an important repository, read the [accepted risks](./docs/security.md#risks-accepted-in-the-prototype). Architecture decisions: [`docs/adr`](./docs/adr).
-
-### Install and update
-
-| System | Script, on that system | Result in `dist/` | State |
-|---|---|---|---|
-| Linux (Debian, Ubuntu and derivatives) | `packaging/linux.sh` | `stardust_<version>_<architecture>.deb` | Works |
-| macOS | `packaging/macos.sh` | Unsigned `.dmg` | Not tested on a real machine; it cannot run agents yet |
-| Windows | `packaging/windows.ps1` | Unsigned `.exe` installer | Not tested on a real machine; it cannot run agents yet |
-
-The scripts use the Rust of the repository (`CARGO` chooses another one) and the date of the last commit, so that the same code gives the same Linux package. The macOS and Windows ones are not signed and their name says so: the system warns when they are opened.
-
-```sh
-sudo apt install ./dist/stardust_0.1.0_amd64.deb    # installs, and also updates
-scripts/test-update old.deb new.deb                 # checks, without installing, that everything is kept
-```
-
-Updating or uninstalling does not touch the sessions, the settings or the accounts, which live outside the program: `~/.local/share/stardust` and `~/.local/state/stardust` on Linux, `~/Library/Application Support/stardust` on macOS and `%LOCALAPPDATA%\stardust` on Windows. On Linux and macOS, the previous service keeps running until it is restarted: from Settings or with `stardust shutdown`.
-
-`scripts/check` runs everything a change must pass: format, clippy and all the tests. Several worktrees can run it at once: they take turns to build, but not to test.
-
-`scripts/icons` rebuilds `app.png` and the icons of Linux, macOS and Windows from `app.svg`, `app-small.svg` and `app-mini.svg`, in `app/icons`.
-
-| Folder | What it is |
+| Document | What it explains |
 |---|---|
-| `app/` | The window (GPUI) and its design tokens |
-| `daemon/` | `stardustd`, which keeps the state and directs the work, and the `stardust` terminal |
-| `runtime/` | Git, sandbox, GitHub and the agent tools |
-| `core/` | Domain and protocol, without I/O |
-| `system/` | What is specific to each system: Linux, macOS and Windows |
-| `packaging/` | The packages and installers of each system |
-| `texts/` | The visible texts, with one catalog per language (`es.rs` and `en.rs`) |
+| [Using Stardust](docs/guide.md) | Projects, sessions, files, the terminal, text size and shortcuts |
+| [Workflows](docs/workflows.md) | Tasks with steps: how to start them and how to decide from the terminal |
+| [Permission modes](docs/permission-modes.md) | What an agent may do, and how to answer its requests |
+| [Security](docs/security.md) | What is protected, how, and the accepted risks |
+| [Reviewing with Stardome](docs/stardome.md) | The optional security review |
+| [Another editor](docs/editors.md) | Opening files and folders in the editor you use |
+| [Agents in other programs](docs/agent-runs.md) | Seeing the runs that start outside Stardust |
+| [External programs](docs/external.md) | The protocol to show the work of your own scripts |
+| [Requirements and building](docs/building.md) | Minimum versions, what has been tested and how to build it |
+| [Packages and updates](docs/packaging.md) | Installers, updating and where the data is |
+| [Development](docs/development.md) | The folders of the code and the checks of a change |
+| [Decisions](docs/adr) | Why it is built this way |
 
-## Visual Identity & Design Prototype
+## License
 
-Project Stardust uses the **Void Starlight · Deep Cerenkov** aesthetic: restrained deep-void monochrome surfaces, specular top-edge catchlights, semantic-colored workflow nodes, and a surgical Cerenkov blue (`#69b4ff`) spark for active execution.
+Stardust is under the [MIT license](LICENSE).
 
-- **Interactive Prototype (`v0.1-alpha`):** [`docs/prototype/index.html`](./docs/prototype/index.html)
-- **Design Tokens:** [`app/tokens.json`](./app/tokens.json)
-- **Prototype Reference & Anchors:** [`docs/prototype/README.md`](./docs/prototype/README.md)
+The icons of the agents and of the file types come from other projects and keep their own licenses and trademarks: see [`app/icons/LOGOS.md`](app/icons/LOGOS.md) and [`app/icons/files/LICENSE`](app/icons/files/LICENSE). The Rust dependencies, listed in `Cargo.lock`, also have their own.
 
-### Core Multi-Workflow Views
-1. **Overview Matrix (`#view-matrix`)** — Live 2-column grid of all concurrent workflows with miniature interactive DAG topologies and one-click Approve/Retry actions.
-2. **Focused Workflow DAG (`#view-canvas`)** — Draggable node graph with phase columns (*Plan*, *Parallel Execution*, *Verify & Gate*), semantic colored borders, and clickable Handoff Contracts.
-3. **Split Dual-View (`#view-split`)** — Side-by-side operation of two simultaneous workflows with a shared contextual Inspector.
-4. **Global Timeline (`#view-timeline`)** — Cross-workflow temporal execution view across all active branches and sandboxes.
+Stardust is an independent project. It is not an official product of Anthropic, OpenAI, Google, OpenCode or GitHub, and they do not endorse it. Their names and logos only identify the tools it works with.
