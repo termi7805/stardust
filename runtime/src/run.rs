@@ -147,6 +147,9 @@ async fn execute(
     }
     let Limits { memory_mb, max_tasks, timeout_secs, .. } = request.limits;
     let quota = Quota { memory_mb, max_tasks, timeout_secs };
+    if let Job::Agent { engine, .. } = &request.job {
+        engines::check_mode(tools, engine.backend, request.mode)?;
+    }
     let mut runner = Runner::new(request.mode, tools, &request.name, quota)?;
     runner.developer()?;
     let (reader, writer) = std::io::pipe()?;
