@@ -388,6 +388,7 @@ impl Sandbox {
             ("TERM", OsString::from("dumb")),
             ("HOME", paths.home().as_os_str().to_owned()),
             ("TMPDIR", paths.temp().as_os_str().to_owned()),
+            ("CLAUDE_CODE_TMPDIR", paths.temp().as_os_str().to_owned()),
             ("TEMP", paths.temp().as_os_str().to_owned()),
             ("TMP", paths.temp().as_os_str().to_owned()),
             ("DARWIN_USER_TEMP_DIR", paths.temp().as_os_str().to_owned()),
