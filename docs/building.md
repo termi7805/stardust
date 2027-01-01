@@ -10,7 +10,7 @@ To run agents on Linux:
 |---|---|---|
 | [bubblewrap](https://github.com/containers/bubblewrap) | 0.11.0, not installed as setuid | The sandbox uses its overlay options |
 | [passt](https://passt.top) (`pasta`) | 2025_04_15 | Earlier ones lack `--map-guest-addr` or reject the value `none` |
-| systemd | A user session, with cgroups v2 | Limits of memory and processes |
+| systemd | 254, with a user session and cgroups v2 | Limits of memory and processes |
 | `git`, `iproute2`, `util-linux` | | Repositories, network and processes of the sandbox |
 | `gh`, signed in | | Only for issues and pull requests |
 | An agent | | `claude`, `codex`, `opencode` or `agy`, installed by you |

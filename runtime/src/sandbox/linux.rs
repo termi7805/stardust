@@ -504,7 +504,7 @@ impl Sandbox {
         command.current_dir("/");
         let Quota { memory_mb, max_tasks, timeout_secs } = self.quota;
         command
-            .args(["--user", "--scope", "--quiet", "--collect"])
+            .args(["--user", "--scope", "--quiet", "--collect", "--expand-environment=no"])
             .arg(format!("--unit={}", self.unit))
             .arg(format!("--description=Stardust {}", self.unit))
             .arg(format!("--property=MemoryMax={memory_mb}M"))
