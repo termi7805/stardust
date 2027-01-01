@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread::sleep,
@@ -8,8 +8,9 @@ use std::{
 };
 
 use stardust_core::{
-    Engine, PermissionMode, Place, RunId,
+    Engine, PermissionMode, Place,
     protocol::{self, Reply, Request, ServerMessage},
+    run::RunId,
 };
 use stardust_system::{
     link,
@@ -203,7 +204,9 @@ fn what_the_agents_spend_is_read_in_every_mode_while_they_work() {
     let mut computer = Computer::new();
     computer.sign_in();
     computer.start();
-    let service = link::service(&link::connect(&computer.socket()).unwrap());
+    let mut stream = link::connect(&computer.socket()).unwrap();
+    stream.read_exact(&mut [0]).unwrap();
+    let service = link::service(&stream);
     assert_eq!(service, Some(computer.daemon.as_ref().unwrap().id()));
     let mut meter = Meter::default();
     let mut read = || meter.read(service).unwrap().agents.unwrap();
