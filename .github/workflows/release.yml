@@ -81,7 +81,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  preview:
+  macos-windows:
     needs: version
     strategy:
       fail-fast: false
@@ -109,7 +109,7 @@ jobs:
           retention-days: 7
 
   draft:
-    needs: [linux-package, preview]
+    needs: [linux-package, macos-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

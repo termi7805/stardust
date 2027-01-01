@@ -1,4 +1,4 @@
-# Builds dist\Stardust-<version>-windows-x64-preview-unsigned.exe. Needs Visual Studio, the Windows SDK, Python and Inno Setup 6.
+# Builds dist\Stardust-<version>-windows-x64.exe. Needs Visual Studio, the Windows SDK, Python and Inno Setup 6.
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
@@ -31,4 +31,4 @@ $built = "$built\$target\release"
 $inno = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 & $inno "/DVersion=$version" "/DRoot=$root" "/DBuilt=$built" "/DDist=$dist" "/DLicenses=$licenses" "$root\packaging\windows\stardust.iss"
 if ($LASTEXITCODE) { throw "Inno Setup: $LASTEXITCODE" }
-Get-FileHash "$dist\Stardust-$version-windows-x64-preview-unsigned.exe"
+Get-FileHash "$dist\Stardust-$version-windows-x64.exe"

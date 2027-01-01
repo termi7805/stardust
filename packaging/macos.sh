@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/Stardust-<version>-macos-<architecture>-preview-unsigned.dmg. Only on a Mac with Xcode and Python.
+# Builds dist/Stardust-<version>-macos-<architecture>.dmg. Only on a Mac with Xcode and Python.
 set -eu
 . "$(dirname "$0")/common.sh"
 export MACOSX_DEPLOYMENT_TARGET=11.0
@@ -33,6 +33,6 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 install -m 644 "$root/packaging/macos/README.txt" "$work/disk/README.txt"
 ln -s /Applications "$work/disk/Applications"
-image=$dist/Stardust-$version-macos-$architecture-preview-unsigned.dmg
+image=$dist/Stardust-$version-macos-$architecture.dmg
 hdiutil create -volname Stardust -srcfolder "$work/disk" -format UDZO -ov "$image"
 shasum -a 256 "$image"

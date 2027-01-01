@@ -18,9 +18,9 @@ REPOSITORY = "https://github.com/termi7805/stardust"
 SYSTEMS = [
     ("linux-amd64", "Linux x86_64, also in WSL 2", "stardust_{}_amd64.deb"),
     ("linux-arm64", "Linux arm64, also in WSL 2", "stardust_{}_arm64.deb"),
-    ("macos-arm64", "macOS, Apple silicon", "Stardust-{}-macos-arm64-preview-unsigned.dmg"),
-    ("macos-x86_64", "macOS, Intel", "Stardust-{}-macos-x86_64-preview-unsigned.dmg"),
-    ("windows-x64", "Windows x64", "Stardust-{}-windows-x64-preview-unsigned.exe"),
+    ("macos-arm64", "macOS, Apple silicon", "Stardust-{}-macos-arm64.dmg"),
+    ("macos-x86_64", "macOS, Intel", "Stardust-{}-macos-x86_64.dmg"),
+    ("windows-x64", "Windows x64", "Stardust-{}-windows-x64.exe"),
 ]
 CHECKING = """## Checking the sum
 Download `SHA256SUMS` to the same folder as the file. The sum shows that the file arrived whole and is the one listed here. The files are not signed.
@@ -77,8 +77,7 @@ def notes(tag, commit, dist, destination):
         there = [(dist / name).is_file() and (dist / name).stat().st_size > 0 for name, _ in both]
         if not all(there):
             sys.exit(f"Files of {title} are missing: {[n for (n, _), ok in zip(both, there) if not ok]}")
-        files += [(name, text if i or "preview" not in name else f"{text} (preview: cannot run agents yet)")
-                  for i, (name, text) in enumerate(both)]
+        files += both
     extra = {path.name for path in dist.iterdir()} - {name for name, _ in files} - {SUMS}
     if extra:
         sys.exit(f"Files that were not expected: {sorted(extra)}")

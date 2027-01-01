@@ -1,6 +1,6 @@
 # Stardust in WSL 2
 
-WSL 2 is another way to use Stardust on a Windows computer: the Linux package, with the Linux sandbox. The Windows app is another thing. It does not need WSL or connect to it ([#63](https://github.com/termi7805/stardust/issues/63)), and it cannot run agents yet ([#246](https://github.com/termi7805/stardust/issues/246)).
+WSL 2 is another way to use Stardust on a Windows computer: the Linux package, with the Linux sandbox. The Windows app is another thing: it runs the agents on Windows itself, does not need WSL and does not connect to it ([#63](https://github.com/termi7805/stardust/issues/63)).
 
 **It has not been tried yet.** These are the requirements that come from the package and from the documentation of Microsoft.
 

@@ -19,7 +19,7 @@ RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
 OutputDir={#Dist}
-OutputBaseFilename=Stardust-{#Version}-windows-x64-preview-unsigned
+OutputBaseFilename=Stardust-{#Version}-windows-x64
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "README.txt"
