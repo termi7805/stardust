@@ -22,7 +22,7 @@ Nothing is asked of the Internet until you press a button. **Install** asks GitH
   | Windows | `%LOCALAPPDATA%\stardust\stardome` |
 
 - **If you already have it.** The copy that you installed is the one used, and Stardust never changes or removes it. Stardust looks in your `PATH`, `~/.local/bin` and `~/.cargo/bin`, and on Windows also in `%LOCALAPPDATA%\Programs\Stardome`. If there is a newer version, it tells you, and you update it the way you installed it. Its own copy is only used if you have none.
-- **Removing it.** **Remove** only takes away the copy that Stardust installed, with the dependency data it had downloaded, and turns the reviews off. It asks whether to keep or delete the [history](https://github.com/termi7805/stardome/blob/main/docs/history.md). Your default rules, and what is in each project, stay.
+- **Removing it.** **Remove** only takes away the copy that Stardust installed, with the dependency data it had downloaded, and turns the reviews off. It asks whether to keep or delete the [history](https://github.com/termi7805/stardome/blob/main/docs/history.md). Your default rules, and what is in each project, stay. Uninstalling Stardust does not remove it, so press **Remove** first if you do not want to keep it.
 
 What is checked before running it is in [Security](security.md#installing-stardome).
 
