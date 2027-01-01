@@ -25,6 +25,9 @@ use anyhow::Result;
 use stardust_core::{Backend, PermissionMode};
 use stardust_system::files;
 
+#[cfg(windows)]
+pub(crate) use kind::win32::{create_junction, is_junction};
+
 pub use check::{CheckResult, run_self_check};
 pub use kind::{ISOLATES, ISOLATION, cleanup_stale};
 pub(crate) use kind::{Running, Sandbox};
@@ -62,6 +65,27 @@ impl Runner {
             Ok(Self::Sandboxed(Box::new(Sandbox::new(tools, name, quota)?)))
         } else {
             Ok(Self::Direct(Box::new(DirectSandbox::new(tools, name, quota)?)))
+        }
+    }
+
+    pub fn query(tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
+        Ok(match ISOLATES {
+            true => Self::Sandboxed(Box::new(Sandbox::new(tools, name, quota)?)),
+            false => Self::Direct(Box::new(DirectSandbox::private(tools, name, quota)?)),
+        })
+    }
+
+    pub fn home(&self) -> &Path {
+        match self {
+            Self::Sandboxed(s) => s.home(),
+            Self::Direct(d) => d.home(),
+        }
+    }
+
+    pub fn chdir(&mut self, folder: &Path) {
+        match self {
+            Self::Sandboxed(s) => s.chdir(folder),
+            Self::Direct(d) => d.chdir(folder),
         }
     }
 

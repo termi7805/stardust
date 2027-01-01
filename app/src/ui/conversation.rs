@@ -636,7 +636,7 @@ fn entry(
                     .into_any_element(),
             })
         }
-        Content::Problem { failure } if failure.is_sandbox_error() => {
+        Content::Problem { failure } if failure.is_sandbox_error() && !cfg!(windows) => {
             body.child(modes::jailed(failure))
         }
         Content::Problem { failure } => body.child(accounts::failed(failure)),

@@ -1,6 +1,6 @@
 # Requirements and building
 
-Stardust is a prototype. There are no published versions yet: you build it from the source. It runs agents on Linux, macOS and Windows, but only Linux has been tested on a real machine.
+Stardust is a prototype. There are no published versions yet: you build it from the source. It runs agents on Linux, macOS and Windows (there, [without a sandbox](permission-modes.md#on-windows)), but only Linux has been tested on a real machine.
 
 ## Requirements
 
@@ -21,7 +21,7 @@ Check the first two with `bwrap --version` and `pasta --version`. Debian writes 
 
 Some systems restrict the user namespaces that the sandbox needs. Ubuntu can do it through AppArmor, and then agents may fail to start. This has not been tested. The restriction can be lifted with `kernel.apparmor_restrict_unprivileged_userns=0`, but that lowers the security of the whole computer, not only for Stardust.
 
-On macOS and Windows, the sandbox is part of the system. You need `git`, an agent and, for issues and pull requests, `gh`. Windows does not need WSL. To check the sandbox on your computer, without agents or accounts, run `stardustd sandbox-check`.
+On macOS the sandbox is part of the system, and on Windows [there is none yet](permission-modes.md#on-windows). On both you need `git`, an agent and, for issues and pull requests, `gh`. Windows does not need WSL. To check the sandbox on a Mac, without agents or accounts, run `stardustd sandbox-check`.
 
 ## Build it
 

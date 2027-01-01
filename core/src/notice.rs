@@ -4,6 +4,15 @@ use crate::{Engine, Failure, JobId, PathText};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Default,
+    Project { name: String },
+    Session,
+    Workflow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Notice {
     Started { engine: Option<Engine>, attempt: u32 },
     PreparingReview { attempt: u32 },
@@ -44,6 +53,7 @@ pub enum Notice {
     PullRequestMerged { url: String },
     PullRequestClosed { url: String },
     PullRequestReopened { url: String },
+    SandboxUnavailable { scope: Scope },
     Retired,
     RetiredKeepingBranch,
     Text { text: String },

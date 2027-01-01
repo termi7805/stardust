@@ -297,6 +297,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         ended_well(name) = "El proyecto de «{name}» ha terminado";
         ended_badly(name) = "El proyecto de «{name}» se ha parado con un error";
         ready = "Inícialo para ver aquí su salida. Su puerto está en la variable PORT.";
+        ready_open = "Se ejecuta con tu usuario, sin jaula.";
         silent = "Todavía no hay salida.";
         no_output = "Ha terminado sin escribir nada.";
         cut = "Las líneas más antiguas no se guardan";
@@ -1503,6 +1504,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         setup_hint = "Por ejemplo, pnpm install";
         check_hint = "Por ejemplo, pnpm check";
         start_hint = "Por ejemplo, pnpm dev --port $PORT";
+        start_hint_windows = "Por ejemplo, pnpm dev --port $env:PORT";
         model_hint = "Modelo: vacío para el predeterminado";
         effort_hint = "Esfuerzo, por ejemplo high: vacío para el predeterminado";
         needs_name = "El proyecto necesita un nombre";
@@ -1515,6 +1517,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         check_note = "Orden que debe pasar un job para poder entregarse.";
         start = "Arranque";
         start_note = "Orden que inicia el proyecto en una sesión cuando tú lo pides. Cada sesión recibe un puerto libre en la variable PORT.";
+        commands_open = "En Windows estas órdenes se ejecutan con tu usuario, sin jaula: pueden leer y cambiar cualquier archivo tuyo.";
         save = "Guardar";
         creating = "Creando…";
         create = "Crear proyecto";
@@ -1963,7 +1966,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         missing_path(path) = "no existe {path}";
         not_a_directory(path) = "{path} no es un directorio";
         foreign_owner(path) = "{path} pertenece a otro usuario";
-        no_isolation = "Stardust todavía no sabe aislar a los agentes en este sistema, así que no los pone en marcha";
+        no_isolation = "La jaula todavía no está disponible en Windows. Elige otro modo: Preguntar, Automático o Acceso total";
         not_private(path) = "{path} no es un directorio privado del usuario";
         open_to_others(path) = "{path} debe ser un directorio del usuario en el que nadie más pueda escribir";
         must_be_private(path) = "{path} debe ser un directorio privado";
@@ -2065,6 +2068,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         holds_home = "ni el repositorio ni el worktree pueden contener la carpeta personal";
         holds_runtime_dir = "ni el repositorio ni el worktree pueden contener XDG_RUNTIME_DIR";
         sandbox_failed = "no se pudo arrancar la jaula";
+        not_started = "no se pudo preparar o arrancar el programa";
         sandbox_died = "el hilo de la jaula terminó de forma inesperada";
         cannot_stop = "no se pudo detener el proceso";
         no_systemctl = "no se pudo ejecutar systemctl";
@@ -2102,6 +2106,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         ask_note = "Te pide permiso antes de actuar.";
         automatic_note = "El agente revisa sus acciones y te pregunta si duda.";
         full_access_note = "Sin jaula y sin preguntas.";
+        no_sandbox = "No disponible en Windows por ahora";
+        no_sandbox_note = "Los agentes trabajan con tu usuario. Con «Preguntar», te piden permiso antes de actuar.";
         from_project(mode) = "Por defecto del proyecto ({mode})";
         from_default(mode) = "Por defecto ({mode})";
         project_origin = "Por defecto del proyecto";
@@ -2116,6 +2122,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         ask_confirm = "Usar Preguntar";
         automatic_question = "¿Dejar que el agente decida?";
         automatic_warning = "Trabajará fuera de la jaula. Hará sin preguntarte lo que él mismo considere seguro y puede equivocarse. Podrá tocar archivos de fuera del proyecto y usar tu red.";
+        automatic_warning_open = "Hará sin preguntarte lo que él mismo considere seguro y puede equivocarse. Trabaja con tu usuario: podrá tocar archivos de fuera del proyecto y usar tu red.";
         automatic_confirm = "Usar Automático";
         full_access_question = "¿Dar acceso total al agente?";
         full_access_warning = "Podrá leer, cambiar y borrar cualquier archivo tuyo, usar tu red y ejecutar programas, sin preguntarte. Un texto malicioso del proyecto o de una web podría aprovecharlo.";
@@ -2301,6 +2308,10 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         limit_reached = "se ha agotado el uso de la cuenta";
         model_refused(tool, refused, kept) = "{tool} no ha aceptado {refused}. Tu mensaje ha seguido con {kept}.";
         turn_stopped = "Has parado aquí.";
+        sandbox_gone_default = "En Windows todavía no hay jaula. El modo por defecto pasa a «Preguntar».";
+        sandbox_gone_project(name) = "En Windows todavía no hay jaula. El proyecto {name} pasa a «Preguntar».";
+        sandbox_gone_session = "En Windows todavía no hay jaula. Esta sesión pasa a «Preguntar».";
+        sandbox_gone_workflow = "En Windows todavía no hay jaula. Este workflow pasa a «Preguntar».";
         agent_replaced = "No se ha podido recuperar la conversación del agente: sigue otro, que ha recibido lo hablado.";
         merged(base, commit) = "fusionado en {base}: {commit}";
         pull_request(url) = "pull request abierto: {url}";

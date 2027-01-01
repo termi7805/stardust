@@ -294,7 +294,7 @@ impl<B: Backend> Engine<B> {
             watched: Watched::new(watched),
             commands,
             security,
-            permission_mode,
+            permission_mode: permission_mode.unwrap_or_default(),
             next_job,
             next_event,
             recent: events.into(),
@@ -323,6 +323,9 @@ impl<B: Backend> Engine<B> {
         for warning in warnings {
             eprintln!("stardustd: {}", stardust_texts::failure(&warning));
             engine.event(Subject::System, EventKind::Fault, Notice::Failed(warning));
+        }
+        if let Err(e) = engine.leave_sandbox(permission_mode) {
+            eprintln!("stardustd: {}", explain(&e));
         }
         let ids: Vec<_> = engine.records.keys().copied().collect();
         for id in ids {
@@ -576,9 +579,7 @@ impl<B: Backend> Engine<B> {
     fn check(&self, respond: Responder, spec: JobSpec) {
         let mode = self.permission_mode_of(spec.permission_mode, &spec.repo);
         let mode_ok = (|| -> Result<()> {
-            if mode.uses_sandbox() && !self.backend.isolates() {
-                bail!(Problem::NoIsolation);
-            }
+            self.admits(spec.permission_mode)?;
             for node in &spec.workflow.nodes {
                 match &node.kind {
                     NodeKind::Agent { engine, .. } => self.check_mode(engine.backend, mode)?,
@@ -1172,10 +1173,8 @@ impl<B: Backend> Engine<B> {
                     }
                     (wf.spec.repo.clone(), backends)
                 };
+                self.admits(mode)?;
                 let resolved = self.permission_mode_of(mode, &repo);
-                if resolved.uses_sandbox() && !self.backend.isolates() {
-                    bail!(Problem::NoIsolation);
-                }
                 for backend in backends {
                     self.check_mode(backend, resolved)?;
                 }

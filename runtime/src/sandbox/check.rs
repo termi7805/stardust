@@ -13,7 +13,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{Quota, Sandbox, Stream, Tools, cleanup_stale, paths::SCRIPT_NAME};
+use super::{ISOLATES, Quota, Sandbox, Stream, Tools, cleanup_stale, paths::SCRIPT_NAME};
 use crate::{git::Repo, problem::explain};
 
 #[derive(Clone, Debug)]
@@ -180,6 +180,7 @@ fn fail(name: &'static str, detail: impl Into<String>) -> CheckResult {
 }
 
 pub async fn run_self_check() -> Result<Vec<CheckResult>> {
+    anyhow::ensure!(ISOLATES, stardust_core::Problem::NoIsolation);
     let mut results = Vec::new();
     let mut tools = Tools::detect()?;
     let temp = tempfile::tempdir()?;

@@ -49,17 +49,14 @@ pub async fn list_with(tools: &Tools, backend: Backend) -> Result<Vec<ModelInfo>
 
 fn prepare(tools: &Tools, backend: Backend) -> Result<Option<Launch>> {
     let args = |args: &[&str]| args.iter().map(|&arg| arg.into()).collect();
-    let engine = Engine::new(backend, None);
     Ok(Some(match backend {
         Backend::Claude => return Ok(None),
         Backend::Codex => {
-            let launch =
-                engines::launch(tools, &engine, stardust_core::PermissionMode::Sandbox, "", "")?;
+            let launch = engines::query(tools, backend)?;
             Launch { args: args(&["debug", "models"]), ..launch }
         }
         Backend::Antigravity => {
-            let launch =
-                engines::launch(tools, &engine, stardust_core::PermissionMode::Sandbox, "", "")?;
+            let launch = engines::query(tools, backend)?;
             Launch { args: args(&["models"]), ..launch }
         }
         Backend::Opencode => {

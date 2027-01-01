@@ -17,6 +17,7 @@
 What a system cannot check:
 
 - The tests that open a window only run on Linux, and the three that type in a field (`ui::input`) also on Windows. AppKit needs the main thread, which `cargo test` does not give, so on macOS those three appear as ignored.
+- On Windows, the tests of the sandbox are ignored until there is one ([#253](https://github.com/termi7805/stardust/issues/253)), and `runtime/tests/sandbox_windows.rs` also needs Node.
 - macOS does not accept file names that are not UTF-8: there, the test of attached files uses a name that is only strange.
 
 Several worktrees can run `scripts/check` at once: they take turns to build, but not to test.

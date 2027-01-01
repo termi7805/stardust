@@ -7,14 +7,14 @@ A `v*` tag starts [`release.yml`](../.github/workflows/release.yml). It ends in 
 | `version` | The tag matches `Cargo.toml`, has notes and, unless it is a rehearsal, is in `main` | Nothing is built |
 | `linux` | Clippy and tests, on x86_64 and arm64 | There is no draft |
 | `linux-package` | The `.deb`, built on Ubuntu 24.04 so that it works with older libraries, and installed in clean Debian 13 and Ubuntu 26.04 containers | There is no draft |
-| `macos-windows` | Tests and installers of macOS and Windows | There is no draft |
+| `macos-windows` | Tests and installers of macOS and Windows. The Windows one is also installed, opened, asked for its sessions and uninstalled | There is no draft |
 | `draft` | `SHA256SUMS`, the notes with the table of files, and the draft | The draft is deleted |
 
 A version has the files of every system or it is not a version: if one fails, there is no draft.
 
 ## Before the first one
 
-**0.1.0 is not published until the sandboxes have been tried on a real Mac and a real Windows:** [#64](https://github.com/termi7805/stardust/issues/64) and [#246](https://github.com/termi7805/stardust/issues/246). Then, change what its notes say about them. While the notes have a line with `PENDING:`, only rehearsals are accepted.
+**0.1.0 is not published until the sandbox has been tried on a real Mac and the app on a real Windows:** [#64](https://github.com/termi7805/stardust/issues/64) and [#246](https://github.com/termi7805/stardust/issues/246). Windows is published without a sandbox ([#253](https://github.com/termi7805/stardust/issues/253)). Then, change what its notes say about them. While the notes have a line with `PENDING:`, only rehearsals are accepted.
 
 The repository has to be public: only then are these runners free, and the links of the notes work. In Settings > Actions > General, the actions of `actions/*` must be allowed.
 

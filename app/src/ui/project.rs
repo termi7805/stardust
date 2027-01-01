@@ -2,7 +2,8 @@ use gpui::{
     ClickEvent, Context, Div, Entity, Focusable, FontWeight, Stateful, Window, div, prelude::*,
 };
 use stardust_core::{
-    Backend, Engine, PermissionMode, Project, ProjectDefaults, ProjectId, Worktree, WorktreeId,
+    Backend, Engine, PermissionMode, Problem, Project, ProjectDefaults, ProjectId, Worktree,
+    WorktreeId,
 };
 use stardust_texts::{permission_mode, t};
 
@@ -18,7 +19,7 @@ use super::{
     widgets::*,
 };
 use crate::{
-    model::{Changes, Create, Model, Owner, TerminalId, View},
+    model::{Changes, Create, Model, Owner, TerminalId, View, no_sandbox},
     scale,
     talk::{Session, SessionStatus},
     text::{self, Live},
@@ -166,12 +167,16 @@ impl ProjectView {
         let ProjectDefaults { setup, check, start, engine, .. } = &project.defaults;
         let model = engine.as_ref().and_then(|e| e.model.as_deref()).unwrap_or_default();
         let effort = engine.as_ref().and_then(|e| e.effort.as_deref()).unwrap_or_default();
+        let start_hint: Hint = match cfg!(windows) {
+            true => || t!(project.start_hint_windows),
+            false => || t!(project.start_hint),
+        };
         let editing = Editing {
             project: project.id,
             name: input(|| t!(project.name), &project.name),
             setup: input(|| t!(project.setup_hint), setup),
             check: input(|| t!(project.check_hint), check),
-            start: input(|| t!(project.start_hint), start),
+            start: input(start_hint, start),
             model: input(|| t!(project.model_hint), model),
             effort: input(|| t!(project.effort_hint), effort),
             backend: engine.as_ref().map(|e| e.backend),
@@ -241,13 +246,15 @@ impl ProjectView {
 
     fn modes(&self, editing: &Editing, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
-        let system = model.default_mode;
+        let (system, sandbox) = (model.default_mode, model.has_sandbox());
         let options = [None].into_iter().chain(PermissionMode::ALL.map(Some)).map(|mode| {
             let active = editing.mode == mode;
             let refused = mode
-                .zip(editing.backend)
-                .and_then(|(mode, backend)| model.refusal(backend, mode))
-                .map(|why| text::sentence(&why));
+                .and_then(|mode| match editing.backend {
+                    Some(backend) => model.refusal(backend, mode),
+                    None => model.refusal(Backend::Claude, mode).filter(no_sandbox),
+                })
+                .map(|why| modes::refused(&why));
             let ready = refused.is_none();
             let label = mode.map_or_else(
                 || modes::inherited(system, false),
@@ -276,6 +283,14 @@ impl ProjectView {
             .child(heading(t!(modes.title)))
             .child(div().flex().flex_wrap().gap_1().children(options))
             .child(muted().text_size(SMALL).child(about))
+            .when(!sandbox, |d| {
+                let why = modes::refused(&Problem::NoIsolation.into());
+                d.child(
+                    muted()
+                        .text_size(SMALL)
+                        .child(format!("{}: {why}", permission_mode(PermissionMode::Sandbox))),
+                )
+            })
     }
 
     fn preferences(&self, editing: &Editing, cx: &mut Context<Self>) -> Div {
@@ -296,6 +311,7 @@ impl ProjectView {
         });
         let agents = agents.collect::<Vec<_>>();
         let note = |text: &'static str| muted().text_size(SMALL).child(text);
+        let open = !self.model.read(cx).has_sandbox();
         card()
             .p_4()
             .flex()
@@ -317,6 +333,7 @@ impl ProjectView {
             .child(field(t!(project.setup), &editing.setup).child(note(t!(project.setup_note))))
             .child(field(t!(project.check), &editing.check).child(note(t!(project.check_note))))
             .child(field(t!(project.start), &editing.start).child(note(t!(project.start_note))))
+            .when(open, |d| d.child(note(t!(project.commands_open))))
             .children(editing.error.map(|e| fault(e())))
             .child(
                 div()

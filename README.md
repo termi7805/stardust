@@ -50,7 +50,7 @@ For something bigger, split the task into steps. Agents plan it and write it, so
 
 ### Choose how much freedom they get
 
-By default, each agent works locked in a sandbox, inside your project, and does not interrupt you. If you prefer, it can ask you before acting, check its own actions or have full access. You choose for everything, for a project or for a single conversation. [The four modes](docs/permission-modes.md).
+By default, on Linux and macOS, each agent works locked in a sandbox, inside your project, and does not interrupt you. On Windows there is no sandbox yet: each agent asks you before acting. If you prefer, on any system it can ask you first, check its own actions or have full access. You choose for everything, for a project or for a single conversation. [The four modes](docs/permission-modes.md).
 
 ### Know who needs you
 
@@ -82,7 +82,7 @@ With it, Stardust can review what each agent did when it finishes and show what 
 
 You need Git and at least one of the agents installed. On Debian 13 or a system based on it, with an Intel or AMD processor (x86_64):
 
-Agents work in a sandbox. You can also let them ask you before acting, decide on their own or have full access, for one session, a project or everything: [`docs/permission-modes.md`](./docs/permission-modes.md).
+Agents work in a sandbox, except [on Windows](docs/permission-modes.md#on-windows). You can also let them ask you before acting, decide on their own or have full access, for one session, a project or everything: [`docs/permission-modes.md`](./docs/permission-modes.md).
 
 ```sh
 sudo apt install build-essential curl xz-utils git bubblewrap passt iproute2 util-linux \
@@ -105,7 +105,8 @@ macOS, Windows, another Linux, or something does not start? [Requirements and bu
 
 ## Good to know before you start
 
-- **By default, agents do not ask for permission.** They read, write and run commands on their own, locked in a sandbox without access to the rest of your personal files or to your local network. The [other modes](docs/permission-modes.md) work without that sandbox.
+- **By default, on Linux and macOS, agents do not ask for permission.** They read, write and run commands on their own, locked in a sandbox without access to the rest of your personal files or to your local network. The [other modes](docs/permission-modes.md) work without that sandbox.
+- **On Windows there is no sandbox yet** ([#253](https://github.com/termi7805/stardust/issues/253)). Agents work as your user, and by default they ask for your permission before they act.
 - **By default, an agent works in your real folder.** There it can change or delete what you have not saved in Git. Choose "In a new worktree" to give it a copy.
 - **They have access to the Internet.** They could send out what they can read: your project, its history and, in your real folder, files with secrets such as `.env`.
 - **They use your account** with Claude, OpenAI, Google or whoever you choose, and spend its quota or its money. You sign in only for Stardust, and the agents can reach that session.

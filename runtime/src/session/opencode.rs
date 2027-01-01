@@ -691,7 +691,7 @@ mod tests {
         let args = |effort, resume| {
             let engine = Engine::new(Backend::Opencode, Some("uno/m")).with_effort(effort);
             Opencode::default()
-                .launch(&tools, &engine, PermissionMode::Sandbox, &Place::default(), resume)
+                .launch(&tools, &engine, PermissionMode::FullAccess, &Place::default(), resume)
                 .unwrap()
                 .args
         };

@@ -19,17 +19,22 @@ use tokio::{
 use crate::{
     problem::Because,
     sandbox::{
-        Quota, Running, Sandbox, Stream, Tools,
+        ISOLATES, Quota, Running, Sandbox, Stream, Tools,
         paths::{EXCLUDES_NAME, INPUT_NAME, SCRIPT_NAME},
     },
     text,
 };
+
+mod plain;
+#[cfg(test)]
+mod tests;
 
 const CONFIG: &[&str] = &[
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.attributesFile=/dev/null",
     "commit.gpgSign=false",
+    "log.showSignature=false",
     "submodule.recurse=false",
     "worktree.useRelativePaths=false",
     "gc.auto=0",
@@ -49,7 +54,7 @@ const MAX_TOTAL: u64 = 300 << 20;
 const COMMIT_SCRIPT: &str = r#"
 set -eu
 tmp="${TMPDIR:-/tmp}"
-cp -- "$GIT_DIR/index" "$tmp/index"
+cp -p -- "$GIT_DIR/index" "$tmp/index"
 mkdir -p "$tmp/objects/info"
 printf '%s\n' "$STARDUST_BASE_OBJECTS" > "$tmp/objects/info/alternates"
 export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$tmp/objects"
@@ -226,7 +231,7 @@ exit $proc.ExitCode
 const REUSE_SCRIPT: &str = r#"
 set -eu
 tmp="${TMPDIR:-/tmp}"
-cp -- "$GIT_DIR/index" "$tmp/index"
+cp -p -- "$GIT_DIR/index" "$tmp/index"
 if [ "${STARDUST_CLEAN_GIT_DIR:-}" = "1" ]; then
     mkdir -p "$tmp/gitdir/objects/info"
     cp -- "$GIT_DIR/HEAD" "$tmp/gitdir/HEAD"
@@ -298,6 +303,8 @@ pub struct Repo {
     git_dir: PathBuf,
     base_branch: String,
     empty_tree: String,
+    isolated: bool,
+    guard: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -407,7 +414,7 @@ fn special_files(root: &Path) -> Result<Vec<PathBuf>> {
                 pending.push(path.clone());
                 false
             } else {
-                !(kind.is_file() || kind.is_symlink())
+                !(kind.is_file() || kind.is_symlink()) || is_junction(&path)
             };
             if special {
                 ensure!(found.len() < 10_000, Problem::TooManyNested);
@@ -416,6 +423,16 @@ fn special_files(root: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(found)
+}
+
+#[cfg(windows)]
+fn is_junction(path: &Path) -> bool {
+    crate::sandbox::is_junction(path)
+}
+
+#[cfg(not(windows))]
+fn is_junction(_: &Path) -> bool {
+    false
 }
 
 pub(crate) async fn squash(common: &Path, commit: &str, base: &str) -> Result<String> {
@@ -549,14 +566,12 @@ fn exists(path: &Path) -> bool {
 
 impl Repo {
     pub async fn open(root: &Path, base_branch: &str) -> Result<Self> {
-        let (common, git_dir, root) = locate(root).await?;
-        let mut repo = Self {
-            root,
-            common,
-            git_dir,
-            base_branch: base_branch.into(),
-            empty_tree: String::new(),
-        };
+        Self::open_as(root, base_branch, ISOLATES).await
+    }
+
+    async fn open_as(root: &Path, base_branch: &str, isolated: bool) -> Result<Self> {
+        let mut repo = Self::at_as(root, isolated).await?;
+        repo.base_branch = base_branch.into();
         repo.empty_tree = repo.git(&["hash-object", "-t", "tree", "--stdin"]).await?;
         ensure!(!repo.common.join("objects/info/alternates").exists(), Problem::SharedObjects);
         repo.head_of(base_branch).await?;
@@ -564,9 +579,17 @@ impl Repo {
     }
 
     async fn at(root: &Path) -> Result<Self> {
+        Self::at_as(root, ISOLATES).await
+    }
+
+    async fn at_as(root: &Path, isolated: bool) -> Result<Self> {
         let (common, git_dir, root) = locate(root).await?;
         let (base_branch, empty_tree) = (String::new(), String::new());
-        Ok(Self { root, common, git_dir, base_branch, empty_tree })
+        let guard = match isolated {
+            true => vec![],
+            false => plain::guard(&common, &git_dir).await?,
+        };
+        Ok(Self { root, common, git_dir, base_branch, empty_tree, isolated, guard })
     }
 
     async fn current(&self) -> Option<String> {
@@ -597,7 +620,11 @@ impl Repo {
     }
 
     pub async fn look(root: &Path) -> Result<Snapshot> {
-        let mut repo = Self::at(root).await?;
+        Self::look_as(root, ISOLATES).await
+    }
+
+    async fn look_as(root: &Path, isolated: bool) -> Result<Snapshot> {
+        let mut repo = Self::at_as(root, isolated).await?;
         repo.empty_tree = repo.git(&["hash-object", "-t", "tree", "--stdin"]).await?;
         let head = repo.git_at(&repo.git_dir, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
         let branch = repo.current().await.unwrap_or_else(|| head.chars().take(8).collect());
@@ -767,6 +794,10 @@ impl Repo {
         if !self.empty_tree.is_empty() {
             cmd.env("GIT_ATTR_SOURCE", &self.empty_tree);
         }
+        if !self.isolated {
+            let guard = self.guard.iter().map(|(key, value)| (key.as_str(), value.as_str()));
+            cmd.envs(plain::seal(guard));
+        }
         cmd
     }
 
@@ -852,8 +883,32 @@ impl Repo {
         if found.is_empty() {
             return Ok(());
         }
+        let ignored: HashSet<PathBuf> = match self.isolated {
+            true => self.ignored(path, git_dir, base, &found).await?,
+            false => plain::ignored(self, base, &found).await?,
+        }
+        .into_iter()
+        .collect();
+        if let Some(file) = found.iter().find(|file| !ignored.contains(*file)) {
+            let is_git = file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git"));
+            let problem = match file.parent() {
+                Some(dir) if is_git => Problem::NestedRepository { path: dir.into() },
+                _ => Problem::SpecialFile { path: file.into() },
+            };
+            bail!(problem);
+        }
+        Ok(())
+    }
+
+    async fn ignored(
+        &self,
+        path: &Path,
+        git_dir: &Path,
+        base: &str,
+        found: &[PathBuf],
+    ) -> Result<Vec<PathBuf>> {
         let mut input = vec![];
-        for file in &found {
+        for file in found {
             input.extend_from_slice(file.as_os_str().as_encoded_bytes());
             input.push(0);
         }
@@ -869,21 +924,15 @@ impl Repo {
         let (ignored, code) = result.because(Problem::GitSlow)??;
         ensure!(code == Some(0), Problem::IgnoredUnknown);
         let ignored: HashSet<&[u8]> = ignored.split(|b| *b == 0).collect();
-        if let Some(file) =
-            found.iter().find(|f| !ignored.contains(f.as_os_str().as_encoded_bytes()))
-        {
-            let is_git = file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git"));
-            let problem = match file.parent() {
-                Some(dir) if is_git => Problem::NestedRepository { path: dir.into() },
-                _ => Problem::SpecialFile { path: file.into() },
-            };
-            bail!(problem);
-        }
-        Ok(())
+        let named = |file: &&PathBuf| ignored.contains(file.as_os_str().as_encoded_bytes());
+        Ok(found.iter().filter(named).cloned().collect())
     }
 
     async fn clean(&self, path: &Path, git_dir: &Path, base: &str) -> Result<()> {
         ensure_dir(path)?;
+        if !self.isolated {
+            return plain::clean(self, path, git_dir, base).await;
+        }
         let mut running = self.contained(path, git_dir, base, true, REUSE_SCRIPT, b"").await?;
         let code = timeout(TIMEOUT, running.wait()).await;
         running.finish().await?;
@@ -929,14 +978,12 @@ impl Repo {
     }
 
     async fn import_tree(&self, path: &Path, git_dir: &Path, base: &str) -> Result<String> {
+        if !self.isolated {
+            return plain::import_tree(self, path, git_dir, base).await;
+        }
         let mut running = self.contained(path, git_dir, base, false, COMMIT_SCRIPT, b"").await?;
         let stdout = running.child.stdout.take().context("git sin salida")?;
         let stderr = running.child.stderr.take().context("git sin salida")?;
-        let mut import = self.command_in(&self.common, None);
-        import.args(["index-pack", "--stdin", "--strict"]);
-        import.arg(format!("--max-input-size={}", 2 * MAX_TOTAL));
-        import.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-
         let work = async {
             let receive = async {
                 let mut stdout = BufReader::new(stdout);
@@ -946,16 +993,7 @@ impl Repo {
                 if stdout.fill_buf().await?.is_empty() {
                     return Ok((tree, None));
                 }
-                let mut child = import.spawn().because(Problem::NoGit)?;
-                let mut stdin = child.stdin.take().context("git sin entrada")?;
-                let _ = tokio::io::copy_buf(&mut stdout, &mut stdin).await;
-                drop(stdin);
-                let out = child.wait_with_output().await?;
-                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-                anyhow::Ok((
-                    tree,
-                    Some(Output { code: out.status.code(), stdout: String::new(), stderr }),
-                ))
+                anyhow::Ok((tree, Some(self.index_pack(stdout).await?)))
             };
             let (received, stderr) = tokio::join!(receive, read_capped(stderr, 1 << 20));
             let (tree, imported) = received?;
@@ -979,6 +1017,20 @@ impl Repo {
             Problem::BadTree
         );
         Ok(tree)
+    }
+
+    async fn index_pack(&self, pack: impl AsyncRead + Unpin) -> Result<Output> {
+        let mut import = self.command_in(&self.common, None);
+        import.args(["index-pack", "--stdin", "--strict"]);
+        import.arg(format!("--max-input-size={}", 2 * MAX_TOTAL));
+        import.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = import.spawn().because(Problem::NoGit)?;
+        let mut stdin = child.stdin.take().context("git sin entrada")?;
+        let _ = tokio::io::copy_buf(&mut BufReader::new(pack), &mut stdin).await;
+        drop(stdin);
+        let out = child.wait_with_output().await?;
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        Ok(Output { code: out.status.code(), stdout: String::new(), stderr })
     }
 
     fn diff_command(&self, format: &str, from: &str, to: &str) -> Command {

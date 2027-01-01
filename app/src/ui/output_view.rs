@@ -58,7 +58,13 @@ impl Render for OutputView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let Some(task) = shown_task(model) else {
-            return placeholder(t!(serving.ready)).into_any_element();
+            let ready = t!(serving.ready);
+            return match model.has_sandbox() {
+                true => placeholder(ready).into_any_element(),
+                false => {
+                    placeholder(format!("{ready} {}", t!(serving.ready_open))).into_any_element()
+                }
+            };
         };
         let output = model.output();
         if output.lines().is_empty() {

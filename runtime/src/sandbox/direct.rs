@@ -40,10 +40,47 @@ pub(crate) struct DirectSandbox {
     cwd: PathBuf,
     env: BTreeMap<OsString, OsString>,
     strip_keys: bool,
+    private: bool,
     live_account: Option<LiveAccount>,
 }
 
 impl DirectSandbox {
+    pub fn private(tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
+        let mut direct = Self::new(tools, name, quota)?;
+        direct.private = true;
+        direct.cwd = direct.staged_home.clone();
+        let (home, tmp) = (direct.staged_home.clone(), direct.staged_tmp.clone());
+        for (key, value) in base_env() {
+            direct.env(key, value);
+        }
+        for key in ["HOME", "USERPROFILE"] {
+            direct.env(key, home.clone());
+        }
+        for key in ["TMP", "TEMP", "TMPDIR"] {
+            direct.env(key, tmp.clone());
+        }
+        for (key, folder) in [("APPDATA", "AppData/Roaming"), ("LOCALAPPDATA", "AppData/Local")] {
+            let folder = home.join(folder);
+            files::private_folder(&folder).because(Problem::SandboxFiles)?;
+            if cfg!(windows) {
+                direct.env(key, folder);
+            }
+        }
+        Ok(direct)
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.staged_home
+    }
+
+    pub fn files(&self) -> &Path {
+        &self.staged_files
+    }
+
+    pub fn chdir(&mut self, folder: &Path) {
+        self.cwd = folder.to_owned();
+    }
+
     pub fn new(tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
         validate_run_name(name)?;
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -72,7 +109,8 @@ impl DirectSandbox {
             staged_tmp,
             cwd: std::env::current_dir().unwrap_or_else(|_| tools.home.clone()),
             env,
-            strip_keys: false,
+            strip_keys: cfg!(windows),
+            private: false,
             live_account: None,
         })
     }
@@ -90,6 +128,10 @@ impl DirectSandbox {
     }
 
     pub fn stage_file(&mut self, name: &str, content: &[u8]) -> Result<PathBuf> {
+        let name = match name {
+            super::paths::SCRIPT_NAME if cfg!(windows) => "orden.ps1",
+            _ => name,
+        };
         let dest = self.staged_files.join(name);
         if let Some(parent) = dest.parent() {
             files::private_folder(parent).because(Problem::SandboxFiles)?;
@@ -100,7 +142,7 @@ impl DirectSandbox {
         let mut file = opts.open(&dest).because(Problem::SandboxFiles)?;
         #[cfg(windows)]
         {
-            let data = if name.ends_with(".ps1") || name == super::paths::SCRIPT_NAME {
+            let data = if name.ends_with(".ps1") {
                 super::win_plan::with_utf8_bom(content)
             } else {
                 content.to_vec()
@@ -221,6 +263,9 @@ impl DirectSandbox {
             return self.staged_tmp.clone().into_os_string();
         }
         let path = Path::new(value);
+        if path.starts_with(&self.staged_home) {
+            return value.to_os_string();
+        }
         if let Ok(rel) = path.strip_prefix(&self.tools.home) {
             return self.staged_home.join(rel).into_os_string();
         }
@@ -275,7 +320,9 @@ impl DirectSandbox {
             .stdout(stdout)
             .stderr(stderr)
             .process_group(0);
-        if self.strip_keys {
+        if self.private {
+            cmd.env_clear();
+        } else if self.strip_keys {
             for key in STRIPPED_KEYS {
                 cmd.env_remove(key);
             }
@@ -307,8 +354,13 @@ impl DirectSandbox {
             win_plan::{build_command_line, build_env_block, resolve_cmd_shim, strip_verbatim},
         };
 
-        let mut merged: BTreeMap<String, OsString> =
-            std::env::vars_os().filter_map(|(k, v)| k.into_string().ok().map(|k| (k, v))).collect();
+        let mut merged: BTreeMap<String, OsString> = match self.private {
+            true => BTreeMap::new(),
+            false => std::env::vars_os()
+                .filter_map(|(k, v)| k.into_string().ok().map(|k| (k, v)))
+                .filter(|(k, _)| !k.eq_ignore_ascii_case("PSModulePath"))
+                .collect(),
+        };
         if self.strip_keys {
             for key in STRIPPED_KEYS {
                 merged.retain(|k, _| !k.eq_ignore_ascii_case(key));
@@ -380,6 +432,56 @@ impl Drop for DirectSandbox {
         if !self.staging.as_os_str().is_empty() {
             let _ = fs::remove_dir_all(&self.staging);
         }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn cleanup_stale(tools: &Tools) -> Result<()> {
+    let root = tools.runtime_dir.join("stardust-direct");
+    let Ok(entries) = fs::read_dir(&root) else { return Ok(()) };
+    for entry in entries {
+        let path = entry?.path();
+        fs::remove_dir_all(&path).because(Problem::CannotDelete { path: (&path).into() })?;
+    }
+    Ok(())
+}
+
+fn base_env() -> Vec<(&'static str, OsString)> {
+    #[cfg(unix)]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+        vec![("PATH", path), ("LC_ALL", "C.UTF-8".into()), ("TERM", "dumb".into())]
+    }
+    #[cfg(not(unix))]
+    {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let system = PathBuf::from(&root).join("System32");
+        let mut env = vec![
+            ("SYSTEMROOT", root.clone()),
+            ("WINDIR", root),
+            ("COMSPEC", system.join("cmd.exe").into_os_string()),
+            ("PATHEXT", ".COM;.EXE;.BAT;.CMD".into()),
+            ("TERM", "dumb".into()),
+        ];
+        for key in [
+            "SystemDrive",
+            "ProgramData",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+            "OS",
+            "PATH",
+        ] {
+            env.extend(std::env::var_os(key).map(|value| (key, value)));
+        }
+        let modules = std::env::var_os("PSModuleAnalysisCachePath").or_else(|| {
+            let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+            Some(local.join(r"Microsoft\Windows\PowerShell\ModuleAnalysisCache").into())
+        });
+        env.extend(modules.map(|cache| ("PSModuleAnalysisCachePath", cache)));
+        env
     }
 }
 
@@ -537,13 +639,13 @@ impl DirectRunning {
         let Some(process) = self.process.take() else {
             return Ok(None);
         };
-        let hit_mem = tokio::task::spawn_blocking(move || process.wait_exit())
+        let code = tokio::task::spawn_blocking(move || process.wait_exit())
             .await
             .because(Problem::SandboxDied)??;
-        if self.job.as_ref().is_some_and(|j| j.hit_memory_limit()) {
-            return Ok(Some(137));
+        if self.job.as_ref().is_some_and(|job| job.hit_memory_limit() || job.hit_task_limit()) {
+            return Ok(None);
         }
-        Ok(hit_mem)
+        Ok(code)
     }
 
     pub async fn finish(mut self) -> Result<()> {

@@ -85,7 +85,8 @@ impl SessionStart {
                 }
                 Create::Failed(e) => {
                     let failure = act(&model, cx, |m| m.unstarted.take());
-                    this.jailed = failure.filter(Failure::is_sandbox_error);
+                    this.jailed =
+                        failure.filter(|f| f.is_sandbox_error() && model.read(cx).has_sandbox());
                     this.error = this.jailed.is_none().then_some(e);
                     act(&model, cx, |m| m.starting = Create::Idle);
                 }

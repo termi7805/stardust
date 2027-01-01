@@ -1,5 +1,5 @@
 use stardust_core::{
-    Action, Engine, Failure, NodeStatus, Notice, PermissionMode, Problem, SpecError,
+    Action, Engine, Failure, NodeStatus, Notice, PermissionMode, Problem, Scope, SpecError,
     TransitionError, Verb, WorktreeError,
     external::Denied,
     run::{Refused, Rejected},
@@ -296,6 +296,14 @@ fn problem(problem: &Problem) -> String {
         Problem::NoSystemd => t!(problem.no_systemd).into(),
         Problem::NoNetworks => t!(problem.no_networks).into(),
         Problem::BadRunName { name } => t!(problem.bad_run_name, name = name),
+        Problem::SandboxFiles
+        | Problem::SandboxFailed
+        | Problem::SandboxDied
+        | Problem::SandboxJob
+            if cfg!(windows) =>
+        {
+            t!(problem.not_started).into()
+        }
         Problem::SandboxFiles => t!(problem.sandbox_files).into(),
         Problem::SandboxProxy => t!(problem.sandbox_proxy).into(),
         Problem::SandboxProfile => t!(problem.sandbox_profile).into(),
@@ -555,6 +563,12 @@ pub fn notice(notice: &Notice) -> String {
         Notice::PullRequestMerged { url } => t!(notice.pull_request_merged, url = url),
         Notice::PullRequestClosed { url } => t!(notice.pull_request_closed, url = url),
         Notice::PullRequestReopened { url } => t!(notice.pull_request_reopened, url = url),
+        Notice::SandboxUnavailable { scope } => match scope {
+            Scope::Default => t!(notice.sandbox_gone_default).into(),
+            Scope::Project { name } => t!(notice.sandbox_gone_project, name = name),
+            Scope::Session => t!(notice.sandbox_gone_session).into(),
+            Scope::Workflow => t!(notice.sandbox_gone_workflow).into(),
+        },
         Notice::Retired => t!(notice.retired).into(),
         Notice::RetiredKeepingBranch => t!(notice.retired_keeping_branch).into(),
         Notice::Text { text } => text.clone(),

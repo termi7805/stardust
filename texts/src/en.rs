@@ -297,6 +297,7 @@ The agents work with it: if you do not want them to have access to your account,
         ended_well(name) = "The project of “{name}” has ended";
         ended_badly(name) = "The project of “{name}” has stopped with an error";
         ready = "Start it to see its output here. Its port is in the PORT variable.";
+        ready_open = "It runs as your user, without a sandbox.";
         silent = "No output yet.";
         no_output = "It ended without any output.";
         cut = "Older lines are not kept";
@@ -1503,6 +1504,7 @@ The agents work with it: if you do not want them to have access to your account,
         setup_hint = "For example, pnpm install";
         check_hint = "For example, pnpm check";
         start_hint = "For example, pnpm dev --port $PORT";
+        start_hint_windows = "For example, pnpm dev --port $env:PORT";
         model_hint = "Model: leave empty for the default";
         effort_hint = "Effort, for example high: leave empty for the default";
         needs_name = "The project needs a name";
@@ -1515,6 +1517,7 @@ The agents work with it: if you do not want them to have access to your account,
         check_note = "Command a job must pass before it can be delivered.";
         start = "Start";
         start_note = "Command that starts the project in a session, when you ask. Each session gets a free port in the PORT variable.";
+        commands_open = "On Windows these commands run as your user, without a sandbox: they can read and change any of your files.";
         save = "Save";
         creating = "Creating…";
         create = "Create project";
@@ -1963,7 +1966,7 @@ The agents work with it: if you do not want them to have access to your account,
         missing_path(path) = "{path} does not exist";
         not_a_directory(path) = "{path} is not a directory";
         foreign_owner(path) = "{path} belongs to another user";
-        no_isolation = "Stardust cannot isolate agents on this system yet, so it does not start them";
+        no_isolation = "The sandbox is not available on Windows yet. Choose another mode: Ask, Automatic or Full access";
         not_private(path) = "{path} is not a private folder of the user";
         open_to_others(path) = "{path} must be a directory of the user that nobody else can write to";
         must_be_private(path) = "{path} must be a private directory";
@@ -2065,6 +2068,7 @@ The agents work with it: if you do not want them to have access to your account,
         holds_home = "neither the repository nor the worktree can contain the home folder";
         holds_runtime_dir = "neither the repository nor the worktree can contain XDG_RUNTIME_DIR";
         sandbox_failed = "the sandbox could not start";
+        not_started = "the program could not be prepared or started";
         sandbox_died = "the sandbox thread ended unexpectedly";
         cannot_stop = "the process could not be stopped";
         no_systemctl = "could not run systemctl";
@@ -2102,6 +2106,8 @@ The agents work with it: if you do not want them to have access to your account,
         ask_note = "Asks for your permission before acting.";
         automatic_note = "The agent checks its own actions and asks you when in doubt.";
         full_access_note = "No sandbox and no questions.";
+        no_sandbox = "Not available on Windows for now";
+        no_sandbox_note = "Agents work as your user. With “Ask”, they ask for your permission before they act.";
         from_project(mode) = "Project default ({mode})";
         from_default(mode) = "Default ({mode})";
         project_origin = "Project default";
@@ -2116,6 +2122,7 @@ The agents work with it: if you do not want them to have access to your account,
         ask_confirm = "Use Ask";
         automatic_question = "Let the agent decide?";
         automatic_warning = "It will work outside the sandbox. It does without asking what it considers safe, and it can be wrong. It can touch files outside the project and use your network.";
+        automatic_warning_open = "It will do, without asking you, whatever it considers safe, and it can be wrong. It works as your user: it can touch files outside the project and use your network.";
         automatic_confirm = "Use Automatic";
         full_access_question = "Give the agent full access?";
         full_access_warning = "It can read, change and delete any file of yours, use your network and run programs, without asking you. A malicious text in the project or on a website could take advantage of it.";
@@ -2301,6 +2308,10 @@ The agents work with it: if you do not want them to have access to your account,
         limit_reached = "the account has reached its usage limit";
         model_refused(tool, refused, kept) = "{tool} did not accept {refused}. Your message went on with {kept}.";
         turn_stopped = "You stopped here.";
+        sandbox_gone_default = "There is no sandbox on Windows yet. The default mode is now “Ask”.";
+        sandbox_gone_project(name) = "There is no sandbox on Windows yet. The project {name} now uses “Ask”.";
+        sandbox_gone_session = "There is no sandbox on Windows yet. This session now uses “Ask”.";
+        sandbox_gone_workflow = "There is no sandbox on Windows yet. This workflow now uses “Ask”.";
         agent_replaced = "The agent’s conversation could not be recovered: another one carries on, with what was said so far.";
         merged(base, commit) = "merged into {base}: {commit}";
         pull_request(url) = "pull request opened: {url}";

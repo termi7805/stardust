@@ -349,7 +349,7 @@ mod tests {
         for resume in [None, Some("90e21e43-2429-484e-9402-7b9008603bf7")] {
             let efforts = |engine| {
                 let launch = Claude::default()
-                    .launch(&tools, engine, PermissionMode::Sandbox, &Place::default(), resume)
+                    .launch(&tools, engine, PermissionMode::FullAccess, &Place::default(), resume)
                     .unwrap();
                 assert!(launch.env.contains(&("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1".into())));
                 let resumed = launch.args.iter().any(|arg| arg.starts_with("--resume="));

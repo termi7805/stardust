@@ -1,6 +1,6 @@
 # Choosing what an agent may do
 
-Every session and workflow works in one of four modes. **Sandbox** is the default, and nothing leaves it unless you choose so.
+Every session and workflow works in one of four modes. On Linux and macOS, **Sandbox** is the default, and nothing leaves it unless you choose so. [On Windows](#on-windows) it is not available yet, and the default is **Ask**.
 
 | Mode | What it means |
 |---|---|
@@ -10,6 +10,16 @@ Every session and workflow works in one of four modes. **Sandbox** is the defaul
 | **Full access** | No sandbox and no questions |
 
 What each mode protects and what it does not, for each agent and system, is in the [threat model](./security.md#permission-modes). Read it before leaving the sandbox.
+
+## On Windows
+
+There is no sandbox on Windows yet ([#253](https://github.com/termi7805/stardust/issues/253)). The mode is shown but cannot be chosen, and the service and the command line refuse it too. Agents work as your user: what you allow, and everything in Automatic and Full access, can reach any of your files, your network and Stardust itself.
+
+- The default is **Ask**. Stardust never chooses Automatic or Full access for you.
+- What was saved with Sandbox (the default, a project, a session or an unfinished workflow) changes to Ask, and Stardust says so.
+- The commands of a project (Setup, Check and Start) also run as your user. In Ask, Stardust asks before running them.
+
+If you want the sandbox on a Windows computer, use the Linux package [inside WSL 2](./wsl.md).
 
 ## Where to choose it
 
@@ -41,6 +51,6 @@ A request that nobody answers in five minutes is rejected. So are all of them if
 The agent does not start either, and Stardust never changes the mode on its own. The message says what failed.
 
 - **Linux:** install `bwrap` (package `bubblewrap`) and `pasta` (package `passt`). If they are installed, the system may be blocking user namespaces: on Ubuntu 24.04 and later, AppArmor needs a profile that allows them for `bwrap`.
-- **macOS and Windows:** the sandbox is part of the system and there is nothing to install. Restart the Stardust service from Settings and try again.
+- **macOS:** the sandbox is part of the system and there is nothing to install. Restart the Stardust service from Settings and try again.
 
 If it still fails, you can choose another mode, knowing that it works without a sandbox.
