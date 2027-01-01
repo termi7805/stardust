@@ -66,6 +66,14 @@ impl Drop for Busy {
 
 pub fn leave() {
     LEAVING.store(true, Ordering::SeqCst);
+    rest();
+}
+
+pub fn is_leaving() -> bool {
+    LEAVING.load(Ordering::SeqCst)
+}
+
+pub fn rest() {
     let start = Instant::now();
     while BUSY.load(Ordering::SeqCst) > 0 && start.elapsed() < FAREWELL {
         thread::sleep(PAUSE);
@@ -424,6 +432,10 @@ pub fn version() -> Result<String, Trouble> {
     version_of(command, SHORT_LIMIT)
 }
 
+pub fn version_at(program: &Path) -> Result<String, Trouble> {
+    version_of(Command::new(program), SHORT_LIMIT)
+}
+
 fn version_of(mut command: Command, limit: Duration) -> Result<String, Trouble> {
     command.arg("info");
     let (_, answer, _) = run(command, limit).map_err(|e| Trouble::Failed(e.to_string()))?;
@@ -468,7 +480,7 @@ fn run_fed(
     stop: &AtomicBool,
 ) -> io::Result<Ran> {
     let _busy = Busy::new();
-    let stopped = || stop.load(Ordering::Relaxed) || LEAVING.load(Ordering::SeqCst);
+    let stopped = || stop.load(Ordering::Relaxed) || is_leaving();
     if stopped() {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -521,17 +533,59 @@ fn written(mut file: File) -> io::Result<Vec<u8>> {
 }
 
 pub fn program(outside: Option<&Path>) -> Option<PathBuf> {
-    let home = env::home_dir();
-    let own = home.iter().flat_map(|home| [".local/bin", ".cargo/bin"].map(|bin| home.join(bin)));
-    let path = env::var_os("PATH").unwrap_or_default();
-    find(env::split_paths(&path).chain(own), outside)
+    first(usual_folders(), own_folder(), outside)
 }
 
-fn find(folders: impl Iterator<Item = PathBuf>, outside: Option<&Path>) -> Option<PathBuf> {
+fn first(
+    usual: impl Iterator<Item = PathBuf>,
+    own: Option<PathBuf>,
+    outside: Option<&Path>,
+) -> Option<PathBuf> {
+    find(NAME, usual.chain(own), outside)
+}
+
+pub fn brought(outside: Option<&Path>) -> Option<PathBuf> {
+    let own = own_folder();
+    find(NAME, usual_folders().filter(|folder| Some(folder) != own.as_ref()), outside)
+}
+
+pub fn own_folder() -> Option<PathBuf> {
+    Some(stardust_system::data().ok()?.join(NAME))
+}
+
+pub fn own_program() -> Option<PathBuf> {
+    find(NAME, own_folder().into_iter(), None)
+}
+
+pub fn file_name(name: &str) -> String {
+    format!("{name}{}", env::consts::EXE_SUFFIX)
+}
+
+fn usual_folders() -> impl Iterator<Item = PathBuf> {
+    let home = env::home_dir();
+    let own = [".local/bin", ".cargo/bin"].map(|bin| home.as_ref().map(|home| home.join(bin)));
+    let programs = env::var_os("LOCALAPPDATA").filter(|_| cfg!(windows));
+    let programs = programs.map(|folder| PathBuf::from(folder).join("Programs/Stardome"));
+    in_path().into_iter().chain(own.into_iter().flatten()).chain(programs)
+}
+
+fn in_path() -> Vec<PathBuf> {
+    env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect()
+}
+
+pub fn tool(name: &str, first: Option<PathBuf>) -> Option<PathBuf> {
+    find(name, first.into_iter().chain(in_path()), None)
+}
+
+fn find(
+    name: &str,
+    folders: impl Iterator<Item = PathBuf>,
+    outside: Option<&Path>,
+) -> Option<PathBuf> {
     let outside = outside.map(|folder| folder.canonicalize().unwrap_or(folder.to_owned()));
     folders
         .filter(|folder| folder.is_absolute())
-        .map(|folder| folder.join(format!("{NAME}{}", env::consts::EXE_SUFFIX)))
+        .map(|folder| folder.join(file_name(name)))
         .filter(|file| file.metadata().is_ok_and(|meta| is_program(&meta)))
         .filter_map(|file| file.canonicalize().ok())
         .find(|file| outside.as_ref().is_none_or(|folder| !file.starts_with(folder)))
@@ -660,8 +714,13 @@ mod tests {
         fs::create_dir(&link).unwrap();
         std::os::unix::fs::symlink(project.join(NAME), link.join(NAME)).unwrap();
         let folders = [project.clone(), "relative".into(), link, bin.clone()];
-        let found = find(folders.into_iter(), Some(&project)).unwrap();
+        let found = find(NAME, folders.into_iter(), Some(&project)).unwrap();
         assert_eq!(found, bin.join(NAME));
+        let own = place("own", "exit 0");
+        let both = first([bin.clone()].into_iter(), Some(own.clone()), None);
+        assert_eq!(both, Some(bin.join(NAME)), "manda la de la persona");
+        let only = first([project.clone()].into_iter(), Some(own.clone()), Some(&project));
+        assert_eq!(only, Some(own.join(NAME)));
         let info = |body: &str| {
             let folder = place("info", body);
             version_of(Command::new(folder.join(NAME)), LIMIT)

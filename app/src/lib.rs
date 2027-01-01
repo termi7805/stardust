@@ -16,6 +16,7 @@ mod git;
 mod graph;
 mod history;
 mod ink;
+mod install;
 mod launch;
 mod layout;
 mod lines;

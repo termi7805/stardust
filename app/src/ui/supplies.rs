@@ -19,7 +19,7 @@ use crate::{
     theme::*,
 };
 
-const GLANCE: Duration = Duration::from_millis(150);
+pub const GLANCE: Duration = Duration::from_millis(150);
 
 pub struct Downloads {
     pub hint: bool,
@@ -153,8 +153,12 @@ impl Downloads {
 
     pub fn bar(&self) -> Option<Div> {
         let Step::Working { progress, .. } = &self.step else { return None };
-        let fill =
-            div().h_full().w(relative(progress.share())).rounded_full().bg(COLOR_ACCENT_CERENKOV);
-        Some(div().h(px(4.)).rounded_full().bg(veil(0.1)).overflow_hidden().child(fill))
+        Some(bar(progress))
     }
+}
+
+pub fn bar(progress: &Progress) -> Div {
+    let fill =
+        div().h_full().w(relative(progress.share())).rounded_full().bg(COLOR_ACCENT_CERENKOV);
+    div().h(px(4.)).rounded_full().bg(veil(0.1)).overflow_hidden().child(fill)
 }

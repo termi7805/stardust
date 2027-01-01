@@ -110,7 +110,7 @@ The terminal of the bottom panel is **the person's**, and the panel says so: the
 
 ## Reviewing with Stardome
 
-Stardome is a separate, optional program that the person installs. The app, or the service in the security phase of a workflow, runs it, outside the sandbox, on what an agent has written, and shows its answer. It is a help and **never a guarantee**: no findings does not mean that the code is secure.
+Stardome is a separate, optional program that the person installs, [from the app](#installing-stardome) or on their own. The app, or the service in the security phase of a workflow, runs it, outside the sandbox, on what an agent has written, and shows its answer. It is a help and **never a guarantee**: no findings does not mean that the code is secure.
 
 - **What is compared.** In a worktree, everything since the commit it was created from. In the person's folder, everything since the commit where the first turn of the session found it. That commit is kept by the app and not read from the branch again, so an agent that commits does not hide its changes, nor makes its own `stardome.toml` or dismissals count: Stardome takes both from that commit, and reports as a finding that they have been changed.
 - **Which rules.** The ones of the project, then the default ones of the person, which Stardome keeps in their configuration folder. Agents do not see that folder in the sandbox, so they cannot lower them. If either asks for less, Stardome says so in the result.
@@ -130,6 +130,17 @@ Stardome is a separate, optional program that the person installs. The app, or t
 - **Agents do not approve modules.** They run with `STARDOME_AGENT=1`, and then Stardome refuses to approve, to withdraw or to bring modules. In the sandbox they do not see the approvals either. The mark is a brake and **not a guarantee**: whatever runs as the person, outside the sandbox, can remove it.
 - **Guidelines for the agents.** They come from a fixed list of Stardome. Stardust shows the exact text and files first and only writes after the person accepts exactly that. It never commits them.
 - **What stays out.** Files ignored by Git, except the settings of agents. In the person's folder `.git` is writable, so an agent can make Git ignore more files: the app says so if `.git/info/exclude` changes during a turn. Worktrees that an agent creates by itself are not reviewed.
+
+### Installing Stardome
+
+The app can download it from **Settings > Security**. It connects only when the person presses **Install**, **Check for updates** or one of the buttons that follow.
+
+- **Where it connects.** Only over HTTPS, to `api.github.com` and to the releases of `termi7805/stardome` in `github.com`. GitHub sends downloads on to its own file servers, `release-assets.githubusercontent.com` or `objects.githubusercontent.com`: any other address stops the download. The addresses are fixed in the program, and no setting or variable changes them. The proxy and the certificates set in the computer do count. GitHub sees the internet address of the person, as with any download.
+- **What is checked.** The size that GitHub announces, with limits of size and time, and the SHA-256 sum against the `SHA256SUMS` file of that same version. If the sum is missing or does not match, what was downloaded is deleted without being run or made executable.
+- **What the sum does not prove.** It shows that the file arrived whole and is the one in the release, **not who made it**. The sum and the program come from the same place, and neither is signed: whoever could publish in that repository could change both.
+- **Replacing.** The new version is prepared in a folder of its own, next to the one in use. Once checked, it is asked for its version, and it takes the place of the earlier one only if this Stardust understands it. If anything fails, the earlier one stays. Windows does not let a program in use be overwritten, so it is set aside first and put back if the change fails.
+- **Warnings of the system.** macOS and Windows mark what a browser downloads, and `curl` does not, so neither of them should ask before running it. Stardust does not remove any mark.
+- **Who can change it.** Agents in the sandbox do not see the folder where it is kept. A program that runs as the person outside the sandbox, such as an agent with full access, can change it, like any other of their programs.
 
 ## External programs
 

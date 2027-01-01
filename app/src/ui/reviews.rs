@@ -296,6 +296,10 @@ impl Reviews {
         this
     }
 
+    pub fn halt(&mut self) {
+        self.cancel(|_| true);
+    }
+
     fn find_program(&mut self) {
         self.installed = self.setup.on && self.setup.program(None).is_some();
     }
