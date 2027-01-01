@@ -114,12 +114,15 @@ mod tests {
         let doors = names.each_ref().map(|name| Listener::bind(name).unwrap());
         for (name, door) in names.iter().zip(&doors) {
             thread::scope(|scope| {
-                scope.spawn(|| door.accept().unwrap().write_all(b"hola").unwrap());
-                let mut said = String::new();
-                let mut stream = connect(name).unwrap();
-                stream.read_to_string(&mut said).unwrap();
+                scope.spawn(|| {
+                    let mut stream = door.accept().unwrap();
+                    stream.write_all(b"hola").unwrap();
+                    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                });
+                let (mut stream, mut said) = (connect(name).unwrap(), [0; 4]);
+                stream.read_exact(&mut said).unwrap();
                 assert_eq!(service(&stream), Some(std::process::id()));
-                assert_eq!(said, "hola");
+                assert_eq!(&said, b"hola");
             });
         }
         drop(doors);
