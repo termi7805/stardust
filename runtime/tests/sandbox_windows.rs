@@ -4,10 +4,12 @@ mod common;
 
 use std::{fs, net::TcpListener, process::Command, time::Duration};
 
-use common::{Fixture, answer_http, follow, said, task, wait_for, write_win_agent};
-use stardust_core::{Backend, Engine, Spent};
+use common::{
+    Fixture, MODE, answer_http, follow, said, task, through_node, wait_for, write_win_agent,
+};
+use stardust_core::{Backend, Engine, PermissionMode, Spent};
 use stardust_runtime::{
-    Tools, accounts,
+    ISOLATES, Tools, accounts,
     backends::available_with,
     cleanup_stale,
     git::{Repo, Worktree},
@@ -38,6 +40,7 @@ fn stubborn_win(mark: &str) -> String {
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn hides_secrets_and_only_writes_the_worktree() {
     let tools = Tools::detect().unwrap();
     let canary =
@@ -82,6 +85,7 @@ async fn hides_secrets_and_only_writes_the_worktree() {
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn hides_the_original_checkout_and_git_secrets_with_non_ascii_paths() {
     let mut f = Fixture::command("").await;
     let repo = f.request.repo.clone();
@@ -122,6 +126,7 @@ async fn hides_the_original_checkout_and_git_secrets_with_non_ascii_paths() {
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn network_is_isolated_from_the_host_and_publish_relays_only_its_port() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -260,6 +265,7 @@ async fn log_is_capped_but_output_is_drained() {
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn never_runs_without_sandbox_and_rejects_junctions() {
     let mut f = Fixture::command("Write-Output 'nope'").await;
     f.request.name = "bad name!".into();
@@ -282,6 +288,7 @@ async fn never_runs_without_sandbox_and_rejects_junctions() {
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn agent_gets_prompt_and_private_config_and_blocks_case_rename_bypass() {
     let f = Fixture::agent_ps(
         r#"
@@ -330,6 +337,7 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"Re
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn an_agent_that_only_reads_cannot_write_in_the_worktree() {
     let mut f = Fixture::agent_ps(
         r#"
@@ -390,6 +398,7 @@ async fn only_the_command_can_fail_by_itself() {
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn inherits_nothing_from_the_daemon() {
     let f = Fixture::command(
         "Write-Output ('marca: ' + $env:STARDOME_AGENT)\n(Get-ChildItem Env: | ForEach-Object { $_.Name }) -join ' '",
@@ -416,6 +425,7 @@ async fn commands_are_not_visible_in_arguments() {
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn stale_secrets_and_unreadable_journals_are_preserved_for_retry() {
     let f = Fixture::command("Write-Output 'ok'").await;
     assert_eq!(f.run().await.0.unwrap(), "ok");
@@ -433,6 +443,7 @@ async fn stale_secrets_and_unreadable_journals_are_preserved_for_retry() {
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn parallel_runs_preserve_and_revert_acls_cleanly() {
     let f1 = Fixture::command("Set-Content -LiteralPath 'p1.txt' -Value '1'; Start-Sleep -Milliseconds 300; Write-Output 'ok1'").await;
     let mut f2 = Fixture::command("Set-Content -LiteralPath 'p2.txt' -Value '2'; Start-Sleep -Milliseconds 300; Write-Output 'ok2'").await;
@@ -467,7 +478,7 @@ Write-Output '{"type":"result","subtype":"success","result":"fin"}'
 }
 
 #[tokio::test]
-async fn every_engine_runs_in_the_sandbox() {
+async fn every_engine_runs_with_only_its_own_account() {
     let session = |f: &Fixture, backend| match backend {
         Backend::Claude => f.tools.claude.clone(),
         Backend::Codex => f.tools.codex.clone(),
@@ -498,14 +509,27 @@ async fn every_engine_runs_in_the_sandbox() {
         let engine = Engine::new(backend, Some("a/modelo"));
         f.request.job = Job::Agent { prompt: "haz algo".into(), engine, may_ask: true };
         let program = session(&f, backend);
-        let text = answer.replace("TEXTO", r#"<questions>\n[\"¿Cuál?\"]\n</questions>"#);
+        let text = answer.replace("TEXTO", r#"<questions>\n[\"\u00bfCu\u00e1l?\"]\n</questions>"#);
+        let say = match backend {
+            Backend::Antigravity => {
+                "foreach ($n in 0..3) { $null = [Console]::In.ReadLine(); Write-Output $lines[$n] }; \
+                 Write-Output $lines[4]; $null = [Console]::In.ReadToEnd()"
+            }
+            _ => "foreach ($l in $lines) { Write-Output $l }",
+        };
         let script = format!(
-            "$inPath = Join-Path $env:USERPROFILE '{inside}'\n\
+            "$root = $env:USERPROFILE\n\
+             if ($env:CODEX_HOME) {{ $root = Split-Path $env:CODEX_HOME }}\n\
+             if ($env:XDG_DATA_HOME) {{ $root = Split-Path (Split-Path $env:XDG_DATA_HOME) }}\n\
+             $inPath = Join-Path $root '{inside}'\n\
              Copy-Item -LiteralPath $inPath -Destination 'sesion'\n\
              $lines = @'\n{text}\n'@ -split \"`r?`n\"\n\
-             foreach ($l in $lines) {{ Write-Output $l }}\n"
+             {say}\n"
         );
         write_win_agent(&program.path, &script);
+        if backend == Backend::Codex {
+            through_node(&program.path);
+        }
         if account.is_empty() {
             let keys = r#"{"a":{"type":"api","key":"ACCESO"},"b":{"type":"api","key":"AJENA"}}"#;
             fs::write(&f.tools.opencode_keys, keys).unwrap();
@@ -514,7 +538,7 @@ async fn every_engine_runs_in_the_sandbox() {
             fs::write(f.account(account), "ACCESO").unwrap();
         }
         let outcome = f.run_with(CancellationToken::new()).await.0.unwrap();
-        assert_eq!(outcome, Outcome::Asks(vec!["¿Cuál?".into()]));
+        assert_eq!(outcome, Outcome::Asks(vec!["¿Cuál?".into()]), "{backend:?} {}", f.log());
         let ses = fs::read_to_string(f.request.worktree.join("sesion")).unwrap();
         assert!(ses.contains("ACCESO"));
         assert!(!ses.contains("AJENA"));
@@ -569,7 +593,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
-        mode: stardust_core::PermissionMode::Sandbox,
+        mode: MODE,
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
         trees: None,
@@ -604,7 +628,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     let both = async { tokio::join!(run, talk) };
     let (result, ()) = timeout(Duration::from_secs(60), both).await.expect("no contesta");
     result.unwrap();
-    assert_eq!(fs::read_to_string(f.own("adjuntos/1/nota")).unwrap(), "uno\n");
+    if ISOLATES {
+        assert_eq!(fs::read_to_string(f.own("adjuntos/1/nota")).unwrap(), "uno\n");
+    }
+    assert_eq!(f.leftovers(), 0);
 }
 
 #[tokio::test]
@@ -626,6 +653,7 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"ya
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn an_agent_in_the_users_folder_commits_and_blocks_rename_hardlink_and_case() {
     let f = Fixture::agent_ps(
         r#"
@@ -671,7 +699,7 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"x"
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
-        mode: stardust_core::PermissionMode::Sandbox,
+        mode: MODE,
         repo: repo.clone(),
         worktree: repo.clone(),
         trees: Some(trees.clone()),
@@ -711,6 +739,7 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"x"
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn checkout_on_linked_worktree_blocks_renaming_its_git_dir() {
     let f = Fixture::agent_ps(
         r#"
@@ -729,7 +758,7 @@ Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"x"
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
-        mode: stardust_core::PermissionMode::Sandbox,
+        mode: MODE,
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
         trees: Some(f.own("arboles")),
@@ -811,7 +840,7 @@ async fn what_was_written_just_before_the_end_is_not_lost() {
 }
 
 #[tokio::test]
-async fn a_task_tells_its_output_and_how_it_ended_from_inside_the_sandbox() {
+async fn a_task_tells_its_output_and_how_it_ended() {
     let mut f = Fixture::command("").await;
     f.request.limits.timeout_secs = 20;
     let script =
@@ -836,6 +865,7 @@ fn sddl_of(path: &std::path::Path) -> String {
 }
 
 #[tokio::test]
+#[ignore = "needs the Windows sandbox, which is switched off: #253"]
 async fn acls_and_deny_entries_are_fully_reverted_to_original_sddl() {
     let f = Fixture::agent_ps(
         "Write-Output '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'",
@@ -848,7 +878,7 @@ async fn acls_and_deny_entries_are_fully_reverted_to_original_sddl() {
     let request = SessionRequest {
         name: f.request.name.clone(),
         engine: Engine::default(),
-        mode: stardust_core::PermissionMode::Sandbox,
+        mode: MODE,
         repo: repo.clone(),
         worktree: repo.clone(),
         trees: Some(f.own("arboles")),
@@ -872,7 +902,7 @@ async fn acls_and_deny_entries_are_fully_reverted_to_original_sddl() {
 }
 
 #[tokio::test]
-async fn node_runs_script_inside_appcontainer_when_installed() {
+async fn node_runs_a_script_when_installed() {
     let found = Command::new("where.exe")
         .arg("node.exe")
         .output()
@@ -911,4 +941,110 @@ async fn what_an_agent_wrote_is_committed_and_its_folder_is_used_again() {
     assert_eq!(sddl_of(&path), before);
     git.remove(&path, "sd/n").await.unwrap();
     assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn the_sandbox_is_refused_and_nothing_runs() {
+    if ISOLATES {
+        return;
+    }
+    let refused =
+        |error: String| assert!(error.contains("jaula todavía no está disponible"), "{error}");
+    let mut f = Fixture::agent_ps("Set-Content -LiteralPath 'SE_EJECUTO' -Value '1'").await;
+    f.request.mode = PermissionMode::Sandbox;
+    refused(f.run().await.0.unwrap_err());
+    f.request.job = Job::Command { run: "Set-Content -LiteralPath 'SE_EJECUTO' -Value '1'".into() };
+    refused(f.run().await.0.unwrap_err());
+
+    let mut asked = task(&f, "Set-Content -LiteralPath 'SE_EJECUTO' -Value '1'", None);
+    asked.mode = PermissionMode::Sandbox;
+    let (tx, _output) = mpsc::channel(4);
+    refused(said(run_task(&f.tools, asked, tx, CancellationToken::new()).await.unwrap_err()));
+
+    let request = SessionRequest {
+        name: f.request.name.clone(),
+        engine: Engine::default(),
+        mode: PermissionMode::Sandbox,
+        repo: f.request.repo.clone(),
+        worktree: f.request.worktree.clone(),
+        trees: None,
+        state: f.own("sesion"),
+        attachments: f.own("adjuntos"),
+        resume: None,
+        history: String::new(),
+        commands: None,
+        limits: f.request.limits,
+    };
+    let (input, inputs) = mpsc::channel(4);
+    let (events, mut heard) = mpsc::channel(4);
+    input.send(Input::Message("hola".into())).await.unwrap();
+    drop(input);
+    let run = session::run_with(&f.tools, request, inputs, events, CancellationToken::new());
+    let listen = async { while heard.recv().await.is_some() {} };
+    let (result, ()) = tokio::join!(run, listen);
+    refused(said(result.unwrap_err()));
+    refused(said(stardust_runtime::run_self_check().await.unwrap_err()));
+    assert!(!f.request.worktree.join("SE_EJECUTO").exists());
+}
+
+#[tokio::test]
+async fn an_agent_gets_its_prompt_and_renews_its_own_account() {
+    let f = Fixture::agent_ps(
+        r#"
+$prompt = [Console]::In.ReadToEnd()
+Set-Content -LiteralPath 'prompt' -Value $prompt -NoNewline
+$file = Join-Path $env:CLAUDE_CONFIG_DIR '.credentials.json'
+$session = (Get-Content -LiteralPath $file -Raw).Trim()
+Set-Content -LiteralPath ($file + '.nueva') -Value ($session + ' renovada') -NoNewline
+Move-Item -LiteralPath ($file + '.nueva') -Destination $file -Force
+Write-Output '{"type":"result","subtype":"success","is_error":false,"result":"Resumen final"}'
+"#,
+    )
+    .await;
+    assert_eq!(f.run().await.0.unwrap(), "Resumen final");
+    assert_eq!(fs::read_to_string(f.request.worktree.join("prompt")).unwrap(), "haz\nalgo");
+    let session = fs::read_to_string(f.account("claude/.claude/.credentials.json")).unwrap();
+    assert_eq!(session.trim(), "SESION renovada");
+    assert_eq!(f.leftovers(), 0);
+}
+
+const INHERITED: &str = "STARDUST_TEST_INHERITED";
+
+#[tokio::test]
+async fn keys_of_the_user_reach_no_agent_and_no_command() {
+    if std::env::var(INHERITED).is_err() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "keys_of_the_user_reach_no_agent_and_no_command"])
+            .env(INHERITED, "1")
+            .env("ANTHROPIC_API_KEY", "CANARIO")
+            .env("openai_api_key", "CANARIO")
+            .env("PSModulePath", r"C:\CANARIO")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let look = "(Get-ChildItem Env: | ForEach-Object { $_.Name + '=' + $_.Value }) -join ' '";
+    let f = Fixture::command(&format!("Write-Output ({look})")).await;
+    let seen = f.run().await.0.unwrap();
+    assert!(!seen.contains("CANARIO") && seen.contains("STARDOME_AGENT=1"), "{seen}");
+    let f = Fixture::agent_ps(&format!(
+        "Set-Content -LiteralPath 'entorno' -Value ({look})\n\
+         Write-Output '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ya\"}}'"
+    ))
+    .await;
+    assert_eq!(f.run().await.0.unwrap(), "ya");
+    let seen = fs::read_to_string(f.request.worktree.join("entorno")).unwrap();
+    assert!(!seen.contains("CANARIO"), "{seen}");
+}
+
+#[tokio::test]
+async fn what_a_closed_run_left_behind_is_deleted_at_the_start() {
+    let f = Fixture::command("Write-Output 'ok'").await;
+    assert_eq!(f.run().await.0.unwrap(), "ok");
+    let old = f.tools.runtime_dir.join(r"stardust-direct\vieja\home");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("credencial"), "SECRETO").unwrap();
+    cleanup_stale(&f.tools).unwrap();
+    assert!(!old.parent().unwrap().exists());
 }

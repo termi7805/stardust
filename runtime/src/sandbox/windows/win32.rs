@@ -51,9 +51,9 @@ use windows::{
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
             FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
             FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, GetFileAttributesW,
-            INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
-            ReadFile, WriteFile,
+            FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FindClose, FindFirstFileW,
+            GetFileAttributesW, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+            PIPE_ACCESS_OUTBOUND, ReadFile, WIN32_FIND_DATAW, WriteFile,
         },
         System::{
             IO::{
@@ -97,12 +97,13 @@ use super::super::{
 use crate::problem::Because;
 
 const SE_GROUP_ENABLED: u32 = 0x0000_0004;
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
 const STILL_ACTIVE: u32 = 259;
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 const JOB_MSG_ACTIVE_PROCESS_LIMIT: u32 = 3;
-const JOB_MSG_PROCESS_MEMORY_LIMIT: u32 = 8;
-const JOB_MSG_JOB_MEMORY_LIMIT: u32 = 9;
+const JOB_MSG_PROCESS_MEMORY_LIMIT: u32 = 9;
+const JOB_MSG_JOB_MEMORY_LIMIT: u32 = 10;
 
 static ACL_LOCK: Mutex<()> = Mutex::new(());
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
@@ -137,6 +138,22 @@ pub fn check_no_reparse_point(path: &Path) -> Result<()> {
         Problem::BadSandboxPath { path: path.into() }
     );
     Ok(())
+}
+
+pub fn is_junction(path: &Path) -> bool {
+    let linked = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    if !linked {
+        return false;
+    }
+    let w = wide(path.as_os_str());
+    let mut found = WIN32_FIND_DATAW::default();
+    let Ok(search) = (unsafe { FindFirstFileW(PCWSTR(w.as_ptr()), &mut found) }) else {
+        return true;
+    };
+    unsafe {
+        let _ = FindClose(search);
+    }
+    found.dwReserved0 != IO_REPARSE_TAG_SYMLINK
 }
 
 pub fn create_junction(link: &Path, target: &Path) -> Result<()> {

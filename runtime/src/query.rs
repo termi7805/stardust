@@ -17,7 +17,7 @@ use crate::{
     Tools,
     engines::Launch,
     problem::Because,
-    sandbox::{Quota, Sandbox, Stream},
+    sandbox::{Quota, Runner, Stream},
     text,
 };
 
@@ -95,20 +95,20 @@ pub(crate) async fn run_in(
     static READS: AtomicU32 = AtomicU32::new(0);
     let number = READS.fetch_add(1, Ordering::Relaxed);
     let unit = format!("consulta-{}-{number}", std::process::id());
-    let mut sandbox = Sandbox::new(tools, &unit, QUOTA)?;
-    sandbox.developer()?;
-    let home = sandbox.home().to_owned();
+    let mut runner = Runner::query(tools, &unit, QUOTA)?;
+    runner.developer()?;
+    let home = runner.home().to_owned();
     let launch = make_launch(&home)?;
-    sandbox.agent(&path, &launch)?;
-    sandbox.chdir(&home);
+    runner.agent(&path, &launch)?;
+    runner.chdir(&home);
     let program: Vec<OsString> = match launch.script {
-        Some(script) => sandbox.shell_script(script, &path, &launch.args)?,
+        Some(script) => runner.shell_script(script, &path, &launch.args)?,
         None => [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect(),
     };
-    let mut running = sandbox.spawn(&program, Stream::Piped, Stream::Piped, Stream::Piped).await?;
-    let stdout = running.child.stdout.take().expect("stdout es una tubería");
-    let stderr = running.child.stderr.take().expect("stderr es una tubería");
-    let mut stdin = running.child.stdin.take().filter(|_| !launch.input.is_empty());
+    let mut running = runner.spawn(&program, Stream::Piped, Stream::Piped, Stream::Piped).await?;
+    let stdout = running.take_stdout().expect("stdout es una tubería");
+    let stderr = running.take_stderr().expect("stderr es una tubería");
+    let mut stdin = running.take_stdin().filter(|_| !launch.input.is_empty());
     let result = timeout(limit, async {
         if let Some(stdin) = &mut stdin {
             let _ = stdin.write_all(launch.input.as_bytes()).await;

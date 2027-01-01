@@ -12,9 +12,9 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-use stardust_core::Backend;
+use stardust_core::{Backend, PermissionMode};
 use stardust_runtime::{
-    Program, Tools, accounts,
+    ISOLATES, Program, Tools, accounts,
     git::Repo,
     run::{Job, Limits, Outcome, RunEvent, RunRequest, run_with},
     task::{Output, TaskRequest},
@@ -23,6 +23,11 @@ use stardust_system::files;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+pub const MODE: PermissionMode = match ISOLATES {
+    true => PermissionMode::Sandbox,
+    false => PermissionMode::FullAccess,
+};
 
 pub fn scratch() -> std::path::PathBuf {
     let chosen = std::env::var_os("STARDUST_TEST_DIR");
@@ -72,7 +77,7 @@ impl Fixture {
         let request = RunRequest {
             name: format!("test-{}", id.trim_start_matches('.')),
             job,
-            mode: stardust_core::PermissionMode::Sandbox,
+            mode: MODE,
             worktree,
             repo,
             log_path: base.join("log/salida.log"),
@@ -167,7 +172,8 @@ impl Fixture {
     }
 
     pub fn leftovers(&self) -> usize {
-        fs::read_dir(self.tools.runtime_dir.join("stardust-sandbox")).unwrap().count()
+        let folder = if ISOLATES { "stardust-sandbox" } else { "stardust-direct" };
+        fs::read_dir(self.tools.runtime_dir.join(folder)).unwrap().count()
     }
 
     pub fn log(&self) -> String {
@@ -195,6 +201,20 @@ pub fn write_win_agent(cmd_path: &Path, ps_script: &str) {
     .unwrap();
 }
 
+#[cfg(windows)]
+#[allow(dead_code)]
+pub fn through_node(cmd_path: &Path) {
+    let name = cmd_path.file_stem().unwrap().to_str().unwrap();
+    let launcher = format!(
+        "const {{ spawnSync }} = require('child_process');\n\
+         const script = require('path').join(__dirname, '{name}.ps1');\n\
+         const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script];\n\
+         process.exit(spawnSync('powershell.exe', args, {{ stdio: 'inherit' }}).status ?? 1);\n"
+    );
+    fs::write(cmd_path.with_extension("js"), launcher).unwrap();
+    fs::write(cmd_path, format!("@ECHO off\r\nnode \"%~dp0\\{name}.js\" %*\r\n")).unwrap();
+}
+
 pub async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ready() {
@@ -207,7 +227,7 @@ pub fn task(f: &Fixture, command: &str, port: Option<u16>) -> TaskRequest {
     TaskRequest {
         name: format!("{}-tarea", f.request.name),
         command: command.into(),
-        mode: stardust_core::PermissionMode::Sandbox,
+        mode: MODE,
         repo: f.request.repo.clone(),
         worktree: f.request.worktree.clone(),
         trees: None,

@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Result, bail, ensure};
-use stardust_core::{Backend, Engine, Problem};
+use stardust_core::{Backend, Problem};
 use stardust_system::{files, process::unblock};
 
 use crate::{
@@ -424,10 +424,8 @@ pub(crate) async fn expired(tools: &Tools, backend: Backend) -> Option<Problem> 
     if let Some(valid) = known {
         return (!valid).then_some(expired);
     }
-    let engine = Engine::new(backend, None);
     let args = layout.status.iter().map(|&arg| arg.into()).collect();
-    let launch =
-        engines::launch(tools, &engine, stardust_core::PermissionMode::Sandbox, "", "").ok()?;
+    let launch = engines::query(tools, backend).ok()?;
     let launch = Launch { args, input: String::new(), acp: None, ..launch };
     let asked = query::run(tools, backend, launch, STATUS_LIMIT, |_| query::Next::Wait).await;
     let Answer { output, errors, code } = asked.ok()?;

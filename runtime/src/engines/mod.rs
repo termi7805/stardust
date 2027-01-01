@@ -87,8 +87,22 @@ pub fn launch(
     place: &str,
     prompt: &str,
 ) -> Result<Launch> {
-    installed(tools, engine.backend)?;
     check_mode(tools, engine.backend, mode)?;
+    configure(tools, engine, mode, place, prompt)
+}
+
+pub(crate) fn query(tools: &Tools, backend: Backend) -> Result<Launch> {
+    configure(tools, &Engine::new(backend, None), PermissionMode::Sandbox, "", "")
+}
+
+pub(crate) fn configure(
+    tools: &Tools,
+    engine: &Engine,
+    mode: PermissionMode,
+    place: &str,
+    prompt: &str,
+) -> Result<Launch> {
+    installed(tools, engine.backend)?;
     match engine.backend {
         Backend::Claude => claude::launch(tools, engine, mode, place, prompt),
         Backend::Codex => codex::launch(tools, engine, mode, place, prompt),
@@ -610,7 +624,7 @@ mod tests {
                 ),
             ] {
                 let launch =
-                    launch(&tools, &engine, PermissionMode::Sandbox, "sitio", "hola").unwrap();
+                    configure(&tools, &engine, PermissionMode::Sandbox, "sitio", "hola").unwrap();
                 assert_eq!(launch.args.join(" "), expected);
                 assert!(launch.env.iter().map(|(name, _)| name).eq(envs), "{:?}", launch.env);
                 assert_eq!(launch.account.is_some(), backend == Backend::Codex);

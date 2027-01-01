@@ -50,7 +50,7 @@ const HOME_TOOLS: &[&str] = &[
     r"scoop\shims",
 ];
 
-pub const ISOLATES: bool = true;
+pub const ISOLATES: bool = false;
 
 pub const ISOLATION: Isolation = Isolation {
     memory: Enforcement::Kernel,
@@ -139,10 +139,8 @@ pub fn cleanup_stale(tools: &Tools) -> Result<()> {
             let _ = fs::remove_file(&path);
         }
     }
-    if let Some(err) = first_err {
-        return Err(err);
-    }
-    Ok(())
+    let direct = super::direct::cleanup_stale(tools);
+    first_err.map_or(direct, Err)
 }
 
 fn windows_path_variable(home: &Path, git: &Path) -> Result<OsString> {
@@ -390,6 +388,7 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new(tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
+        ensure!(ISOLATES, Problem::NoIsolation);
         validate_run_name(name)?;
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
