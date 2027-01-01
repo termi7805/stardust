@@ -1,6 +1,6 @@
 # Requirements and building
 
-Stardust is a prototype. There are only test versions: [install one](packaging.md#installing) or build it from the source. It runs agents on Linux, macOS and Windows (there, [without a sandbox](permission-modes.md#on-windows)), but only Linux has been tested on a real machine.
+Stardust is a first version: [install it](packaging.md#installing) or build it from the source. It runs agents on Linux, macOS and Windows (there, [without a sandbox](permission-modes.md#on-windows)), but only Linux has been tested on a real machine.
 
 ## Requirements
 
