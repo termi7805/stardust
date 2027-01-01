@@ -243,6 +243,8 @@ pub struct BackendInfo {
     pub session_problem: Option<Failure>,
     #[serde(default)]
     pub modes: Vec<ModeSupport>,
+    #[serde(default)]
+    pub shared_session: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

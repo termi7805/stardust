@@ -1301,6 +1301,8 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         checking = "Comprobando…";
         ready_with_key = "Lista, con clave de API";
         ready = "Lista";
+        ready_own = "Lista, con su propia sesión en Stardust";
+        ready_shared(tool) = "Lista, con la sesión de {tool} de este equipo. Inicia sesión en Stardust para usar la jaula.";
         signed_out = "Sin iniciar sesión";
         login = "Iniciar sesión";
         logout = "Cerrar sesión";
@@ -1343,6 +1345,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         timed_out = "No se ha iniciado la sesión\nHa pasado demasiado tiempo. Al reintentar se empieza de nuevo.";
         cannot_start(error) = "no se puede abrir el programa oficial: {error}";
         confirm_logout(tool) = "Los agentes de {tool} dejarán de funcionar hasta que vuelvas a iniciar sesión";
+        confirm_logout_own(tool) = "Los agentes de {tool} pasarán a usar la sesión de este equipo, si la hay, y saldrán de la jaula. La sesión del equipo no se cierra";
         leaving = "Cerrando…";
         logged_out(tool) = "Sesión de {tool} cerrada";
         logout_failed(tool) = "No se ha podido cerrar la sesión de {tool}";
@@ -1966,6 +1969,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         missing_path(path) = "no existe {path}";
         not_a_directory(path) = "{path} no es un directorio";
         foreign_owner(path) = "{path} pertenece a otro usuario";
+        sandbox_needs_account(tool) = "La jaula no puede usar la sesión de {tool} de este equipo. Inicia sesión en Stardust para trabajar en ella";
         no_isolation = "La jaula todavía no está disponible en Windows. Elige otro modo: Preguntar, Automático o Acceso total";
         not_private(path) = "{path} no es un directorio privado del usuario";
         open_to_others(path) = "{path} debe ser un directorio del usuario en el que nadie más pueda escribir";
@@ -2140,6 +2144,7 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         no_automatic = "No tiene modo automático";
         project_note = "Vale para lo que no tenga otra cosa elegida.";
         jailed = "El agente no ha empezado: la jaula no funciona en este equipo";
+        locked = "El agente no puede empezar en la jaula: falta iniciar sesión en Stardust";
         jailed_note = "Nunca se cambia de modo por su cuenta.";
         how_to_fix = "Ver cómo arreglarlo";
         other = "Elegir otro modo";

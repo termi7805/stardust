@@ -14,7 +14,7 @@ use super::{
     engine::{EngineEvent, EnginePicker},
     input::{Changed, Move, TextInput},
     manager::start_again,
-    modes::{ModeEvent, ModePicker, Side},
+    modes::{self, ModeEvent, ModePicker, Side},
     tray::Tray,
     watch,
     widgets::*,
@@ -387,6 +387,15 @@ impl Composer {
     }
 }
 
+impl Composer {
+    fn locked(&self, session: &Session, cx: &App) -> Option<Failure> {
+        let model = self.model.read(cx);
+        let run = session.id.into();
+        let mode = model.held(run).filter(|_| !model.is_busy(run))?.mode;
+        model.run_refuses(run, mode).filter(|why| why.sandbox_needs_account().is_some())
+    }
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let action = self.action(cx);
@@ -434,8 +443,13 @@ impl Render for Composer {
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)));
         match session {
             Some(session) => {
+                let locked = self.locked(&session, cx).map(|why| {
+                    let card = modes::jailed(&why).w_full().max_w(px(TEXT_W));
+                    div().w_full().flex().justify_center().px_6().pt_2().child(card)
+                });
                 let of = (session.engine.backend, repo.as_path());
-                commands::attach(&self.commands, of, body, window, cx)
+                let body = commands::attach(&self.commands, of, body, window, cx);
+                div().flex_none().w_full().flex().flex_col().children(locked).child(body)
             }
             None => body.key_context("Composer"),
         }

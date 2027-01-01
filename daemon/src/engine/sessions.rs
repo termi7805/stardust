@@ -283,6 +283,7 @@ impl<B: Backend> Engine<B> {
                     (Some(repo.clone()), None, repo)
                 }
             };
+            let mode = self.starting_mode(mode, &repo_for_mode, &[engine.backend]);
             let resolved = self.permission_mode_of(mode, &repo_for_mode);
             self.can_open(&engine, resolved, &text, files.len())?;
             Ok((repo_opt, worktree_opt))
@@ -394,6 +395,7 @@ impl<B: Backend> Engine<B> {
                         Opening::Apart((repo, ..)) | Opening::InPlace(repo, _) => repo.clone(),
                         Opening::Inside(worktree) => self.worktree(*worktree)?.repo.clone(),
                     };
+                    let mode = self.starting_mode(mode, &repo, &[engine.backend]);
                     let resolved = self.permission_mode_of(mode, &repo);
                     self.can_open(&engine, resolved, &text, attached.files().len())?;
                     let worktree = match from {

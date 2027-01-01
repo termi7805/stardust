@@ -8,7 +8,7 @@ use stardust_core::{
 use stardust_texts::{permission_mode, t};
 
 use super::{
-    Confirm, NewSession, ShowFiles, act,
+    Confirm, NewSession, ShowFiles, accounts, act,
     clone_form::{CloneForm, column, field},
     folder_picker::FolderPicker,
     input::{Hint, TextInput},
@@ -276,6 +276,12 @@ impl ProjectView {
         });
         let options = options.collect::<Vec<_>>();
         let about = editing.mode.map_or(t!(modes.project_note), modes::note);
+        let why = editing.backend.and_then(|b| model.refusal(b, PermissionMode::Sandbox));
+        let locked = why.and_then(|why| {
+            let sign_in = accounts::sign_in(&why)?;
+            let why = muted().text_size(SMALL).flex_1().min_w_0().child(modes::refused(&why));
+            Some(div().flex().items_center().gap_2().child(why).child(sign_in))
+        });
         div()
             .flex()
             .flex_col()
@@ -283,6 +289,7 @@ impl ProjectView {
             .child(heading(t!(modes.title)))
             .child(div().flex().flex_wrap().gap_1().children(options))
             .child(muted().text_size(SMALL).child(about))
+            .children(locked)
             .when(!sandbox, |d| {
                 let why = modes::refused(&Problem::NoIsolation.into());
                 d.child(

@@ -70,11 +70,19 @@ impl Failure {
         })
     }
 
+    pub fn sandbox_needs_account(&self) -> Option<Backend> {
+        self.0.iter().find_map(|p| match p {
+            Problem::SandboxNeedsAccount { tool } => Some(*tool),
+            _ => None,
+        })
+    }
+
     pub fn is_sandbox_error(&self) -> bool {
         self.has(|p| {
             matches!(
                 p,
                 Problem::NoIsolation
+                    | Problem::SandboxNeedsAccount { .. }
                     | Problem::MissingProgram { .. }
                     | Problem::NoNetworks
                     | Problem::SandboxFiles
@@ -293,6 +301,7 @@ pub enum Problem {
     NotADirectory { path: PathText },
     ForeignOwner { path: PathText },
     NoIsolation,
+    SandboxNeedsAccount { tool: Backend },
     NotPrivate { path: PathText },
     OpenToOthers { path: PathText },
     MustBePrivate { path: PathText },

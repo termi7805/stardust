@@ -116,6 +116,25 @@ impl<B: Backend> Engine<B> {
         self.possible(PermissionMode::resolve(session_override, project, self.permission_mode))
     }
 
+    pub(super) fn starting_mode(
+        &self,
+        chosen: Option<PermissionMode>,
+        repo: &Path,
+        tools: &[Tool],
+    ) -> Option<PermissionMode> {
+        let mut projects = self.projects.values().filter(|project| project.owns(repo));
+        let inherits = chosen.is_none()
+            && self.permission_mode.uses_sandbox()
+            && projects.all(|project| project.defaults.permission_mode.is_none());
+        let needs_account = |tool: &Tool| {
+            let support = self.backend.mode_support(*tool);
+            let mut reasons = support.iter().filter_map(|s| s.reason.as_ref());
+            reasons.any(|reason| reason.sandbox_needs_account().is_some())
+        };
+        let falls = inherits && !tools.is_empty() && tools.iter().all(needs_account);
+        if falls { Some(PermissionMode::Ask) } else { chosen }
+    }
+
     fn possible(&self, mode: PermissionMode) -> PermissionMode {
         match mode.uses_sandbox() && !self.backend.isolates() {
             true => PermissionMode::Ask,

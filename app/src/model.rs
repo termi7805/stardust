@@ -3030,6 +3030,7 @@ pub mod tests {
                 problem: None,
                 session_problem: None,
                 modes: vec![],
+                shared_session: false,
             };
             model.backends = Some(Backend::ALL.map(ready).into());
             if let Some(minutes) = minutes {
@@ -3069,6 +3070,7 @@ pub mod tests {
             problem: session_problem.clone(),
             session_problem,
             modes: vec![],
+            shared_session: false,
         };
         let out = |tool| Some(Problem::SessionExpired { tool }.into());
         model.backends = Some(vec![

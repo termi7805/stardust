@@ -567,7 +567,8 @@ impl Talk<'_> {
             said: said.into(),
             files: files.into(),
         };
-        let launch = provider.launch(tools, &request.engine, request.mode, &place, resume)?;
+        let mut launch = provider.launch(tools, &request.engine, request.mode, &place, resume)?;
+        accounts::read_project(tools, &mut launch, [&request.worktree, &request.repo]);
         let path = files::real(&tools.program(request.engine.backend).path)?;
         runner.agent(&path, &launch)?;
         private_folder(&request.attachments)?;

@@ -32,7 +32,9 @@ They run [in the same sandbox as the agents](security.md#preparing-and-starting-
 
 Each agent needs its own session for Stardust, apart from the one you use every day. Start it from Settings, from the agents menu or with `stardust login claude|codex|agy`, which accepts `--api-key`. `stardust logout` closes it and `stardust backends` says which agents are ready. OpenCode is only used with the API keys saved in it.
 
-On macOS, a session of Claude Code started in a terminal with an earlier version of Stardust stayed in the Keychain and is not used: sign in again.
+On macOS, if you have not signed in to Claude Code in Stardust, it uses the session that Claude Code already has on the computer, [without the sandbox](permission-modes.md#on-macos-with-the-claude-code-session-of-the-computer). Settings says which one is in use. To use one of its own, sign in there; to go back, sign out. Signing out of Stardust never closes the session of the computer.
+
+A session of Claude Code started on macOS with an earlier version of Stardust stayed in the Keychain and is not used: sign in again.
 
 ## Starting the project
 

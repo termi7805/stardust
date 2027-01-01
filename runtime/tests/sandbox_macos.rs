@@ -390,7 +390,7 @@ async fn agent_failures_are_clear() {
 
     let f = Fixture::agent("touch SE_EJECUTO").await;
     fs::remove_file(f.account("claude/.claude/.credentials.json")).unwrap();
-    assert!(f.run().await.0.unwrap_err().contains("inicia sesión en"));
+    assert!(f.run().await.0.unwrap_err().contains("Inicia sesión en Stardust"));
     assert!(!f.request.worktree.join("SE_EJECUTO").exists());
 }
 
@@ -685,6 +685,25 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ya"}'"#,
         let kept = fs::read_to_string(f.account("claude/.claude/.credentials.json")).unwrap();
         assert_eq!(kept, "NUEVA", "{mode:?}");
     }
+}
+
+#[tokio::test]
+async fn without_an_account_claude_finds_the_session_of_the_computer() {
+    let mut f = Fixture::agent(
+        r#"echo "$HOME [$CLAUDE_CONFIG_DIR$ANTHROPIC_CONFIG_DIR]" > visto
+command -v security >> visto; echo "$*" | grep -o "setting-sources=[a-z,]*" >> visto
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ya"}'"#,
+    )
+    .await;
+    fs::remove_file(f.account("claude/.claude/.credentials.json")).unwrap();
+    let refused = f.run().await.0.unwrap_err();
+    assert!(refused.contains("Inicia sesión en Stardust"));
+    f.request.mode = PermissionMode::FullAccess;
+    assert_eq!(f.run().await.0.unwrap(), "ya");
+    let seen = fs::read_to_string(f.request.worktree.join("visto")).unwrap();
+    let home = std::env::var("HOME").unwrap();
+    let expected = format!("{home} []\n/usr/bin/security\nsetting-sources=project,local\n");
+    assert_eq!(seen, expected);
 }
 
 #[tokio::test]

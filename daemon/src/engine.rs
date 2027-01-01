@@ -434,6 +434,9 @@ impl<B: Backend> Engine<B> {
             Msg::Checked { respond, mut spec, result } => {
                 let created = result.map_err(failure).and_then(|repo| {
                     spec.repo = repo;
+                    let tools = tools_of(spec.workflow.nodes.iter().map(|node| &node.kind));
+                    spec.permission_mode =
+                        self.starting_mode(spec.permission_mode, &spec.repo, &tools);
                     self.create(spec).map_err(failure)
                 });
                 respond.send(created.map(|job| Reply::Created { run: job.into() }));
@@ -577,17 +580,13 @@ impl<B: Backend> Engine<B> {
     }
 
     fn check(&self, respond: Responder, spec: JobSpec) {
-        let mode = self.permission_mode_of(spec.permission_mode, &spec.repo);
+        let tools = tools_of(spec.workflow.nodes.iter().map(|node| &node.kind));
+        let chosen = self.starting_mode(spec.permission_mode, &spec.repo, &tools);
+        let mode = self.permission_mode_of(chosen, &spec.repo);
         let mode_ok = (|| -> Result<()> {
             self.admits(spec.permission_mode)?;
-            for node in &spec.workflow.nodes {
-                match &node.kind {
-                    NodeKind::Agent { engine, .. } => self.check_mode(engine.backend, mode)?,
-                    NodeKind::Command { fix: Some(fix), .. } | NodeKind::Security { fix, .. } => {
-                        self.check_mode(fix.engine.backend, mode)?
-                    }
-                    _ => {}
-                }
+            for tool in tools {
+                self.check_mode(tool, mode)?;
             }
             check_limits(&spec)
         })();
@@ -1162,16 +1161,7 @@ impl<B: Backend> Engine<B> {
                 }
                 let (repo, backends) = {
                     let wf = &self.record(id)?.job;
-                    let mut backends = vec![];
-                    for node in &wf.nodes {
-                        match &node.spec.kind {
-                            NodeKind::Agent { engine, .. } => backends.push(engine.backend),
-                            NodeKind::Command { fix: Some(fix), .. }
-                            | NodeKind::Security { fix, .. } => backends.push(fix.engine.backend),
-                            _ => {}
-                        }
-                    }
-                    (wf.spec.repo.clone(), backends)
+                    (wf.spec.repo.clone(), tools_of(wf.nodes.iter().map(|node| &node.spec.kind)))
                 };
                 self.admits(mode)?;
                 let resolved = self.permission_mode_of(mode, &repo);
@@ -1949,6 +1939,16 @@ fn check_text(text: &str) -> Result<()> {
         bail!(Problem::TextLength { max: MAX_TEXT_BYTES as u32 });
     }
     Ok(())
+}
+
+fn tools_of<'a>(kinds: impl Iterator<Item = &'a NodeKind>) -> Vec<Tool> {
+    let tool = |kind: &NodeKind| match kind {
+        NodeKind::Agent { engine, .. } => Some(engine.backend),
+        NodeKind::Command { fix, .. } => fix.as_ref().map(|fix| fix.engine.backend),
+        NodeKind::Security { fix, .. } => Some(fix.engine.backend),
+        _ => None,
+    };
+    kinds.filter_map(tool).collect()
 }
 
 fn check_limits(spec: &JobSpec) -> Result<()> {

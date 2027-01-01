@@ -193,6 +193,9 @@ fn problem(problem: &Problem) -> String {
         Problem::NotADirectory { path } => t!(problem.not_a_directory, path = path),
         Problem::ForeignOwner { path } => t!(problem.foreign_owner, path = path),
         Problem::NoIsolation => t!(problem.no_isolation).into(),
+        Problem::SandboxNeedsAccount { tool } => {
+            t!(problem.sandbox_needs_account, tool = tool.label())
+        }
         Problem::NotPrivate { path } => t!(problem.not_private, path = path),
         Problem::OpenToOthers { path } => t!(problem.open_to_others, path = path),
         Problem::MustBePrivate { path } => t!(problem.must_be_private, path = path),

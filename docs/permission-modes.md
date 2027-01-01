@@ -21,6 +21,16 @@ There is no sandbox on Windows yet ([#253](https://github.com/termi7805/stardust
 
 If you want the sandbox on a Windows computer, use the Linux package [inside WSL 2](./wsl.md).
 
+## On macOS, with the Claude Code session of the computer
+
+If you have not signed in to Claude Code in Stardust, Stardust uses the session that Claude Code already has on your Mac. The sandbox hides the Keychain, where that session is, so Claude Code cannot work in it:
+
+- **Sandbox** is shown but cannot be chosen for Claude Code. The menu says why and has a button to sign in. Once you do, Sandbox is available and is the default again.
+- Meanwhile, a new session of Claude Code starts in **Ask** when its default would be the Sandbox of Settings. So does a new workflow, if all its agents are Claude Code. What you start this way stays in Ask after you sign in, until you change it.
+- A session, project or workflow that already had Sandbox keeps it. It does not start: sign in, or choose another mode.
+
+The other agents do not change. [What agents can reach with each session](./security.md#the-claude-code-session-of-the-computer).
+
 ## Where to choose it
 
 - **In a session**, to the left of the model, in the message box. Also before starting it. It can change when the agent is not working.

@@ -102,6 +102,10 @@ fn externals() -> Vec<Run> {
     all.map(run).into()
 }
 
+fn shares_session() -> bool {
+    env::args().any(|a| a == "--sesion-del-equipo")
+}
+
 fn sessions_wanted() -> bool {
     env::args().any(|a| a == "--sesiones")
 }
@@ -592,6 +596,7 @@ impl State {
                     problem: problem.map(Failure::other),
                     session_problem: problem.map(Failure::other),
                     modes: modes(backend),
+                    shared_session: shares_session() && backend == Backend::Claude,
                 };
                 let backends = [
                     (Backend::Claude, None),
@@ -948,7 +953,10 @@ impl State {
         match line {
             _ if self.turn(line).is_some() || self.asks(line).is_some() => {}
             "jaula" => {
-                let failure = Failure::from(Problem::SandboxFailed);
+                let failure = Failure::from(match shares_session() {
+                    true => Problem::SandboxNeedsAccount { tool: Backend::Claude },
+                    false => Problem::SandboxFailed,
+                });
                 self.say(|t| vec![t.adding(Content::Problem { failure })]);
                 self.say(|t| t.finishing(Outcome::Failed, None, now()).into_iter().collect());
             }
@@ -1551,6 +1559,9 @@ fn modes(backend: Backend) -> Vec<ModeSupport> {
     let mode = |mode| match (mode, backend) {
         (PermissionMode::Sandbox, _) if windows => {
             ModeSupport::unsupported(mode, Problem::NoIsolation)
+        }
+        (PermissionMode::Sandbox, Backend::Claude) if shares_session() => {
+            ModeSupport::unsupported(mode, Problem::SandboxNeedsAccount { tool: backend })
         }
         (PermissionMode::Sandbox, _) if broken => {
             ModeSupport::unsupported(mode, Problem::SandboxFailed)

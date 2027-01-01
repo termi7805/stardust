@@ -1655,6 +1655,7 @@ mod modes {
                     problem: None,
                     session_problem: None,
                     modes: modes.clone().into(),
+                    shared_session: false,
                 });
                 act(&main.model, cx, |m| m.backends = Some(backends.into()));
                 picker.update(cx, |picker, cx| {

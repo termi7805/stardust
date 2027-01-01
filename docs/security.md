@@ -54,9 +54,24 @@ A session works **in the person's folder and branch**, unless they choose a new 
 
 If the sandbox is not available, the run **fails**: it is never silently downgraded to another mode.
 
+## The Claude Code session of the computer
+
+On macOS, without an account or a key of its own in Stardust, Claude Code runs with the session that the person already has. Stardust runs the official program, unmodified, and asks it with `claude auth status --json` whether the session is open. It never reads, copies or moves the session or its item of the Keychain, and `stardust logout` does not touch it.
+
+| | Session in Stardust | Session of the computer |
+| --- | --- | --- |
+| Modes | All four. Sandbox by default | Ask by default. Sandbox is refused |
+| What the agent can reach | In Sandbox, its project and the session of Stardust. Outside it, whatever the person can | Whatever the person can, including their own Claude Code session. In Ask, after they allow it |
+| Settings of `~/.claude` | Not used | Not used: see below |
+| Where conversations are kept | Stardust's data | `~/.claude/projects`, as in a terminal |
+
+- **Ask stays Ask.** Claude Code would load the permission rules, hooks, `env` and `apiKeyHelper` of `~/.claude/settings.json`, and an allowed rule would skip the question. Stardust starts it with `--setting-sources=project,local`, so that only the settings of the project count, as with the other session. If the project is the home folder itself, its `.claude` is the person's, and then no settings are loaded. The instructions of `~/.claude/CLAUDE.md` and `~/.claude/rules` may still be read: they are text, not permissions. Policies set by an organization always apply.
+- **No other way to pay.** The variables of the environment that start with `ANTHROPIC_`, `CLAUDE_CODE_OAUTH_` or `CLAUDE_CODE_USE_`, and `CLAUDE_CONFIG_DIR`, are removed, so that an API key does not replace the session.
+- **What is written in the person's folders.** Stardust writes nothing. Claude Code writes what it writes in a terminal: its conversations, `~/.claude.json` and its copies, its caches and, when it renews the session, its item of the Keychain. Stardust asks it not to delete old conversations.
+
 ## Permission modes
 
-Stardust defaults to **Sandbox** mode on Linux and macOS, and to **Ask** on Windows, where Sandbox is refused. Existing sessions, projects and settings without a saved mode open in that default. On Windows, whatever was saved with Sandbox is changed to Ask, never to a more permissive mode, and the person is told. The person may choose a different mode in Settings (system default), per project, or per session/workflow — resolved by the daemon in the single order **session → project → system default**. Only the person can change the mode through the app socket: nothing in the repository, no agent and no external program (`external.sock`) can change it.
+Stardust defaults to **Sandbox** mode on Linux and macOS, and to **Ask** on Windows, where Sandbox is refused. On macOS, Claude Code is the exception while it uses [the session of the computer](#the-claude-code-session-of-the-computer). Existing sessions, projects and settings without a saved mode open in that default. On Windows, whatever was saved with Sandbox is changed to Ask, never to a more permissive mode, and the person is told. The person may choose a different mode in Settings (system default), per project, or per session/workflow — resolved by the daemon in the single order **session → project → system default**. Only the person can change the mode through the app socket: nothing in the repository, no agent and no external program (`external.sock`) can change it.
 
 | Mode | Stardust sandbox | Who approves actions | What is protected | What is NOT protected |
 | --- | --- | --- | --- | --- |

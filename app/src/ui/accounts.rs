@@ -20,12 +20,17 @@ pub fn tool(backend: Backend) -> Option<&'static str> {
 }
 
 pub fn sign_in(failure: &Failure) -> Option<Stateful<Div>> {
-    let backend = failure.signed_out().filter(|backend| tool(*backend).is_some())?;
+    let backend = failure.signed_out().or(failure.sandbox_needs_account());
+    let backend = backend.filter(|backend| tool(*backend).is_some())?;
     Some(
         button("sign-in", t!(account.login), Look::Solid(COLOR_ACCENT_CERENKOV), true).on_click(
             move |_, window, cx| window.dispatch_action(Box::new(OpenSignIn(backend)), cx),
         ),
     )
+}
+
+pub fn has_another_session(backend: Backend) -> bool {
+    cfg!(target_os = "macos") && backend == Backend::Claude
 }
 
 pub fn failed(failure: &Failure) -> Div {
@@ -44,7 +49,8 @@ pub async fn settled(
         cx.background_executor().timer(every).await;
         let missing = cx.update(|cx| {
             let model = model.read(cx);
-            model.online().then(|| model.problem(backend).is_some_and(|p| p.needs_sign_in()))
+            let missing = model.problem(backend).is_some_and(|p| p.needs_sign_in());
+            model.online().then(|| missing || model.shares_session(backend))
         });
         if missing == Some(!signed_in) {
             return true;

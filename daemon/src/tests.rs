@@ -135,6 +135,7 @@ struct Fake {
     review: RefCell<Option<String>>,
     read_only: RefCell<Vec<String>>,
     exposed: Cell<bool>,
+    shares: Cell<bool>,
     performed: RefCell<Vec<TaskRequest>>,
     performing: Cell<u32>,
     reviews: RefCell<VecDeque<Result<Review, Trouble>>>,
@@ -591,6 +592,7 @@ impl Backend for Fake {
             problem: Some(Failure::other("sin sesión")),
             session_problem: None,
             modes: vec![],
+            shared_session: false,
         }]
     }
 
@@ -626,6 +628,9 @@ impl Backend for Fake {
         let mode = |mode| match mode {
             PermissionMode::Sandbox if self.exposed.get() => {
                 ModeSupport::unsupported(mode, Problem::NoIsolation)
+            }
+            PermissionMode::Sandbox if self.shares.get() && backend == Tool::Claude => {
+                ModeSupport::unsupported(mode, Problem::SandboxNeedsAccount { tool: backend })
             }
             PermissionMode::Automatic if backend == Tool::Opencode => {
                 ModeSupport::unsupported(mode, Problem::OpencodeNoAutomatic)
