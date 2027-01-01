@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::{
     ffi::OsStr,
@@ -388,7 +388,7 @@ async fn falls_back_to_stardust_identity() {
 async fn hidden_repositories_never_run_filters() {
     let f = Fixture::new();
     let (trap, mark) = f.trap();
-    let odd = OsStr::from_bytes(b"x\xff");
+    let odd = OsStr::from_bytes(if cfg!(target_os = "linux") { b"x\xff" } else { b"x\x01" });
     fs::write(f.root.join(odd), "x\n").unwrap();
     git(&f.root, &["add", "."]);
     git(&f.root, &["commit", "-q", "-m", "nombre que no es UTF-8"]);

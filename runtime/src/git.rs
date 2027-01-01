@@ -233,8 +233,9 @@ set -eu
 tmp="${TMPDIR:-/tmp}"
 cp -p -- "$GIT_DIR/index" "$tmp/index"
 if [ "${STARDUST_CLEAN_GIT_DIR:-}" = "1" ]; then
-    mkdir -p "$tmp/gitdir/objects/info"
+    mkdir -p "$tmp/gitdir/objects/info" "$tmp/gitdir/refs"
     cp -- "$GIT_DIR/HEAD" "$tmp/gitdir/HEAD"
+    cp -- "$(git rev-parse --git-common-dir)/config" "$tmp/gitdir/config"
     printf '%s\n' "$STARDUST_BASE_OBJECTS" > "$tmp/gitdir/objects/info/alternates"
     export GIT_DIR="$tmp/gitdir"
 fi
@@ -694,7 +695,7 @@ impl Repo {
         let base_objects = sandbox.expose_read_only(&objects, Path::new("/base-objects"))?;
         sandbox.env("STARDUST_INPUT", &input_path);
         sandbox.env("STARDUST_BASE_OBJECTS", &base_objects);
-        if path == self.root || !cfg!(windows) {
+        if path == self.root || cfg!(target_os = "linux") {
             sandbox.env("GIT_DIR", git_dir);
         }
         sandbox.env("GIT_WORK_TREE", path);
