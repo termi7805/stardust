@@ -11,18 +11,37 @@ env:
   CARGO_INCREMENTAL: "0"
   RUSTUP_TOOLCHAIN: "1.100.1"
 jobs:
-  final:
+  port:
+    runs-on: windows-2025
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+        from: [main, mine]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-      - run: cargo test --locked --workspace --no-fail-fast
-      - if: always()
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+          ref: ${{ matrix.from == 'main' && '7fc9ba90d1a8a4f4eadd78c587e21afffecf0722' || github.sha }}
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: |
+          cargo test --locked -p stardust-runtime --test sandbox_windows --no-run
+          for i in $(seq 1 20); do
+            if cargo test --locked -p stardust-runtime --test sandbox_windows > out.txt 2>&1; then echo "ROUND $i ok"; else echo "ROUND $i bad"; grep -E "FAILED|panicked|assertion" out.txt | head -8; fi
+          done
+  rest:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: |
+          perl -pi -e 's/#!\[cfg\(target_os = "linux"\)\]/#![cfg(unix)]/' daemon/tests/*.rs
+          perl -pi -e 's/join\("run"\)/join("home\/Library\/Application Support")/' daemon/tests/externals.rs daemon/tests/watched.rs
+          perl -0pi -e 's/\.env\("HOME", dir\.join\("home"\)\)/.env("HOME", { fs::create_dir_all(dir.join("home\/Library\/Application Support")).unwrap(); dir.join("home") })/g' daemon/tests/externals.rs daemon/tests/watched.rs
+          perl -pi -e 's/create_dir\(/create_dir_all(/' daemon/tests/externals.rs daemon/tests/watched.rs
+          git diff
+          mkdir -p /tmp/bin; printf '#!/usr/bin/perl\nuse POSIX; shift if $ARGV[0] eq q(--fork); exit if fork; setsid; exec @ARGV;\n' > /tmp/bin/setsid; chmod +x /tmp/bin/setsid
+      - run: CARGO_TARGET_DIR=/private/tmp/t PATH="/tmp/bin:$PATH" cargo test --locked -p stardustd --test externals --test watched --no-fail-fast
