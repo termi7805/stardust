@@ -13,7 +13,7 @@ use stardust_core::{
     protocol::MAX_LOG_LINES,
 };
 use stardust_system::{
-    files::private_file,
+    files::{self, private_file},
     process::{self, Pipe},
 };
 use tokio::{
@@ -167,7 +167,7 @@ async fn execute(
                  changes when you finish."
             };
             let mut launch = engines::launch(tools, engine, request.mode, place, prompt)?;
-            let worktree_canon = request.worktree.canonicalize()?;
+            let worktree_canon = files::real(&request.worktree)?;
             if let Some(client) = &mut launch.acp {
                 client.cwd = worktree_canon.clone();
             }
@@ -180,7 +180,7 @@ async fn execute(
             if launch.long_lived_key {
                 log.write(KEY_WARNING).await?;
             }
-            let path = tools.program(engine.backend).path.canonicalize()?;
+            let path = files::real(&tools.program(engine.backend).path)?;
             runner.agent(&path, &launch)?;
             let args = launch.args.into_iter().map(Into::into);
             let program = [path.into()].into_iter().chain(args).collect();

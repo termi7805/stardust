@@ -10,6 +10,7 @@ use stardust_runtime::{
     session::{self, Input, Message, SessionEvent, SessionRequest},
     task::TaskRequest,
 };
+use stardust_system::files;
 
 use super::{
     projects::open_repo,
@@ -317,7 +318,7 @@ impl<B: Backend> Engine<B> {
                 if let Some(branch) = base.clone().filter(|base| base.starts_with(OWN)) {
                     bail!(Problem::WorkBranch { branch });
                 }
-                let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
+                let repo = files::real(&repo).because(Problem::CannotOpenRepository)?;
                 let folder = backend.checkout(&repo, base.as_deref(), free).await?;
                 Ok((Opening::InPlace(repo.clone(), folder), Some(repo)))
             };

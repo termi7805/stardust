@@ -14,9 +14,12 @@ use stardust_core::{
 };
 use stardust_review::pending_lines;
 use stardust_runtime::{Tools, accounts, problem::explain};
-use stardust_system::link::{
-    Refusal,
-    waiting::{self as link, ReadHalf, WriteHalf},
+use stardust_system::{
+    files,
+    link::{
+        Refusal,
+        waiting::{self as link, ReadHalf, WriteHalf},
+    },
 };
 use stardust_texts::t;
 use stardustd::{
@@ -223,7 +226,7 @@ impl<'a> Flags<'a> {
         };
         let repo = PathBuf::from(repo.with_context(|| t!(cli_run.missing, flag = "--repo"))?);
         Ok(Self {
-            repo: repo.canonicalize().context(t!(cli_run.cannot_open_repo))?,
+            repo: files::real(&repo).context(t!(cli_run.cannot_open_repo))?,
             base: base.with_context(|| t!(cli_run.missing, flag = "--base"))?,
             name,
             task,
@@ -865,9 +868,10 @@ mod tests {
         };
         let here = std::env::current_dir().unwrap();
         assert_eq!(parse(&[]), Some(("x".into(), here.join("x"))));
-        let expected = Some(("N".into(), PathBuf::from("/a/b")));
-        assert_eq!(parse(&["/a/b", "--name", "N"]), expected);
-        assert_eq!(parse(&["--name", "N", "/a/b"]), expected);
+        let dest = if cfg!(windows) { r"C:\a\b" } else { "/a/b" };
+        let expected = Some(("N".into(), PathBuf::from(dest)));
+        assert_eq!(parse(&[dest, "--name", "N"]), expected);
+        assert_eq!(parse(&["--name", "N", dest]), expected);
         for bad in [&["--nope"][..], &["a", "b"], &["a", "b", "c", "d"]] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }
@@ -953,7 +957,7 @@ mod tests {
     #[test]
     fn discarding_says_what_is_lost() {
         set_lang(Lang::Es);
-        let mut wf = Job::new(JobId(3), spec("Uno", "/".into(), "t".into()), 0).unwrap();
+        let mut wf = Job::new(JobId(3), spec("Uno", std::env::temp_dir(), "t".into()), 0).unwrap();
         assert!(!discard_summary(&wf, None).contains("se pierde"), "aún no hay trabajo");
         let node = node_id("context").unwrap();
         wf.start(&node, 1).unwrap();

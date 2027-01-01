@@ -1,6 +1,7 @@
 use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
 
 use serde::Deserialize;
+use stardust_system::files;
 use stardust_texts::t;
 
 use crate::{
@@ -55,7 +56,7 @@ pub fn judge(
     stop: &AtomicBool,
 ) -> Result<Review, Trouble> {
     let outside = |program: &std::path::PathBuf| {
-        !program.starts_with(repo.canonicalize().unwrap_or(repo.to_owned()))
+        !program.starts_with(files::real(repo).unwrap_or(repo.to_owned()))
     };
     let program = program(Some(folder)).filter(outside).ok_or(Trouble::Missing)?;
     judge_with(&program, folder, base, by, LIMIT, stop)

@@ -21,7 +21,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use stardust_core::PermissionDecision;
-use stardust_system::files::peek;
+use stardust_system::files::{self, peek};
 
 use crate::{engines, session::Message as Prompt, text};
 
@@ -465,7 +465,7 @@ fn blocks(prompt: &Prompt, takes: &PromptCapabilities) -> Vec<ContentBlock> {
 
 fn content(path: &Path, max: u64) -> Option<Vec<u8>> {
     let file = peek(path, false).ok()?;
-    let moved = path.canonicalize().ok()? != path;
+    let moved = files::real(path).ok()? != path;
     file.metadata().ok().filter(|meta| !moved && meta.is_file() && meta.len() <= max)?;
     let mut content = vec![];
     file.take(max + 1).read_to_end(&mut content).ok()?;
@@ -629,7 +629,7 @@ mod tests {
 
     fn attached(files: &[(&str, &[u8])], takes: Value) -> (tempfile::TempDir, Client, Value) {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = files::real(dir.path()).unwrap();
         let file = |(name, content): &(&str, &[u8])| {
             let path = base.join(name);
             std::fs::write(&path, content).unwrap();
@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(sent[4]["resource"]["blob"], BASE64_STANDARD.encode("%PDF-1.4"));
         let text = sent[0]["text"].as_str().unwrap();
         assert!(text.starts_with("mira\n\n"), "{text}");
-        let base = dir.path().canonicalize().unwrap();
+        let base = files::real(dir.path()).unwrap();
         for (name, _) in files {
             let path = base.join(name).display().to_string();
             assert_eq!(text.contains(&path), ["b.png", "g.png", "h.gif"].contains(&name), "{name}");
@@ -707,7 +707,12 @@ mod tests {
         assert_eq!(updates, []);
         let again = again[0]["params"]["prompt"].as_array().unwrap();
         assert_eq!(again.len(), 1);
-        assert!(again[0]["text"].as_str().unwrap().contains("/a.png"));
+        assert!(
+            again[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{}a.png", std::path::MAIN_SEPARATOR))
+        );
         let (updates, again) = refuse();
         assert_eq!(updates, [Update::Ended(Err("Invalid prompt".into()))]);
         assert!(again.is_empty() && !client.broken());
@@ -717,7 +722,7 @@ mod tests {
     #[test]
     fn only_a_plain_file_that_stays_in_place_is_read() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = files::real(dir.path()).unwrap();
         let (real, link, pipe) = (base.join("a"), base.join("b"), base.join("c"));
         std::fs::write(&real, PNG).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();

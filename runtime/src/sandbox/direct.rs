@@ -249,12 +249,12 @@ impl DirectSandbox {
     }
 
     pub async fn worktree(&mut self, _repo: &Path, worktree: &Path, _writable: bool) -> Result<()> {
-        self.cwd = worktree.canonicalize().because(Problem::CannotOpenWorktree)?;
+        self.cwd = files::real(worktree).because(Problem::CannotOpenWorktree)?;
         Ok(())
     }
 
     pub async fn checkout(&mut self, root: &Path, _trees: Option<&Path>) -> Result<()> {
-        self.cwd = root.canonicalize().because(Problem::CannotOpenWorktree)?;
+        self.cwd = files::real(root).because(Problem::CannotOpenWorktree)?;
         Ok(())
     }
 

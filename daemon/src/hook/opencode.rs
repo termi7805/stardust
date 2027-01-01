@@ -5,7 +5,10 @@ use stardust_core::{
     Backend,
     watch::{Moment, Origin, Process},
 };
-use stardust_system::lineage::{self, Ancestor};
+use stardust_system::{
+    files,
+    lineage::{self, Ancestor},
+};
 
 use super::{Seen, Told, origin, text};
 
@@ -248,7 +251,7 @@ fn words(text: &str) -> String {
 }
 
 fn same(one: &Path, other: &Path) -> bool {
-    one == other || one.canonicalize().is_ok_and(|one| other.canonicalize().is_ok_and(|o| o == one))
+    one == other || files::real(one).is_ok_and(|one| files::real(other).is_ok_and(|o| o == one))
 }
 
 fn reason(error: &str) -> String {

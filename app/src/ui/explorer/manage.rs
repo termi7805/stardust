@@ -857,7 +857,7 @@ fn carry(root: &Root, order: &Order, done: &Result<PathBuf, Trouble>, cx: &mut A
 }
 
 fn moves(from: &Path, into: &Path) -> bool {
-    from.is_relative() && from.parent() != Some(into) && !into.starts_with(from)
+    !from.has_root() && from.parent() != Some(into) && !into.starts_with(from)
 }
 
 type Reply = fn(&mut Explorer, &mut Window, &mut Context<Explorer>);

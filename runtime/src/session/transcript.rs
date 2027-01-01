@@ -4,7 +4,7 @@ use std::{
 };
 
 use serde_json::Value;
-use stardust_system::files::peek;
+use stardust_system::files::{self, peek};
 
 use super::MAX_JSON_LINE;
 use crate::text::{Line, Lines};
@@ -50,7 +50,7 @@ pub fn list(folder: &Path) -> Vec<String> {
 }
 
 fn read(root: &Path, path: &Path, from: u64, max: u64) -> Option<Vec<u8>> {
-    if !path.canonicalize().ok()?.starts_with(root.canonicalize().ok()?) {
+    if !files::real(path).ok()?.starts_with(files::real(root).ok()?) {
         return None;
     }
     let mut file = peek(path, false).ok()?;

@@ -1,5 +1,6 @@
 use stardust_core::{PermissionMode, Place, Project, ProjectDefaults, ProjectId, SecurityDefault};
 use stardust_runtime::git::OWN;
+use stardust_system::files;
 
 use super::*;
 
@@ -153,7 +154,7 @@ impl<B: Backend> Engine<B> {
         let backend = self.backend.clone();
         spawn_local(async move {
             let work = async {
-                let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
+                let repo = files::real(&repo).because(Problem::CannotOpenRepository)?;
                 let branches = backend.branches(&repo).await?;
                 Ok(Reply::Branches { current: backend.current_branch(&repo).ok(), branches })
             };
@@ -179,7 +180,7 @@ pub(super) async fn open_repo<B: Backend>(
     repo: &Path,
     base: Option<String>,
 ) -> Result<(PathBuf, String, String)> {
-    let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
+    let repo = files::real(repo).because(Problem::CannotOpenRepository)?;
     let branch = match base {
         Some(base) if base.starts_with(OWN) => bail!(Problem::WorkBranch { branch: base }),
         Some(base) => base,

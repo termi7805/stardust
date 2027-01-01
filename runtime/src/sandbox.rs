@@ -23,6 +23,7 @@ use std::{
 
 use anyhow::Result;
 use stardust_core::{Backend, PermissionMode};
+use stardust_system::files;
 
 pub use check::{CheckResult, run_self_check};
 pub use kind::{ISOLATES, ISOLATION, cleanup_stale};
@@ -263,7 +264,7 @@ pub struct Program {
 
 impl Tools {
     pub fn detect() -> Result<Self> {
-        let home = stardust_system::home()?.canonicalize()?;
+        let home = files::real(&stardust_system::home()?)?;
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let places = search_places(&home, &inherited);
         let exts = program_extensions();

@@ -29,6 +29,7 @@ use stardust_runtime::{
     problem::{Because, explain, failure},
     tool_kind,
 };
+use stardust_system::files;
 use stardust_texts::t;
 use tokio::{
     sync::mpsc,
@@ -596,7 +597,7 @@ impl<B: Backend> Engine<B> {
         spawn_local(async move {
             let target = Target { repo: spec.repo.clone(), base: spec.base_branch.clone() };
             let result = guard(limited(READ_LIMIT, Action::OpenRepository, async move {
-                let repo = target.repo.canonicalize().because(Problem::CannotOpenRepository)?;
+                let repo = files::real(&target.repo).because(Problem::CannotOpenRepository)?;
                 backend.head(&Target { repo: repo.clone(), ..target }).await?;
                 Ok(repo)
             }));
@@ -663,7 +664,7 @@ impl<B: Backend> Engine<B> {
                 if !repo.is_absolute() {
                     bail!(Problem::Spec(SpecError::RelativeRepo));
                 }
-                let repo = repo.canonicalize().because(Problem::CannotOpenRepository)?;
+                let repo = files::real(&repo).because(Problem::CannotOpenRepository)?;
                 backend.read_issue(&repo, number).await
             };
             let issue = limited(READ_LIMIT, Action::ReadIssue, work).await;

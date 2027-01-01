@@ -313,9 +313,13 @@ mod tests {
         tree
     }
 
+    fn plain(path: &Path) -> String {
+        path.display().to_string().replace('\\', "/")
+    }
+
     fn shown(tree: &Tree) -> Vec<String> {
         let name = |row: &Row| match &row.what {
-            What::Entry { .. } => row.path.display().to_string(),
+            What::Entry { .. } => plain(&row.path),
             what => format!("{what:?}"),
         };
         tree.rows.iter().map(|row| format!("{}{}", "·".repeat(row.depth), name(row))).collect()
@@ -379,7 +383,7 @@ mod tests {
             ("web".into(), Ok(web)),
         ]);
         let marks = tree.rows.iter().filter_map(|row| match row.what {
-            What::Entry { change, touched, .. } => Some((row.path.to_str()?, change, touched)),
+            What::Entry { change, touched, .. } => Some((plain(&row.path), change, touched)),
             _ => None,
         });
         let expected = [
@@ -393,6 +397,7 @@ mod tests {
             ("web/x", Some(Change::New), false),
             ("LEEME", Some(Change::Edited), false),
         ];
+        let expected = expected.map(|(path, change, touched)| (path.into(), change, touched));
         assert_eq!(marks.collect::<Vec<_>>(), expected);
         assert_eq!(tree.change(Path::new("web/x")), Some(Change::New));
     }
