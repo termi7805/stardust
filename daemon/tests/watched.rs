@@ -76,6 +76,12 @@ read -r _
 tell failed two
 "#;
 
+const ALONE: &str = r#"
+parent() { sed -n 's/^PPid:[[:space:]]*//p' /proc/$$/status; }
+while [ "$(parent)" = $PPID ] && [ "$(cat /proc/$PPID/comm)" = setsid ]; do sleep 0.01; done
+exec /bin/sh "$@"
+"#;
+
 struct Service {
     dir: tempfile::TempDir,
     daemon: Option<Child>,
@@ -116,7 +122,7 @@ impl Service {
 
     fn factory(&self, script: &str) -> Child {
         let mut factory = self.command("setsid");
-        factory.args(["--fork", "/bin/sh"]).arg(self.dir.path().join(script));
+        factory.args(["--fork", "/bin/sh", "-c", ALONE, "sh"]).arg(self.dir.path().join(script));
         factory.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
     }
 
@@ -140,7 +146,8 @@ impl Service {
         let mut serve = self.command("./opencode");
         serve.arg("serve").current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut factory = self.command("setsid");
-        factory.args(["--fork", "/bin/sh", "./factory.sh"]).current_dir(dir).stdin(Stdio::null());
+        factory.args(["--fork", "/bin/sh", "-c", ALONE, "sh", "./factory.sh"]);
+        factory.current_dir(dir).stdin(Stdio::null());
         (serve.spawn().unwrap(), factory.spawn().unwrap())
     }
 
