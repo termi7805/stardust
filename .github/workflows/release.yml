@@ -1,132 +1,33 @@
-name: release
+name: diag
 on:
   push:
-    tags: ["v*"]
-permissions: {}
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+    tags: ["v0.0.0-diag.m*"]
+permissions:
+  contents: read
 defaults:
   run:
     shell: bash
 env:
-  CARGO: cargo
   CARGO_INCREMENTAL: "0"
   RUSTUP_TOOLCHAIN: "1.100.1"
 jobs:
-  version:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tag matches Cargo.toml and has notes
-        run: python3 packaging/release.py check "$GITHUB_REF_NAME"
-      - name: A version that is not a rehearsal comes from main
-        if: ${{ !contains(github.ref_name, '-rc.') }}
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-
-  linux:
-    needs: version
-    strategy:
-      matrix:
-        os: [ubuntu-26.04, ubuntu-26.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev bubblewrap passt
-      - run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo loginctl enable-linger "$USER"
-          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --no-fail-fast
-      - name: Isolation with the default restriction of Ubuntu (only informs)
-        continue-on-error: true
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
-          cargo test --locked -p stardust-runtime --test sandbox
-
-  linux-package:
-    needs: linux
-    strategy:
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev dpkg-dev
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: packaging/linux.sh
-      - run: packaging/try-linux.sh dist/*.deb debian:13 ubuntu:26.04
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-${{ matrix.os }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 7
-
-  macos-windows:
-    needs: version
+  again:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-15, build: packaging/macos.sh }
-          - { os: macos-15-intel, build: packaging/macos.sh }
-          - { os: windows-2025, build: pwsh packaging/windows.ps1 }
+        os: [macos-15, macos-15-intel]
+        test: [agents, agents_new]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo test --locked --workspace --no-fail-fast
-      - run: ${{ matrix.build }}
-      - if: runner.os == 'Windows'
-        run: pwsh packaging/try-windows.ps1 dist/Stardust-*-windows-x64.exe
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-${{ matrix.os }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 7
-
-  draft:
-    needs: [linux-package, macos-windows]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: package-*
-          path: dist
-          merge-multiple: true
-      - name: Create the draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: packaging/draft.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" dist
+      - run: cargo test --locked -p stardustd --test ${{ matrix.test }} --no-run
+      - run: |
+          for i in $(seq 1 10); do
+            if cargo test --locked -p stardustd --test ${{ matrix.test }} -- --nocapture > out.txt 2>&1; then echo "ROUND $i ok $(grep 'test result' out.txt)"; else echo "ROUND $i bad"; grep -vE "DIAG" out.txt | tail -12; fi
+            for m in Sandbox Ask Automatic Full; do echo "$m: $(grep "DIAG $m" out.txt | sed -n '1p;$p' | tr '\n' ' ') count $(grep -c "DIAG $m" out.txt)"; done
+            if grep -q panicked out.txt; then grep DIAG out.txt | awk 'NR%15==0' | tail -45; fi
+          done

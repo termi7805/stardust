@@ -235,6 +235,7 @@ fn what_the_agents_spend_is_read_in_every_mode_while_they_work() {
             let now = read();
             assert!(now.us >= last, "{mode:?} went back from {last} to {}", now.us);
             last = now.us;
+            println!("DIAG {mode:?} {:?} {now:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000000);
             now.mb >= 64 && now.us >= before + 500_000
         });
         fs::write(computer.repo().join("stop"), "").unwrap();
