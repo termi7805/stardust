@@ -666,7 +666,9 @@ mod tests {
     fn resolves_npm_cmd_shims_to_node_js_or_real_exe() {
         let dir = tempfile::tempdir().unwrap();
         let npm = dir.path().join("npm");
-        let cli = npm.join("node_modules/@anthropic-ai/claude-code/cli.js");
+        let cli = ["node_modules", "@anthropic-ai", "claude-code", "cli.js"]
+            .iter()
+            .fold(npm.clone(), |path, part| path.join(part));
         fs::create_dir_all(cli.parent().unwrap()).unwrap();
         fs::write(&cli, "console.log('hi')").unwrap();
         let node = dir.path().join("nodejs/node.exe");
@@ -690,7 +692,7 @@ mod tests {
             ]
         );
 
-        let bin = npm.join("bin/tool.exe");
+        let bin = npm.join("bin").join("tool.exe");
         fs::create_dir_all(bin.parent().unwrap()).unwrap();
         fs::write(&bin, "MZ").unwrap();
         let exe_shim = npm.join("tool.cmd");

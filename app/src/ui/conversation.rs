@@ -720,7 +720,7 @@ mod tests {
     fn a_step_tells_its_instructions_tools_result_and_problem_in_order() {
         let spec = JobSpec {
             name: "x".into(),
-            repo: "/r".into(),
+            repo: crate::model::tests::REPO.into(),
             base_branch: "main".into(),
             task: "x".into(),
             delivery: Default::default(),

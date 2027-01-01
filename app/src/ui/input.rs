@@ -702,13 +702,16 @@ mod tests {
     ) {
         let done = std::rc::Rc::new(std::cell::Cell::new(false));
         let ended = done.clone();
-        let app = gpui_platform::headless().with_quit_mode(gpui::QuitMode::Explicit);
+        let screen =
+            if cfg!(windows) { gpui_platform::application } else { gpui_platform::headless };
+        let app = screen().with_quit_mode(gpui::QuitMode::Explicit);
         app.run(move |cx| {
             let field = move |cx: &mut Context<TextInput>| {
                 let input = TextInput::new(|| "", 3, cx);
                 if secret { input.secret() } else { input }
             };
-            let window = cx.open_window(Default::default(), move |_, cx| cx.new(field));
+            let hidden = gpui::WindowOptions { show: false, focus: false, ..Default::default() };
+            let window = cx.open_window(hidden, move |_, cx| cx.new(field));
             cx.spawn(async move |cx| {
                 window.await.unwrap().update(cx, scene).unwrap();
                 ended.set(true);

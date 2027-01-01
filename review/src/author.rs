@@ -151,7 +151,7 @@ mod tests {
         let spec = JobSpec {
             permission_mode: None,
             name: "x".into(),
-            repo: "/r".into(),
+            repo: if cfg!(windows) { "C:/r" } else { "/r" }.into(),
             base_branch: "main".into(),
             task: "x".into(),
             delivery: DeliveryKind::Merge,

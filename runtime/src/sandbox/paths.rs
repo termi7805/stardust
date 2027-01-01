@@ -141,7 +141,7 @@ mod tests {
                 "CLAUDE_CONFIG_DIR",
                 OsStr::new("/Users/alice/.stardust/.claude")
             ),
-            staging.join("home/.stardust/.claude").into_os_string()
+            staging.join("home").join(".stardust/.claude").into_os_string()
         );
         let mapped = staging.join("home/.stardust/.claude").into_os_string();
         assert_eq!(map.map_env(&real_home, "CLAUDE_CONFIG_DIR", &mapped), mapped);

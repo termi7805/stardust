@@ -296,7 +296,7 @@ mod tests {
     fn job() -> Job {
         let spec = JobSpec {
             name: "x".into(),
-            repo: "/r".into(),
+            repo: crate::model::tests::REPO.into(),
             base_branch: "main".into(),
             task: "x".into(),
             delivery: DeliveryKind::Merge,

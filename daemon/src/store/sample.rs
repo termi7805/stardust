@@ -40,7 +40,7 @@ fn spec() -> JobSpec {
     let fix = Some(FixLoop { max_attempts: 2, engine: Engine::default() });
     JobSpec {
         name: "Demo «ñ»".into(),
-        repo: "/r".into(),
+        repo: if cfg!(windows) { "C:/r" } else { "/r" }.into(),
         base_branch: "main".into(),
         task: "Arregla".into(),
         delivery: DeliveryKind::PullRequest,

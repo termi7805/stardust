@@ -268,9 +268,10 @@ mod tests {
     #[test]
     fn a_picked_folder_holds_the_clone() {
         let (picked, last) = (Some(Path::new("/datos/otros")), Some(Path::new("/datos/repos/x")));
-        assert_eq!(proposed_dest(picked, last, Some("mi-repo")), "/datos/otros/mi-repo");
+        let inside = |folder| Path::new(folder).join("mi-repo").display().to_string();
+        assert_eq!(proposed_dest(picked, last, Some("mi-repo")), inside("/datos/otros"));
         assert_eq!(proposed_dest(picked, last, None), "/datos/otros");
-        assert_eq!(proposed_dest(None, last, Some("mi-repo")), "/datos/repos/mi-repo");
+        assert_eq!(proposed_dest(None, last, Some("mi-repo")), inside("/datos/repos"));
         assert_eq!(proposed_dest(None, last, None), "");
     }
 

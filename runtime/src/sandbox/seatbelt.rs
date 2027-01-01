@@ -942,6 +942,7 @@ mod tests {
         assert!(!compiled.is_match("/repo/.git/config2"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn evaluator_verifies_stardust_data_worktree_git_case_hardlink_and_pty_rules() {
         let data = PathBuf::from("/Users/ada/Library/Application Support/stardust");
@@ -1114,6 +1115,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn checkout_profile_blocks_rename_hardlink_and_case_while_allowing_commits() {
         let root = PathBuf::from("/Users/ada/projects/app");
