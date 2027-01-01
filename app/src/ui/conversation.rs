@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     files::Root,
-    model::{Changes, Inside, Model, NodeKey, Open, View, github_url},
+    model::{Changes, Inside, Model, NodeKey, Open, View, github_url, no_sandbox},
     scale::{Part, keep},
     talk::Talk,
     text::{self, LINE_CHARS, Live, clean, told},
@@ -636,7 +636,7 @@ fn entry(
                     .into_any_element(),
             })
         }
-        Content::Problem { failure } if failure.is_sandbox_error() && !cfg!(windows) => {
+        Content::Problem { failure } if failure.is_sandbox_error() && !no_sandbox(failure) => {
             body.child(modes::jailed(failure))
         }
         Content::Problem { failure } => body.child(accounts::failed(failure)),

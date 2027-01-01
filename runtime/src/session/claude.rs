@@ -12,6 +12,7 @@ use stardust_system::files::{self, peek};
 
 use super::{MAX_ERROR, Place, Provider, SessionEvent, offered, with_paths};
 use crate::{
+    accounts::KEEP_HISTORY,
     engines::{self, ClaudePermissions, Launch, usd},
     sandbox::Tools,
     text,
@@ -19,7 +20,6 @@ use crate::{
 
 pub const READY: bool = true;
 
-const SETTINGS: &str = r#"--settings={"cleanupPeriodDays":36500}"#;
 const SPENT: &str = "stardust-gastado";
 const MAX_SENT: u64 = 20 << 20;
 const MAX_PDF: u64 = 4 << 20;
@@ -81,7 +81,7 @@ impl Provider for Claude {
         let mut launch = engines::launch(tools, engine, mode, &place.told, "")?;
         let args = &mut launch.args;
         args.retain(|arg| arg != "--no-session-persistence");
-        for flag in ["--input-format=stream-json", "--include-partial-messages", SETTINGS] {
+        for flag in ["--input-format=stream-json", "--include-partial-messages", KEEP_HISTORY] {
             if !args.iter().any(|arg| arg == flag) {
                 args.push(flag.into());
             }

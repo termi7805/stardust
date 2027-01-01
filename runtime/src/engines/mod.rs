@@ -41,21 +41,22 @@ pub struct Launch {
     pub env: Vec<(&'static str, OsString)>,
     pub long_lived_key: bool,
     pub without_keychain: bool,
+    pub shared_session: bool,
     pub(crate) acp: Option<acp::Client>,
     pub(crate) codex_app_server: Option<AppServer>,
 }
 
-pub fn mode_support(_tools: &Tools, backend: Backend) -> Vec<ModeSupport> {
+pub fn mode_support(tools: &Tools, backend: Backend) -> Vec<ModeSupport> {
     PermissionMode::ALL
         .into_iter()
         .map(|mode| match mode {
-            PermissionMode::Sandbox => {
-                if ISOLATES {
-                    ModeSupport::supported(mode)
-                } else {
-                    ModeSupport::unsupported(mode, Problem::NoIsolation)
-                }
+            PermissionMode::Sandbox if !ISOLATES => {
+                ModeSupport::unsupported(mode, Problem::NoIsolation)
             }
+            PermissionMode::Sandbox if accounts::shared(tools, backend) => {
+                ModeSupport::unsupported(mode, Problem::SandboxNeedsAccount { tool: backend })
+            }
+            PermissionMode::Sandbox => ModeSupport::supported(mode),
             PermissionMode::Ask => ModeSupport::supported(mode),
             PermissionMode::Automatic => match backend {
                 Backend::Opencode => ModeSupport::unsupported(mode, Problem::OpencodeNoAutomatic),
@@ -93,7 +94,11 @@ pub fn launch(
 }
 
 pub(crate) fn query(tools: &Tools, backend: Backend) -> Result<Launch> {
-    configure(tools, &Engine::new(backend, None), PermissionMode::Sandbox, "", "")
+    let mode = match accounts::shared(tools, backend) {
+        true => PermissionMode::Ask,
+        false => PermissionMode::Sandbox,
+    };
+    configure(tools, &Engine::new(backend, None), mode, "", "")
 }
 
 pub(crate) fn configure(
@@ -146,6 +151,11 @@ fn enter(tools: &Tools, backend: Backend, launch: Launch) -> Result<Launch> {
     let mut launch = launch;
     match accounts::open(tools, backend)? {
         Account::Session(mount) => launch.account = Some(mount),
+        Account::Shared => {
+            launch.env.retain(|(name, _)| !accounts::CLAUDE_FOLDERS.contains(name));
+            launch.args.extend([accounts::NO_SETTINGS, accounts::KEEP_HISTORY].map(Into::into));
+            (launch.shared_session, launch.without_keychain) = (true, false);
+        }
         Account::Key(variable, key) => {
             launch.env.push((variable, key));
             launch.long_lived_key = true;

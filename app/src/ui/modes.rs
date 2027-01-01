@@ -6,7 +6,7 @@ use stardust_core::{Backend, Failure, ModeSupport, PermissionMode, ProjectId, ru
 use stardust_texts::{permission_mode as name, t};
 
 use super::{
-    Confirm, Dismiss, FocusNext, FocusPrevious, SelectDown, SelectUp, act,
+    Confirm, Dismiss, FocusNext, FocusPrevious, SelectDown, SelectUp, accounts, act,
     context_menu::step,
     explorer::{First, Last},
     widgets::*,
@@ -107,12 +107,21 @@ fn origin(own: bool, from_project: bool) -> &'static str {
     }
 }
 
+pub fn other(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
+    button(id, t!(modes.other), Look::Ghost, true)
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ChooseMode), cx))
+}
+
 pub fn jailed(failure: &Failure) -> Div {
-    let text = format!("{}\n{} {}", t!(modes.jailed), sentence(failure), t!(modes.jailed_note));
-    let help = button("fix-sandbox", t!(modes.how_to_fix), Look::Soft, true)
-        .on_click(|_, _, cx| cx.open_url(HELP));
-    let other = button("other-mode", t!(modes.other), Look::Ghost, true)
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(ChooseMode), cx));
+    let (title, help) = match accounts::sign_in(failure) {
+        Some(sign_in) => (t!(modes.locked), sign_in),
+        None => {
+            let help = button("fix-sandbox", t!(modes.how_to_fix), Look::Soft, true);
+            (t!(modes.jailed), help.on_click(|_, _, cx| cx.open_url(HELP)))
+        }
+    };
+    let text = format!("{title}\n{} {}", sentence(failure), t!(modes.jailed_note));
+    let other = other("other-mode");
     let buttons = div().pl(px(44.)).flex().flex_wrap().gap_2().child(help).child(other);
     fault(&text).flex_wrap().child(div().w_full().child(buttons))
 }
@@ -195,11 +204,10 @@ impl ModePicker {
 
     fn inherited(&self, cx: &App) -> (PermissionMode, bool) {
         let model = self.model.read(cx);
-        let project = match self.run {
-            Some(run) => model.project_of_run(run),
-            None => self.project,
-        };
-        model.inherited(project)
+        match self.run {
+            Some(run) => model.inherited(model.project_of_run(run)),
+            None => model.starting(self.project, self.backend),
+        }
     }
 
     fn chosen(&self, cx: &App) -> Option<PermissionMode> {
@@ -379,8 +387,18 @@ impl ModePicker {
         let rows = PermissionMode::ALL.into_iter().enumerate().map(|(ix, mode)| {
             let refused = self.refusal(mode, cx);
             let state = (refused.is_none(), chosen == Some(mode));
+            let sign_in = refused.as_ref().and_then(accounts::sign_in).map(|sign_in| {
+                let close = cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.close(cx));
+                div()
+                    .flex()
+                    .pl(px(36.))
+                    .pb_1p5()
+                    .child(sign_in.on_mouse_up(MouseButton::Left, close))
+            });
             let detail = refused.map_or_else(|| note(mode).to_owned(), |why| self::refused(&why));
-            self.row(ix, (icon(mode), color(mode)), name(mode).into(), Some(detail), state, cx)
+            let row =
+                self.row(ix, (icon(mode), color(mode)), name(mode).into(), Some(detail), state, cx);
+            div().flex_none().child(row).children(sign_in)
         });
         let rows = rows.collect::<Vec<_>>();
         let refused = self.refusal(mode, cx);

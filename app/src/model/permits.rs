@@ -232,6 +232,22 @@ impl Model {
         (own.unwrap_or(self.default_mode), own.is_some())
     }
 
+    pub fn starting(&self, project: Option<ProjectId>, backend: Backend) -> (PermissionMode, bool) {
+        let (mode, from_project) = self.inherited(project);
+        let falls = mode.uses_sandbox() && !from_project && self.needs_account(backend);
+        (if falls { PermissionMode::Ask } else { mode }, from_project)
+    }
+
+    pub fn needs_account(&self, backend: Backend) -> bool {
+        let mut reasons = self.support(backend).iter().filter_map(|s| s.reason.as_ref());
+        reasons.any(|reason| reason.sandbox_needs_account().is_some())
+    }
+
+    pub fn shares_session(&self, backend: Backend) -> bool {
+        let known = self.backends.iter().flatten().find(|known| known.backend == backend);
+        known.is_some_and(|known| known.shared_session)
+    }
+
     pub fn project_of_run(&self, run: RunId) -> Option<ProjectId> {
         match run {
             RunId::Session(id) => self.project_of(&self.worktree(self.session(id)?.worktree)?.repo),
@@ -354,6 +370,7 @@ mod tests {
                 problem: None,
                 session_problem: None,
                 modes: vec![sandbox.clone(), ModeSupport::supported(PermissionMode::Ask)],
+                shared_session: false,
             };
             Some(vec![backend(Backend::Claude)])
         };
@@ -368,6 +385,30 @@ mod tests {
         }
         let job = RunId::Workflow(model.jobs[0].id);
         assert!(model.run_refuses(job, PermissionMode::Sandbox).is_some());
+    }
+
+    #[test]
+    fn claude_starts_asking_with_the_session_of_the_computer() {
+        let (mut model, _rx) = model(at_gate("a"));
+        let sandbox = PermissionMode::Sandbox;
+        let needs = Problem::SandboxNeedsAccount { tool: Backend::Claude };
+        let info = |backend, sandbox| BackendInfo {
+            backend,
+            problem: None,
+            session_problem: None,
+            modes: vec![sandbox, ModeSupport::supported(PermissionMode::Ask)],
+            shared_session: backend == Backend::Claude,
+        };
+        model.backends = Some(vec![
+            info(Backend::Claude, ModeSupport::unsupported(sandbox, needs)),
+            info(Backend::Codex, ModeSupport::supported(sandbox)),
+        ]);
+        assert!(model.has_sandbox() && model.shares_session(Backend::Claude));
+        assert!(model.refusal(Backend::Claude, sandbox).is_some());
+        assert_eq!(model.starting(None, Backend::Claude), (PermissionMode::Ask, false));
+        assert_eq!(model.starting(None, Backend::Codex), (sandbox, false));
+        model.default_mode = PermissionMode::Automatic;
+        assert_eq!(model.starting(None, Backend::Claude), (PermissionMode::Automatic, false));
     }
 
     #[test]

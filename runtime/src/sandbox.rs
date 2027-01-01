@@ -68,7 +68,10 @@ impl Runner {
         }
     }
 
-    pub fn query(tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
+    pub fn query(tools: &Tools, name: &str, quota: Quota, shared: bool) -> Result<Self> {
+        if shared {
+            return Ok(Self::Direct(Box::new(DirectSandbox::apart(tools, name, quota)?)));
+        }
         Ok(match ISOLATES {
             true => Self::Sandboxed(Box::new(Sandbox::new(tools, name, quota)?)),
             false => Self::Direct(Box::new(DirectSandbox::private(tools, name, quota)?)),
@@ -279,6 +282,7 @@ pub struct Tools {
     pub accounts: PathBuf,
     pub opencode_keys: PathBuf,
     pub runtime_dir: PathBuf,
+    pub shares_sessions: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -313,6 +317,7 @@ impl Tools {
             git,
             home,
             runtime_dir: stardust_system::runtime()?,
+            shares_sessions: cfg!(target_os = "macos"),
         })
     }
 
@@ -327,6 +332,7 @@ impl Tools {
         }
         tools.accounts = dir.join("cuentas");
         tools.opencode_keys = dir.join("auth.json");
+        tools.shares_sessions = false;
         tools
     }
 

@@ -15,7 +15,7 @@ use super::{
     Quota, Stream, Tools,
     shared::{LiveAccount, validate_run_name},
 };
-use crate::{engines::Launch, keychain, problem::Because};
+use crate::{accounts, engines::Launch, keychain, problem::Because};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -40,6 +40,8 @@ pub(crate) struct DirectSandbox {
     cwd: PathBuf,
     env: BTreeMap<OsString, OsString>,
     strip_keys: bool,
+    #[cfg_attr(windows, allow(dead_code))]
+    shared: bool,
     private: bool,
     live_account: Option<LiveAccount>,
 }
@@ -66,6 +68,12 @@ impl DirectSandbox {
                 direct.env(key, folder);
             }
         }
+        Ok(direct)
+    }
+
+    pub fn apart(tools: &Tools, name: &str, quota: Quota) -> Result<Self> {
+        let mut direct = Self::new(tools, name, quota)?;
+        direct.cwd = tools.runtime_dir.join("stardust-direct");
         Ok(direct)
     }
 
@@ -110,6 +118,7 @@ impl DirectSandbox {
             cwd: std::env::current_dir().unwrap_or_else(|_| tools.home.clone()),
             env,
             strip_keys: cfg!(windows),
+            shared: false,
             private: false,
             live_account: None,
         })
@@ -195,7 +204,7 @@ impl DirectSandbox {
     }
 
     pub fn agent(&mut self, program: &Path, launch: &Launch) -> Result<()> {
-        self.strip_keys = true;
+        (self.strip_keys, self.shared) = (true, launch.shared_session);
         let mut uses_gemini_home = false;
         let mut uses_opencode_xdg = false;
 
@@ -335,6 +344,11 @@ impl DirectSandbox {
         } else if self.strip_keys {
             for key in STRIPPED_KEYS {
                 cmd.env_remove(key);
+            }
+        }
+        if self.shared {
+            for name in accounts::foreign_variables() {
+                cmd.env_remove(name);
             }
         }
         for (k, v) in &self.env {

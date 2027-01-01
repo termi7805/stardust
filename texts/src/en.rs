@@ -1301,6 +1301,8 @@ The agents work with it: if you do not want them to have access to your account,
         checking = "Checking…";
         ready_with_key = "Ready, with an API key";
         ready = "Ready";
+        ready_own = "Ready, with its own session in Stardust";
+        ready_shared(tool) = "Ready, with the {tool} session of this computer. Sign in to Stardust to use the sandbox.";
         signed_out = "Not signed in";
         login = "Sign in";
         logout = "Sign out";
@@ -1343,6 +1345,7 @@ The agents work with it: if you do not want them to have access to your account,
         timed_out = "You are not signed in\nIt took too long. Trying again starts over.";
         cannot_start(error) = "the official program cannot be opened: {error}";
         confirm_logout(tool) = "{tool} agents will stop working until you sign in again";
+        confirm_logout_own(tool) = "{tool} agents will use the session of this computer, if there is one, and leave the sandbox. That session is not closed";
         leaving = "Signing out…";
         logged_out(tool) = "Signed out of {tool}";
         logout_failed(tool) = "Could not sign out of {tool}";
@@ -1966,6 +1969,7 @@ The agents work with it: if you do not want them to have access to your account,
         missing_path(path) = "{path} does not exist";
         not_a_directory(path) = "{path} is not a directory";
         foreign_owner(path) = "{path} belongs to another user";
+        sandbox_needs_account(tool) = "The sandbox cannot use the {tool} session of this computer. Sign in to Stardust to work in it";
         no_isolation = "The sandbox is not available on Windows yet. Choose another mode: Ask, Automatic or Full access";
         not_private(path) = "{path} is not a private folder of the user";
         open_to_others(path) = "{path} must be a directory of the user that nobody else can write to";
@@ -2140,6 +2144,7 @@ The agents work with it: if you do not want them to have access to your account,
         no_automatic = "It has no automatic mode";
         project_note = "It applies to whatever has nothing else chosen.";
         jailed = "The agent has not started: the sandbox does not work on this computer";
+        locked = "The agent cannot start in the sandbox: it needs a session in Stardust";
         jailed_note = "The mode is never changed on its own.";
         how_to_fix = "See how to fix it";
         other = "Choose another mode";

@@ -374,10 +374,17 @@ impl SettingsView {
         let problem = model.problem(backend);
         let login = problem.as_ref().is_some_and(|p| p.needs_sign_in()) && known;
         let asking = self.leaving == Some((backend, false)) && known && problem.is_none();
+        let shared = known && problem.is_none() && model.shares_session(backend);
+        let another = accounts::has_another_session(backend);
         let detail = match &problem {
+            _ if asking && another => {
+                t!(sign_in.confirm_logout_own, tool = backend.label())
+            }
             _ if asking => t!(sign_in.confirm_logout, tool = backend.label()),
             _ if !known => t!(account.checking).to_owned(),
             None if accounts::tool(backend).is_none() => t!(account.ready_with_key).to_owned(),
+            None if shared => t!(account.ready_shared, tool = backend.label()),
+            None if another => t!(account.ready_own).to_owned(),
             None => t!(account.ready).to_owned(),
             Some(_) if accounts::tool(backend).is_some() && login => t!(account.signed_out).into(),
             Some(problem) => explain(problem).replace('`', ""),
@@ -394,7 +401,7 @@ impl SettingsView {
             Some(_) if leaving == Some(true) => {
                 base.child(button(id("leaving"), t!(sign_in.leaving), Look::Soft, false))
             }
-            Some(_) if login => base.child(
+            Some(_) if login || shared => base.child(
                 button(id("login"), t!(account.login), Look::Solid(COLOR_ACCENT_CERENKOV), true)
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(Box::new(OpenSignIn(backend)), cx)

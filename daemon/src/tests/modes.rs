@@ -116,6 +116,84 @@ async fn without_a_sandbox_the_default_is_ask_and_choosing_it_is_refused() {
 }
 
 #[tokio::test]
+async fn with_the_session_of_the_computer_only_what_is_new_starts_asking() {
+    LocalSet::new()
+        .run_until(async {
+            let d = Daemon::new(Fake::default()).await;
+            let mut c = d.client().await;
+            let (sandbox, ask) = (PermissionMode::Sandbox, PermissionMode::Ask);
+            let repo = d.dir.path().join("repo");
+            let create = Command::CreateProject { name: "Demo".into(), repo };
+            let Ok(Reply::ProjectCreated { project }) = c.call(create).await else { panic!() };
+            let place = Place::Project { project };
+            let before = c.open_in(place.clone(), "hola").await;
+            assert_eq!(c.turn(before).await.0.mode(), sandbox);
+
+            d.fake.shares.set(true);
+            let refused = c.call(say(before, "sigue")).await.unwrap_err();
+            assert!(refused.contains("Inicia sesión en Stardust"), "{refused}");
+            let new = c.open_in(place.clone(), "hola").await;
+            let run = c.turn(new).await.0;
+            assert_eq!((run.mode(), run.own_mode()), (ask, true));
+            assert_eq!(d.fake.modes.borrow().as_slice(), [sandbox, ask]);
+
+            let mode = Some(sandbox);
+            c.call(Command::SetMode { run: new.into(), mode }).await.unwrap_err();
+            let defaults = ProjectDefaults { permission_mode: mode, ..Default::default() };
+            let update = Command::UpdateProject { project, name: "Demo".into(), defaults };
+            c.call(update).await.unwrap();
+            let open = |place, engine| Command::Open {
+                place,
+                base: None,
+                new_worktree: true,
+                engine,
+                text: "hola".into(),
+                files: vec![],
+                mode: None,
+            };
+            c.call(open(place.clone(), Engine::default())).await.unwrap_err();
+            let codex = Engine::new(Tool::Codex, None);
+            c.call(open(place, codex)).await.unwrap();
+            assert_eq!(d.fake.modes.borrow().last(), Some(&sandbox));
+
+            d.fake.shares.set(false);
+            c.call(say(before, "sigue")).await.unwrap();
+            assert_eq!(c.turn(before).await.0.mode(), sandbox);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_workflow_leaves_the_sandbox_only_if_all_its_agents_need_it() {
+    LocalSet::new()
+        .run_until(async {
+            let d = Daemon::new(Fake { shares: Cell::new(true), ..Fake::default() }).await;
+            let mut c = d.client().await;
+            let mut spec = d.spec();
+            let agents = |spec: &mut JobSpec, tool| {
+                for node in &mut spec.workflow.nodes {
+                    if let NodeKind::Agent { engine, .. } = &mut node.kind {
+                        *engine = Engine::new(tool, None);
+                    }
+                }
+            };
+            agents(&mut spec, Tool::Claude);
+            let saved = JobSpec { permission_mode: Some(PermissionMode::Sandbox), ..spec.clone() };
+            c.call(Command::Create { spec: saved }).await.unwrap_err();
+            c.create(spec.clone()).await;
+            assert_eq!(c.job().await.spec.permission_mode, Some(PermissionMode::Ask));
+            let first = spec.workflow.nodes.iter_mut().find_map(|node| match &mut node.kind {
+                NodeKind::Agent { engine, .. } => Some(engine),
+                _ => None,
+            });
+            *first.unwrap() = Engine::new(Tool::Codex, None);
+            let mixed = c.call(Command::Create { spec }).await;
+            assert!(mixed.is_err());
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn what_was_saved_with_a_sandbox_falls_back_to_ask_and_says_so() {
     LocalSet::new()
         .run_until(async {

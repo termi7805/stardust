@@ -170,8 +170,33 @@ const _: () = {
     }
 };
 
+pub(crate) const CLAUDE_FOLDERS: [&str; 2] = ["CLAUDE_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR"];
+pub(crate) const KEEP_HISTORY: &str = r#"--settings={"cleanupPeriodDays":36500}"#;
+pub(crate) const NO_SETTINGS: &str = "--setting-sources=";
+const PROJECT_SETTINGS: &str = "--setting-sources=project,local";
+
+pub(crate) fn read_project(tools: &Tools, launch: &mut Launch, folders: [&Path; 2]) {
+    let home = files::real(&tools.home).ok();
+    let of_person = |folder: &Path| files::real(folder).ok() == home;
+    if launch.shared_session && !folders.into_iter().any(of_person) {
+        let sources = launch.args.iter_mut().filter(|arg| *arg == NO_SETTINGS);
+        sources.for_each(|arg| *arg = PROJECT_SETTINGS.into());
+    }
+}
+
+fn is_foreign(name: &str) -> bool {
+    let starts = ["ANTHROPIC_", "CLAUDE_CODE_OAUTH_", "CLAUDE_CODE_USE_"];
+    CLAUDE_FOLDERS.contains(&name) || starts.iter().any(|start| name.starts_with(start))
+}
+
+pub(crate) fn foreign_variables() -> impl Iterator<Item = OsString> {
+    let all = std::env::vars_os().map(|(name, _)| name);
+    all.filter(|name| name.to_str().is_some_and(is_foreign))
+}
+
 pub(crate) enum Account {
     Session(Mount),
+    Shared,
     Key(&'static str, OsString),
 }
 
@@ -182,23 +207,36 @@ pub(crate) fn open(tools: &Tools, backend: Backend) -> Result<Account> {
         return Ok(Account::Key(variable, key.into()));
     }
     let source = folder.join(layout.mounted);
-    let used = |path: &&str| {
+    if !has_session(&source, layout) {
+        ensure!(shared(tools, backend), signed_out(backend));
+        return Ok(Account::Shared);
+    }
+    prepare(&source, layout)?;
+    let Layout { target, sessions, own, fixed, .. } = layout;
+    Ok(Account::Session(Mount { source, target, sessions, own, fixed }))
+}
+
+fn has_session(source: &Path, layout: &Layout) -> bool {
+    layout.sessions.iter().any(|path| {
         let path = source.join(path);
         path.symlink_metadata().is_ok_and(|m| match m.is_dir() {
             true => fs::read_dir(&path).is_ok_and(|mut all| all.next().is_some()),
             false => m.len() > 0,
         })
-    };
-    ensure!(
-        layout.sessions.iter().any(used),
-        Problem::SignedOut {
-            tool: backend,
-            command: format!("stardust login {}", backend.program())
-        }
-    );
-    prepare(&source, layout)?;
-    let Layout { target, sessions, own, fixed, .. } = layout;
-    Ok(Account::Session(Mount { source, target, sessions, own, fixed }))
+    })
+}
+
+fn signed_out(backend: Backend) -> Problem {
+    let command = format!("stardust login {}", backend.program());
+    Problem::SignedOut { tool: backend, command }
+}
+
+pub(crate) fn shared(tools: &Tools, backend: Backend) -> bool {
+    let Some(layout) = layout(backend).filter(|_| tools.shares_sessions) else { return false };
+    let folder = tools.accounts.join(layout.folder);
+    backend == Backend::Claude
+        && !folder.join(KEY).exists()
+        && !has_session(&folder.join(layout.mounted), layout)
 }
 
 fn prepare(source: &Path, layout: &Layout) -> Result<()> {
@@ -415,7 +453,8 @@ pub(crate) fn reject(tools: &Tools, backend: Backend) {
     if let Some(layout) = layout(backend) {
         let folder = tools.accounts.join(layout.folder);
         let stamp = stamp(&folder, layout);
-        know(folder, stamp, false, REJECTION_LASTS);
+        let lasts = if shared(tools, backend) { STATUS_LASTS } else { REJECTION_LASTS };
+        know(folder, stamp, false, lasts);
     }
 }
 
@@ -425,7 +464,11 @@ pub(crate) async fn expired(tools: &Tools, backend: Backend) -> Option<Problem> 
     if read_key(&folder).ok()?.is_some() {
         return None;
     }
-    let expired = Problem::SessionExpired { tool: backend };
+    let shared = shared(tools, backend);
+    let expired = match shared {
+        true => signed_out(backend),
+        false => Problem::SessionExpired { tool: backend },
+    };
     let now = stamp(&folder, layout);
     let known = {
         let all = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -435,7 +478,8 @@ pub(crate) async fn expired(tools: &Tools, backend: Backend) -> Option<Problem> 
     if let Some(valid) = known {
         return (!valid).then_some(expired);
     }
-    let args = layout.status.iter().map(|&arg| arg.into()).collect();
+    let apart: &[&str] = if shared { &[NO_SETTINGS, KEEP_HISTORY] } else { &[] };
+    let args = apart.iter().chain(layout.status).map(|&arg| arg.into()).collect();
     let launch = engines::query(tools, backend).ok()?;
     let launch = Launch { args, input: String::new(), acp: None, ..launch };
     let asked = query::run(tools, backend, launch, STATUS_LIMIT, |_| query::Next::Wait).await;
@@ -485,8 +529,10 @@ fn remove_key(folder: &Path) -> Result<()> {
 mod tests {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 
+    use stardust_core::{Engine, PermissionMode};
+
     use super::*;
-    use crate::problem::said;
+    use crate::problem::{failure, said};
 
     #[test]
     fn the_official_program_keeps_its_own_session() {
@@ -546,6 +592,92 @@ mod tests {
         assert!(!confirm_login(&tools, Backend::Claude).unwrap() && kept(&tools));
         script(&mut tools, dir.path(), "[ \"$*\" = 'auth status --json' ] || echo not logged in");
         assert!(confirm_login(&tools, Backend::Claude).unwrap() && !kept(&tools));
+    }
+
+    #[test]
+    fn only_claude_uses_the_session_of_the_computer_and_never_over_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = Tools::simulated(dir.path());
+        assert!(!shared(&tools, Backend::Claude));
+        tools.shares_sessions = true;
+        assert_eq!(Backend::ALL.map(|b| shared(&tools, b)).iter().filter(|s| **s).count(), 1);
+        assert!(matches!(open(&tools, Backend::Claude), Ok(Account::Shared)));
+        assert!(open(&tools, Backend::Codex).is_err());
+
+        let engine = Engine::new(Backend::Claude, None);
+        let launched = |mode| engines::launch(&tools, &engine, mode, "", "");
+        let refused = failure(launched(PermissionMode::Sandbox).err().unwrap());
+        assert_eq!(refused.sandbox_needs_account(), Some(Backend::Claude));
+        let launch = launched(PermissionMode::Ask).unwrap();
+        assert!(launch.shared_session && !launch.without_keychain && launch.account.is_none());
+        assert!(launch.args.iter().any(|arg| arg == NO_SETTINGS));
+        assert!(launch.env.iter().all(|(name, _)| !CLAUDE_FOLDERS.contains(name)));
+
+        save_key(&tools, Backend::Claude, "sk-12345678").unwrap();
+        assert!(!shared(&tools, Backend::Claude));
+        logout(&tools, Backend::Claude).unwrap();
+        assert!(shared(&tools, Backend::Claude));
+        let session = tools.accounts.join("claude/.claude/.credentials.json");
+        fs::write(&session, "x").unwrap();
+        assert!(matches!(open(&tools, Backend::Claude), Ok(Account::Session(_))));
+        let sandbox = engines::launch(&tools, &engine, PermissionMode::Sandbox, "", "").unwrap();
+        assert!(!sandbox.shared_session && !sandbox.args.iter().any(|arg| arg == NO_SETTINGS));
+    }
+
+    #[test]
+    fn the_settings_of_the_person_are_not_read_as_those_of_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = Tools::simulated(dir.path());
+        (tools.shares_sessions, tools.home) = (true, files::real(dir.path()).unwrap());
+        let project = dir.path().join("proyecto");
+        fs::create_dir(&project).unwrap();
+        let home = dir.path().join("enlace");
+        symlink(dir.path(), &home).unwrap();
+        for (folder, sources) in
+            [(&project, PROJECT_SETTINGS), (&home, NO_SETTINGS), (&tools.home, NO_SETTINGS)]
+        {
+            let mut launch = engines::query(&tools, Backend::Claude).unwrap();
+            read_project(&tools, &mut launch, [&project, folder]);
+            assert!(launch.args.iter().any(|arg| arg == sources), "{folder:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_computer_is_asked_apart_from_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = Tools::simulated(dir.path());
+        tools.shares_sessions = true;
+        let told = dir.path().join("dicho");
+        let status = |signed_in: bool| {
+            let out = told.display();
+            let code = u8::from(!signed_in);
+            format!(
+                "echo \"$* [$CLAUDE_CONFIG_DIR] $HOME\" > {out}; echo '{{\"loggedIn\": {signed_in}}}'; exit {code}"
+            )
+        };
+        script(&mut tools, dir.path(), &status(false));
+        let missing = expired(&tools, Backend::Claude).await;
+        assert!(matches!(missing, Some(Problem::SignedOut { .. })), "{missing:?}");
+        let home = std::env::var("HOME").unwrap();
+        let expected = format!("{NO_SETTINGS} {KEEP_HISTORY} auth status --json [] {home}\n");
+        assert_eq!(fs::read_to_string(&told).unwrap(), expected);
+        KNOWN.lock().unwrap().remove(&tools.accounts.join("claude"));
+        script(&mut tools, dir.path(), &status(true));
+        assert_eq!(expired(&tools, Backend::Claude).await, None);
+        assert!(!tools.accounts.join("claude").exists());
+    }
+
+    #[test]
+    fn no_other_way_to_pay_reaches_the_session_of_the_computer() {
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+        ] {
+            assert!(is_foreign(name), "{name}");
+        }
+        assert!(!is_foreign("PATH") && !is_foreign("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"));
     }
 
     #[test]

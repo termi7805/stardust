@@ -167,6 +167,7 @@ async fn execute(
                  changes when you finish."
             };
             let mut launch = engines::launch(tools, engine, request.mode, place, prompt)?;
+            accounts::read_project(tools, &mut launch, [&request.worktree, &request.repo]);
             let worktree_canon = files::real(&request.worktree)?;
             if let Some(client) = &mut launch.acp {
                 client.cwd = worktree_canon.clone();

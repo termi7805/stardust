@@ -22,6 +22,7 @@ pub async fn available() -> Vec<BackendInfo> {
                     problem: problem.clone(),
                     session_problem: problem.clone(),
                     modes: problem.as_ref().map_or_else(Vec::new, modes),
+                    shared_session: false,
                 })
                 .into()
         }
@@ -56,5 +57,6 @@ async fn state(tools: &Tools, backend: Backend) -> BackendInfo {
         problem = Some(expired.into());
         session_problem = problem.clone();
     }
-    BackendInfo { backend, problem, session_problem, modes }
+    let shared_session = problem.is_none() && accounts::shared(tools, backend);
+    BackendInfo { backend, problem, session_problem, modes, shared_session }
 }

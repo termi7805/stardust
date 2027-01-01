@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use crate::{
-    Tools,
+    Tools, accounts,
     engines::Launch,
     problem::Because,
     sandbox::{Quota, Runner, Stream},
@@ -95,12 +95,16 @@ pub(crate) async fn run_in(
     static READS: AtomicU32 = AtomicU32::new(0);
     let number = READS.fetch_add(1, Ordering::Relaxed);
     let unit = format!("consulta-{}-{number}", std::process::id());
-    let mut runner = Runner::query(tools, &unit, QUOTA)?;
+    let shared = accounts::shared(tools, backend);
+    let mut runner = Runner::query(tools, &unit, QUOTA, shared)?;
     runner.developer()?;
     let home = runner.home().to_owned();
     let launch = make_launch(&home)?;
+    ensure!(launch.shared_session == shared, Problem::CannotPrepareAccount);
     runner.agent(&path, &launch)?;
-    runner.chdir(&home);
+    if !shared {
+        runner.chdir(&home);
+    }
     let program: Vec<OsString> = match launch.script {
         Some(script) => runner.shell_script(script, &path, &launch.args)?,
         None => [path.into()].into_iter().chain(launch.args.into_iter().map(Into::into)).collect(),
