@@ -1029,7 +1029,8 @@ impl StatusBar {
         let mask = Changes::DOCK | Changes::VIEW | Changes::SESSIONS | Changes::PROJECTS;
         watch(&model, mask, cx);
         let limits = cx.new(|cx| Limits::new(model.clone(), cx));
-        Self { model, terminals, limits, monitor: cx.new(|_| Monitor::default()) }
+        let monitor = cx.new(|_| Monitor::new(model.clone()));
+        Self { model, terminals, limits, monitor }
     }
 }
 
