@@ -1,8 +1,6 @@
-use std::{
-    ffi::OsStr,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{ffi::OsStr, path::Path, process::Stdio};
+
+use stardust_system::programs;
 
 const CONFIG: [&str; 4] = [
     "core.hooksPath=/dev/null",
@@ -21,7 +19,7 @@ pub fn git(
     attributes: Option<&str>,
     args: &[impl AsRef<OsStr>],
 ) -> Result<Vec<u8>, String> {
-    let mut command = Command::new("git");
+    let mut command = programs::command("git");
     for (key, _) in
         std::env::vars_os().filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_"))
     {

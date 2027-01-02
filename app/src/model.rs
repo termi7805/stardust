@@ -356,6 +356,8 @@ pub struct Model {
     pending: HashMap<u64, Pending>,
     changes: Changes,
     pub status: Status,
+    pub replaced: bool,
+    pub asks_restart: bool,
     pub jobs: Vec<Job>,
     pub events: VecDeque<Event>,
     pub system: Option<System>,
@@ -424,6 +426,8 @@ impl Model {
             pending: HashMap::new(),
             changes: Changes::default(),
             status: Status::Connecting,
+            replaced: false,
+            asks_restart: false,
             jobs: vec![],
             events: VecDeque::new(),
             system: None,
@@ -881,6 +885,12 @@ impl Model {
                 self.message(message);
                 self.drop_terminals();
             }
+            Incoming::Replaced(pid) => {
+                if self.online() && self.link.service() == Some(pid) {
+                    self.replaced = true;
+                    self.changes |= Changes::STATUS;
+                }
+            }
         }
     }
 
@@ -937,6 +947,7 @@ impl Model {
             }
         }
         self.status = status;
+        (self.replaced, self.asks_restart) = (false, false);
         self.changes |= Changes::STATUS | Changes::DIFF | Changes::LOG;
     }
 
@@ -2318,7 +2329,30 @@ impl Model {
         self.changes |= Changes::JOBS;
     }
 
+    pub fn restart_stops_agents(&self) -> bool {
+        self.status == Status::Outdated || self.online() && self.agents_working() > 0
+    }
+
+    pub fn ask_restart(&mut self) {
+        match self.restart_stops_agents() {
+            true => self.asks_restart = true,
+            false => self.restart_service(),
+        }
+        self.changes |= Changes::STATUS;
+    }
+
+    pub fn keep_service(&mut self) {
+        self.asks_restart = false;
+        self.changes |= Changes::STATUS;
+    }
+
+    pub fn dismiss_replaced(&mut self) {
+        (self.replaced, self.asks_restart) = (false, false);
+        self.changes |= Changes::STATUS;
+    }
+
     pub fn restart_service(&mut self) {
+        self.asks_restart = false;
         match self.status {
             Status::Online => {
                 if let Err(e) = self.request(Command::Shutdown, Pending::Quiet) {
@@ -2796,6 +2830,39 @@ pub mod tests {
         model.approve(&gate());
         model.receive(Incoming::Status(Status::Offline("x".into())));
         assert_eq!(model.approval(&gate()), Approval::Offline);
+    }
+
+    #[test]
+    fn a_replaced_service_restarts_only_after_asking_when_agents_work() {
+        let (mut model, rx) = model(at_gate("aaa1"));
+        sent(&rx);
+        let pid = std::process::id();
+        model.receive(Incoming::Replaced(pid));
+        assert!(!model.replaced, "es de una conexión anterior");
+        model.link.serve(pid);
+        model.receive(Incoming::Replaced(pid));
+        assert!(model.replaced);
+
+        let busy = System { running_nodes: 1, ..SYSTEM };
+        model.receive(Incoming::Message(ServerMessage::System { system: busy }));
+        model.ask_restart();
+        assert!(model.asks_restart && sent(&rx).is_empty());
+        model.keep_service();
+        assert!(!model.asks_restart && model.replaced);
+        model.ask_restart();
+        model.restart_service();
+        assert!(matches!(sent(&rx)[..], [Request { command: Command::Shutdown, .. }]));
+
+        model.receive(Incoming::Message(ServerMessage::System { system: SYSTEM }));
+        model.ask_restart();
+        assert!(!model.asks_restart);
+        assert!(matches!(sent(&rx)[..], [Request { command: Command::Shutdown, .. }]));
+        model.receive(Incoming::Status(Status::Offline("x".into())));
+        assert!(!model.replaced);
+
+        model.receive(Incoming::Status(Status::Outdated));
+        model.ask_restart();
+        assert!(model.asks_restart, "no se sabe si hay agentes trabajando");
     }
 
     #[test]

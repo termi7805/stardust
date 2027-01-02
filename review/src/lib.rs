@@ -16,6 +16,7 @@ use stardust_core::{Problem, text::short as clean};
 use stardust_system::{
     files,
     process::{Group, is_program, own_group, restrain},
+    programs,
 };
 use stardust_texts::{Lang, lang, t};
 
@@ -489,6 +490,7 @@ fn run_fed(
     }
     let (answer, errors) = (tempfile::tempfile()?, tempfile::tempfile()?);
     own_group(&mut command);
+    programs::complete(&mut command);
     let mut child =
         command.stdin(input).stdout(answer.try_clone()?).stderr(errors.try_clone()?).spawn()?;
     let group = Group::of(Some(child.id()));
@@ -573,7 +575,7 @@ fn usual_folders() -> impl Iterator<Item = PathBuf> {
 }
 
 fn in_path() -> Vec<PathBuf> {
-    env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect()
+    env::split_paths(&programs::path()).collect()
 }
 
 pub fn tool(name: &str, first: Option<PathBuf>) -> Option<PathBuf> {

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::Result;
 use stardust_core::Problem;
-use stardust_system::files;
+use stardust_system::{files, programs};
 
 use super::{
     Quota, Stream, Tools,
@@ -350,6 +350,9 @@ impl DirectSandbox {
             for name in accounts::foreign_variables() {
                 cmd.env_remove(name);
             }
+        }
+        if let Some(path) = programs::completed().filter(|_| !self.private) {
+            cmd.env("PATH", path);
         }
         for (k, v) in &self.env {
             cmd.env(k, v);

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
@@ -494,17 +494,6 @@ pub fn discover_program(
     } else {
         fallback.join(format!("{name}{default_ext}"))
     }
-}
-
-pub fn dedup_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
-    let mut out = vec![];
-    for path in paths {
-        if seen.insert(path.clone()) {
-            out.push(path);
-        }
-    }
-    out
 }
 
 #[cfg(test)]

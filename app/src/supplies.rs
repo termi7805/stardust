@@ -12,7 +12,10 @@ use std::{
 };
 
 use serde::Deserialize;
-use stardust_system::process::{Group, own_group};
+use stardust_system::{
+    process::{Group, own_group},
+    programs,
+};
 use stardust_texts::t;
 
 use crate::{
@@ -176,6 +179,7 @@ fn fetch_with(
     let odd = || Fault::Failed(t!(findings.other_format).into());
     command.args(["download", "--format", "json"]).args(kinds).current_dir(folder);
     command.env("LC_ALL", review::locale());
+    programs::complete(&mut command);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     own_group(&mut command);
     let mut child = command.spawn().map_err(failed)?;

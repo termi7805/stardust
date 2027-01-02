@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use stardust_core::{Action, DiffStat, Problem, Snapshot, WorktreeError, protocol::Branch};
-use stardust_system::files;
+use stardust_system::{files, programs};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -351,7 +351,7 @@ fn run(command: &str) -> Action {
 }
 
 pub(crate) fn command() -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(programs::command("git"));
     for (key, _) in std::env::vars_os() {
         if key.as_encoded_bytes().starts_with(b"GIT_") {
             cmd.env_remove(key);

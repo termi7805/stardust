@@ -13,6 +13,10 @@ pub fn service(stream: &Stream) -> Option<u32> {
     crate::os::service(stream).filter(|pid| *pid != 0)
 }
 
+pub fn runs(pid: u32, program: &Path) -> Option<bool> {
+    crate::os::runs(pid, program)
+}
+
 #[derive(Debug)]
 pub enum Refusal {
     Broken(io::Error),
@@ -127,6 +131,36 @@ mod tests {
         }
         drop(doors);
         assert!(!names.iter().any(|name| name.exists()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "it is the program that the next test replaces"]
+    fn waits_to_be_replaced() {
+        let _ = std::io::stdin().read(&mut [0]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_was_replaced_is_told_apart_from_the_new_one() {
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let (program, next) = (dir.path().join("service"), dir.path().join("next"));
+        let own = std::env::current_exe().unwrap();
+        fs::copy(&own, &program).unwrap();
+        let mut command = Command::new(&program);
+        command.args(["--exact", "link::tests::waits_to_be_replaced", "--ignored"]);
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let same = runs(child.id(), &program);
+        fs::copy(&own, &next).unwrap();
+        fs::rename(&next, &program).unwrap();
+        let replaced = runs(child.id(), &program);
+        fs::remove_file(&program).unwrap();
+        let gone = runs(child.id(), &program);
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert_eq!((same, replaced, gone), (Some(true), Some(false), None));
+        assert_eq!(runs(std::process::id(), &own), Some(true));
     }
 
     #[test]
