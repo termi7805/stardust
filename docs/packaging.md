@@ -57,7 +57,7 @@ Updating or uninstalling does not touch the sessions, the settings or the accoun
 | macOS | `~/Library/Application Support/stardust` |
 | Windows | `%LOCALAPPDATA%\stardust` |
 
-On Linux and macOS, the previous service keeps running until it is restarted, from Settings or with `stardust shutdown`.
+On Linux and macOS, the previous service keeps running until it is restarted. When the app opens and the service runs another program than the one that came with the app, a notice offers to restart it; it asks first if agents are working. It can also be restarted from Settings or with `stardust shutdown`.
 
 ```sh
 scripts/test-update old.deb new.deb    # checks, without installing, that everything is kept

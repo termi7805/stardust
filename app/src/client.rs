@@ -1,6 +1,6 @@
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -38,6 +38,7 @@ pub enum Status {
 pub enum Incoming {
     Status(Status),
     Message(ServerMessage),
+    Replaced(u32),
 }
 
 #[derive(Clone, Default)]
@@ -73,6 +74,11 @@ impl Link {
     }
 
     #[cfg(test)]
+    pub fn serve(&self, pid: u32) {
+        self.service.store(pid, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
     pub fn for_test() -> (Self, std::sync::mpsc::Receiver<Vec<u8>>) {
         let (tx, rx) = sync_channel(QUEUE);
         let link = Self::default();
@@ -83,6 +89,7 @@ impl Link {
 
 pub fn start(
     socket: impl AsRef<Path> + Send + 'static,
+    program: Option<PathBuf>,
     launch: impl FnMut() -> Result<(), Live> + Send + 'static,
 ) -> (Link, Receiver<Incoming>) {
     let (tx, rx) = async_channel::bounded(QUEUE);
@@ -90,7 +97,7 @@ pub fn start(
     let thread_link = link.clone();
     thread::Builder::new()
         .name("stardustd".into())
-        .spawn(move || run(socket.as_ref(), &thread_link, &tx, launch))
+        .spawn(move || run(socket.as_ref(), program.as_deref(), &thread_link, &tx, launch))
         .expect("no se pudo crear el hilo de conexión");
     (link, rx)
 }
@@ -110,13 +117,14 @@ impl From<Live> for Failure {
 
 fn run(
     socket: &Path,
+    program: Option<&Path>,
     link: &Link,
     tx: &Sender<Incoming>,
     mut launch: impl FnMut() -> Result<(), Live>,
 ) {
     let mut wait = MIN_RETRY;
     loop {
-        let mut failure = session(socket, link, tx);
+        let mut failure = session(socket, program, link, tx);
         link.set(None);
         if failure.was_online {
             wait = MIN_RETRY;
@@ -141,7 +149,7 @@ fn run(
     }
 }
 
-fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
+fn session(socket: &Path, program: Option<&Path>, link: &Link, tx: &Sender<Incoming>) -> Failure {
     let (mut reader, stream) = match connect(socket, link) {
         Ok(connection) => connection,
         Err(failure) => return failure,
@@ -171,6 +179,7 @@ fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
                 if !was_online {
                     was_online = true;
                     let _ = tx.send_blocking(Incoming::Status(Status::Online));
+                    compare(link.service(), program, tx);
                 }
                 if tx.send_blocking(Incoming::Message(message)).is_err() {
                     break live!(link.window_closed);
@@ -183,6 +192,16 @@ fn session(socket: &Path, link: &Link, tx: &Sender<Incoming>) -> Failure {
     let _ = reader.get_ref().shutdown(std::net::Shutdown::Both);
     let _ = writer.join();
     Failure { reason, absent: false, was_online, status: None }
+}
+
+fn compare(service: Option<u32>, program: Option<&Path>, tx: &Sender<Incoming>) {
+    let (Some(pid), Some(program)) = (service, program.map(Path::to_owned)) else { return };
+    let tx = tx.clone();
+    thread::spawn(move || {
+        if link::runs(pid, &program) == Some(false) {
+            let _ = tx.send_blocking(Incoming::Replaced(pid));
+        }
+    });
 }
 
 fn connect(socket: &Path, state: &Link) -> Result<(BufReader<Stream>, Stream), Failure> {
@@ -276,7 +295,6 @@ fn read_message(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Ser
 mod tests {
     use std::{
         fs,
-        path::PathBuf,
         sync::atomic::{AtomicU32, Ordering},
     };
 
@@ -340,7 +358,7 @@ mod tests {
         set_lang(Lang::Es);
         let (_dir, path) = socket();
         let listener = Listener::bind(&path).unwrap();
-        let (link, rx) = start(path, no_launch);
+        let (link, rx) = start(path, None, no_launch);
         let (mut stream, mut reader) = accept(&listener);
         until_online(&rx);
         assert!(matches!(
@@ -370,7 +388,7 @@ mod tests {
         let (_dir, path) = socket();
         let listener = Listener::bind(&path).unwrap();
         let (launched, launches) = std::sync::mpsc::channel();
-        let (link, rx) = start(path.clone(), move || {
+        let (link, rx) = start(path.clone(), None, move || {
             launched.send(()).unwrap();
             Ok(())
         });
@@ -397,6 +415,29 @@ mod tests {
         launches.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_service_of_another_program_is_told() {
+        let (dir, path) = socket();
+        let listener = Listener::bind(&path).unwrap();
+        let other = dir.path().join("stardustd");
+        fs::write(&other, "").unwrap();
+        for (program, told) in [(other, true), (std::env::current_exe().unwrap(), false)] {
+            let (_link, rx) = start(path.clone(), Some(program), no_launch);
+            let _connection = accept(&listener);
+            until_online(&rx);
+            let wait = Instant::now() + Duration::from_secs(if told { 20 } else { 2 });
+            let mut replaced = false;
+            while Instant::now() < wait && !replaced {
+                match rx.try_recv() {
+                    Ok(Incoming::Replaced(pid)) => replaced = pid == std::process::id(),
+                    _ => thread::sleep(STEP),
+                }
+            }
+            assert_eq!(replaced, told);
+        }
+    }
+
     #[test]
     fn closes_on_oversized_lines() {
         let mut huge = io::repeat(b'x').take(MAX_LINE_BYTES as u64 * 2);
@@ -413,7 +454,7 @@ mod tests {
         let (_dir, path) = socket();
         let _listener = Listener::bind(&path).unwrap();
         fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
-        let (_link, rx) = start(path, no_launch);
+        let (_link, rx) = start(path, None, no_launch);
         assert!(offline(&rx).contains("privado"));
     }
 
@@ -423,7 +464,7 @@ mod tests {
         let (_dir, path) = socket();
         let launches = Arc::new(AtomicU32::new(0));
         let counter = launches.clone();
-        let (_link, rx) = start(path.clone(), move || {
+        let (_link, rx) = start(path.clone(), None, move || {
             counter.fetch_add(1, Ordering::Relaxed);
             Ok(())
         });

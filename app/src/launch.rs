@@ -1,13 +1,15 @@
 use std::{
     env::{self, consts::EXE_EXTENSION},
-    ffi::OsStr,
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
 
-use stardust_system::process::{detach, inherits, is_program, link};
+use stardust_system::{
+    process::{detach, inherits, link},
+    programs,
+};
 use stardust_texts::{lang, t};
 
 use crate::text::{Live, live};
@@ -150,14 +152,7 @@ pub fn login_in_terminal(tool: &str) -> Result<(), Live> {
 }
 
 pub fn on_path() -> bool {
-    env::var_os("PATH").is_some_and(|dirs| found("stardust", &dirs))
-}
-
-fn found(name: &str, dirs: &OsStr) -> bool {
-    env::split_paths(dirs).any(|dir| {
-        let file = dir.join(name).with_extension(EXE_EXTENSION).metadata();
-        file.is_ok_and(|meta| is_program(&meta))
-    })
+    programs::in_terminal("stardust")
 }
 
 pub fn add_to_path() -> Result<(), Live> {
@@ -202,24 +197,9 @@ mod tests {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-
-    #[test]
-    fn only_a_runnable_program_counts_as_on_the_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let dirs = env::join_paths([Path::new("/no-existe"), dir.path()]).unwrap();
-        let program = dir.path().join("programa");
-        assert!(!found("stardust", &dirs));
-        fs::write(&program, "").unwrap();
-        symlink(&program, dir.path().join("stardust")).unwrap();
-        assert!(!found("stardust", &dirs));
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(found("stardust", &dirs));
-        fs::remove_file(&program).unwrap();
-        assert!(!found("stardust", &dirs));
-    }
 
     #[test]
     fn the_terminal_signs_in_and_leaves_no_file() {

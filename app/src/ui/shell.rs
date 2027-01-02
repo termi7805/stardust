@@ -32,6 +32,7 @@ use super::{
     project_list::{Chosen, ProjectList, Wanted},
     reviews::reviews,
     run::{RunView, ShowFindings},
+    service,
     session_start::SessionStart,
     settings::SettingsView,
     shortcuts::shortcut,
@@ -661,15 +662,27 @@ impl Root {
     }
 
     fn banner(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let outdated = self.model.read(cx).status == Status::Outdated;
-        let (color, text) = match &self.model.read(cx).status {
-            Status::Online => return None,
+        let model = self.model.read(cx);
+        let (replaced, asks) = (model.replaced, model.asks_restart);
+        let outdated = model.status == Status::Outdated;
+        let (color, text) = match &model.status {
+            Status::Online if !replaced => return None,
+            Status::Online if asks => (COLOR_SEMANTIC_CHECKPOINT, t!(service.stops).to_owned()),
+            Status::Online => (COLOR_ACCENT_CERENKOV, t!(service.replaced_banner).to_owned()),
             Status::Outdated => (COLOR_SEMANTIC_CHECKPOINT, t!(service.outdated_banner).to_owned()),
             Status::Connecting => (COLOR_ACCENT_CERENKOV, t!(service.connecting_banner).to_owned()),
             Status::Offline(reason) => {
                 (COLOR_SEMANTIC_FAULT, t!(service.offline_banner, reason = reason))
             }
         };
+        let look = if outdated { Look::Solid(COLOR_ACCENT_CERENKOV) } else { Look::Soft };
+        let restart =
+            (outdated || replaced).then(|| service::restart(&self.model, asks, look, true));
+        let model = self.model.clone();
+        let close = (replaced && !asks).then(|| {
+            dismiss("dismiss-replaced")
+                .on_click(move |_, _, cx| act(&model, cx, Model::dismiss_replaced))
+        });
         Some(
             div()
                 .flex_none()
@@ -684,13 +697,8 @@ impl Root {
                 .bg(fade(color, 0.12))
                 .child(dot(color))
                 .child(div().min_w_0().flex_1().child(text))
-                .children(outdated.then(|| {
-                    let model = self.model.clone();
-                    let look = Look::Solid(COLOR_ACCENT_CERENKOV);
-                    button("restart-service", t!(service.restart), look, true)
-                        .flex_none()
-                        .on_click(move |_, _, cx| act(&model, cx, Model::restart_service))
-                })),
+                .children(restart)
+                .children(close),
         )
     }
 }

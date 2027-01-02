@@ -1358,6 +1358,9 @@ Los agentes trabajan con ella: si no quieres que tengan acceso a tu cuenta, usa 
         name = "Servicio";
         stop_and_restart = "Detener y reiniciar";
         restart = "Reiniciar servicio";
+        replaced = "La app es de otra versión: reinícialo para usar la nueva";
+        replaced_banner = "El servicio sigue siendo el de antes de actualizar. Reinícialo para usar la versión nueva.";
+        stops = "Hay agentes trabajando: al reiniciar el servicio se detienen. Las conversaciones se conservan.";
         outdated_banner = "La app se ha actualizado, pero el servicio sigue siendo el anterior. Al reiniciarlo se detienen los agentes que estén trabajando; las conversaciones se conservan.";
         connecting_banner = "Conectando con stardustd…";
         offline_banner(reason) = "Sin conexión: {reason}. Reintentando; lo que ves puede estar anticuado.";

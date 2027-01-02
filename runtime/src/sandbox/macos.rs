@@ -31,6 +31,7 @@ use nix::{
     unistd::{Pid, geteuid, mkfifo},
 };
 use stardust_core::Problem;
+use stardust_system::programs;
 use tokio::process::Child;
 
 use super::{
@@ -265,8 +266,7 @@ pub fn cleanup_stale(tools: &Tools) -> Result<()> {
 
 fn path_variable(home: &Path) -> Result<OsString> {
     let tools: Vec<PathBuf> = HOME_TOOLS.iter().map(|t| home.join(t)).collect();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let mut path: Vec<PathBuf> = std::env::split_paths(&inherited)
+    let mut path: Vec<PathBuf> = std::env::split_paths(&programs::path())
         .filter(|p| tools.iter().any(|t| p.starts_with(t)))
         .chain([home.join(".cargo/bin"), home.join(".local/bin")])
         .chain(SYSTEM_PATH.iter().map(PathBuf::from))

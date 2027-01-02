@@ -67,7 +67,10 @@ pub fn run_with(on_open: impl FnOnce(&mut Window, &mut App) + 'static) -> Result
     settings.language.apply();
     let runtime = stardust_system::runtime().map_err(|e| anyhow!(failure(&e.into())))?;
     let mut launcher = Launcher::default();
-    let (link, incoming) = client::start(socket_path(&runtime), move || launcher.launch());
+    let (link, incoming) =
+        client::start(socket_path(&runtime), launch::beside("stardustd").ok(), move || {
+            launcher.launch()
+        });
 
     gpui_platform::application()
         .with_assets(assets::Assets)

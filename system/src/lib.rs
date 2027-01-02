@@ -19,6 +19,7 @@ pub mod meter;
 #[cfg_attr(windows, path = "native/windows.rs")]
 mod native;
 pub mod process;
+pub mod programs;
 pub mod shell;
 pub mod terminal;
 pub mod trash;

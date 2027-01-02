@@ -8,6 +8,7 @@ use anyhow::{Result, bail, ensure};
 use regex::Regex;
 use serde_json::{Value, json};
 use stardust_core::{Action, DeliveryState, Problem};
+use stardust_system::programs;
 use tokio::{process::Command, time::timeout};
 
 use crate::{git, problem::Because, text};
@@ -228,7 +229,7 @@ impl Origin {
     }
 
     async fn api(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
-        let mut cmd = Command::new(&self.gh);
+        let mut cmd = Command::from(programs::command(&self.gh));
         cmd.args(["api", "--hostname=github.com", "--method", method]);
         cmd.arg(format!("repos/{}/{}/{path}", self.owner, self.name));
         if body.is_some() {

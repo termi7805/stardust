@@ -1,4 +1,8 @@
-use std::os::fd::AsFd;
+use std::{
+    fs,
+    os::{fd::AsFd, unix::fs::MetadataExt},
+    path::Path,
+};
 
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 
@@ -25,6 +29,12 @@ fn own(name: &str, usual: &str) -> Folder {
 
 pub fn service(stream: &impl AsFd) -> Option<u32> {
     getsockopt(stream, PeerCredentials).ok()?.pid().try_into().ok()
+}
+
+pub fn runs(pid: u32, program: &Path) -> Option<bool> {
+    let running = fs::metadata(format!("/proc/{pid}/exe")).ok()?;
+    let here = fs::metadata(program).ok()?;
+    Some((running.dev(), running.ino()) == (here.dev(), here.ino()))
 }
 
 pub fn peer(stream: &impl AsFd) -> nix::Result<u32> {

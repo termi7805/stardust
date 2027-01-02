@@ -1358,6 +1358,9 @@ The agents work with it: if you do not want them to have access to your account,
         name = "Service";
         stop_and_restart = "Stop and restart";
         restart = "Restart service";
+        replaced = "The app is of another version: restart it to use the new one";
+        replaced_banner = "The service is still the one from before the update. Restart it to use the new version.";
+        stops = "Agents are working: restarting the service stops them. Conversations are kept.";
         outdated_banner = "The app has been updated, but the service is still the earlier one. Restarting it stops the agents that are working; conversations are kept.";
         connecting_banner = "Connecting to stardustd…";
         offline_banner(reason) = "Offline: {reason}. Retrying; what you see may be out of date.";

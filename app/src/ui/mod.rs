@@ -52,6 +52,7 @@ mod queue;
 mod reviews;
 mod run;
 mod select;
+mod service;
 mod session_start;
 mod settings;
 mod setup;

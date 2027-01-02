@@ -64,6 +64,10 @@ pub fn service(stream: &Stream) -> Option<u32> {
     crate::native::peer(stream)
 }
 
+pub fn runs(_: u32, _: &Path) -> Option<bool> {
+    None
+}
+
 pub struct Door(Socket);
 
 impl Door {

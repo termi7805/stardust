@@ -12,6 +12,7 @@ use super::{
     input::{TextInput, Typed},
     menus,
     modes::{self, Question, Scope},
+    service,
     shortcuts::shortcut,
     stardome::StardomeView,
     watch,
@@ -37,7 +38,6 @@ pub const WIDTH: f32 = 640.;
 
 pub struct SettingsView {
     model: Entity<Model>,
-    confirming: bool,
     leaving: Option<(Backend, bool)>,
     language: Language,
     off_path: bool,
@@ -115,7 +115,6 @@ impl SettingsView {
         cx.observe_global::<Sizes>(|this, cx| this.show_sizes(cx)).detach();
         let this = Self {
             model,
-            confirming: false,
             leaving: None,
             language,
             off_path: false,
@@ -188,7 +187,7 @@ impl SettingsView {
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
-        self.confirming = false;
+        act(&self.model, cx, Model::keep_service);
         self.watching = WatchingState::read();
         self.read_editors(cx);
         self.show_sizes(cx);
@@ -513,40 +512,16 @@ impl SettingsView {
                 (COLOR_SEMANTIC_FAULT, t!(service.offline_because, reason = reason))
             }
         };
+        let detail = match model.replaced {
+            true => format!("{detail}. {}", t!(service.replaced)),
+            false => detail,
+        };
         let can = matches!(model.status, Status::Online | Status::Outdated);
-        let ask = working > 0 && model.online();
-        let base = line(dot(color).into_any_element(), t!(service.name), detail);
-        if self.confirming && ask {
-            return base
-                .child(button("keep", t!(common.cancel), Look::Ghost, true).flex_none().on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.confirming = false;
-                        cx.notify();
-                    }),
-                ))
-                .child(
-                    button(
-                        "restart",
-                        t!(service.stop_and_restart),
-                        Look::Solid(COLOR_SEMANTIC_FAULT),
-                        true,
-                    )
-                    .flex_none()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirming = false;
-                        act(&this.model, cx, Model::restart_service);
-                    })),
-                );
-        }
-        base.child(button("restart", t!(service.restart), Look::Soft, can).flex_none().on_click(
-            cx.listener(move |this, _, _, cx| {
-                if ask {
-                    this.confirming = true;
-                    cx.notify();
-                } else {
-                    act(&this.model, cx, Model::restart_service);
-                }
-            }),
+        line(dot(color).into_any_element(), t!(service.name), detail).child(service::restart(
+            &self.model,
+            model.asks_restart,
+            Look::Soft,
+            can,
         ))
     }
 }

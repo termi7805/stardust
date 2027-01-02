@@ -2,7 +2,9 @@
 
 Shortcuts are written for Linux. On macOS, `Cmd` takes the place of `Ctrl`.
 
-The examples use the `stardust` command. The `.deb` package installs it; if you built Stardust from the source, Settings offers to add it to your `PATH`.
+The examples use the `stardust` command. The `.deb` package installs it; on macOS, or if you built Stardust from the source, Settings offers to add it to your `PATH`.
+
+On macOS, an app opened from Finder does not get the `PATH` of your terminal. Stardust looks for `git`, `gh`, Node, npm and the rest in the usual folders (Homebrew, MacPorts, nvm, fnm, Volta, asdf, mise, pnpm, Bun, Deno, Cargo, Go and `~/.local/bin`), and uses the Node version you chose as the default of nvm or fnm. It does not run your shell for this. A program kept elsewhere has to be called by its whole path in the commands of a project, or Stardust opened from the terminal.
 
 ## Projects
 

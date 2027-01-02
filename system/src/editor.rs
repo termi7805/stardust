@@ -19,6 +19,7 @@ use catalog::{EDITORS, Editor, TERMINALS};
 use crate::{
     files, home,
     process::{detach, is_program},
+    programs,
 };
 
 const LOOK_EVERY: Duration = Duration::from_millis(50);
@@ -83,8 +84,7 @@ impl Search {
             () => Os::Linux,
         };
         let distro = env::var("WSL_DISTRO_NAME").ok().filter(|_| os == Os::Linux);
-        let path = env::var_os("PATH").unwrap_or_default();
-        let path = env::split_paths(&path).collect();
+        let path = env::split_paths(&programs::path()).collect();
         let variable = |name: &str| env::var_os(name).map(PathBuf::from);
         let mut windows: Vec<_> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
             .into_iter()
