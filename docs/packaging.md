@@ -5,11 +5,11 @@
 The [line of the README](../README.md#try-it) runs [`install.sh`](../install.sh) or [`install.ps1`](../install.ps1). They take the latest version or, while there is none, the newest test version. To choose one:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/termi7805/stardust/main/install.sh | STARDUST_VERSION=0.1.0-rc.1 sh
+curl -fsSL https://raw.githubusercontent.com/termi7805/stardust/main/install.sh | STARDUST_VERSION=0.1.0 sh
 ```
 
 ```powershell
-$env:STARDUST_VERSION = "0.1.0-rc.1"; irm https://raw.githubusercontent.com/termi7805/stardust/main/install.ps1 | iex
+$env:STARDUST_VERSION = "0.1.0"; irm https://raw.githubusercontent.com/termi7805/stardust/main/install.ps1 | iex
 ```
 
 | System | Where | Permissions |
