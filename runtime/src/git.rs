@@ -1289,7 +1289,7 @@ fn ensure_dir(path: &Path) -> Result<()> {
 #[cfg(unix)]
 async fn remove_dir(path: &Path) -> Result<()> {
     let run = async |program: &str, args: &[&str]| {
-        let mut cmd = Command::new(program);
+        let mut cmd = Command::from(stardust_system::process::quiet(program));
         cmd.args(args).arg("--").arg(path).stdin(Stdio::null()).kill_on_drop(true);
         cmd.output().await
     };

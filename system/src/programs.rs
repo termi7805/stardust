@@ -9,7 +9,10 @@ use std::{
     process::Command,
 };
 
-use crate::{files, home, process::is_program};
+use crate::{
+    files, home,
+    process::{is_program, quiet},
+};
 
 const SYSTEM: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const MORE: [&str; 6] =
@@ -33,10 +36,10 @@ pub fn completed() -> Option<OsString> {
 
 pub fn command(program: impl AsRef<Path>) -> Command {
     let program = program.as_ref();
-    let Some(path) = completed() else { return Command::new(program) };
+    let Some(path) = completed() else { return quiet(program) };
     let mut command = match find(program, env::split_paths(&path)) {
-        Some(found) => Command::new(found),
-        None => Command::new(program),
+        Some(found) => quiet(found),
+        None => quiet(program),
     };
     command.env("PATH", path);
     command

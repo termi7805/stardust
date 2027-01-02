@@ -7,7 +7,7 @@ use std::{
 };
 
 use stardust_system::{
-    process::{detach, inherits, link},
+    process::{detach, inherits, link, with_console},
     programs,
 };
 use stardust_texts::{lang, t};
@@ -59,7 +59,7 @@ fn first_line(errors: &mut File) -> String {
 
 fn detached(path: &Path) -> Command {
     let kept = env::vars_os().filter(|(name, _)| name.to_str().is_some_and(inherits));
-    let mut command = Command::new(path);
+    let mut command = with_console(path);
     command.env_clear().envs(kept).current_dir("/").stdin(Stdio::null()).stderr(Stdio::null());
     detach(&mut command);
     command
@@ -71,7 +71,7 @@ pub fn login_in_terminal(tool: &str) -> Result<(), Live> {
     let cannot = |_: io::Error| live!(launch.no_terminal);
     let folder = tempfile::Builder::new().prefix("stardust-").tempdir().map_err(cannot)?;
     let file = command_file(folder.path(), &stardust, tool).map_err(cannot)?;
-    let mut command = Command::new("/usr/bin/open");
+    let mut command = with_console("/usr/bin/open");
     command.args(["-a", "Terminal"]).arg(file);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     detach(&mut command);
@@ -117,7 +117,7 @@ fn in_console(stardust: &Path, tool: &str) -> Command {
     use std::os::windows::process::CommandExt;
     const NEW_CONSOLE: u32 = 0x10;
     let system = env::var_os("SYSTEMROOT").unwrap_or_else(|| r"C:\Windows".into());
-    let mut command = Command::new(Path::new(&system).join(r"System32\cmd.exe"));
+    let mut command = with_console(Path::new(&system).join(r"System32\cmd.exe"));
     command.raw_arg(r#"/d /v:off /s /c ""%STARDUST_PROGRAM%" login %STARDUST_TOOL% & pause""#);
     command.env("STARDUST_PROGRAM", stardust).env("STARDUST_TOOL", tool);
     command.env("STARDUST_LANG", lang().code()).creation_flags(NEW_CONSOLE);
@@ -138,7 +138,7 @@ pub fn login_in_terminal(tool: &str) -> Result<(), Live> {
         ("kitty", "--"),
         ("xterm", "-e"),
     ] {
-        let mut command = Command::new(terminal);
+        let mut command = with_console(terminal);
         command.args([run, "/bin/sh", "-c", SCRIPT]).arg(&stardust);
         command.args([tool, lang().code(), t!(launch.press_enter)]);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

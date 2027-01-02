@@ -3,7 +3,7 @@ use std::{
     fs::{self, File, TryLockError},
     io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use stardust_system::{
     files::private_folder,
-    process::{Group, own_group},
+    process::{Group, own_group, quiet},
 };
 use stardust_texts::t;
 
@@ -231,7 +231,7 @@ pub fn remove(history: bool) -> Result<(), Fault> {
     let refused = |snag: Snag| Fault::NotRemoved(snag.to_string());
     let run = |args: &[&str]| match review::own_program() {
         Some(program) => {
-            ask(Command::new(program), &env::temp_dir(), args, LIMIT).map(drop).map_err(refused)
+            ask(quiet(program), &env::temp_dir(), args, LIMIT).map(drop).map_err(refused)
         }
         None => Ok(()),
     };
@@ -526,7 +526,7 @@ impl Site {
             return Err(Fault::Stopped);
         }
         let _ = fs::remove_file(to);
-        let mut command = Command::new(&self.curl);
+        let mut command = quiet(&self.curl);
         command.args(["-q", "--silent", "--globoff", "--tlsv1.2"]);
         command.arg("--proto").arg(format!("={}", self.scheme));
         command.args(["--connect-timeout", "20", "--speed-limit", "500", "--speed-time", "30"]);

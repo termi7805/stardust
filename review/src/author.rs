@@ -1,7 +1,8 @@
-use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
+use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use stardust_core::{Backend, Engine, Job, Node, NodeId, NodeKind, split_model};
+use stardust_system::process::quiet;
 
 use crate::run_until;
 
@@ -111,7 +112,7 @@ pub fn offers(program: &Path) -> Offers {
 }
 
 pub(crate) fn offers_until(program: &Path, stop: &AtomicBool) -> Offers {
-    let mut command = Command::new(program);
+    let mut command = quiet(program);
     command.arg("info");
     let answer = run_until(command, SHORT, stop).ok();
     let info = answer.and_then(|(_, answer, _)| serde_json::from_slice::<Info>(&answer).ok());
@@ -123,7 +124,7 @@ pub(crate) fn offers_until(program: &Path, stop: &AtomicBool) -> Offers {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, process::Command};
 
     use stardust_core::{DeliveryKind, DiffStat, Engines, JobId, JobSpec, Workflow};
 

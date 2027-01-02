@@ -14,6 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, ensure};
@@ -71,7 +72,8 @@ use windows::{
                 JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
                 JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_BASIC_UI_RESTRICTIONS,
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectAssociateCompletionPortInformation,
-                JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
+                JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
                 SetInformationJobObject, TerminateJobObject,
             },
             Pipes::{
@@ -81,10 +83,11 @@ use windows::{
                 CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW,
                 CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
                 GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-                LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
-                STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent, TerminateProcess,
-                UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
+                LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTF_USESTDHANDLES,
+                STARTUPINFOEXW, SetEvent, TerminateProcess, UpdateProcThreadAttribute,
+                WaitForMultipleObjects, WaitForSingleObject,
             },
         },
     },
@@ -105,6 +108,8 @@ const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 const JOB_MSG_ACTIVE_PROCESS_LIMIT: u32 = 3;
 const JOB_MSG_PROCESS_MEMORY_LIMIT: u32 = 9;
 const JOB_MSG_JOB_MEMORY_LIMIT: u32 = 10;
+const LAST_BREATH: Duration = Duration::from_secs(5);
+const MOST_MEMBERS: usize = 4096;
 
 static ACL_LOCK: Mutex<()> = Mutex::new(());
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
@@ -881,9 +886,32 @@ impl JobObject {
     }
 
     pub fn terminate(&self) {
-        unsafe {
-            let _ = TerminateJobObject(self.handle, 1);
+        let started = Instant::now();
+        loop {
+            let members = self.members();
+            unsafe {
+                let _ = TerminateJobObject(self.handle, 1);
+            }
+            for member in &members {
+                let left = LAST_BREATH.saturating_sub(started.elapsed());
+                unsafe { WaitForSingleObject(member.0, left.as_millis() as u32) };
+            }
+            if members.is_empty() || started.elapsed() >= LAST_BREATH {
+                return;
+            }
         }
+    }
+
+    fn members(&self) -> Vec<ProcessHandle> {
+        const HEAD: usize = 8 / size_of::<usize>();
+        let mut list = vec![0usize; HEAD + MOST_MEMBERS];
+        let size = size_of_val(&list[..]) as u32;
+        let class = JobObjectBasicProcessIdList;
+        let into = list.as_mut_ptr().cast();
+        let _ = unsafe { QueryInformationJobObject(Some(self.handle), class, into, size, None) };
+        let pids = list[HEAD..].iter().take_while(|pid| **pid != 0);
+        let open = |pid: &usize| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, *pid as u32) };
+        pids.filter_map(|pid| open(pid).ok().map(ProcessHandle)).collect()
     }
 
     pub fn hit_memory_limit(&self) -> bool {

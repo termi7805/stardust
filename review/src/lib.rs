@@ -15,7 +15,7 @@ pub use stardust_core::Level;
 use stardust_core::{Problem, text::short as clean};
 use stardust_system::{
     files,
-    process::{Group, is_program, own_group, restrain},
+    process::{Group, is_program, own_group, quiet, restrain},
     programs,
 };
 use stardust_texts::{Lang, lang, t};
@@ -274,7 +274,7 @@ impl Review {
             fs::write(&file, text).map(|()| ["--earlier".into(), file.into_os_string()])
         });
         let compared = compared.transpose().map_err(failed)?;
-        let mut command = Command::new(program);
+        let mut command = quiet(program);
         command
             .args(["check", "--changes", "--format", "summary", "--base", base])
             .args(by)
@@ -432,12 +432,12 @@ struct Info {
 }
 
 pub fn version() -> Result<String, Trouble> {
-    let command = Command::new(program(None).ok_or(Trouble::Missing)?);
+    let command = quiet(program(None).ok_or(Trouble::Missing)?);
     version_of(command, SHORT_LIMIT)
 }
 
 pub fn version_at(program: &Path) -> Result<String, Trouble> {
-    version_of(Command::new(program), SHORT_LIMIT)
+    version_of(quiet(program), SHORT_LIMIT)
 }
 
 fn version_of(mut command: Command, limit: Duration) -> Result<String, Trouble> {

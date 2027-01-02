@@ -1,7 +1,7 @@
-use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
+use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
 
 use serde::Deserialize;
-use stardust_system::files;
+use stardust_system::{files, process::quiet};
 use stardust_texts::t;
 
 use crate::{
@@ -33,7 +33,7 @@ fn decided_until(
     base: &str,
     stop: &AtomicBool,
 ) -> Result<bool, Trouble> {
-    let mut command = Command::new(program);
+    let mut command = quiet(program);
     command.arg("settings").current_dir(folder).env("LC_ALL", locale());
     let (status, answer, errors) = run_until(command, SHORT, stop).map_err(failed)?;
     if !status.success() {

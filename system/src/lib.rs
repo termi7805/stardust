@@ -8,6 +8,7 @@ use os as shared;
 #[path = "unix.rs"]
 mod shared;
 
+pub mod echo;
 pub mod editor;
 pub mod family;
 pub mod files;

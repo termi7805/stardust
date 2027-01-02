@@ -1,11 +1,15 @@
 #![allow(unsafe_code)]
 
-use std::{ffi::c_void, mem::size_of, net::TcpStream, os::windows::io::AsRawSocket};
+use std::{
+    ffi::c_void, io, mem::size_of, net::TcpStream, os::windows::io::AsRawSocket, time::Duration,
+};
 
 use windows::{
     Win32::{
         Foundation::{CloseHandle, FILETIME, HANDLE},
-        Networking::WinSock::{SIO_AF_UNIX_GETPEERPID, SOCKET, WSAIoctl},
+        Networking::WinSock::{
+            POLLRDNORM, SIO_AF_UNIX_GETPEERPID, SOCKET, WSAIoctl, WSAPOLLFD, WSAPoll,
+        },
         System::{
             JobObjects::{
                 JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECTINFOCLASS,
@@ -45,6 +49,15 @@ pub fn peer(stream: &TcpStream) -> Option<u32> {
         )
     };
     (read == 0).then_some(pid)
+}
+
+pub fn has_news(stream: &TcpStream, wait: Duration) -> io::Result<bool> {
+    let fd = SOCKET(stream.as_raw_socket() as usize);
+    let mut asked = WSAPOLLFD { fd, events: POLLRDNORM, revents: Default::default() };
+    match unsafe { WSAPoll(&mut asked, 1, wait.as_millis().max(1) as i32) } {
+        ..0 => Err(io::Error::last_os_error()),
+        ready => Ok(ready > 0),
+    }
 }
 
 struct Job(HANDLE);

@@ -2,12 +2,11 @@ use std::{
     fs,
     net::TcpListener,
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
 use anyhow::Result;
-use stardust_system::files;
+use stardust_system::{files, process::quiet};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
@@ -26,7 +25,7 @@ pub struct CheckResult {
 const CHECK_QUOTA: Quota = Quota { memory_mb: 1024, max_tasks: 32, timeout_secs: 20 };
 
 fn run_git(repo: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git").args(args).current_dir(repo).output()?;
+    let out = quiet("git").args(args).current_dir(repo).output()?;
     anyhow::ensure!(
         out.status.success(),
         "git {:?} failed: {}",
@@ -119,7 +118,7 @@ fn perm_snapshot(paths: &[PathBuf]) -> Result<Vec<String>> {
         let mut out = Vec::with_capacity(paths.len());
         for p in paths {
             let ps = format!("(Get-Acl -LiteralPath '{}').Sddl", p.display());
-            let res = Command::new("powershell.exe")
+            let res = quiet("powershell.exe")
                 .env_remove("PSModulePath")
                 .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
                 .output()?;
@@ -143,7 +142,7 @@ fn alive_marker(mark: &str) -> usize {
     }
     #[cfg(target_os = "macos")]
     {
-        Command::new("/bin/ps")
+        quiet("/bin/ps")
             .args(["-axo", "command="])
             .output()
             .map(|o| {
@@ -156,7 +155,7 @@ fn alive_marker(mark: &str) -> usize {
         let ps = format!(
             "(Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{mark}*' }} | Measure-Object).Count"
         );
-        Command::new("powershell.exe")
+        quiet("powershell.exe")
             .env_remove("PSModulePath")
             .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
             .output()

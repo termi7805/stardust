@@ -41,6 +41,8 @@ pub fn link(program: &Path, place: &Path) -> io::Result<()> {
     symlink(program, place)
 }
 
+pub fn hide(_: &mut Command) {}
+
 pub fn own_group(command: &mut Command) {
     command.process_group(0);
 }

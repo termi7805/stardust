@@ -1,11 +1,13 @@
 use std::{
-    fs, io,
-    net::TcpStream,
+    fs,
+    io::{self, Read, Write},
+    net::{Shutdown, TcpStream},
     os::windows::{
         fs::{FileTypeExt, MetadataExt, symlink_dir, symlink_file},
         io::OwnedSocket,
     },
     path::Path,
+    time::{Duration, Instant},
 };
 
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -14,9 +16,53 @@ use winsafe::{MoveFileEx, co};
 
 use crate::{Folder, failed, link::Refusal, variable};
 
-pub type Stream = TcpStream;
-
 const REPARSE_POINT: u32 = 0x400;
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+pub struct Stream(TcpStream);
+
+impl Stream {
+    pub fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        self.0.shutdown(how)
+    }
+
+    pub fn set_read_timeout(&self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(limit)
+    }
+
+    pub fn set_write_timeout(&self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(limit)
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let (limit, started) = (self.0.read_timeout()?, Instant::now());
+        loop {
+            let left = limit.map_or(LOOK_AGAIN, |limit| limit.saturating_sub(started.elapsed()));
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if crate::native::has_news(&self.0, left.min(LOOK_AGAIN))? {
+                return self.0.read(buffer);
+            }
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
 
 pub fn runtime() -> Folder {
     variable("LOCALAPPDATA")
@@ -61,7 +107,7 @@ pub fn connect(path: &Path) -> Result<Stream, Refusal> {
 }
 
 pub fn service(stream: &Stream) -> Option<u32> {
-    crate::native::peer(stream)
+    crate::native::peer(&stream.0)
 }
 
 pub fn runs(_: u32, _: &Path) -> Option<bool> {
@@ -85,7 +131,7 @@ impl Door {
 
 #[cfg(feature = "tokio")]
 pub mod waiting {
-    use std::{thread, time::Duration};
+    use std::thread;
 
     use tokio::{net::TcpStream, net::tcp, sync::mpsc};
 
@@ -120,10 +166,13 @@ pub mod waiting {
         }
 
         pub async fn accept(&mut self) -> io::Result<Stream> {
-            let stream = self.arrived.recv().await.ok_or(io::ErrorKind::BrokenPipe)??;
-            stream.set_nonblocking(true)?;
-            Stream::from_std(stream)
+            waiting(self.arrived.recv().await.ok_or(io::ErrorKind::BrokenPipe)??)
         }
+    }
+
+    pub fn waiting(stream: super::Stream) -> io::Result<Stream> {
+        stream.0.set_nonblocking(true)?;
+        Stream::from_std(stream.0)
     }
 
     impl Drop for Door {
@@ -139,7 +188,7 @@ fn socket() -> io::Result<Socket> {
 }
 
 fn stream(socket: Socket) -> Stream {
-    OwnedSocket::from(socket).into()
+    Stream(OwnedSocket::from(socket).into())
 }
 
 pub fn private_file(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {

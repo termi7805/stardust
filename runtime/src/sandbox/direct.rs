@@ -332,7 +332,7 @@ impl DirectSandbox {
     ) -> Result<DirectRunning> {
         use tokio::process::Command;
 
-        let mut cmd = Command::new(&program[0]);
+        let mut cmd = Command::from(stardust_system::process::quiet(&program[0]));
         cmd.args(&program[1..])
             .current_dir(&self.cwd)
             .stdin(stdin)
@@ -624,7 +624,7 @@ fn find_tagged_unix_pids(tag: &str) -> Vec<i32> {
     let needle = format!("STARDUST_RUN_TAG={tag}");
     let self_pid = std::process::id() as i32;
     let uid = stardust_system::process::current_uid().to_string();
-    let Ok(out) = std::process::Command::new("/bin/ps")
+    let Ok(out) = stardust_system::process::quiet("/bin/ps")
         .env("LC_ALL", "C")
         .args(["-Eww", "-u", &uid, "-o", "pid=,command="])
         .output()
@@ -676,6 +676,9 @@ impl DirectRunning {
     }
 
     pub async fn finish(mut self) -> Result<()> {
+        if let Some(job) = self.job.take() {
+            let _ = tokio::task::spawn_blocking(move || job.terminate()).await;
+        }
         self.cleanup();
         self.finished = true;
         Ok(())
