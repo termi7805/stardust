@@ -93,9 +93,7 @@ pub mod waiting {
     }
 
     pub fn connect(socket: &Path) -> Result<Stream, Refusal> {
-        let stream = super::connect(socket)?;
-        stream.set_nonblocking(true)?;
-        Ok(Stream::from_std(stream)?)
+        Ok(shared::waiting::waiting(super::connect(socket)?)?)
     }
 }
 

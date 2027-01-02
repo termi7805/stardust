@@ -98,6 +98,11 @@ pub mod waiting {
 
     pub struct Door(UnixListener);
 
+    pub fn waiting(stream: super::Stream) -> io::Result<Stream> {
+        stream.set_nonblocking(true)?;
+        Stream::from_std(stream)
+    }
+
     impl Door {
         pub fn new(door: super::Door) -> io::Result<Self> {
             door.0.set_nonblocking(true)?;

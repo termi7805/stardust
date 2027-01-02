@@ -6,6 +6,7 @@ use std::{
 };
 
 use serde::{Deserialize, de::DeserializeOwned};
+use stardust_system::process::quiet;
 use stardust_texts::t;
 
 use crate::{
@@ -169,7 +170,7 @@ impl Place {
 
     fn command(&self) -> Result<Command, Snag> {
         match self {
-            Self::Default => review::program(None).map(Command::new).ok_or(Snag::Missing),
+            Self::Default => review::program(None).map(quiet).ok_or(Snag::Missing),
             Self::Project(folder) => command(folder),
         }
     }
@@ -341,7 +342,7 @@ impl NewDismissal {
 }
 
 pub fn command(folder: &Path) -> Result<Command, Snag> {
-    review::program(Some(folder)).map(Command::new).ok_or(Snag::Missing)
+    review::program(Some(folder)).map(quiet).ok_or(Snag::Missing)
 }
 
 pub fn ask(

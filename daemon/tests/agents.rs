@@ -8,7 +8,7 @@ use std::{
 };
 
 use stardust_core::{
-    Engine, PermissionMode, Place,
+    Engine, Failure, PermissionMode, Place,
     protocol::{self, Reply, Request, ServerMessage},
     run::RunId,
 };
@@ -37,6 +37,7 @@ done
 const AGENT: &str = r#"
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   if ($line.Contains('control_request')) { continue }
+  if ($line.Contains('write')) { Set-Content -LiteralPath 'written.txt' -Value 'hello' }
   if ($line.Contains('spend')) {
     $null | & powershell -NoProfile -Command '$held = [byte[]]::new(67108864); while (-not (Test-Path stop)) {}'
   }
@@ -128,13 +129,17 @@ impl Computer {
     }
 
     fn ask(&self, command: protocol::Command) -> Reply {
+        self.try_to(command).unwrap_or_else(|failure| panic!("{failure:?}"))
+    }
+
+    fn try_to(&self, command: protocol::Command) -> Result<Reply, Failure> {
         let mut stream = link::connect(&self.socket()).unwrap();
         let request = serde_json::to_string(&Request { id: 1, command }).unwrap();
         writeln!(stream, "{request}").unwrap();
         for line in BufReader::new(stream).lines() {
             let message = serde_json::from_str(&line.unwrap()).unwrap();
             if let ServerMessage::Reply { result, .. } = message {
-                return result.unwrap_or_else(|failure| panic!("{failure:?}"));
+                return result;
             }
         }
         panic!("no answer");
@@ -249,5 +254,132 @@ fn what_the_agents_spend_is_read_in_every_mode_while_they_work() {
             now.mb == 0
         });
         fs::remove_file(computer.repo().join("stop")).unwrap();
+    }
+}
+
+#[cfg(windows)]
+mod consoles {
+    use std::{
+        collections::BTreeMap,
+        os::windows::process::CommandExt,
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+    };
+
+    use stardust_core::{DeliveryKind, Worktree};
+    use stardust_system::process::detach;
+    use winsafe::EnumWindows;
+
+    use super::*;
+
+    const CLASSES: [&str; 2] = ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"];
+    const NEW_CONSOLE: u32 = 0x10;
+
+    fn visible() -> BTreeMap<usize, String> {
+        let mut found = BTreeMap::new();
+        let _ = EnumWindows(|window| {
+            let class = window.GetClassName().unwrap_or_default();
+            if window.IsWindowVisible() && CLASSES.contains(&class.as_str()) {
+                let title = window.GetWindowText().unwrap_or_default();
+                found.insert(window.ptr() as usize, format!("{class}: {title}"));
+            }
+            true
+        });
+        found
+    }
+
+    fn opened_during(work: impl FnOnce()) -> Vec<String> {
+        let (before, over) = (visible(), AtomicBool::new(false));
+        thread::scope(|scope| {
+            let watch = scope.spawn(|| {
+                let mut seen = BTreeMap::new();
+                while !over.load(Ordering::Relaxed) {
+                    seen.extend(visible().into_iter().filter(|(id, _)| !before.contains_key(id)));
+                    sleep(Duration::from_millis(1));
+                }
+                seen.into_values().collect()
+            });
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+            over.store(true, Ordering::Relaxed);
+            let seen = watch.join().unwrap();
+            result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            seen
+        })
+    }
+
+    impl Computer {
+        fn start_apart(&mut self) {
+            let tools = self.dir.path().join("tools");
+            fs::create_dir(&tools).unwrap();
+            let system = PathBuf::from(std::env::var_os("SYSTEMROOT").unwrap()).join("System32");
+            fs::copy(system.join("where.exe"), tools.join("gh.exe")).unwrap();
+            let path = std::env::var_os("PATH").unwrap();
+            let path =
+                std::env::join_paths([tools].into_iter().chain(std::env::split_paths(&path)));
+            let mut daemon = Command::new(env!("CARGO_BIN_EXE_stardustd"));
+            let daemon = self.here(&mut daemon).env("PATH", path.unwrap());
+            detach(daemon.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()));
+            self.daemon = Some(daemon.spawn().unwrap());
+            let socket = self.socket();
+            until("the service starts", || link::connect(&socket).is_ok());
+        }
+
+        fn worktree(&self, what: &str, ready: impl Fn(&Worktree) -> bool) -> Worktree {
+            let mut found = None;
+            until(what, || {
+                let Reply::State { worktrees, .. } = self.ask(protocol::Command::Subscribe) else {
+                    panic!("no state");
+                };
+                found = worktrees.into_iter().find(|worktree| ready(worktree));
+                found.is_some()
+            });
+            found.unwrap()
+        }
+    }
+
+    #[test]
+    fn the_service_without_a_console_opens_none() {
+        let before = visible();
+        let control = opened_during(|| {
+            let mut shown = Command::new("cmd");
+            shown.args(["/d", "/c", "ping -n 3 127.0.0.1"]).creation_flags(NEW_CONSOLE);
+            assert!(shown.status().unwrap().success());
+        });
+        assert!(!control.is_empty(), "the window of a console is not seen");
+        until("the window is closed", || visible().keys().all(|id| before.contains_key(id)));
+
+        let mut computer = Computer::new();
+        computer.sign_in();
+        let origin = ["remote", "add", "origin", "https://github.com/example/example"];
+        let mut git = Command::new("git");
+        assert!(git.args(origin).current_dir(computer.repo()).status().unwrap().success());
+        let opened = opened_during(|| {
+            computer.start_apart();
+            computer.ask(protocol::Command::Backends);
+            let run = computer.ask(protocol::Command::Open {
+                place: Place::Folder { repo: computer.repo() },
+                base: Some("main".into()),
+                new_worktree: true,
+                engine: Engine::default(),
+                text: "write".into(),
+                files: vec![],
+                mode: Some(PermissionMode::FullAccess),
+            });
+            let Reply::Created { run } = run else { panic!("{run:?}") };
+            computer.until_it_answers(PermissionMode::FullAccess, run);
+            let changed = computer.worktree("the change is saved", |w| {
+                w.at_rest() && !w.unsaved && w.commit().is_some()
+            });
+            let (worktree, commit) = (changed.id, changed.commit().unwrap().to_owned());
+            let diff = computer.ask(protocol::Command::ReadWorktreeDiff { worktree });
+            assert!(matches!(diff, Reply::Diff { text, .. } if text.contains("written.txt")));
+            let issue = protocol::Command::ReadIssue { repo: computer.repo(), number: 1 };
+            assert!(computer.try_to(issue).is_err());
+            let kind = DeliveryKind::Merge;
+            computer.ask(protocol::Command::Deliver { worktree, commit, kind });
+            computer.worktree("it is delivered", |w| w.at_rest() && !w.deliveries.is_empty());
+            computer.ask(protocol::Command::RetireWorktree { worktree });
+        });
+        assert!(opened.is_empty(), "{opened:?}");
     }
 }

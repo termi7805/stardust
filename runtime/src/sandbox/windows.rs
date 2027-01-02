@@ -1079,8 +1079,7 @@ impl Running {
             relay.stop();
         }
         if let Some(job) = self.job.take() {
-            job.terminate();
-            drop(job);
+            let _ = tokio::task::spawn_blocking(move || job.terminate()).await;
         }
         if let Some(process) = self.process.take() {
             process.terminate();

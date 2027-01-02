@@ -18,7 +18,7 @@ use catalog::{EDITORS, Editor, TERMINALS};
 
 use crate::{
     files, home,
-    process::{detach, is_program},
+    process::{detach, is_program, with_console},
     programs,
 };
 
@@ -153,7 +153,7 @@ impl Search {
                 (program, passing::filled(args, &path, spot.line.filter(|_| !spot.folder)))
             }
         };
-        let mut command = Command::new(program);
+        let mut command = with_console(program);
         command.args(args).stdin(Stdio::null()).stdout(Stdio::null());
         if let Ok(path) = env::join_paths(&self.path) {
             command.env("PATH", path);

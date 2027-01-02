@@ -12,7 +12,10 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use stardust_core::{Backend, Problem};
-use stardust_system::{files, process::unblock};
+use stardust_system::{
+    files,
+    process::{unblock, with_console},
+};
 
 use crate::{
     Tools,
@@ -305,7 +308,7 @@ fn folder_of(tools: &Tools, backend: Backend) -> Result<(&'static Layout, PathBu
 
 fn official(tools: &Tools, backend: Backend, folder: &Path) -> Result<Command> {
     let program = &tools.program(backend).path;
-    let mut command = Command::new(program);
+    let mut command = with_console(program);
     if cfg!(target_os = "macos") {
         let stand_in = match backend {
             Backend::Claude => Some(keychain::stand_in(&tools.accounts.join(KEYCHAIN))?),

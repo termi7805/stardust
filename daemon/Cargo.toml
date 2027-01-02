@@ -28,3 +28,7 @@ tokio-util.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_Console"] }
+winsafe = { version = "=0.0.29", features = ["user"] }

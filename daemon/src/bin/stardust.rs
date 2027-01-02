@@ -15,20 +15,26 @@ use stardust_core::{
 use stardust_review::pending_lines;
 use stardust_runtime::{Tools, accounts, problem::explain};
 use stardust_system::{
+    echo::Hidden,
     files,
     link::{
         Refusal,
         waiting::{self as link, ReadHalf, WriteHalf},
     },
+    process::told_to_stop,
 };
 use stardust_texts::t;
 use stardustd::{
     read_line,
     text::{reveal, visible_line},
 };
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::{
+    io::{AsyncWriteExt, BufReader},
+    task::spawn_blocking,
+};
 
 const SIGN_IN: &str = "STARDUST_SIGN_IN";
+const STOPPED: i32 = 130;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -74,7 +80,7 @@ async fn run(args: &[&str]) -> Result<()> {
         ["backends"] => return backends().await,
         ["report"] => return stardustd::report::report().await,
         [link] if link.starts_with("https://") => return offer(link),
-        ["login", tool, extra @ ..] => return login(account(tool)?, extra),
+        ["login", tool, extra @ ..] => return login(account(tool)?, extra).await,
         ["logout", tool] => {
             let (tools, backend) = (Tools::detect()?, account(tool)?);
             let _lock = accounts::lock(&tools, backend)?;
@@ -126,10 +132,10 @@ fn account(tool: &str) -> Result<Backend> {
     found.with_context(|| t!(cli_login.unknown_tool, tool = tool))
 }
 
-fn login(backend: Backend, extra: &[&str]) -> Result<()> {
+async fn login(backend: Backend, extra: &[&str]) -> Result<()> {
     let tools = Tools::detect()?;
     if extra == ["--api-key"] {
-        let key = secret(t!(cli_login.key_prompt))?;
+        let key = secret(t!(cli_login.key_prompt)).await?;
         let _lock = accounts::lock(&tools, backend)?;
         let Some(flag) = accounts::key_flag(backend) else {
             accounts::save_key(&tools, backend, &key)?;
@@ -162,19 +168,22 @@ fn offer(link: &str) -> Result<()> {
     Ok(write!(terminal, "\r\n{link}\r\n")?)
 }
 
-fn secret(prompt: &str) -> Result<String> {
-    let echo = |on| {
-        let mode = if on { "echo" } else { "-echo" };
-        let _ = std::process::Command::new("stty").arg(mode).stderr(Stdio::null()).status();
-    };
+async fn secret(prompt: &str) -> Result<String> {
+    let typed = io::stdin().is_terminal();
+    let hidden = typed.then(Hidden::start).transpose().context(t!(cli_login.key_in_sight))?;
+    let stop = told_to_stop()?;
     print(prompt)?;
-    echo(false);
-    let mut line = String::new();
-    let read = io::stdin().read_line(&mut line);
-    echo(true);
+    let read = spawn_blocking(|| {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).map(|_| line)
+    });
+    let line = tokio::select! {
+        line = read => Some(line?),
+        () = stop => None,
+    };
+    drop(hidden);
     print("\n")?;
-    read?;
-    Ok(line)
+    Ok(line.unwrap_or_else(|| std::process::exit(STOPPED))?)
 }
 
 fn node_id(s: &str) -> Result<NodeId> {

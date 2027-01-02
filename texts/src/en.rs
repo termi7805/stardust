@@ -112,6 +112,7 @@ Usage: stardust <command>
     cli_login {
         unknown_tool(tool) = "unknown tool {tool}: use claude, codex or agy";
         key_prompt = "API key: ";
+        key_in_sight = "this terminal cannot hide what you type: use another one, or pass the key through a pipe";
         key_saved = "Saved.";
         key_rejected = "Codex did not accept the key";
         no_input = "no input";

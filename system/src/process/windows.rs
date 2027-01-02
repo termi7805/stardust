@@ -48,6 +48,10 @@ pub fn link(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+pub fn hide(command: &mut Command) {
+    command.creation_flags(NO_WINDOW);
+}
+
 pub fn own_group(command: &mut Command) {
     command.creation_flags(NEW_PROCESS_GROUP | NO_WINDOW);
 }
@@ -69,8 +73,8 @@ impl Group {
 impl Drop for Group {
     fn drop(&mut self) {
         if let Some(leader) = self.0 {
-            let mut kill = Command::new("taskkill");
-            kill.args(["/T", "/F", "/PID", &leader.to_string()]).creation_flags(NO_WINDOW);
+            let mut kill = super::quiet("taskkill");
+            kill.args(["/T", "/F", "/PID", &leader.to_string()]);
             let _ = kill.stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
     }

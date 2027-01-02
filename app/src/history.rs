@@ -1,7 +1,8 @@
-use std::{fs, process::Command, time::Duration};
+use std::{fs, time::Duration};
 
 use serde::Deserialize;
 use stardust_core::Backend;
+use stardust_system::process::quiet;
 use stardust_texts::t;
 
 use crate::{
@@ -172,7 +173,7 @@ fn run(place: &Place, args: &[&str], limit: Duration) -> Result<Vec<u8>, Snag> {
         Place::Project(folder) => Some(folder.as_path()),
     };
     let program = review::program(outside).ok_or(Snag::Missing)?;
-    ask(Command::new(program), &place.folder(), args, limit)
+    ask(quiet(program), &place.folder(), args, limit)
 }
 
 impl Kept {
